@@ -74,6 +74,12 @@ bool hosted_device_bytes(struct vm_area_struct *vma, unsigned long address, void
 			 unsigned long count, bool write);
 
 /*
+ * The current task waits for the threads of its process as `until` says (HOSTED_SPACE_*), holding no
+ * processor (kernel/guest.c). False when it was killed meanwhile.
+ */
+bool hosted_space_wait(unsigned long until);
+
+/*
  * The file of the thread's descriptor `fd`, held, when it is an object of the host's GPU, whose
  * host number goes to `object` (kernel/device.c); NULL for any other.
  */

@@ -2025,6 +2025,12 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>Text messages with this PC's SIM card</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android sends and receives text messages with the SIM card in this PC. Android must restart after you turn this on. Calls are not available, so you cannot make emergency calls.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Ports apps are listening on</value>
   </data>

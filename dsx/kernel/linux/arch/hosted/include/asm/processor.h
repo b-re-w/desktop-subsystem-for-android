@@ -73,6 +73,8 @@ struct hosted_gather {
 
 /* As many bytes as new pages of a run lie side by side, and one call of the host's copies. */
 #define HOSTED_RUN_BYTES	(64UL << 10)
+/* As many as lie side by side where the program is about to use, or asked for, more than that. */
+#define HOSTED_RUN_MOST		(2UL << 20)
 
 /*
  * Pages in a row that the kernel brings to a process in one go, as it is about to write all of them
@@ -89,6 +91,8 @@ struct hosted_run {
 	/* New pages that lie side by side, for the next ones of the run, and how many are left of them. */
 	struct page *pages;
 	unsigned long left;
+	/* How many new pages came. */
+	unsigned long came;
 };
 
 #ifdef CONFIG_HOSTED_TEST_SPENT
@@ -110,6 +114,17 @@ struct hosted_waiter {
 	unsigned int asks;
 	char name[HOSTED_TASK_NAME];
 	char process_name[HOSTED_TASK_NAME];
+};
+
+/*
+ * Where a thread is between its program's code and the kernel's in its compartment, on the counter of
+ * kernel/spent.c: when the kernel's code began, and when it went back to the program. 0 for not known.
+ */
+struct hosted_inside_times {
+	u64 entered;
+	u64 returned;
+	/* What the thread came for, a row of kernel/spent.c. */
+	unsigned int row;
 };
 
 struct hosted_waiting {
@@ -235,11 +250,8 @@ struct thread_struct {
 	unsigned int pass_command;
 	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
 	unsigned long host_pages;
-	/*
-	 * The address space the pages stay in after the task left it, as it ended or ran another
-	 * program, until its host thread is gone from them (mm/host.c); NULL for none.
-	 */
-	struct mm_struct *host_mm;
+	/* The task counts among those that run the code of its address space (kernel/ending.c). */
+	unsigned int lives;
 	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
 	struct mm_struct *guest_mm;
 	/*
@@ -275,6 +287,8 @@ struct thread_struct {
 	u64 asks_told;
 	/* The task's sleep (kernel/waits.c). */
 	struct hosted_waiting waiting;
+	/* When it came and went between its program's code and the kernel's (kernel/spent.c). */
+	struct hosted_inside_times inside_times;
 #endif
 };
 

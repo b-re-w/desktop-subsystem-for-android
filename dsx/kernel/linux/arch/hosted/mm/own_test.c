@@ -6,6 +6,9 @@
  * that is taken for a process alone keeps that. One that the kernel takes for something else says only
  * that it held nothing until then, and nothing at all once it is taken again: somebody may have written
  * there in between.
+ *
+ * And new pages for memory that processes share, many at once: they are zeros, and take no memory before they
+ * are touched on a host that can have that (empties_for_all).
  */
 
 #include <linux/gfp.h>
@@ -14,8 +17,12 @@
 #include <linux/mm.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
+#include <linux/slab.h>
+#include <linux/string.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
+#include <asm/processor.h>
 
 #define MARKS	(HOSTED_PAGE_EMPTY | HOSTED_PAGE_UNWRITTEN)
 /* The page that was freed last is among the next few that are taken. */
@@ -78,6 +85,50 @@ static const char *marks(void)
 	return NULL;
 }
 
+static void let_go(struct hosted_run *run)
+{
+	while (run->left) {
+		run->left--;
+		__free_page(run->pages++);
+	}
+}
+
+static const char *shared(void)
+{
+	const unsigned long most = HOSTED_RUN_BYTES >> PAGE_SHIFT;
+	struct hosted_run run = {};
+	const char *wrong = NULL;
+	unsigned long at;
+	u8 *held;
+
+	held = kmalloc(most, GFP_KERNEL);
+	if (!held)
+		return "no room for what the host holds";
+	/* What was there before is not zeros. */
+	if (!hosted_run_takes_shared(&run, most)) {
+		wrong = "no pages that lie together";
+		goto out;
+	}
+	memset(page_address(run.pages), 0xa5, run.left << PAGE_SHIFT);
+	let_go(&run);
+	if (!hosted_run_takes_shared(&run, most)) {
+		wrong = "no pages that lie together a second time";
+		goto out;
+	}
+	if (hosted_host->empties_for_all) {
+		hosted_host->memory_held(__pa(page_address(run.pages)), run.left, held);
+		for (at = 0; at < run.left; at++)
+			if (held[at])
+				wrong = "pages that nobody touched take memory";
+	}
+	if (memchr_inv(page_address(run.pages), 0, run.left << PAGE_SHIFT))
+		wrong = "new pages to share are not zeros";
+	let_go(&run);
+out:
+	kfree(held);
+	return wrong;
+}
+
 static int __init own_test(void)
 {
 	const char *wrong;
@@ -88,6 +139,9 @@ static int __init own_test(void)
 	migrate_enable();
 	pr_info("hosted_marks: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "a page that was written is not taken for an empty one");
+	wrong = shared();
+	pr_info("hosted_shares: %s: %s\n", wrong ? "FAILED" : "PASSED",
+		wrong ?: "new pages to share are zeros, and take no memory where the host can have that");
 	return 0;
 }
 late_initcall_sync(own_test);

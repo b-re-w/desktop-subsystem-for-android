@@ -97,6 +97,7 @@ jobs:
       codec2: ${{ steps.find.outputs.codec2 }}
       power: ${{ steps.find.outputs.power }}
       gnss: ${{ steps.find.outputs.gnss }}
+      radio: ${{ steps.find.outputs.radio }}
       bluetooth: ${{ steps.find.outputs.bluetooth }}
       channel_link: ${{ steps.find.outputs.channel_link }}
       sensors: ${{ steps.find.outputs.sensors }}
@@ -155,8 +156,9 @@ jobs:
           part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
           part 'dsx/protocol/|subsystems/dsa/guest/power/' power
           part 'dsx/protocol/|subsystems/dsa/guest/gnss/' gnss
+          part 'dsx/protocol/|subsystems/dsa/guest/radio/' radio
           part 'dsx/protocol/|subsystems/dsa/guest/bluetooth/' bluetooth
-          part 'subsystems/dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
+          part 'subsystems/dsa/guest/(channel_link|bluetooth|gnss|radio|power|hwcomposer)/' channel_link
           part 'dsx/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
           part 'dsx/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
 
@@ -912,6 +914,10 @@ jobs:
       - name: Test the guest GNSS HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.gnss == 'true' }}
         run: subsystems/dsa/guest/gnss/test.sh
+
+      - name: Test the guest radio HAL's rules
+        if: ${{ !cancelled() && needs.changes.outputs.radio == 'true' }}
+        run: subsystems/dsa/guest/radio/test.sh
 
       - name: Test the guest Bluetooth HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}

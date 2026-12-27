@@ -86,6 +86,13 @@ struct hosted_left {
 #define HOSTED_WAIT_HELD	2UL
 
 /*
+ * What space_wait waits for: the threads that pass_narrow took out of their code have left it, or so few
+ * of those that were closed are still there that the process may have a new one.
+ */
+#define HOSTED_SPACE_OUT	0UL
+#define HOSTED_SPACE_LEFT	1UL
+
+/*
  * The calls on a passed descriptor that the host's kernel carries out (pass_file,
  * pass_rights): reads and writes of a stream, reads and writes at a place the call names,
  * fsync and fdatasync, and the device requests allowed one by one (pass_command).
@@ -130,11 +137,20 @@ struct hosted_about {
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL
 #define HOSTED_WRITE	2UL
-/* With both: read and written past the host's cache, in whole sectors at their places. */
+/*
+ * With both: read and written past the host's cache, in whole sectors at their places. With HOSTED_READ alone:
+ * read so, in whole pages.
+ */
 #define HOSTED_DIRECT	4UL
-/* With both: the file is this kernel's alone, as every one that is HOSTED_DIRECT is. */
+/* With both: the file is this kernel's alone, as every one that is written HOSTED_DIRECT is. */
 #define HOSTED_OWN	8UL
 #define HOSTED_END	(~0UL)
+/* A place in the kernel's memory that is read into (file_read_parts). */
+struct hosted_part {
+	void *at;
+	unsigned long length;
+};
+
 /* A time that is to stay as it is (file_set_times). */
 #define HOSTED_STAYS	LONG_MIN
 
@@ -336,12 +352,13 @@ struct hosted_network {
 #define HOSTED_IRQ_GONE		1048576UL
 
 /*
- * What a process is to the user (space_state): one they notice, one that works out of sight, and
- * one that does nothing and is only kept.
+ * What a process is to the user (space_state): one they notice, one that works out of sight, one
+ * that does nothing and is only kept, and one that works for every other and shows nothing itself.
  */
 #define HOSTED_STATE_FRONT	0UL
 #define HOSTED_STATE_BACKGROUND	1UL
 #define HOSTED_STATE_CACHED	2UL
+#define HOSTED_STATE_UNSEEN	3UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)

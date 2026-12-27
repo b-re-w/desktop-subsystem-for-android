@@ -325,6 +325,15 @@ impl MemorySnapshot {
         MemorySnapshot::new(android.guest_memory(), measured, &android.app_names())
     }
 
+    /// What the processes have of their own that is not in RAM as it is: the host packed it, wrote it to its
+    /// disk, or never had to give it, and does not say how much is which. `None` when the platform
+    /// counted no process.
+    pub fn not_in_ram_kb(&self) -> Option<u64> {
+        let counted = (self.host.iter())
+            .filter_map(|it| Some(it.private_kb.saturating_sub(it.private_working_set_kb?)));
+        counted.fold(None, |sum, kb| Some(sum.unwrap_or(0) + kb))
+    }
+
     /// The snapshot of what the platform `measured`, with the names of the installed `apps`.
     pub fn new(
         guest: Option<GuestMemoryReport>,
@@ -703,6 +712,14 @@ impl fmt::Display for MemorySnapshot {
     /// guest's own details.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", breakdown::report(&self.breakdown))?;
+        if let Some(kb) = self.not_in_ram_kb() {
+            writeln!(
+                f,
+                "Not counted above: {} MiB of the processes' own memory that this computer packed, wrote to \
+                 its disk or was never asked for",
+                mib(kb)
+            )?;
+        }
         let Some(report) = &self.guest else {
             return writeln!(
                 f,
@@ -928,6 +945,7 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
         "breakdown": breakdown::json(&memory.breakdown),
+        "not_in_ram_kb": memory.not_in_ram_kb(),
     })
 }
 

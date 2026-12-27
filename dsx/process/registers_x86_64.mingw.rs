@@ -79,6 +79,13 @@ pub(crate) fn kernel_fault(exit: &Exit) -> (u64, u64) {
     }
 }
 
+/// Whether the kernel's code touched memory that it could not: it does that again when it goes on. A
+/// fault with ring 3's bit is none of that code's, whatever it was made in.
+pub(crate) fn is_touch(exit: &Exit) -> bool {
+    const RING3: u32 = 1 << 2;
+    matches!(exit, Exit::KernelFault { vector: 14, code, .. } if code & RING3 == 0)
+}
+
 /// The instruction the thread stands at.
 pub(crate) fn stands_at(thread: &Thread) -> Result<u64, dsx_syscall::Error> {
     Ok(thread.get(&[x86_64::Reg::Rip])?[0])
@@ -121,7 +128,11 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
             return Err(format!("no kernel's code runs in this compartment: {exit:?}").into())
         }
         Exit::Broken { reason } => {
-            return Err(format!("the hypervisor cannot run the thread (reason {reason})").into())
+            return Err(format!(
+                "the hypervisor cannot run the thread (reason {reason}); {}",
+                thread.stuck()
+            )
+            .into())
         }
     })
 }

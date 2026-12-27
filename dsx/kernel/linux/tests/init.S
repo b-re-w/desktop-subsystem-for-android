@@ -594,6 +594,15 @@
 #define CALLS		20000
 #define MAPPINGS	2000
 #define PROCESSES	50
+/*
+ * How many of those run a program. A build of this program that says so itself powers off behind them:
+ * .github/scripts/kernel/again.sh looks there for what goes wrong once in many, with all before it as here.
+ */
+#ifdef ONLY_RUNS
+#define RUNS		ONLY_RUNS
+#else
+#define RUNS		PROCESSES
+#endif
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
 /*
@@ -1773,7 +1782,7 @@ broken_wait:
 	call	say_cost
 	leaq	began(%rip), %rsi
 	call	now
-	movl	$PROCESSES, %r12d
+	movl	$RUNS, %r12d
 	leaq	own_path(%rip), %rax
 	movq	%rax, own_arguments(%rip)
 	leaq	again(%rip), %rax
@@ -1799,11 +1808,19 @@ broken_wait:
 	jne	failed
 	decl	%r12d
 	jnz	5b
-	movl	$PROCESSES, %ecx
+	movl	$RUNS, %ecx
 	leaq	exec_cost(%rip), %rsi
 	movl	$(exec_cost_end - exec_cost), %edx
 	leaq	exec_digits_end(%rip), %rdi
 	call	say_cost
+#ifdef ONLY_RUNS
+	movl	$169, %eax		/* reboot */
+	movl	$0xfee1dead, %edi
+	movl	$672274793, %esi
+	movl	$0x4321fedc, %edx	/* LINUX_REBOOT_CMD_POWER_OFF */
+	syscall
+	ud2
+#endif
 	/*
 	 * The kernel moves the arguments to their place on the new program's stack, and reads each
 	 * there to find where the next begins. One that it reads as zeros ends early, and the next

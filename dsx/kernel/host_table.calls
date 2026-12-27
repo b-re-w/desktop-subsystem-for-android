@@ -40,6 +40,7 @@ type left_out struct hosted_left * | *mut LeftWords
 type registers_out unsigned long * | *mut Registers
 type networks_out struct hosted_network * | *mut NetworkWords
 type echo const struct hosted_echo * | *const Echo
+type parts const struct hosted_part * | *const Part
 type echo_out struct hosted_echo * | *mut Echo
 # The words of waiting interrupts, which the host sets from any of its threads.
 type pending unsigned long * | *const AtomicU64
@@ -93,9 +94,9 @@ call space_close(space: u64, shared: u64) -> u64
 call space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32)
 call space_unmap(space: u64, guest: u64, pages: u64)
 /// A thread of a guest process, as the host runs it. guest_open gives a new one in
-/// `space`, or 0 when the host cannot run one; guest_close ends one. It returns 0 when the host's
-/// thread may use its pages of the host's still (host_thread_pages): it was let go and has said
-/// nothing since. They stay its own then, for as long as the space is there. 1 otherwise.
+/// `space`, or 0 when the host cannot run one; guest_close ends one. The
+/// host's thread may use its pages of the host's (host_thread_pages) for longer: guest_pages_free says
+/// when it is off them.
 ///
 /// guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 /// `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
@@ -128,7 +129,7 @@ call space_unmap(space: u64, guest: u64, pages: u64)
 /// When the thread leaves for a system call, the host writes x0 to x5, x8 and pc, and
 /// nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 call guest_open(space: u64) -> u64
-call guest_close(thread: u64) -> u64
+call guest_close(thread: u64)
 call guest_run(thread: u64, registers: registers_out, how: u64, left: left_out)
 call guest_registers(thread: u64, registers: registers_out) -> u64
 /// The addresses a guest process has, from the first to the one after the last: what
@@ -278,6 +279,10 @@ call random(words: words_out, count: u64) -> u64
 value page_owners owners
 call page_bring(at: u64, thread: u64)
 call page_drop(at: u64, pages: u64)
+/// page_behind says that the `count` pages at `pages` were given to processes by the kernel's code in a
+/// compartment, which left in the kernel's memory whatever was there: the host has back what that holds of those
+/// whose bytes are in a process's memory still, and leaves any other as it is.
+call page_behind(pages: words, count: u64)
 /// The first files of the guest, which the kernel unpacks beside those it carries inside
 /// itself: an archive in its memory at physical address `first_files`, where a page begins,
 /// of so many bytes. 0 bytes when there are none.
@@ -428,7 +433,8 @@ call page_copy_for(to: u64, from: u64, space: u64) -> u64
 /// `thread`, which waits in the kernel: done by that thread, in the process's own memory,
 /// where a word of a page that is the process's own is. `op` is a FUTEX_OP_* with `operand`,
 /// or HOSTED_WORD_CMPXCHG, which writes `operand` where the word held `expected`. Returns
-/// what the word held before, with bit 32 set; 0 when the thread did not, and the kernel
+/// what the word held before, with bit 32 set; 0 when the thread did not, or the host asks no
+/// thread because the program's own code could keep it from answering, and the kernel
 /// brings the page and does it itself.
 call user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64
 /// The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
@@ -515,7 +521,8 @@ call pass_judge(program: words, length: u64, narrowed: words_out) -> u64
 /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
 /// `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and those `ways`
 /// names (HOSTED_NARROW_*), to this kernel from before it runs on. A thread never sends fewer
-/// than it did.
+/// than it did. Those of the other threads whose code runs are taken out of it, and space_wait says when
+/// they are.
 call pass_narrow(thread: u64, narrowed: words, ways: u64, all_threads: u64)
 /// How many pages of its own the host has in each guest process, and in it for each thread, 0
 /// for none: where the host's kernel carries out some of a process's calls (passes), the code
@@ -527,8 +534,11 @@ value host_thread_pages u64
 /// The host's pages of the process of address space `space` are at `address` from now on: in
 /// every program of the process, and in a space made by fork where its maker has them.
 call space_host(space: u64, address: u64)
-/// The host's pages of guest thread `thread` are at `address`, from before it first runs.
-call guest_host_pages(thread: u64, address: u64)
+/// The host's pages of guest thread `thread` are at `address`, from before it first runs. 1 when
+/// the thread only begins with that: nothing is asked of it then until guest_run says that it is
+/// there, before any of its code runs, with HOSTED_LEFT_AWAY while it is not and then with
+/// HOSTED_LEFT_INTERRUPT. 0 otherwise.
+call guest_host_pages(thread: u64, address: u64) -> u64
 /// The memory of the host as the guest's programs have it: the host counts the memory of the
 /// kernel's process and of every guest process together. Writes, in bytes, all there is (less
 /// where the host's user set a limit), what is free, what a program could have and what they
@@ -664,8 +674,9 @@ call code_free(at: u64, len: u64) -> u64
 /// another's: its threads have no breakpoints then. The first call may wait for the host.
 call breakpoints() -> u64
 /// Whether the calls of guest thread `thread` that the host's kernel carries out itself may be
-/// passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 with
-/// the thread as it was when the thread is gone or that kernel lets no program ask for it.
+/// passed tagged addresses from its next run on, for a kernel of ARM64: 1 for `on`. 1, or 0 when
+/// the thread is gone. The host's kernel may let no program ask for it: it refuses such an address
+/// in a call it carries out then.
 call pass_tagged(thread: u64, on: u64) -> u64
 /// The process of address space `space` has nothing of a device's memory (device_map) at `address`
 /// for `length` bytes any more. No thread of it reaches that memory once space_settle returned.
@@ -731,6 +742,10 @@ call kernel_free(address: u64, length: u64) -> u64
 /// `at` of its memory, and holds none of them for that: the host has them in its cache alone
 /// again. They stay shown, and are the same when they are next touched.
 call file_rest(at: u64, length: u64)
+/// The program reads the `length` bytes, whole pages, of a host file that file_show showed at byte `at`
+/// of the kernel's memory, one after the other, and touches them next: the host reads those it does not have
+/// in its cache from its disk now, many at once. Nothing changes when it does not.
+call file_soon(at: u64, length: u64)
 /// The program that listens at `place`, a number socket_bind returned, is one of the guest's user
 /// `user`: the host says so to who asks which ports the guest's programs listen on. The kernel
 /// calls it before socket_listen.
@@ -780,6 +795,11 @@ value page_owners_there there
 call page_owners_ready(at: u64) -> u64
 call page_owners_leave(at: u64, length: u64) -> u64
 call page_owners_free(at: u64, length: u64)
+/// A run of the host's pages (host_thread_pages) that a thread of address space `space` had, closed
+/// with guest_close since, and where nothing of the host's is any more: its address, once, or 0 for
+/// none. The addresses of a closed thread's run stay the host's until it is said here. The host
+/// thread leaves them by itself, and nobody waits for that.
+call guest_pages_free(space: u64) -> u64
 /// Whether the host would have `length` bytes more for the guest now: 0 when it has not, 1 when it
 /// has, 2 when it has not but a guest process that the kernel let go of has not ended yet, whose
 /// memory comes then. It finds out by asking for them, so what the host's paging file can still
@@ -939,6 +959,22 @@ call space_waits(maker: u64)
 /// stay whose they are. What page_bring brings into one needs memory_commit first, as in any part that
 /// is not ready. The second word of each that went is 0 then. How many went.
 call pieces_away(pieces: words_out, count: u64) -> u64
+/// No task of the kernel's runs the code of address space `space` any more, and some wait for threads of
+/// it that were let go (guest_wait): the host stops the process for good, and gives those tasks as if
+/// their threads had asked once none of its code runs. The process's memory is there until space_close.
+/// Only where threads are let go (HOSTED_LEFT_AWAY).
+call space_stop(space: u64)
+/// The kernel's task `task` is about to wait for the threads of address space `space` as `until` says
+/// (HOSTED_SPACE_*), and guests_woken gives it back as for guest_wait, whose answers these are.
+/// space_wait_over says that `task` waits no more all the same: 1 when the host kept it still, and does not
+/// give it any more. Only where threads are let go (HOSTED_LEFT_AWAY); elsewhere there is nothing to wait
+/// for.
+call space_wait(space: u64, until: u64, task: u64) -> u64
+call space_wait_over(task: u64) -> u64
+/// The page of the kernel's memory at `at` holds zeros for good, and is what the kernel shows a guest
+/// process, to be read, where it reads memory that it never wrote. A host may show it a page of zeros of
+/// its own there. Said once, before any guest process runs.
+call page_of_zeros(at: u64)
 /// What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
 /// address space has: the host uses their memory for something else until the kernel touches them
 /// again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
@@ -1058,3 +1094,17 @@ call spaces_gone(gone: words_out, capacity: u64) -> u64
 /// its compartment, which the kernel has it do as soon as it is through with its call. 0 when no thread of a
 /// guest process runs for the processor, or when nothing is in its way.
 call processor_run(processor: u64) -> u64
+/// Reads from byte `at` of an open file, as file_read does, into the first of the `count` places at `parts`, then
+/// the next, with one call of the host where it has one for that. How many bytes came: fewer than there is
+/// room for where the file ends, or where the host takes no more at once. A file that is open past the host's
+/// cache only to be read (HOSTED_READ | HOSTED_DIRECT) is read in whole pages into whole pages.
+call file_read_parts(open: u64, at: u64, parts: parts, count: u64) -> i64
+/// Lends the program that serves connection `link` the `length` bytes from byte `from` of an open file, which the
+/// guest's program has at `address`, to read them itself. How that program knows them is as with link_lend, by
+/// `key`. With `past` the host's disk has all of the file. The file may be closed after this. Fails as link_lend
+/// does.
+call link_lend_file(link: u64, open: u64, from: u64, length: u64, address: u64, key: words, past: u64) -> i64
+/// 1 where what memory_empty takes is gone for every process that has the pages mapped as well, and each page
+/// takes memory again only once one of them touches it, as zeros: a host whose memory for the guest is a file
+/// (Linux). The kernel has pages that processes share read as zeros by it then, and writes none itself.
+value empties_for_all u64

@@ -2025,6 +2025,12 @@ Với ứng dụng không cho biết tự xử lý việc này, Android tạo l�
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>Nhắn tin bằng SIM của PC này</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android gửi và nhận tin nhắn bằng thẻ SIM trong PC này. Sau khi bật, bạn cần khởi động lại Android. Không thể gọi điện, kể cả cuộc gọi khẩn cấp.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Các cổng mà ứng dụng đang lắng nghe</value>
   </data>

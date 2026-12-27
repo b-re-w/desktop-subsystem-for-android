@@ -2025,6 +2025,12 @@ Android の次回起動時から適用されます。</value>
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>この PC の SIM でメッセージを送受信</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>この PC に入っている SIM カードを使って、Android でメッセージを送受信します。オンにした後は Android の再起動が必要です。通話はできないため、緊急通報もできません。</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>アプリが待ち受けているポート</value>
   </data>

@@ -26,7 +26,7 @@
  * numbers, LAG_BITS and LAG_GRAIN in dsx/syscall/counter.rs.
  */
 #define HOSTED_COUNTER_LAG		((1U << 18) - 1)
-#define HOSTED_COUNTER_LAG_GRAIN	6
+#define HOSTED_COUNTER_LAG_GRAIN	5
 
 /* What a counter that cannot be used now reads as. No counter gets there. */
 #define HOSTED_NO_CYCLES	(~0ULL)

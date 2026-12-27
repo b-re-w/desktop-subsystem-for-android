@@ -1062,8 +1062,18 @@ static void reads_as(const word *found, word count, word page, word from, const 
 	word at;
 
 	for (at = 0; at < count; at++)
-		if (found[at] != first_value(page, from + at))
-			wrong(what, found[at], first_value(page, from + at));
+		if (found[at] != first_value(page, from + at)) {
+			const word was = *(volatile const word *)&found[at];
+			word all[3] = { at, count, 0 }, next;
+
+			/* Whether it is so still, and in how many of the words: all of a page, or some. */
+			call(NUMBER, 0, 0, 0, 0);
+			for (next = 0; next < count; next++)
+				all[2] += *(volatile const word *)&found[next] !=
+					  first_value(page, from + next);
+			say("the first word that is not right, of, not right after another call:", all, 3);
+			wrong(what, was, first_value(page, from + at));
+		}
 }
 
 /* The five words of /proc/hosted_anon: where the bytes of this process's private pages are. */

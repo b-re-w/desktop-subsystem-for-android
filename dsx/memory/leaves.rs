@@ -9,10 +9,8 @@
 //! two searches by halves, over the leaves and in one of them.
 
 use crate::access::Access;
-use crate::book::Ordered;
 use crate::space::{Run, Source};
 use crate::PAGE;
-use std::io::Result;
 
 /// The most runs in a leaf. To put one in moves half of these at most half the time: 1 KiB.
 const MOST: usize = 128;
@@ -154,17 +152,22 @@ impl Leaves {
         one.extend(next.runs);
         true
     }
-}
 
-impl Ordered<Run> for Leaves {
-    fn floor(&self, key: u64) -> Option<(u64, Run)> {
+    /// Every run, by where it starts.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (u64, Run)> + '_ {
+        (self.0.iter()).flat_map(|leaf| leaf.runs.iter().map(Packed::both))
+    }
+
+    /// The run that starts last of those at or before `key`, with where it starts.
+    pub(crate) fn floor(&self, key: u64) -> Option<(u64, Run)> {
         let leaf = &self.0[self.up_to(key).checked_sub(1)?];
         let place = leaf.runs.partition_point(|run| run.start() <= key);
         // The leaf's first run starts at `key` or before it.
         Some(leaf.runs[place - 1].both())
     }
 
-    fn ceiling(&self, key: u64) -> Option<(u64, Run)> {
+    /// The run that starts first of those at or after `key`, with where it starts.
+    pub(crate) fn ceiling(&self, key: u64) -> Option<(u64, Run)> {
         let next = self.up_to(key);
         if let Some(leaf) = next.checked_sub(1).map(|index| &self.0[index]) {
             if let Some(run) = leaf.runs.get(leaf.before(key)) {
@@ -174,14 +177,15 @@ impl Ordered<Run> for Leaves {
         Some(self.0.get(next)?.runs[0].both())
     }
 
-    fn insert(&mut self, key: u64, run: Run) -> Result<()> {
+    /// Puts `run` in at `key`, in place of one that starts there.
+    pub(crate) fn insert(&mut self, key: u64, run: Run) {
         let run = Packed::of(key, run);
         if self.0.is_empty() {
             let mut runs = Vec::new();
             runs.reserve_exact(STEP);
             runs.push(run);
             self.0.push(Leaf::of(runs));
-            return Ok(());
+            return;
         }
         let index = self.up_to(key).saturating_sub(1);
         let leaf = &mut self.0[index];
@@ -189,12 +193,12 @@ impl Ordered<Run> for Leaves {
         if let Some(there) = leaf.runs.get_mut(place) {
             if there.start() == key {
                 *there = run;
-                return Ok(());
+                return;
             }
         }
         if leaf.runs.len() < MOST {
             leaf.put(place, run);
-            return Ok(());
+            return;
         }
         if place == MOST {
             // Behind a full leaf: what comes in order fills one after the other.
@@ -207,7 +211,7 @@ impl Ordered<Run> for Leaves {
                     self.0.insert(index + 1, Leaf::of(runs));
                 }
             }
-            return Ok(());
+            return;
         }
         let half = MOST / 2;
         // A list of its own length, and the first half gives up what the second took.
@@ -220,10 +224,10 @@ impl Ordered<Run> for Leaves {
             _ => leaf.put(place, run),
         }
         self.0.insert(index + 1, second);
-        Ok(())
     }
 
-    fn remove(&mut self, key: u64) -> Option<Run> {
+    /// Takes out the run that starts at `key`.
+    pub(crate) fn remove(&mut self, key: u64) -> Option<Run> {
         let index = self.up_to(key).checked_sub(1)?;
         let leaf = &mut self.0[index];
         let place = leaf.before(key);
@@ -245,10 +249,6 @@ impl Ordered<Run> for Leaves {
             runs.shrink_to(runs.len() + STEP);
         }
         Some(removed)
-    }
-
-    fn clear(&mut self) {
-        self.0 = Vec::new();
     }
 }
 
@@ -287,7 +287,7 @@ mod tests {
             let key = place(seed);
             // More come than go at first, then the other way round, so that leaves split and join.
             if (seed >> 20) % 8 < if step < 30_000 { 6 } else { 2 } {
-                leaves.insert(key, run(seed)).unwrap();
+                leaves.insert(key, run(seed));
                 map.insert(key, run(seed));
             } else {
                 assert_eq!(leaves.remove(key), map.remove(&key));
@@ -310,7 +310,7 @@ mod tests {
     fn nfr1_a_run_takes_a_third_of_what_the_hosts_own_map_takes() {
         let mut leaves = Leaves::default();
         for page in 0..10_000 {
-            leaves.insert(2 * page * PAGE, run(page)).unwrap();
+            leaves.insert(2 * page * PAGE, run(page));
         }
         assert!(leaves.bytes() < 10_000 * 24, "{} bytes", leaves.bytes());
         // Every tenth stays, and they give back what the others took.
@@ -318,7 +318,5 @@ mod tests {
             leaves.remove(2 * page * PAGE).unwrap();
         }
         assert!(leaves.bytes() < 1_000 * 60, "{} bytes", leaves.bytes());
-        leaves.clear();
-        assert_eq!(leaves.bytes(), 0);
     }
 }

@@ -534,6 +534,10 @@ ayez un correctif en main ou non.
   logique par commit et un test pour chaque changement de comportement. Le code de protocole
   généré n'est jamais modifié à la main. Merci de ne pas utiliser de tirets cadratins dans le
   texte : une vérification du dépôt les refuse.
+- **Notre façon de travailler.** Nous utilisons trois pratiques ensemble :
+  - **SDD (Spec Driven Development)**: l'exigence est écrite et validée avant le code.
+  - **TDD (Test Driven Development)**: un test qui échoue vient d'abord, puis la modification le fait réussir.
+  - **NDD (No-Drift Development)**: une branche de fonctionnalité est fusionnée tout de suite dans `develop`, et ce qui manque encore est corrigé sur une nouvelle branche. Seule une branche qui casserait d'autres travaux reste ouverte, et elle continue d'intégrer `develop`.
 
 ## Licence
 

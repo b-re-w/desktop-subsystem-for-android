@@ -40,6 +40,27 @@ pub(super) unsafe fn attach(
     unsafe { compartment.attach_kernel_around(from, pool.address(0)) }
 }
 
+/// Attaches the pieces of the kernel's memory in `pieces` that are not, and has the compartment take up the
+/// pages that each names ([`Compartment::take_up_kernel`]). What cannot be done here is done as the kernel's
+/// code touches it.
+///
+/// # Safety
+///
+/// The lock of the process's memory is held, and the process has the pieces.
+pub(in super::super) unsafe fn take_up(
+    compartment: &Compartment,
+    pool: &Pool,
+    pieces: &[(u64, u16)],
+) {
+    for &(from, _) in pieces {
+        if !compartment.has_kernel(from) {
+            // SAFETY: the caller's contract.
+            let _ = unsafe { super::attach_piece(compartment, pool, from) };
+        }
+    }
+    compartment.take_up_kernel(pieces);
+}
+
 /// Wakes the kernel's processor that sleeps on `ring`, whose interrupt is in the kernel's memory.
 pub(super) fn ring(_process: &Process, ring: usize) -> Result<(), Failure> {
     // SAFETY: the handle of an event, which the kernel's process gave this one and nothing here closes.

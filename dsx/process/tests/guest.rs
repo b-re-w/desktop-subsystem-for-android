@@ -1265,7 +1265,7 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     // channel, as for a signal's frame.
     let applied = guest.changes.applied();
     channel.reply(Reply::WantState);
-    let Some(Request::Extended { len, features }) = channel.next() else {
+    let Some(Request::Extended { len, features, .. }) = channel.next() else {
         panic!("the thread's extended state was expected");
     };
     // The legacy part and the header at least, with x87 and SSE among the parts.

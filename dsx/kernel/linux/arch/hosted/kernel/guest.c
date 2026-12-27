@@ -27,6 +27,7 @@
 #include <trace/events/sched.h>
 
 #include <asm/answers.h>
+#include <asm/ending.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
@@ -316,24 +317,51 @@ static bool futex_woken(struct futex_vector *queued, unsigned int count)
 }
 
 /*
+ * Whether the SIGKILL that waits for the current task ends its group. One that does not is taken off, and
+ * `kept` says so.
+ */
+static bool group_is_over(bool *kept)
+{
+	bool over;
+
+	spin_lock_irq(&current->sighand->siglock);
+	over = hosted_group_is_over();
+	if (!over) {
+		sigdelset(&current->pending.signal, SIGKILL);
+		*kept = true;
+	}
+	spin_unlock_irq(&current->sighand->siglock);
+	return over;
+}
+
+/*
  * The host let the thread go (HOSTED_LEFT_AWAY): the task waits, holding no processor, until
  * the thread asks for something, and the loop runs it again then. When the kernel wants the
  * thread first (a signal, or work for its way back to its code), the host takes it back, and it
  * asks; the task waits for that without heeding signals, which it has seen already. `wanted` is
  * the work it takes the thread back for, and `queued` the `count` futexes a wake of which it takes
  * the thread back for too.
+ *
+ * A thread may not heed that it is wanted. A kill is heeded all the same: the task waits for the host to
+ * stop the process then (kernel/ending.c), and returns with hosted_group_is_over(). The SIGKILL that
+ * the group's own exec or dump sends its threads is none: the thread is waited for, since the new program
+ * has the old one's memory gone and the dump has its registers. It is taken off meanwhile, so that one
+ * from outside is told from it.
  */
 static void guest_away(struct thread_struct *thread, unsigned long wanted,
 		       struct futex_vector *queued, unsigned int count)
 {
+	bool taken = false, over = false, kept = false;
 	unsigned long ran[2];
-	bool taken = false;
 
 	hosted_going_away();
 	for (;;) {
 		unsigned long waited;
 
-		set_current_state(taken ? TASK_IDLE : TASK_INTERRUPTIBLE);
+		if (over)
+			set_current_state(TASK_IDLE);
+		else
+			set_current_state(taken ? TASK_KILLABLE | TASK_NOLOAD : TASK_INTERRUPTIBLE);
 		/* The host holds the task while it keeps it, for the interrupt that wakes it. */
 		get_task_struct(current);
 		waited = hosted_host->guest_wait(thread->guest, (unsigned long)current);
@@ -341,7 +369,15 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 			put_task_struct(current);
 		if (waited == HOSTED_WAIT_ASKED)
 			break;
-		if (!taken && ((read_thread_flags() & wanted) || futex_woken(queued, count))) {
+		if (!over && __fatal_signal_pending(current)) {
+			__set_current_state(TASK_RUNNING);
+			over = group_is_over(&kept);
+			/* Somebody else lives in the process: it goes on, and only the thread is to end. */
+			if (over && !hosted_group_ends())
+				hosted_host->guest_take(thread->guest);
+			continue;
+		}
+		if (!over && !taken && ((read_thread_flags() & wanted) || futex_woken(queued, count))) {
 			__set_current_state(TASK_RUNNING);
 			hosted_host->guest_take(thread->guest);
 			taken = true;
@@ -352,6 +388,25 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 	__set_current_state(TASK_RUNNING);
 	hosted_host->guest_ran(thread->guest, ran);
 	hosted_ran_away(ran[0], ran[1]);
+	if (kept) {
+		spin_lock_irq(&current->sighand->siglock);
+		sigaddset(&current->pending.signal, SIGKILL);
+		set_thread_flag(TIF_SIGPENDING);
+		spin_unlock_irq(&current->sighand->siglock);
+	}
+}
+
+/* Whether the wait for the thread ended because the task's group did: the thread is asked nothing more. */
+static bool ended_away(void)
+{
+	bool over = false;
+
+	if (fatal_signal_pending(current)) {
+		spin_lock_irq(&current->sighand->siglock);
+		over = hosted_group_is_over();
+		spin_unlock_irq(&current->sighand->siglock);
+	}
+	return over;
 }
 
 /*
@@ -423,6 +478,31 @@ void hosted_guest_away_queued(struct futex_vector *queued, unsigned int count)
 	guest_away(&current->thread, AWAY_SIGNALS, queued, count);
 }
 
+bool hosted_space_wait(unsigned long until)
+{
+	unsigned long space = current->mm->context.space;
+	unsigned long waited;
+
+	for (;;) {
+		set_current_state(TASK_KILLABLE | TASK_NOLOAD);
+		/* The host holds the task while it keeps it, for the interrupt that wakes it. */
+		get_task_struct(current);
+		waited = hosted_host->space_wait(space, until, (unsigned long)current);
+		if (waited != HOSTED_WAIT_KEPT)
+			put_task_struct(current);
+		if (waited == HOSTED_WAIT_ASKED)
+			break;
+		if (fatal_signal_pending(current)) {
+			if (hosted_host->space_wait_over((unsigned long)current))
+				put_task_struct(current);
+			break;
+		}
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	return waited == HOSTED_WAIT_ASKED;
+}
+
 void hosted_guest_interrupt(void)
 {
 	unsigned long tasks[16];
@@ -457,6 +537,34 @@ static bool take_extended(struct thread_struct *thread)
 }
 
 /*
+ * Waits until the host thread made for the task is there. Nothing of the task's is told before, and
+ * the task alone waits for it: it is no processor's meanwhile. Whether the thread is there.
+ */
+static bool thread_begins(struct thread_struct *thread)
+{
+	struct hosted_left left;
+
+	for (;;) {
+		local_irq_disable();
+		hosted_host->guest_run(thread->guest, (unsigned long *)&thread->regs, 0, &left);
+		local_irq_enable();
+		if (left.reason != HOSTED_LEFT_AWAY)
+			return left.reason == HOSTED_LEFT_INTERRUPT;
+		guest_away(thread, AWAY_ALL, NULL, 0);
+		if (ended_away())
+			return false;
+	}
+}
+
+/* Says why a thread that the host made cannot run, but for one whose task is to end anyway. */
+static bool not_opened(const char *why)
+{
+	if (!fatal_signal_pending(current))
+		pr_err("hosted: %s[%d]: %s\n", current->comm, task_pid_nr(current), why);
+	return false;
+}
+
+/*
  * Has the host run a thread for the task. A process it cannot start for want of memory is started
  * once the kernel made room; one it cannot start with memory there is not.
  */
@@ -465,8 +573,11 @@ static bool open_thread(struct thread_struct *thread)
 	/* What a host process takes until it runs, about. */
 	const unsigned long length = SZ_4M;
 	struct hosted_refusal refusal = {};
-	bool again = false;
+	bool again = false, begins;
 
+	/* A process whose threads do not go gets no more of them, and only the task of a new one waits. */
+	if (!hosted_space_wait(HOSTED_SPACE_LEFT))
+		return false;
 	for (;;) {
 		/* Also after a refusal: the host may want to be asked for the program again. */
 		hosted_program_tell(current->mm);
@@ -475,7 +586,11 @@ static bool open_thread(struct thread_struct *thread)
 			thread->guest_mm = current->mm;
 			hosted_space_need(thread->guest_mm);
 			hosted_door_open();
-			return hosted_host_thread_pages() && take_extended(thread);
+			if (!hosted_host_thread_pages(&begins))
+				return not_opened("there are no addresses for its pages");
+			if (begins && !thread_begins(thread))
+				return not_opened("it did not begin");
+			return take_extended(thread) || not_opened("it has not taken its registers");
 		}
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
 			again = false;
@@ -571,7 +686,8 @@ void hosted_guest(void)
 		 */
 		if (!thread->guest) {
 			if (!open_thread(thread)) {
-				pr_err("hosted: the host cannot run a thread of this process\n");
+				if (!fatal_signal_pending(current))
+					pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
 			hosted_devices_inherit();
@@ -679,6 +795,8 @@ run:
 		}
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		not_near();
+		hosted_spent_stopped();
+		hosted_pages_behind();
 		if (left.reason == HOSTED_LEFT_INSIDE) {
 			/* The call goes on to its end here, and what it leaves to do is the loop's. */
 			bool over = hosted_went_outside(left.detail);
@@ -740,6 +858,9 @@ run:
 		case HOSTED_LEFT_AWAY:
 			guest_away(thread, AWAY_ALL, NULL, 0);
 			hosted_limits_back();
+			/* The signal ends the task, whatever its thread does. */
+			if (ended_away())
+				guest_signals(regs);
 			asked = true;
 			break;
 		case HOSTED_LEFT_BROKEN:

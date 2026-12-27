@@ -12,7 +12,8 @@
  * xfr33_who_sleeps_for_a_lock_of_tasks_finds_who_has_it
  *
  * A task on another processor has a mutex, or a semaphore as its writer or as a reader, until somebody
- * sleeps for it: who does looked for the holder and found that task.
+ * sleeps for it: who does looked for the holder and found that task. Before it lets go it sleeps for a lock of
+ * another task itself, as others do all the time: that is not taken for what the first one found.
  */
 
 #include <linux/completion.h>
@@ -38,7 +39,6 @@ static unsigned long turns, first, second;
 static int inside;
 static atomic_t wrongs = ATOMIC_INIT(0), left = ATOMIC_INIT(0), most = ATOMIC_INIT(0);
 static DECLARE_COMPLETION(done);
-static struct task_struct *only_waiter;
 
 static void take_turn(bool waits)
 {
@@ -125,11 +125,48 @@ static void __init cost(void)
 static DEFINE_MUTEX(only);
 static DECLARE_RWSEM(shared);
 static DECLARE_COMPLETION(has);
+static DEFINE_MUTEX(other);
+static DECLARE_COMPLETION(has_other);
+/* Where the one that waits was, and nobody of the test is while it is asleep. */
+static unsigned int free_cpu;
+
+static void until_asleep(struct task_struct *waiter)
+{
+	while (!READ_ONCE(waiter->thread.sleeps_for) || READ_ONCE(waiter->on_cpu))
+		cpu_relax();
+}
+
+/* Has the other lock until the task `waiter` is asleep for it. */
+static int holds_other(void *waiter)
+{
+	mutex_lock(&other);
+	preempt_disable();
+	complete(&has_other);
+	until_asleep(waiter);
+	preempt_enable();
+	mutex_unlock(&other);
+	return 0;
+}
+
+/* The running task sleeps for a lock that another one has. */
+static void sleeps_for_other(void)
+{
+	struct task_struct *task;
+
+	reinit_completion(&has_other);
+	task = kthread_create_on_cpu(holds_other, current, free_cpu, "hosted_other/%u");
+	if (IS_ERR(task))
+		panic("hosted_locks: no task for the test\n");
+	wake_up_process(task);
+	wait_for_completion(&has_other);
+	mutex_lock(&other);
+	mutex_unlock(&other);
+}
 
 /* Has the lock of the kind `which` until the one that waits for it is asleep. */
 static int holds(void *which)
 {
-	struct task_struct *waiter = READ_ONCE(only_waiter);
+	struct task_struct *waiter = READ_ONCE(hosted_test_sleeper);
 
 	switch ((long)which) {
 	case 0:
@@ -145,9 +182,9 @@ static int holds(void *which)
 	preempt_disable();
 	complete(&has);
 	/* Asleep for the lock, and not for the word above any more. */
-	while (!READ_ONCE(waiter->thread.sleeps_for) || READ_ONCE(waiter->on_cpu))
-		cpu_relax();
+	until_asleep(waiter);
 	preempt_enable();
+	sleeps_for_other();
 	switch ((long)which) {
 	case 0:
 		mutex_unlock(&only);
@@ -172,12 +209,12 @@ static bool __init finds_the_holder(void)
 		return true;
 	if (set_cpus_allowed_ptr(current, cpumask_of(here)))
 		return false;
-	WRITE_ONCE(only_waiter, current);
+	free_cpu = here;
+	WRITE_ONCE(hosted_test_sleeper, current);
 	for (which = 0; which < 3; which++) {
 		struct task_struct *holder;
 
 		reinit_completion(&has);
-		WRITE_ONCE(hosted_slept_for, NULL);
 		holder = kthread_create_on_cpu(holds, (void *)which, there, "hosted_holds/%u");
 		if (IS_ERR(holder)) {
 			found = false;
@@ -186,6 +223,8 @@ static bool __init finds_the_holder(void)
 		get_task_struct(holder);
 		wake_up_process(holder);
 		wait_for_completion(&has);
+		/* To make the task may have taken a sleep for another lock. */
+		WRITE_ONCE(hosted_slept_for, NULL);
 		if (which == 0) {
 			mutex_lock(&only);
 			mutex_unlock(&only);
@@ -198,6 +237,7 @@ static bool __init finds_the_holder(void)
 			found = false;
 		put_task_struct(holder);
 	}
+	WRITE_ONCE(hosted_test_sleeper, NULL);
 	set_cpus_allowed_ptr(current, cpu_possible_mask);
 	return found && !current->thread.sleeps_for;
 }

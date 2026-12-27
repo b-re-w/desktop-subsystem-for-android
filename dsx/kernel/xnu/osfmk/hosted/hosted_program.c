@@ -180,6 +180,28 @@ take_back(struct hosted_thread *hosted)
 	}
 }
 
+/*
+ * Waits until the host's thread that was made is there, before any of the program's code runs. Nothing is
+ * asked of it before. Whether it is there.
+ */
+bool
+hosted_thread_begins(struct hosted_thread *hosted)
+{
+	struct hosted_all_registers registers;
+	struct hosted_left left;
+
+	bzero(&registers, sizeof(registers));
+	for (;;) {
+		(void)ml_set_interrupts_enabled(FALSE);
+		hosted_table->guest_run(hosted->number, (unsigned long *)&registers, 0, &left);
+		(void)ml_set_interrupts_enabled(TRUE);
+		if (left.reason != HOSTED_LEFT_AWAY) {
+			return left.reason == HOSTED_LEFT_INTERRUPT;
+		}
+		take_back(hosted);
+	}
+}
+
 void
 hosted_programs_came(void)
 {

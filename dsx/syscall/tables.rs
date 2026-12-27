@@ -128,6 +128,12 @@ impl<F: Format> Tables<F> {
         self.window = Some(Window { tables, shown });
     }
 
+    /// The bytes of the kernel's page tables ([`Tables::show_in`]), as they are now.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn kernels(&self) -> Option<&[u8]> {
+        Some(self.window.as_ref()?.tables.bytes())
+    }
+
     /// Writes `entry` for `guest` in `table`, which is of `level` and above the last ones.
     fn lead(&self, table: Table, guest: u64, level: usize, entry: u64) {
         self.entry(table, guest, COVERS[level])

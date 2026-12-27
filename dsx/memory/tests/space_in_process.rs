@@ -3,10 +3,12 @@
 //! shelf.
 #![cfg(target_os = "linux")]
 
+mod local;
+
 use dsx_memory::{Access, AddressSpace, Change, Changes, Pool, PoolFile, Room, PAGE};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const POOL: u64 = 64 * PAGE;
 const GUEST: u64 = 64 * PAGE;
@@ -39,6 +41,11 @@ struct Guest {
 }
 
 fn guest() -> Guest {
+    guest_telling(|_| Box::new(|_, _| ()))
+}
+
+/// [`guest`], whose moves of pages are told to what `moved` makes for the guest's addresses.
+fn guest_telling(moved: impl FnOnce(u64) -> Box<dyn FnMut(u64, u64) + Send>) -> Guest {
     let pool = Arc::new(Pool::create(POOL).unwrap());
     // SAFETY: a plain call; the copy is the guest's own descriptor of the pool's file.
     let copy = unsafe { libc::dup(pool.handle() as libc::c_int) };
@@ -49,7 +56,9 @@ fn guest() -> Guest {
     let room_at = room.at();
     let at = reserve(GUEST);
     // SAFETY: the room and the guest's addresses were set aside above for this alone.
-    let space = unsafe { AddressSpace::new(file.clone(), room) }.unwrap();
+    let calls = unsafe { local::Local::new(file.clone()) }.unwrap();
+    let calls = calls.on_move(moved(at));
+    let space = AddressSpace::new(Box::new(calls), room).unwrap();
     Guest {
         pool,
         file,
@@ -111,6 +120,16 @@ fn fill(address: u64, byte: u8) {
     unsafe { (address as *mut u8).write_bytes(byte, PAGE as usize) };
 }
 
+/// A page of the host process's own at `address`, full of `byte`.
+fn fill_new(address: u64, byte: u8) {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
+    let access = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: the test set the addresses aside.
+    let made = unsafe { libc::mmap(address as *mut _, PAGE as usize, access, flags, -1, 0) };
+    assert_ne!(made, libc::MAP_FAILED);
+    fill(address, byte);
+}
+
 fn page(byte: u8) -> Vec<u8> {
     vec![byte; PAGE as usize]
 }
@@ -136,27 +155,70 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
     assert_eq!(access_at(g.at).as_deref(), Some("rw-s"));
 }
 
-/// A guest process has addresses for books of every page of the pool, and writes few of them. On a
-/// host that uses huge pages everywhere each book would take one with its first entry.
+/// What the address space knows of the guest is with whoever decides, never in the process: the
+/// guest's code can write whatever the process can.
 #[test]
-fn nfr1_the_books_of_a_guest_process_never_take_huge_pages() {
-    let g = guest();
-    let room = g.room..g.room + Room::len_for(POOL);
-    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let (mut writable, mut within) = (0, false);
-    for line in maps.lines() {
-        let mut words = line.split(' ');
-        let range = words.next().and_then(|range| range.split_once('-'));
-        let range = range.map(|(a, b)| (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)));
-        if let Some((Ok(from), Ok(to))) = range {
-            within = room.start < to && from < room.end && words.next() == Some("rw-p");
-            writable += u32::from(within);
-        }
-        if let Some(flags) = line.strip_prefix("VmFlags:").filter(|_| within) {
-            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
-        }
+fn fr49_the_room_holds_nothing_that_the_process_may_write() {
+    let mut g = guest();
+    g.space
+        .apply([
+            own(g.at, 4, 4 * PAGE),
+            map(g.at + 8 * PAGE, 2, 0, Access::READ_WRITE),
+        ])
+        .unwrap();
+    for page in 0..Room::len_for(POOL) / PAGE {
+        assert_eq!(access_at(g.room + page * PAGE).unwrap()[..3], *"---");
     }
-    assert_ne!(writable, 0, "the books are not in the room");
+}
+
+/// The host process's program, its stacks and what the kernel tells its threads are among the
+/// guest's addresses, and no change may take their place.
+#[test]
+fn fr49_a_change_that_names_the_hosts_own_pages_is_refused() {
+    let mut g = guest();
+    let kept = g.at + 10 * PAGE;
+    fill_new(kept, 5);
+    g.space.keep(kept, 2 * PAGE);
+    let access = Access::READ_WRITE;
+    let refused = [
+        map(kept, 1, 0, access),
+        map(g.at, 11, 0, access),
+        own(kept + PAGE, 4, 0),
+        Change::Unmap {
+            guest: g.at,
+            pages: 32,
+        },
+        Change::MapFile {
+            guest: kept,
+            pages: 1,
+            file: 0,
+            at: 0,
+            access,
+        },
+        Change::Home {
+            guest: kept,
+            pages: 1,
+            at: 0,
+            own: 0,
+        },
+        Change::Bring {
+            guest: kept,
+            pages: 1,
+            at: 0,
+            own: 0,
+        },
+    ];
+    for change in refused {
+        let error = g.space.apply([change]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(read(kept), page(5), "{change:?}");
+    }
+    // What lies beside them is the guest's, and so are they once the host let go of them.
+    let beside = [map(g.at, 10, 0, access), map(kept + 2 * PAGE, 1, 0, access)];
+    g.space.apply(beside).unwrap();
+    g.space.let_go(kept);
+    g.space.apply([map(kept, 1, 0, access)]).unwrap();
+    assert_eq!(read(kept), page(0));
 }
 
 #[test]
@@ -169,9 +231,7 @@ fn fr49_another_access_changes_only_the_access() {
     g.space.apply([map(g.at, 2, 0, Access::READ)]).unwrap();
     assert_eq!(access_at(g.at).as_deref(), Some("r--s"));
     assert_eq!(read(g.at), page(4));
-    assert_eq!(g.space.word(g.at, true), None);
-    // Read, it is there: what the process sees of a page it may only read.
-    assert_eq!(g.space.word(g.at, false), Some(g.at as *mut u32));
+    assert_eq!(g.space.lookup(g.at), Some((0, Access::READ)));
     assert_eq!(g.space.lookup(g.at + PAGE), Some((PAGE, Access::READ)));
 }
 
@@ -204,7 +264,7 @@ fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
     for (byte, address, access) in [(1, first, "r--s"), (2, second, "r--p"), (3, third, "r--s")] {
         assert_eq!(access_at(address).as_deref(), Some(access));
         assert_eq!(read(address), page(byte));
-        assert_eq!(g.space.word(address, true), None);
+        assert!(!g.space.lookup(address).unwrap().1.write);
     }
     assert_eq!(access_at(code).as_deref(), Some("r-xs"));
     assert_eq!(g.space.lookup(hole), None);
@@ -226,7 +286,6 @@ fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
     let mut pooled = page(1);
     g.pool.read(5 * PAGE, &mut pooled).unwrap();
     assert_eq!(pooled, page(0));
-    assert_eq!(g.space.word(g.at, true), Some(g.at as *mut u32));
 }
 
 #[test]
@@ -367,6 +426,58 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
     assert_eq!(read(g.at + 10 * PAGE), page(2));
     assert!(peek(room.shelf(5 * PAGE)).is_err());
     assert!(peek(room.shelf(6 * PAGE)).is_err());
+}
+
+/// The kernel copies many pages at once, and has to know where each is: pages that lie side by side in
+/// the process are one part, wherever the kernel's changes came from.
+#[test]
+fn nfr4_the_pages_a_process_has_of_its_own_are_found_where_each_is() {
+    let mut g = guest();
+    let shelf = |page: u64| g.space.room().shelf(page * PAGE);
+    let shelves = [shelf(6), shelf(7)];
+    let at = |g: &Guest, from, len| g.space.own_at(from, len).collect::<Vec<_>>();
+    assert_eq!(at(&g, 5 * PAGE, PAGE), [], "none is its own yet");
+    // Two changes, and pages side by side after both. Page 9 is not the process's.
+    g.space
+        .apply([own(g.at, 2, 5 * PAGE), own(g.at + 2 * PAGE, 2, 7 * PAGE)])
+        .unwrap();
+    assert_eq!(at(&g, 5 * PAGE, 6 * PAGE), [(g.at, 4 * PAGE)]);
+    let within = at(&g, 5 * PAGE + 100, PAGE);
+    assert_eq!(within, [(g.at + 100, PAGE)], "from byte to byte");
+    assert_eq!(at(&g, 9 * PAGE, PAGE), []);
+    // One that has no access now is where it was, and one that something is mapped over is not.
+    g.space
+        .apply([
+            Change::Unmap {
+                guest: g.at,
+                pages: 1,
+            },
+            map(g.at + PAGE, 2, 2 * PAGE, Access::READ),
+        ])
+        .unwrap();
+    assert_eq!(shelves[1], shelves[0] + PAGE);
+    let parts = [
+        (g.at, PAGE),
+        (shelves[0], 2 * PAGE),
+        (g.at + 3 * PAGE, PAGE - 1),
+    ];
+    assert_eq!(at(&g, 5 * PAGE, 4 * PAGE - 1), parts);
+    // Nothing goes on behind a page that is gone.
+    (g.space)
+        .apply([Change::Drop {
+            pages: 1,
+            at: 7 * PAGE,
+            own: 7 * PAGE,
+        }])
+        .unwrap();
+    assert_eq!(
+        at(&g, 5 * PAGE, 4 * PAGE),
+        parts[..1]
+            .iter()
+            .copied()
+            .chain([(shelves[0], PAGE)])
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -689,30 +800,27 @@ fn fr49_a_cleared_address_space_has_nothing_mapped() {
     }
 }
 
+/// The queue has both its ends on this side: what the kernel queues, whoever applies it takes.
 #[test]
-fn fr49_the_queue_reaches_a_process_that_maps_only_its_pages() {
-    let g = guest();
-    let place = reserve(2 * PAGE);
+fn fr49_the_queue_is_read_where_the_kernel_writes_it() {
+    let mut g = guest();
     let kernel = Changes::new(g.pool.clone(), 20 * PAGE, 2);
-    // SAFETY: the place was set aside above for this alone.
-    let process = unsafe { Changes::map(&g.file, 20 * PAGE, 2, place) }.unwrap();
+    let reader = Changes::new(g.pool.clone(), 20 * PAGE, 2);
     let sent = [
         own(g.at, 3, 4 * PAGE),
-        map(g.at + 8 * PAGE, 1, PAGE, Access::READ_EXECUTE),
-        Change::Drop {
+        map(g.at + 8 * PAGE, 1, PAGE, Access::READ_WRITE),
+        Change::Unmap {
+            guest: g.at,
             pages: 1,
-            at: 4 * PAGE,
-            own: 4 * PAGE,
         },
     ];
     for change in sent {
         assert!(kernel.push(change));
     }
-    assert_eq!(process.take(), sent);
+    reader.apply(|taken| g.space.apply(taken)).unwrap();
     assert_eq!(kernel.applied(), 3);
-    drop(process);
-    // The place stays set aside, and takes no memory.
-    assert_eq!(access_at(place).as_deref(), Some("---p"));
+    assert!(kernel.applied_since(kernel.written()));
+    assert_eq!(g.space.pages(), 3);
 }
 
 #[test]
@@ -727,4 +835,51 @@ fn fr49_the_kernels_memory_is_read_and_written_through_the_pools_file() {
     g.file.read(2 * PAGE, &mut back).unwrap();
     assert_eq!(&back, b"state");
     assert!(g.file.read(POOL - 2, &mut back).is_err());
+}
+
+/// A page a forked child shares is mapped for reading alone. One thread of the parent writes it and
+/// gets a copy in its place; what the others can do at the address meanwhile is looked at each time
+/// the host has moved a page and before anything else happens.
+#[test]
+fn fr49_no_thread_finds_an_empty_page_where_a_copy_takes_the_place_of_a_shared_one() {
+    let seen: Arc<Mutex<Vec<(&str, String)>>> = Arc::default();
+    let told = seen.clone();
+    let mut g = guest_telling(|at| {
+        Box::new(move |from, to| {
+            assert!(from == at || to == at);
+            let moved = if to == at { "came" } else { "left" };
+            told.lock().unwrap().push((moved, access_at(at).unwrap()));
+        })
+    });
+    let at = g.at;
+    let own = |page: u64, access| Change::MapOwn {
+        guest: at,
+        pages: 1,
+        at: page,
+        own: page,
+        access,
+    };
+    let (shared, copied) = (5 * PAGE, 6 * PAGE);
+    for (page, byte) in [(copied, 6), (shared, 5)] {
+        g.space.apply([own(page, Access::READ_WRITE)]).unwrap();
+        fill(at, byte);
+    }
+    let shares = Change::ReadOnly {
+        guest: at,
+        pages: 1,
+    };
+    g.space.apply([shares]).unwrap();
+    seen.lock().unwrap().clear();
+    // The copy, first for reading alone, then what was there for writing.
+    g.space.apply([own(copied, Access::READ)]).unwrap();
+    g.space.apply([own(shared, Access::READ_WRITE)]).unwrap();
+    let right = [
+        ("left", "---p"),
+        ("came", "r--p"),
+        ("left", "---p"),
+        ("came", "rw-p"),
+    ];
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(seen, right.map(|(what, how)| (what, how.to_string())));
+    assert_eq!(read(at), page(5));
 }

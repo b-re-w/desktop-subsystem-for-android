@@ -5,6 +5,7 @@
 use super::{Begins, Guests, Host, Ready};
 use crate::above::Above;
 use crate::kernel::{Asked, Ends, Guest, Waiting};
+use crate::kernel_place::Place;
 use crate::named::{Program, Running};
 use crate::start::KERNEL;
 use dsx_base::heap;
@@ -22,11 +23,8 @@ pub struct ThisHost {
     /// How many of them the kernel let go of are still there.
     ends: Arc<Ends>,
     asked: Asked,
-    /// Where the kernel's memory is, when its code runs in the processes' compartments too: what each
-    /// is told as it starts ([`crate::Start::kernel`]).
-    kernel: OnceLock<[u64; 6]>,
-    /// The kernel's own mappings, which it says once it runs.
-    maps: OnceLock<KernelMaps>,
+    /// Where the kernel's memory is, when its code runs in the processes' compartments too.
+    kernel: Place,
     /// What the kernel's processors sleep on ([`dsx_kernel::spaces::Spaces::kernel_rings`]).
     rings: OnceLock<Vec<usize>>,
     /// Whether the processes may be another child's once their program ended.
@@ -34,16 +32,15 @@ pub struct ThisHost {
 }
 
 impl ThisHost {
-    /// What a process is told as it starts of where the kernel's memory is.
-    fn place(&self) -> [u64; KERNEL] {
-        // Its code stays in the kernel's process on a computer where a compartment does not follow what
-        // comes and goes in its process.
-        if self.kernel.get().is_some() && !crate::follows::compartments_follow() {
-            return [0; KERNEL];
+    /// What a process is told as it starts of where the kernel's memory is. An error where the kernel's
+    /// code is to run in it and cannot: a compartment has to follow what comes and goes in its process.
+    fn place(&self) -> std::io::Result<[u64; KERNEL]> {
+        let told = self.kernel.told()?;
+        if self.kernel.is_inside() {
+            crate::follows::compartments_follow()
+                .map_err(|why| std::io::Error::other(crate::hypervisor::explain(&why)))?;
         }
-        let [base, len, a, b, c, d] = self.kernel.get().copied().unwrap_or_default();
-        let maps = self.maps.get().copied().unwrap_or_default();
-        [base, len, a, b, c, d, maps.start, maps.count, maps.tables]
+        Ok(told)
     }
 
     fn rings(&self) -> &[usize] {
@@ -70,7 +67,7 @@ impl Host for ThisHost {
                 file,
                 pool,
                 &self.asked,
-                self.place(),
+                self.place()?,
                 self.rings(),
                 false,
             )?
@@ -104,11 +101,16 @@ impl Host for ThisHost {
 
     const RUNS_KERNEL: bool = true;
 
+    fn piece_there(pool: &Pool, piece: u64) -> u16 {
+        // What is given as a whole to be read alone is none of what the kernel's code writes.
+        match pool.block().is_some_and(|block| block.all.contains(&piece)) {
+            true => 0,
+            false => pool.piece_held(piece),
+        }
+    }
+
     fn kernel_inside(&self, place: &KernelPlace) -> bool {
-        let (code, constants) = (&place.code, &place.constants);
-        let ends = [code.start, code.end, constants.start, constants.end];
-        let [a, b, c, d] = ends;
-        let inside = (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok();
+        let inside = self.kernel.memory(place);
         if inside {
             // The first process waits for the answer. Without this thread it would ask by itself.
             let _ = std::thread::Builder::new()
@@ -119,23 +121,11 @@ impl Host for ThisHost {
     }
 
     fn kernel_rings(&self, rings: &[usize]) -> bool {
-        self.kernel.get().is_some() && self.rings.set(rings.to_vec()).is_ok()
+        self.kernel.is_inside() && self.rings.set(rings.to_vec()).is_ok()
     }
 
     fn kernel_maps(&self, maps: &KernelMaps) -> Option<u64> {
-        let &[base, len, a, b, c, d] = self.kernel.get()?;
-        let at = dsx_syscall::Compartment::place_for(dsx_syscall::inside::Kernel {
-            base,
-            len,
-            code: a..b,
-            constants: c..d,
-            maps: Some(dsx_syscall::inside::Maps {
-                start: maps.start,
-                count: maps.count,
-                tables: maps.tables,
-            }),
-        })?;
-        self.maps.set(*maps).is_ok().then_some(at)
+        self.kernel.maps(maps)
     }
 
     /// A process takes this host 17 ms from its creation to its first processor, measured on a desktop
@@ -148,7 +138,7 @@ impl Host for ThisHost {
         running: Option<Arc<Running>>,
     ) -> std::io::Result<Ready<Guest>> {
         // It gets its compartment ready at once, which leads to all that the kernel has.
-        if self.kernel.get().is_some() && self.maps.get().is_none() {
+        if !self.kernel.is_whole() {
             return Err(std::io::Error::other(
                 "the kernel did not say yet where its own mappings are",
             ));
@@ -161,7 +151,7 @@ impl Host for ThisHost {
             file,
             pool,
             &self.asked,
-            self.place(),
+            self.place()?,
             self.rings(),
             true,
         )?
@@ -238,8 +228,7 @@ impl Guests<ThisHost> {
             program,
             ends: Arc::default(),
             asked: Asked::default(),
-            kernel: OnceLock::new(),
-            maps: OnceLock::new(),
+            kernel: Place::default(),
             rings: OnceLock::new(),
             empties: AtomicBool::new(false),
         })

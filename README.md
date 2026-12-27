@@ -498,6 +498,10 @@ fix in hand.
   Open bug fixes against `preview` and new features against `develop`, with one logical change per commit and a test for
   every behaviour change. Generated protocol code is never edited by hand. Please do not use
   em dashes in text: a repository check rejects them.
+- **How we work.** We use three practices together:
+  - **SDD (Spec Driven Development)**: the requirement is written down and agreed before the code.
+  - **TDD (Test Driven Development)**: a failing test comes first, and the change makes it pass.
+  - **NDD (No-Drift Development)**: a feature branch is merged into `develop` right away, and what is still missing is fixed on a new branch. Only a branch that would break other work stays open, and it keeps merging `develop` into itself.
 
 ## License
 

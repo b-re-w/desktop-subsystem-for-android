@@ -24,7 +24,7 @@
 /// [`Counter::epoch`]. The kernel's vDSO has the same two numbers, `HOSTED_COUNTER_LAG` and
 /// `HOSTED_COUNTER_LAG_GRAIN`.
 pub const LAG_BITS: u32 = 18;
-pub const LAG_GRAIN: u32 = 6;
+pub const LAG_GRAIN: u32 = 5;
 
 /// The counter of this host.
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +61,10 @@ pub enum Unsure {
     OneProcessor,
     /// It could be told to no better than this many nanoseconds.
     Apart(u64),
+    /// The counters of the computer's own processors are further from each other than the wait after a
+    /// reading has room for: those of this one, by its number, from those of the first that was
+    /// looked at.
+    Uneven(u32),
     /// The platform did not do what finding it out takes.
     Failed(String),
 }
@@ -73,6 +77,10 @@ impl std::fmt::Display for Unsure {
             Unsure::Apart(by) => write!(
                 to,
                 "a compartment's counter is known only to within {by} ns"
+            ),
+            Unsure::Uneven(processor) => write!(
+                to,
+                "processor {processor} of this computer counts too far from the others"
             ),
             Unsure::Failed(why) => write!(to, "a compartment's counter was not found out: {why}"),
         }

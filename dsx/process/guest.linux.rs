@@ -14,14 +14,16 @@
 //!    host's kernel starts a program. The C library starts again there and relocates itself.
 //! 2. Running ([`run`]): the copy finds every address outside the host's pages taken, so all
 //!    that the host's kernel places where the process names no address (the C library's memory)
-//!    lands in the one free run left, inside the host's pages. Its own descriptors stay the first
-//!    ones, below the guest's ([`trap::guests_from`]); then it waits on its control channel for the
-//!    threads the kernel starts.
+//!    lands in the one free run left, inside the host's pages. Its own descriptors have the numbers it
+//!    was given them by, below all of the guest's; then it has a second thread, and both do nothing but what the kernel's process has
+//!    them do ([`crate::errands`]): the first holds what the guest's threads have as descriptors, the
+//!    second maps ([`crate::hands`]). The process decides nothing about its memory or its
+//!    descriptors, and holds none of the kernel's memory where the guest's code reaches it.
 //!
 //! A guest thread is a host thread whose pages (its channel, its handler's stack and its own
-//! stack) are the run the guest's kernel set aside for it. The control's thread starts it there
-//! when the kernel says where ([`Reply::Spawn`]), and waits for it to be gone from them when the
-//! kernel says it ended ([`Reply::Release`]).
+//! stack) are the run the guest's kernel set aside for it. The kernel's process has the first thread
+//! map them and make it there. It takes its filters before anything else, and then runs the
+//! guest's code ([`enter_thread`]).
 //!
 //! The program is built static and position-independent (`-C target-feature=+crt-static`): it has
 //! no loader, and nothing of it is anywhere but where it put itself.
@@ -33,27 +35,33 @@ mod hop;
 #[path = "guest.linuxArm64.rs"]
 mod hop;
 
-use super::{live, word_op, Failure, FAILED};
+use super::{live, Failure, FAILED};
 use crate::clock::HostClock;
-use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
+use crate::errands::{self, PAGES_LEN};
+use crate::handover;
+use crate::hands;
+use crate::kernel::{
+    BELL, DESCRIPTORS, HANDED_END, HANDED_FROM, KEPT_END, LEADER, MAPPER, PROGRAM,
+};
+use crate::layout::{
+    self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK, THREAD_CHANNEL, THREAD_PAGES,
+    THREAD_SIGNAL_STACK,
+};
 use crate::Start;
-use dsx_kernel::spaces::WORD_LOAD;
-use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
+use dsx_memory::Room;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
-use dsx_syscall::trap::{self, After, Memory, Setup};
-use dsx_syscall::{Channel, Reply, Request};
-use std::collections::BTreeMap;
+use dsx_syscall::trap::{self, Setup};
+use dsx_syscall::Channel;
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead, Error, Result, Write};
+use std::io::{BufRead, Error, Result};
 use std::mem::ManuallyDrop;
 use std::ops::Range;
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::AtomicU32;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
@@ -62,9 +70,6 @@ const PLACED: &str = "--placed";
 fn top() -> u64 {
     crate::registers::addresses().1
 }
-
-/// A channel's handle that is not there.
-const NONE: usize = usize::MAX;
 
 /// The C library's setting for how many pools of memory it keeps (`M_ARENA_MAX`). It keeps one:
 /// a pool for each thread would set aside 64 MiB of addresses each, in the host's pages.
@@ -213,29 +218,29 @@ fn report(what: &str) {
     unsafe { libc::write(REPORT, line.as_ptr().cast(), line.len()) };
 }
 
-/// As [`report`], with nothing from the heap: a guest thread's handler says it too. What does not
-/// fit the line is cut.
-fn tell(what: std::fmt::Arguments<'_>) {
-    let mut line = [0u8; 512];
-    let room = line.len();
-    let mut rest = &mut line[..];
-    let _ = writeln!(rest, "the guest process cannot go on: {what}");
-    let len = room - rest.len();
-    // SAFETY: the bytes live for the call.
-    unsafe { libc::write(REPORT, line.as_ptr().cast(), len) };
-}
-
 fn fail(what: &str) -> ! {
     report(what);
     crate::crash::leave(FAILED)
 }
 
 /// The whole life of a guest process's host process: placing itself, as the host started it with
-/// the start line on `input`, or running, as its placed copy.
-pub fn main(input: impl BufRead) -> i32 {
+/// the start line in the socket that is its input, or running, as its placed copy. Or that of the process
+/// beside it that asks the host for it ([`crate::answers`]).
+pub fn main(_input: impl BufRead) -> i32 {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() != Some(OsStr::new(PLACED)) {
-        return live(input, place);
+    let first = arguments.next();
+    if first.as_deref() == Some(OsStr::new(crate::answers::ANSWERS)) {
+        return crate::answers::run();
+    }
+    if first.as_deref() != Some(OsStr::new(PLACED)) {
+        // One that is started by hand has no such socket, and hears so of a line that says nothing.
+        let line = match begun() {
+            Ok(Some(line)) => line,
+            // Its kernel's process is gone.
+            Ok(None) => return 0,
+            Err(_) => Vec::new(),
+        };
+        return live(line.as_slice(), place);
     }
     let line = arguments.next().unwrap_or_default();
     let Some(start) = Start::from_line(&line.to_string_lossy()) else {
@@ -245,6 +250,18 @@ pub fn main(input: impl BufRead) -> i32 {
         Ok(never) => match never {},
         Err(error) => fail(&error.to_string()),
     }
+}
+
+/// What the kernel's process left for this one in the socket it has as its input: its start line, and its
+/// files, which are at their numbers from here on. `None` when that process has ended.
+fn begun() -> Result<Option<Vec<u8>>> {
+    if !handover::ends_with_maker(libc::STDIN_FILENO)? {
+        return Ok(None);
+    }
+    let (line, files) = handover::begun(libc::STDIN_FILENO)?;
+    // SAFETY: nothing of this process has a descriptor of its own yet.
+    unsafe { handover::put_from(HANDED_FROM, files)? };
+    Ok(Some(line))
 }
 
 /// What the program's ELF headers say.
@@ -414,7 +431,7 @@ fn first_stack(
 fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The program's own file, which stays open for the steps that map it.
     // SAFETY: the kernel's process gave this process the descriptor of its program.
-    let program = ManuallyDrop::new(unsafe { File::from_raw_fd(crate::kernel::PROGRAM) });
+    let program = ManuallyDrop::new(unsafe { File::from_raw_fd(PROGRAM) });
     let elf = read_elf(&program)?;
     let host_at = start.own_at;
     let layout = Layout::new(elf.image, Room::len_for(start.pool_len));
@@ -557,7 +574,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
                 len,
                 load.prot | writable,
                 private,
-                crate::kernel::PROGRAM,
+                PROGRAM,
                 load.offset / PAGE * PAGE,
             ));
             if zeros && layout::up(file_end) > file_end {
@@ -658,236 +675,37 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     }
 }
 
-/// The address space and its queue, as the process's threads and its control change them.
-struct Held {
-    space: AddressSpace,
-    changes: Option<Changes>,
-}
-
-// SAFETY: the address space's own memory is the process's, reached from one thread at a time
-// under the lock.
-unsafe impl Send for Held {}
-
-/// The process's memory, as the trap and the control reach it.
-struct Process {
-    held: Mutex<Held>,
-    pool: Arc<PoolFile>,
-    /// The files' socket ([`crate::kernel::FILES_SOCKET`]).
-    files: RawFd,
-    /// Where the guest's descriptors begin ([`trap::guests_from`]).
-    guests_from: u64,
-    /// Where the queue of changes is, in the host's pages.
-    queue_at: u64,
-}
-
-impl Process {
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
-    /// Takes the files the kernel's process sent for the queued changes: each message names the
-    /// number the kernel gave a file, with its descriptor to keep or with none to let go of.
-    /// An error, which is told, when a file it gave has no place.
-    fn take_files(&self, space: &mut AddressSpace) -> std::result::Result<(), ()> {
-        // SAFETY: the socket is this process's own, and nothing else reads it.
-        while let Some((number, file)) = unsafe { receive(self.files, true) } {
-            let number = u32::from_ne_bytes(number);
-            match file {
-                Some(file) => {
-                    if space.give_file(number, file).is_err() {
-                        tell(format_args!("a file the kernel gave it has no place"));
-                        return Err(());
-                    }
-                }
-                None => space.take_file(number),
-            }
-        }
-        Ok(())
-    }
-
-    /// As [`Process::apply_queued`], and counts it in a kernel made to be tested.
-    fn apply_held(&self, held: &mut Held) -> bool {
-        #[cfg(feature = "settle-dump")]
-        let (began, before) = (
-            std::time::Instant::now(),
-            held.changes.as_ref().map_or(0, Changes::applied),
-        );
-        let applied = self.apply_queued(held);
-        #[cfg(feature = "settle-dump")]
-        if let Some(changes) = &held.changes {
-            use dsx_syscall::channel::counts::Work;
-            // SAFETY: the control's channel is there for as long as the process runs.
-            if let Some(control) =
-                unsafe { CONTROL.load(std::sync::atomic::Ordering::Acquire).as_ref() }
-            {
-                control.did(Work::Passes, 1);
-                control.did(Work::Changes, changes.applied().wrapping_sub(before));
-                control.did(Work::Applied, began.elapsed().as_nanos() as u64);
-            }
-        }
-        applied
-    }
-
-    fn apply_queued(&self, held: &mut Held) -> bool {
-        let Held { space, changes } = held;
-        let Some(changes) = changes else {
-            return self.take_files(space).is_ok();
-        };
-        let applied = changes.apply_with_files(
-            space,
-            |space| self.take_files(space),
-            |space, mut taken| {
-                taken.try_for_each(|change| {
-                    space.apply([change]).map_err(|error| {
-                        tell(format_args!(
-                            "the host refused {change:?}: {:?}, error {}",
-                            error.kind(),
-                            error.raw_os_error().unwrap_or(0)
-                        ));
-                    })
-                })
-            },
-        );
-        applied.is_ok()
-    }
-}
-
-impl Memory for Process {
-    fn apply(&self) -> bool {
-        self.apply_held(&mut self.held())
-    }
-
-    fn renew(&self, changes_at: u64, changes_pages: u64) -> bool {
-        let mut held = self.held();
-        // The old queue's place keeps an empty mapping before the new one is mapped there.
-        held.changes = None;
-        if changes_pages > layout::QUEUE_PAGES || held.space.clear().is_err() {
-            return false;
-        }
-        // Whatever the guest's old program was given goes with it.
-        // SAFETY: plain values; every descriptor from there on is the guest's.
-        unsafe {
-            libc::syscall(
-                libc::SYS_close_range,
-                self.guests_from as u32,
-                u32::MAX,
-                0u32,
-            )
-        };
-        // SAFETY: the queue's place is the process's own, among the host's pages.
-        let changes = unsafe { Changes::map(&self.pool, changes_at, changes_pages, self.queue_at) };
-        match changes {
-            Ok(changes) => {
-                held.changes = Some(changes);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn word(&self, address: u64, op: u32, operand: u32, expected: u32) -> Option<u32> {
-        let mut held = self.held();
-        if !self.apply_held(&mut held) {
-            return None;
-        }
-        let word = held.space.word(address, op != WORD_LOAD)?;
-        // SAFETY: the word is aligned, in a page mapped for writing, which stays while the
-        // address space is held; an atomic is valid for any bytes.
-        let word = unsafe { &*word.cast::<AtomicU32>() };
-        word_op(word, op, operand, expected)
-    }
-
-    fn make_way(&self, address: u64, len: u64) -> bool {
-        let made = (self.held().space).make_way(address, len.div_ceil(PAGE));
-        if let Err(error) = &made {
-            tell(format_args!(
-                "the host moved no page from {address:#x}: error {}",
-                error.raw_os_error().unwrap_or(0)
-            ));
-        }
-        made.is_ok()
-    }
-
-    fn read_kernel(&self, at: u64, bytes: &mut [u8]) -> bool {
-        self.pool.read(at, bytes).is_ok()
-    }
-
-    fn write_kernel(&self, at: u64, bytes: &[u8]) -> bool {
-        self.pool.write(at, bytes).is_ok()
-    }
-}
-
-static PROCESS: OnceLock<Process> = OnceLock::new();
-
-/// The process's control channel, where all of its threads count what they applied.
-#[cfg(feature = "settle-dump")]
-static CONTROL: std::sync::atomic::AtomicPtr<Channel> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-
-/// One message from `socket`: up to four bytes, and the descriptor it carried, among the process's
-/// own. `None` when no message waits and `now` says not to wait, or when the socket is gone.
-///
-/// # Safety
-///
-/// `socket` is a socket of this process's.
-unsafe fn receive(socket: RawFd, now: bool) -> Option<([u8; 4], Option<OwnedFd>)> {
-    let mut bytes = [0u8; 4];
-    let mut io = libc::iovec {
-        iov_base: bytes.as_mut_ptr().cast(),
-        iov_len: bytes.len(),
-    };
-    let mut control = [0u64; 4];
-    // SAFETY: a zeroed msghdr is valid; the fields set below point at this frame's own buffers.
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_iov = &mut io;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = std::mem::size_of_val(&control);
-    let flags = libc::MSG_CMSG_CLOEXEC | if now { libc::MSG_DONTWAIT } else { 0 };
-    // SAFETY: the message's buffers live for the call.
-    if unsafe { libc::recvmsg(socket, &mut message, flags) } <= 0 {
-        return None;
-    }
-    // SAFETY: the host's kernel filled the control buffer and its length.
-    let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
-    // SAFETY: `header` points into `control` when it is not null.
-    let carried = !header.is_null()
-        && unsafe {
-            (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS
-        };
-    let file = carried.then(|| {
-        // SAFETY: an SCM_RIGHTS message carries at least one descriptor, now this process's.
-        unsafe {
-            let got = libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned();
-            OwnedFd::from_raw_fd(got)
-        }
-    });
-    Some((bytes, file))
-}
-
-/// Leaves the process, which has one thread, with the descriptors that it keeps of those it was
-/// started with, and with room for the guest's from `guests_from` on.
-fn keep_descriptors(guests_from: u64) -> Result<()> {
-    use crate::kernel::{BELL, PROGRAM};
-    let at = guests_from as RawFd;
-    // SAFETY: plain values; nothing of this process uses what is closed or replaced any more.
-    unsafe {
-        // Nothing reads the start line's pipe or writes the output any more, and what a library
-        // still writes there is none of the files that come: both numbers stay taken.
-        for number in [0, 1] {
-            if libc::dup3(REPORT, number, libc::O_CLOEXEC) < 0 {
-                return Err(Error::last_os_error());
-            }
-        }
-        libc::close(PROGRAM);
-        libc::syscall(libc::SYS_close_range, BELL as u32 + 1, u32::MAX, 0u32);
-        // The host makes the table of descriptors as long as the highest number takes. With more
-        // threads it would have each processor pass a quiet moment first, while the guest waits.
-        if libc::dup3(REPORT, at, libc::O_CLOEXEC) >= 0 {
-            libc::close(at);
-        }
+/// Has the process have the descriptor `from` as `to` as well.
+fn put(from: RawFd, to: RawFd) -> Result<()> {
+    // SAFETY: plain values.
+    if unsafe { libc::dup3(from, to, libc::O_CLOEXEC) } < 0 {
+        return Err(Error::last_os_error());
     }
     Ok(())
+}
+
+/// Closes the descriptors from `first` on that are below `end`, or all of them with `None`.
+fn close(first: RawFd, end: Option<RawFd>) -> Result<()> {
+    let last = end.map_or(u32::MAX, |end| end as u32 - 1);
+    // SAFETY: plain values; the callers name descriptors that nothing uses any more.
+    if unsafe { libc::syscall(libc::SYS_close_range, first as u32, last, 0u32) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Leaves the process none but its own descriptors, with nothing of what it was started with where the
+/// guest's go, from `guests_from` on.
+fn keep_descriptors(guests_from: u64) -> Result<()> {
+    // Its error output is the process's own, and what a library says goes there too.
+    put(REPORT, 0)?;
+    put(REPORT, 1)?;
+    close(HANDED_END, None)?;
+    // The table grows here, while the process has one thread: with more, the host's kernel waits until
+    // none of them looks at the old one.
+    let guests_from = guests_from as RawFd;
+    put(REPORT, guests_from)?;
+    close(guests_from, None)
 }
 
 /// Registers the process with the commands of membarrier() in `barriers`: bit n is command
@@ -905,7 +723,13 @@ fn register_barriers(barriers: u64) -> Result<()> {
     Ok(())
 }
 
-/// The second step: the placed copy runs the guest's threads until the kernel ends the process.
+/// The word that the thread waits on which changes the process's memory map ([`errands::turn_at`]).
+static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
+/// The same of the one that has the descriptors.
+static LEADER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The second step: the placed copy starts what the kernel's process has the process do, and is a part
+/// of it from then on.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // SAFETY: plain values, before any thread is made.
     unsafe { mallopt(M_ARENA_MAX, 1) };
@@ -914,15 +738,11 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         return Err("the program did not start where it placed itself".into());
     }
     register_barriers(start.barriers)?;
-    let guests_from = trap::allow_descriptors()?;
+    keep_descriptors(trap::allow_descriptors()?)?;
     std::panic::set_hook(Box::new(|panic| report(&panic.to_string())));
-    let [trap_socket, control_socket, files] = start.channel.map(|socket| socket as RawFd);
-    let [descriptors, bell] = start.stops.map(|handle| handle as RawFd);
-    let (pool, control) = (start.pool, start.control[0]);
-    crate::crash::host::rings(bell);
+    crate::crash::host::rings(BELL);
     crate::crash::follow_kernel();
     crate::crash::end_with_panics();
-    keep_descriptors(guests_from)?;
 
     // SAFETY: the program's headers are in its first page, where it placed itself.
     let headers = unsafe { std::slice::from_raw_parts(host_at as *const u8, PAGE as usize) };
@@ -937,229 +757,88 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             DESCRIPTORS_LEN,
             libc::PROT_READ,
             libc::MAP_SHARED | libc::MAP_FIXED,
-            descriptors,
+            DESCRIPTORS,
             0,
         )
     };
     if table == libc::MAP_FAILED {
         return Err(Error::last_os_error().into());
     }
-    // SAFETY: the mapping holds the file.
-    unsafe { libc::close(descriptors) };
-    // SAFETY: the kernel's process gave this process the pool's file, which nothing else uses.
-    let pool = Arc::new(unsafe { PoolFile::open(pool, start.pool_len) });
-    let queue_at = host_at + layout.queue;
-    // SAFETY: the queue's place and the room are the process's own, among the host's pages.
-    let (changes, space) = unsafe {
-        (
-            Changes::map(&pool, start.changes_at, start.changes_pages, queue_at)?,
-            AddressSpace::new(
-                pool.clone(),
-                Room::new(host_at + layout.room, start.pool_len),
-            )?,
-        )
+    let leader_at = host_at + layout.errands;
+    let mapper_at = leader_at + PAGES_LEN as u64;
+    for (pages, at) in [(LEADER[0], leader_at), (MAPPER[0], mapper_at)] {
+        // SAFETY: the kernel's process gave the descriptor, which stays open until the rest is closed
+        // below; the pages' place is the process's own, among the host's pages.
+        unsafe {
+            let pages = ManuallyDrop::new(OwnedFd::from_raw_fd(pages));
+            errands::map(&pages, at, enter_thread)?;
+        }
+    }
+
+    MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
+    LEADER_WAITS_AT.store(errands::turn_at(leader_at), Ordering::Relaxed);
+    // The first of the numbers that go is the lowest free one from now on: what comes to the thread that
+    // maps has it ([`hands`]).
+    close(PROGRAM, Some(MAPPER[1]))?;
+    let [rights_from_outside, moves_from_outside] = {
+        // SAFETY: the kernel's process gave it, and it is closed once the mapper has its own.
+        let socket = unsafe { OwnedFd::from_raw_fd(MAPPER[2]) };
+        let socket = ManuallyDrop::new(socket);
+        let room = Room::new(host_at + layout.room, start.pool_len);
+        hands::give_memory(&socket)?;
+        hands::offer(&socket, room.away())?
     };
-    let process = PROCESS.get_or_init(|| Process {
-        held: Mutex::new(Held {
-            space,
-            changes: Some(changes),
-        }),
-        pool,
-        files,
-        guests_from,
-        queue_at,
-    });
-    // SAFETY: the kernel's process made the file for this process's control channel alone.
-    let control = unsafe {
-        Channel::open_at(
-            [control, NONE, NONE],
-            Channel::SPIN,
-            host_at + layout.control,
-        )?
-    };
-    // It is given up only as the process ends.
-    #[cfg(feature = "settle-dump")]
-    CONTROL.store(
-        (&raw const control).cast_mut(),
-        std::sync::atomic::Ordering::Release,
-    );
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,
-        socket: trap_socket,
-        report: REPORT,
+        rights_from_outside,
+        moves_from_outside,
         bell: crate::crash::host::bell(),
-        memory: process,
     })?;
-    let mut threads = Threads {
-        running: BTreeMap::new(),
-        socket: control_socket,
-        bell,
-    };
-    loop {
-        let done = match control.request(Request::Spawned) {
-            Some(Reply::Spawn([at, ..])) => threads.start(at as u64),
-            // The kernel took something away while a thread of the process runs its code.
-            Some(Reply::Apply) => {
-                if !process.apply() {
-                    return Err("the process's memory cannot follow the kernel".into());
-                }
-                control.request(Request::Applied);
-                Ok(())
-            }
-            // The pipe came over the control's socket just before.
-            Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                // SAFETY: the kernel's process gave this process the descriptor, for this alone.
-                crate::names::answer(unsafe { crate::names::open(pipe) }, asked.datagrams)
-            }),
-            Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
-                // SAFETY: as above.
-                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
-            }),
-            Some(Reply::Socket(kind)) => {
-                let made = trap::host_socket(kind);
-                control.request(Request::Socket(made.map(|socket| socket as usize)));
-                if let Ok(socket) = made {
-                    // SAFETY: this process's own, and the kernel's process has taken its own.
-                    unsafe { libc::close(socket) };
-                }
-                Ok(())
-            }
-            Some(Reply::Release(at)) => {
-                threads.release(at);
-                control.request(Request::Applied);
-                Ok(())
-            }
-            Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
-            // The kernel's process is gone: there is nothing this process can do alone.
-            None => std::process::exit(FAILED),
-        };
-        done?;
+    // Without it the host takes no filter from a guest thread.
+    // SAFETY: plain values.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(Error::last_os_error().into());
     }
+    errands::hold_signals();
+    // SAFETY: every signal is held off, and the pages stay mapped and the thread's descriptor open for
+    // the process's life.
+    unsafe { errands::begin(mapper_at, MAPPER[1])? };
+    // That thread has its table. What it needs to map the kernel's memory is in no other: no guest
+    // thread is there yet, and each has the table of this thread.
+    close(KEPT_END, None)?;
+    // The C library had the host write in its memory when this thread ends. That may be long before the
+    // process's memory goes, and nobody waits for it.
+    // SAFETY: plain values; the length is that of the list's head, which the host checks.
+    unsafe {
+        libc::syscall(libc::SYS_set_tid_address, 0);
+        libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>());
+    }
+    crate::priority::makes_usual_threads()?;
+    // SAFETY: as above, and it comes back only when this thread took no filter.
+    let refused = unsafe { errands::become_one(leader_at, LEADER[1]) };
+    Err(refused.into())
 }
 
-/// The guest's threads, each a host thread on its run of the host's pages.
-struct Threads {
-    running: BTreeMap<u64, libc::pthread_t>,
-    /// The control's socket, which a new thread's channel comes over.
-    socket: RawFd,
-    bell: RawFd,
-}
-
-/// What a new thread is started with.
-struct Entered {
-    channel: Channel,
-    at: u64,
-}
-
-impl Threads {
-    /// The descriptor that came over the control's socket, the caller's own.
-    fn handed(&self) -> std::result::Result<usize, Failure> {
-        // SAFETY: the socket is this process's own, and only this thread reads it.
-        let file = unsafe { receive(self.socket, false) }
-            .and_then(|(_, file)| file)
-            .ok_or("what the kernel handed the control did not come")?;
-        Ok(file.into_raw_fd() as usize)
+/// Where a guest thread begins, under its filters, on a stack that ends at `stack`: the end of its run
+/// of the host's pages, which the kernel's process had mapped.
+///
+/// # Safety
+///
+/// Only an order of the kernel's process makes such a thread ([`hands::Leader::start`]).
+unsafe extern "C" fn enter_thread(stack: u64) -> ! {
+    let at = stack - THREAD_PAGES * PAGE;
+    // SAFETY: the run is mapped and the thread's own until it has ended, the bell stays open, and the
+    // pages of the mapper and the leader stay where they are.
+    unsafe {
+        let channel = Channel::mapped(at + THREAD_CHANNEL, Channel::SPIN);
+        channel.rings(BELL as usize);
+        channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
+        channel.wakes_for_descriptors(LEADER_WAITS_AT.load(Ordering::Relaxed));
+        trap::live(channel, at + THREAD_SIGNAL_STACK)
     }
-
-    /// Starts the guest thread whose pages of the host's are at `at`, on the channel whose file
-    /// came over the control's socket.
-    fn start(&mut self, at: u64) -> std::result::Result<(), Failure> {
-        // A thread that went on into another program is gone from its pages first.
-        self.release(at);
-        // SAFETY: the socket is this process's own, and only this thread reads it.
-        let file = unsafe { receive(self.socket, false) }
-            .and_then(|(_, file)| file)
-            .ok_or("the new thread's channel did not come")?;
-        // The guest may have had pages of its own there before, which the kernel still keeps.
-        let process = PROCESS.get().ok_or("the process has no memory yet")?;
-        if !process.make_way(at, layout::THREAD_PAGES * PAGE) {
-            return Err("the new thread's pages are not free".into());
-        }
-        let stack = at + layout::THREAD_STACK_AT;
-        // SAFETY: the thread's run is the process's own, among the host's pages.
-        let mapped = unsafe {
-            libc::mmap(
-                stack as *mut libc::c_void,
-                layout::THREAD_STACK as usize,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-        if mapped == libc::MAP_FAILED {
-            return Err(Error::last_os_error().into());
-        }
-        // SAFETY: the file is this thread's channel's, and its place is the thread's own.
-        let channel = unsafe {
-            Channel::open_at(
-                [file.into_raw_fd() as usize, NONE, NONE],
-                Channel::SPIN,
-                at + layout::THREAD_CHANNEL,
-            )?
-        };
-        // SAFETY: the bell is open for the process's life.
-        unsafe { channel.rings(self.bell as usize) };
-        let entered = Box::into_raw(Box::new(Entered { channel, at }));
-        let mut thread: libc::pthread_t = 0;
-        // SAFETY: the attributes are initialized before use and destroyed after; the stack is the
-        // thread's own pages; `entered` goes to the new thread, or back here when it is not made.
-        let made = unsafe {
-            let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
-            libc::pthread_attr_init(&mut attributes);
-            libc::pthread_attr_setstack(
-                &mut attributes,
-                stack as *mut libc::c_void,
-                layout::THREAD_STACK as usize,
-            );
-            let made = libc::pthread_create(&mut thread, &attributes, enter_thread, entered.cast());
-            libc::pthread_attr_destroy(&mut attributes);
-            made
-        };
-        if made != 0 {
-            // SAFETY: the thread was not made, so `entered` is still this function's.
-            drop(unsafe { Box::from_raw(entered) });
-            return Err(Error::from_raw_os_error(made).into());
-        }
-        self.running.insert(at, thread);
-        Ok(())
-    }
-
-    /// Waits until the thread whose pages are at `at` is gone, and lets go of the pages: they
-    /// keep an empty mapping, which takes no memory, until the kernel maps something there.
-    fn release(&mut self, at: u64) {
-        let Some(thread) = self.running.remove(&at) else {
-            return;
-        };
-        // SAFETY: the thread is joinable and nobody else joins it.
-        unsafe { libc::pthread_join(thread, std::ptr::null_mut()) };
-        // SAFETY: the run is the process's own, and nothing of it is used any more.
-        unsafe {
-            libc::mmap(
-                at as *mut libc::c_void,
-                (layout::THREAD_PAGES * PAGE) as usize,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-    }
-}
-
-extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
-    // SAFETY: `Threads::start` gave the thread this value.
-    let Entered { channel, at } = *unsafe { Box::from_raw(entered.cast::<Entered>()) };
-    match trap::enter(channel, at + layout::THREAD_SIGNAL_STACK) {
-        // The thread ends; the process goes on, and the control lets go of its pages.
-        After::End | After::Run => {}
-        After::Exit(status) => std::process::exit(status),
-        After::Lost(why) => fail(why),
-    }
-    std::ptr::null_mut()
 }
 
 #[cfg(test)]

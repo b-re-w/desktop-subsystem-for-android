@@ -405,6 +405,9 @@ fn reserve(len: usize, block: u64) -> Result<*mut u8> {
 }
 
 impl Section {
+    /// A process that has a page in its working set keeps what was in it.
+    pub(crate) const EMPTIES_FOR_ALL: bool = false;
+
     pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
         Self::over(reserve((len + room) as usize, block)?, len, room)
     }

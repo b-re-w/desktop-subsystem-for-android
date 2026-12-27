@@ -39,6 +39,19 @@ pub(crate) struct KernelMemory {
     piecewise: AtomicBool,
 }
 
+/// The runs of bits that are set in `pages`: the first of each, and how many there are.
+fn runs(pages: u16) -> impl Iterator<Item = (u64, u64)> {
+    let mut left = u32::from(pages);
+    std::iter::from_fn(move || {
+        (left != 0).then(|| {
+            let first = left.trailing_zeros();
+            let count = (left >> first).trailing_ones();
+            left &= !(((1u32 << count) - 1) << first);
+            (first.into(), count.into())
+        })
+    })
+}
+
 impl KernelMemory {
     pub(crate) fn new(inside: Inside) -> Self {
         KernelMemory {
@@ -115,6 +128,23 @@ impl KernelMemory {
         unsafe { self.attach(host, from, base.wrapping_add(from as usize), PIECE as usize) }
     }
 
+    /// Has the compartment take up the pages of `pieces` that each names, a bit for each, the first in the
+    /// lowest. Those that are not attached, and code and constants, are left out.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) fn take_up<H: Hypervisor>(&self, host: &Compartment<H>, pieces: &[(u64, u16)]) {
+        const PAGE: u64 = PIECE / 16;
+        let mut ranges = Vec::new();
+        for &(from, pages) in pieces {
+            let at = self.inside.place(from, PIECE);
+            let Some(at) = at.filter(|_| self.has(from) && !self.inside.is_constant(from, PIECE))
+            else {
+                continue;
+            };
+            ranges.extend(runs(pages).map(|(first, count)| (at + first * PAGE, count * PAGE)));
+        }
+        host.take_up_now(&ranges);
+    }
+
     /// Whether the piece of the kernel's memory from byte `from` on is attached, or its addresses are.
     pub(crate) fn has(&self, from: u64) -> bool {
         (self.pieces().range(..=from).next_back())
@@ -187,11 +217,26 @@ impl KernelMemory {
                 let at = SLOTS + page as u64 * H::GRAIN;
                 // SAFETY: the compartment keeps the page for longer than its host's part.
                 unsafe { host.attach(at, pages.start, pages.len(), true)? };
+                // The processor writes there what an exception broke off.
+                host.on_way_to_handler(at, H::GRAIN, true);
                 room.insert(pages)
             }
         };
         let slot = pages.start.cast::<Slot>();
         // SAFETY: the page holds that many slots.
         Ok(unsafe { slot.add(place % in_page) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_nfr4_the_pages_that_are_there_of_a_piece_are_taken_up_run_by_run() {
+        let runs = |pages| runs(pages).collect::<Vec<_>>();
+        assert_eq!(runs(0), []);
+        assert_eq!(runs(0xFFFF), [(0, 16)]);
+        assert_eq!(runs(0b1000_0000_0110_0001), [(0, 1), (5, 2), (15, 1)]);
     }
 }

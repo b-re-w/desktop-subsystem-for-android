@@ -116,6 +116,10 @@ pub struct AddressSpace {
     // The pieces that the kernel's code uses here ([`Change::Give`]), which are not named.
     #[cfg(windows)]
     stay: BTreeSet<u64>,
+    // Those of them that came since this was last asked, each with its pages that are in memory
+    // ([`AddressSpace::came`]).
+    #[cfg(windows)]
+    came: Vec<(u64, u16)>,
 }
 
 /// The places for a process's own pages, made before its address space (macOS).
@@ -154,6 +158,8 @@ impl AddressSpace {
             changed: pool.given().into_iter().collect(),
             #[cfg(windows)]
             stay: BTreeSet::new(),
+            #[cfg(windows)]
+            came: Vec::new(),
             pool,
             own,
             runs: Runs::default(),
@@ -163,6 +169,14 @@ impl AddressSpace {
             refused: false,
             in_pieces: BTreeMap::new(),
         }
+    }
+
+    /// The pieces that came for the kernel's code since this was last asked ([`Change::Give`]), each by
+    /// where it is with a bit for each of its pages that was in memory. Whoever has the compartment take
+    /// them up does so before anything else is applied, as a piece may go again.
+    #[cfg(windows)]
+    pub fn came(&mut self) -> Vec<(u64, u16)> {
+        std::mem::take(&mut self.came)
     }
 
     /// Whether the host had no memory for a page of the process's own since this was last asked.
@@ -550,7 +564,12 @@ impl AddressSpace {
                 } => self.home(to, guest, pages, at, own)?,
                 Change::Drop { pages, own: at, .. } => gone.push((at, at + pages * PAGE)),
                 #[cfg_attr(not(windows), allow(unused_variables))]
-                Change::Give { at, handle, stays } => {
+                Change::Give {
+                    at,
+                    handle,
+                    stays,
+                    there,
+                } => {
                     // SAFETY: the kernel's process made the handle for this process alone.
                     #[cfg(windows)]
                     to.host(Step::Give, || unsafe {
@@ -558,7 +577,12 @@ impl AddressSpace {
                     })?;
                     #[cfg(windows)]
                     match stays {
-                        true => _ = self.stay.insert(at),
+                        true => {
+                            self.stay.insert(at);
+                            if there != 0 {
+                                self.came.push((at, there));
+                            }
+                        }
                         false => self.look_at(at, 1),
                     }
                     // The number the piece came as.
@@ -575,6 +599,8 @@ impl AddressSpace {
                     self.in_pieces.remove(&at);
                     #[cfg(windows)]
                     self.stay.remove(&at);
+                    #[cfg(windows)]
+                    self.came.retain(|one| one.0 != at);
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
                     #[cfg(target_os = "macos")]
@@ -979,6 +1005,7 @@ impl AddressSpace {
         }
         self.changed.clear();
         self.stay.clear();
+        self.came.clear();
         self.refused = false;
         self.settle(to)
     }

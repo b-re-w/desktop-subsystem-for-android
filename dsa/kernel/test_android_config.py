@@ -174,7 +174,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("atomic_read(&mm->context.callers)", (HOSTED_ARCH / "mm" / "state.c").read_text())
         # A call to a process that is in front by itself, as nearly all are, only reads.
         begins = calls[calls.index("static void call_begins"):]
-        self.assertLess(begins.index("called->context.own) == HOSTED_STATE_FRONT"),
+        self.assertLess(begins.index("hosted_in_front(READ_ONCE(called->context.own))"),
                         begins.index("kmalloc("))
 
     def test_fr1_memfds_of_the_hosted_kernel_answer_the_ashmem_ioctls_too(self):

@@ -7,6 +7,8 @@
 //! the code makes a system call, the processor leaves the compartment and the call goes to the
 //! guest's kernel, which runs as a host process of its own.
 //!
+//! - `bare` (x86-64): the compartment of a kernel that is run as its maker built it, for what is no
+//!   program's.
 //! - [`channel`]: the way a call takes from the guest process to the kernel's process and
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
@@ -36,6 +38,7 @@
 // The channel and the line of stops are memory two processes share, the same on every processor,
 // so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 pub mod aarch64;
+pub mod bare;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -75,6 +78,9 @@ mod kernel_memory;
 // for both kinds of processor, and tested, everywhere.
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 pub mod inside;
+#[cfg(target_os = "linux")]
+#[path = "own_call.linux.rs"]
+mod own_call;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")

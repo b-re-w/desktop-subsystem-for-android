@@ -503,6 +503,10 @@ pronta ou não.
   preparadas em `preview`, e `main` mostra o código publicado. Abra correções de bugs contra `preview` e novos recursos contra `develop`, com uma alteração lógica por commit e um
   teste para cada mudança de comportamento. O código de protocolo gerado nunca é editado à mão.
   Não use travessões longos (em dash) no texto: uma verificação do repositório os rejeita.
+- **Como trabalhamos.** Usamos três práticas em conjunto:
+  - **SDD (Spec Driven Development)**: o requisito é escrito e acordado antes do código.
+  - **TDD (Test Driven Development)**: primeiro vem um teste que falha, e a mudança faz com que ele passe.
+  - **NDD (No-Drift Development)**: uma branch de funcionalidade é mesclada em `develop` imediatamente, e o que ainda falta é corrigido em uma nova branch. Só fica aberta a branch que quebraria outro trabalho, e ela continua incorporando `develop`.
 
 ## Licença
 

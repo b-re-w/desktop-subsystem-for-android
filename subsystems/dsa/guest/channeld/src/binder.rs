@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use crate::aidl;
 use crate::held_calls::{HeldCalls, Way};
 use crate::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
+    agent_caller, bluetooth_hal_caller, radio_hal_caller, Delivery, Listener, ListenerId, Peer,
+    Router,
 };
 
 /// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
@@ -376,6 +377,11 @@ fn calling_context() -> Option<String> {
 /// Bluetooth; the agent says that too, so a mismatch is not logged.
 pub fn check_bluetooth_hal(_peer: Peer) -> Result<(), String> {
     bluetooth_hal_caller(calling_context().as_deref())
+}
+
+/// Whether the caller of the binder call this thread is handling is the radio HAL.
+pub fn check_radio_hal(_peer: Peer) -> Result<(), String> {
+    radio_hal_caller(calling_context().as_deref())
 }
 
 /// Looks once whether the Bluetooth HAL is registered, and if so has the router wait for its

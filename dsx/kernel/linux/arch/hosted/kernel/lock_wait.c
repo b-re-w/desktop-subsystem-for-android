@@ -261,16 +261,22 @@ static void sleep_ends(void *data, void *lock, int error)
 }
 
 #ifdef CONFIG_HOSTED_TEST_LOCK_WAIT
-/* Whom somebody went to sleep for last (kernel/lock_wait_test.c). */
-struct task_struct *hosted_slept_for;
+/* The task that the test has sleep, and whom that one went to sleep for last (kernel/lock_wait_test.c). */
+struct task_struct *hosted_test_sleeper, *hosted_slept_for;
+
+static void slept_for(const struct task_struct *sleeper, struct task_struct *holder)
+{
+	/* Others sleep for locks of their own meanwhile, on every processor. */
+	if (sleeper == READ_ONCE(hosted_test_sleeper))
+		WRITE_ONCE(hosted_slept_for, holder);
+}
+#else
+static inline void slept_for(const struct task_struct *sleeper, struct task_struct *holder) { }
 #endif
 
 /* Has the host run `task`, which is `cpu`'s, if it is in the kernel's code in its compartment. */
 static void have_run(struct task_struct *task, unsigned int cpu)
 {
-#ifdef CONFIG_HOSTED_TEST_LOCK_WAIT
-	WRITE_ONCE(hosted_slept_for, task);
-#endif
 #ifdef CONFIG_HOSTED_DOOR
 	if (READ_ONCE(task->thread.door.state) != HOSTED_DOOR_INSIDE)
 		return;
@@ -304,8 +310,10 @@ void hosted_sleeps_for(struct task_struct *task)
 	}
 	if (owner) {
 		holder = (struct task_struct *)owner;
-		if (READ_ONCE(holder->on_cpu))
+		if (READ_ONCE(holder->on_cpu)) {
+			slept_for(task, holder);
 			have_run(holder, task_cpu(holder));
+		}
 		return;
 	}
 	if (kind == SLEEPS_FOR_MUTEX)
@@ -313,8 +321,10 @@ void hosted_sleeps_for(struct task_struct *task)
 	/* A holder that is in its compartment was switched to before it took the lock. */
 	for_each_online_cpu(cpu) {
 		holder = READ_ONCE(per_cpu(hosted_runs, cpu));
-		if (holder && cpu != smp_processor_id())
+		if (holder && cpu != smp_processor_id()) {
+			slept_for(task, holder);
 			have_run(holder, cpu);
+		}
 	}
 }
 

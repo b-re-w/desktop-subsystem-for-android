@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
-use std::io;
+use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -36,8 +36,8 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, SocketKind, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS,
-    NARROWED_WORDS,
+    Left, NoSpaces, Registers, SocketKind, Spaces, State, Told, Until, Waited, DEBUG_WORDS,
+    KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time, Words};
 use dsx_files::folder::{About, Errno, Folders};
@@ -692,6 +692,54 @@ fn link_lend(link: u64, address: u64, pages: *const u64, count: u64, key: *const
         // EOPNOTSUPP: there is nobody to lend to.
         None => -95,
     }
+}
+}
+
+/// What a program of the host reads to have the `length` bytes from `from` of `file`, and what is kept until it
+/// lets go of them.
+#[cfg(windows)]
+fn lent_file(
+    file: &std::fs::File,
+    address: u64,
+    from: u64,
+    length: u64,
+    past: bool,
+) -> io::Result<(Vec<u8>, crate::links::Kept)> {
+    let (lent, own) = dsx_files::lent_file::LentFile::new(file, address, from, length, past)?;
+    Ok((lent.to_bytes(), Box::new(own)))
+}
+
+#[cfg(not(windows))]
+fn lent_file(
+    _: &std::fs::File,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: bool,
+) -> io::Result<(Vec<u8>, crate::links::Kept)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+kernel_abi! {
+fn link_lend_file(
+    link: u64,
+    open: u64,
+    from: u64,
+    length: u64,
+    address: u64,
+    key: *const u64,
+    past: u64,
+) -> i64 {
+    // SAFETY: the kernel passes two words of its own, which it keeps until this returns.
+    let key = unsafe { key.cast::<[u64; 2]>().read() };
+    // EOPNOTSUPP: there is nobody to lend to.
+    let Some(links) = links() else { return -95 };
+    with_folders(|folders| {
+        let lent = |file: &_| lent_file(file, address, from, length, past != 0);
+        let made = || folders.with_file(open, lent).map_err(|why| why as i32);
+        let done = links.lend_kept(link, key, made);
+        done.map(|()| 0).map_err(|why| why as u32)
+    })
 }
 }
 
@@ -1569,6 +1617,18 @@ impl Address {
 /// EACCES, for a process the host gives no socket.
 const NO_SOCKET: i64 = -13;
 
+/// ENOBUFS, as where a queue on a packet's way is full: more is asked of the process that answers
+/// than it takes.
+const FULL: i64 = -105;
+
+/// What the kernel hears when who answers names, or finds the way through a proxy, is not asked.
+fn not_asked(error: std::io::Error) -> i64 {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock => FULL,
+        _ => NO_SOCKET,
+    }
+}
+
 /// What a call says that takes a socket of the process's while the thread has none ready: this and
 /// the kind, negative (HOSTED_SOCKET_WANTED). It is no error number, which go up to 4095.
 const SOCKET_WANTED: i64 = 8192;
@@ -1880,7 +1940,7 @@ fn proxy_open(thread: u64) -> i64 {
     };
     (spaces.proxy(thread))
         .and_then(|(pipe, fetch)| links.through(pipe, fetch))
-        .map_or(NO_SOCKET, |link| link as i64)
+        .map_or_else(not_asked, |link| link as i64)
 }
 }
 
@@ -1892,7 +1952,7 @@ fn names_open(thread: u64, datagrams: u64) -> i64 {
     };
     (spaces.names(thread, datagrams != 0))
         .and_then(|pipe| links.over(pipe))
-        .map_or(NO_SOCKET, |link| link as i64)
+        .map_or_else(not_asked, |link| link as i64)
 }
 }
 
@@ -2413,6 +2473,27 @@ fn file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64 {
         // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
         let read = folders.read(open, at, unsafe { room(bytes, length) })?;
         Ok(read as u64)
+    })
+}
+}
+
+/// A place that the host reads into, as the kernel has it (`struct hosted_part`).
+#[repr(C)]
+struct Part {
+    at: *mut u8,
+    length: u64,
+}
+
+kernel_abi! {
+fn file_read_parts(open: u64, at: u64, parts: *const Part, count: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes that many of its own and keeps them until this returns.
+        let parts = unsafe { std::slice::from_raw_parts(parts, count as usize) };
+        let mut parts: Vec<IoSliceMut<'_>> = (parts.iter())
+            // SAFETY: each is room of the kernel's own that nothing else uses meanwhile.
+            .map(|part| IoSliceMut::new(unsafe { room(part.at, part.length) }))
+            .collect();
+        Ok(folders.read_parts(open, at, &mut parts)? as u64)
     })
 }
 }
@@ -2977,6 +3058,15 @@ fn file_rest(at: u64, length: u64) {
 }
 
 kernel_abi! {
+fn file_soon(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // Without it each page comes from the disk as it is touched.
+        let _ = mapped.memory.file_soon(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
     // A space is never 0 to the kernel, so a host's own numbering goes up by one.
     spaces()
@@ -3221,6 +3311,15 @@ fn page_drop(at: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn page_behind(pages: *const u64, count: u64) {
+    if let Some(spaces) = spaces() {
+        // SAFETY: the kernel passes that many words of its own, which stay as they are for the call.
+        spaces.left_behind(unsafe { std::slice::from_raw_parts(pages, count as usize) });
+    }
+}
+}
+
+kernel_abi! {
 fn page_rest(at: u64, length: u64) {
     if let Some(mapped) = mapped() {
         // Pages the host keeps for this process are as good to the kernel as those it does not.
@@ -3334,10 +3433,10 @@ fn guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64 {
 }
 
 kernel_abi! {
-fn guest_close(thread: u64) -> u64 {
-    let gone = (spaces().zip(thread.checked_sub(1)))
-        .is_none_or(|(spaces, thread)| spaces.thread_close(thread));
-    gone.into()
+fn guest_close(thread: u64) {
+    if let Some((spaces, thread)) = spaces().zip(thread.checked_sub(1)) {
+        spaces.thread_close(thread);
+    }
 }
 }
 
@@ -3654,6 +3753,14 @@ fn space_barriers(space: u64, barriers: u64) {
 }
 
 kernel_abi! {
+fn space_stop(space: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.stop(space);
+    }
+}
+}
+
+kernel_abi! {
 fn space_host(space: u64, address: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.place_host(space, address);
@@ -3662,10 +3769,19 @@ fn space_host(space: u64, address: u64) {
 }
 
 kernel_abi! {
-fn guest_host_pages(thread: u64, address: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.place_thread_host(thread, address);
+fn guest_host_pages(thread: u64, address: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.place_thread_host(thread, address)),
+        _ => 0,
     }
+}
+}
+
+kernel_abi! {
+fn guest_pages_free(space: u64) -> u64 {
+    (spaces().zip(space.checked_sub(1)))
+        .and_then(|(spaces, space)| spaces.free_thread_pages(space))
+        .unwrap_or(0)
 }
 }
 
@@ -3678,17 +3794,56 @@ const WAIT_KEPT: u64 = 0;
 const WAIT_ASKED: u64 = 1;
 const WAIT_HELD: u64 = 2;
 
+impl Waited {
+    /// As the kernel has it.
+    fn word(self) -> u64 {
+        match self {
+            Waited::Kept => WAIT_KEPT,
+            Waited::Asked => WAIT_ASKED,
+            Waited::Held => WAIT_HELD,
+        }
+    }
+}
+
+/// What the kernel's `space_wait` waits for (`HOSTED_SPACE_*`).
+const SPACE_OUT: u64 = 0;
+const SPACE_LEFT: u64 = 1;
+
+kernel_abi! {
+fn space_wait(space: u64, until: u64, task: u64) -> u64 {
+    let until = match until {
+        SPACE_OUT => Until::Out,
+        SPACE_LEFT => Until::Left,
+        _ => return WAIT_ASKED,
+    };
+    match (spaces(), space.checked_sub(1)) {
+        (Some(spaces), Some(space)) => spaces.wait_space(space, until, task).word(),
+        _ => WAIT_ASKED,
+    }
+}
+}
+
+kernel_abi! {
+fn space_wait_over(task: u64) -> u64 {
+    u64::from(spaces().is_some_and(|spaces| spaces.wait_space_no_more(task)))
+}
+}
+
+kernel_abi! {
+fn page_of_zeros(at: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.zeros_at(at);
+    }
+}
+}
+
 kernel_abi! {
 fn guest_wait(thread: u64, task: u64) -> u64 {
     let waited = match (spaces(), thread.checked_sub(1)) {
         (Some(spaces), Some(thread)) => spaces.wait(thread, task),
         _ => Waited::Asked,
     };
-    match waited {
-        Waited::Kept => WAIT_KEPT,
-        Waited::Asked => WAIT_ASKED,
-        Waited::Held => WAIT_HELD,
-    }
+    waited.word()
 }
 }
 
@@ -4691,6 +4846,7 @@ fn run_from(
         timer_asks: time.shared().asks(),
         cleared_as_one: dsx_files::folder::CLEARED_AS_ONE,
         memory_tries: crate::fault::reports_are_long().into(),
+        empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

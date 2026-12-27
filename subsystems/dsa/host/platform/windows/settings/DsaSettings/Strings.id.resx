@@ -2025,6 +2025,12 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>SMS dengan kartu SIM PC ini</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android mengirim dan menerima SMS dengan kartu SIM di PC ini. Setelah diaktifkan, Android harus dimulai ulang. Panggilan tidak tersedia, termasuk panggilan darurat.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Port yang didengarkan aplikasi</value>
   </data>

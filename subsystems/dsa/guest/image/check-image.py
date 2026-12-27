@@ -132,6 +132,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if 'name="android.software.aiseal"' not in features:
         problems.append("the AiSeal feature is still declared, so its service looks for a protected VM "
                         "the guest does not have once a second and keeps the idle guest awake")
+    unused = z.read(make_image.UNUSED_APPS).decode() if make_image.UNUSED_APPS in names else ""
+    for receiver in ("OnDevicePersonalizationBroadcastReceiver", "FederatedComputeBroadcastReceiver"):
+        if f'<component class=".{receiver}" enabled="false" />' not in unused:
+            problems.append(f"{receiver} is still on, so Android starts an advertising app nobody uses at each boot")
     # The PC feature is read from the pc vendor SKU only, which the boot names when the user's
     # device identity says PC; anywhere else it would be declared whatever the user chose.
     pc_xml = "VENDOR/etc/permissions/sku_pc/dsa-pc-feature.xml"
@@ -657,6 +661,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     for apex in ["com.google.cf.gnss", "com.android.hardware.gnss"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve the GNSS HAL too")
+
+    # DSA's radio HAL, which only a boot with the computer's SIM starts.
+    problems += make_image.radio_problems(names, z.read)
 
     # DSA's Bluetooth HAL: without it apps see no Bluetooth adapter. It is a lazy service, which
     # runs only while Android's stack has the adapter on; started at boot, it would hold memory

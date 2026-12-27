@@ -18,6 +18,9 @@
  *   cost          the whole table, in well under a minute
  *   cost check    a tenth of the rounds, and status 7 when nothing took far too long
  *   cost write <folder>   what a file of that folder takes to write and read 4 KiB at a time
+ *   cost much     what 256 MiB and 2 GiB of new memory take, written in order and here and there. It
+ *                 needs that much memory. The same file runs in any Linux, to compare. model.c beside it
+ *                 does so with a large file
  *
  * It also checks that limits on the time on a processor hold for a program that makes no calls, and
  * that whoever reads how long it ran finds what it ran until then. Threads that let go of the same memory
@@ -34,6 +37,7 @@ typedef unsigned long word;
 typedef unsigned int half;
 
 #define PAGE 4096UL
+#define MIB (256 * PAGE)
 #define ROUNDS 5000
 #define LARGE_PAGES 2048
 #define LARGE_MAPS 1000
@@ -83,7 +87,7 @@ enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, G
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
        SOCKET = 41, SENDTO = 44, RECVFROM = 45, SENDMSG = 46, GETUID = 102, PPOLL = 271,
-       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28 };
+       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28, MINCORE = 27 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -180,7 +184,7 @@ enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP =
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
        SOCKET = 198, SENDTO = 206, RECVFROM = 207, SENDMSG = 211, GETUID = 174, PPOLL = 73,
-       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233 };
+       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233, MINCORE = 232 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -358,6 +362,15 @@ static long must(long result, const char *what)
 	say();
 	leave(1);
 	return result;
+}
+
+/* How long this thread ran on a processor so far, by the kernel's own count. */
+static word ran_now(void)
+{
+	word at[2];
+
+	must(call(CLOCK, 3, (long)at, 0, 0, 0, 0), "the thread's own time");
+	return at[0] * 1000000000 + at[1];
 }
 
 static word nanoseconds(word counts)
@@ -665,6 +678,62 @@ static void time_pages(word rounds)
 	tell("a page mapped, touched and unmapped", rounds, 20000);
 }
 
+/* How many of the `count` pages from `pages` on are there. */
+static word there(const char *pages, word count)
+{
+	static unsigned char is[4096];
+	word at, page, sum = 0;
+
+	for (at = 0; at < count; at += sizeof(is)) {
+		word some = count - at < sizeof(is) ? count - at : sizeof(is);
+
+		must(call(MINCORE, (long)(pages + at * PAGE), (long)(some * PAGE), (long)is, 0, 0, 0), "mincore");
+		for (page = 0; page < some; page++)
+			sum += is[page] & 1;
+	}
+	return sum;
+}
+
+/*
+ * What much new memory takes: `pages` of them, each `apart` pages behind the one before, the first word of
+ * each written once. By how long all took, since most touches of a run cost nothing, and with how many
+ * pages are there then that were not touched, which is memory that it took and did not use.
+ */
+static void time_new(word pages, word apart)
+{
+	char *memory = map(pages * apart, READ_WRITE);
+	word at, from = clock_now(), all, is;
+
+	for (at = 0; at < pages; at++)
+		*(volatile word *)(memory + at * apart * PAGE) = at + 1;
+	all = clock_now() - from;
+	is = there(memory, pages * apart);
+	put("cost: ");
+	put_number(pages / 256, 0);
+	put(" MiB of new memory, ");
+	if (apart == 1) {
+		put("in order");
+	} else {
+		put("one page of each ");
+		put_number(apart, 0);
+	}
+	put(": ns for a page");
+	put_number(all / pages, 8);
+	put(", ms for all");
+	put_number(all / 1000000, 7);
+	put(", KiB there and not touched");
+	put_number((is - pages) * 4, 7);
+	say();
+	for (at = 0; at < pages; at++)
+		if (*(volatile word *)(memory + at * apart * PAGE) != at + 1)
+			must(-1, "new memory does not hold what was written");
+	from = clock_now();
+	must(call(MUNMAP, (long)memory, (long)(pages * apart * PAGE), 0, 0, 0, 0), "munmap");
+	put("cost: ... and gone after, ns for a page");
+	put_number((clock_now() - from) / pages, 8);
+	say();
+}
+
 /*
  * A thousand steps of plain work, which asks the kernel for nothing: integer steps, then reads of
  * one word in each page of so much memory, each of which says where the next one is.
@@ -901,20 +970,26 @@ static void used(long whose, word *own, word *kernel)
  * instruction of the process or of the program it runs, and from its last one until its maker hears.
  * All by the monotonic clock, which every process reads alike. The processes are made by fork, by fork
  * and exec, and by vfork and exec.
+ *
+ * How long the maker itself was on a processor until it goes on is a line of its own: the rest of that time
+ * it waited, for the host or for a turn on a processor, and not for its own work.
  */
 #define MOST_STEPS 32
 static void time_steps(char *own, char **environment, word rounds)
 {
-	static const char *const lines[3][4] = {
+	static const char *const lines[3][5] = {
 		{ "fork, until the maker goes on", "... until the child's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 		{ "fork and exec, until the maker goes on", "... until the program's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 		{ "vfork and exec, until the maker goes on",
 		  "... until the program's first instruction",
-		  "... its last, until the maker hears of its end", "... all of it" },
+		  "... its last, until the maker hears of its end", "... all of it",
+		  "... on a processor, until its maker goes on" },
 	};
-	static word times[4][MOST_STEPS];
+	static word times[5][MOST_STEPS];
 	char place[2] = { 0, 0 };
 	char *arguments[] = { own, "+", place, 0 };
 	half pipe[2];
@@ -931,7 +1006,7 @@ static void time_steps(char *own, char **environment, word rounds)
 		used(0, &before[0], &before[1]);
 		used(-1, &before[2], &before[3]);
 		for (at = 0; at < rounds; at++) {
-			word from = clock_now(), goes_on, began, heard;
+			word ran = ran_now(), from = clock_now(), goes_on, began, heard;
 			half status = 0;
 			long child;
 
@@ -953,6 +1028,7 @@ static void time_steps(char *own, char **environment, word rounds)
 				}
 			}
 			goes_on = clock_now();
+			times[4][at] = ran_now() - ran;
 			must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
 			heard = clock_now();
 			if (status != ANSWER << 8)
@@ -965,7 +1041,7 @@ static void time_steps(char *own, char **environment, word rounds)
 		}
 		used(0, &after[0], &after[1]);
 		used(-1, &after[2], &after[3]);
-		for (line_of = 0; line_of < 4; line_of++)
+		for (line_of = 0; line_of < 5; line_of++)
 			tell_times(lines[way][line_of], times[line_of], rounds);
 		put("cost: ... on a processor (ns), the maker's code and kernel, the child's:");
 		for (processor = 0; processor < 4; processor++)
@@ -1680,7 +1756,6 @@ static void check_known(void)
  * Much of a file read at once: to where the program's pages begin, and 32 bytes after, where each of
  * the file's pages is in two of the program's.
  */
-#define MIB (256 * PAGE)
 static void time_much(const char *folder, word rounds)
 {
 	static const char *const what[2][3] = {
@@ -2912,11 +2987,21 @@ void begin(word *start)
 		time_much(arguments[2], 200);
 		leave(far_too_long ? 2 : ANSWER);
 	}
+	if (count > 1 && same(arguments[1], "much")) {
+		for (at = 0; at < 3; at++) {
+			time_new(256 * MIB / PAGE, 1);
+			time_new(64 * MIB / PAGE, 17);
+		}
+		time_new(2048 * MIB / PAGE, 1);
+		leave(ANSWER);
+	}
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
 	time_signals(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
+	time_new((part == 1 ? 256 : 16) * MIB / PAGE, 1);
+	time_new((part == 1 ? 64 : 4) * MIB / PAGE, 17);
 	time_copies(arguments[0], 200 / part);
 	time_file(0, ROUNDS / part);
 	time_much(0, 200 / part);
@@ -2940,7 +3025,8 @@ void begin(word *start)
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
-	time_steps(arguments[0], environment, part == 1 ? 20 : 4);
+	/* Whether a processor is free for the maker differs from one to the next: four of them say little. */
+	time_steps(arguments[0], environment, 20);
 	grow();
 	time_processes(arguments[0], environment, part == 1 ? 10 : 3, "as large as an app: made",
 		       "as large as an app: ended and waited for",

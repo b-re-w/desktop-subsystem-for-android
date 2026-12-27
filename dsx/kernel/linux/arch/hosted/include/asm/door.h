@@ -80,6 +80,12 @@ struct hosted_door {
 	 * anyway before it runs on.
 	 */
 	unsigned int owes;
+	/*
+	 * On the host's counter, for a kernel made to be measured: when the host last had the program's own code
+	 * go on, and when the thread last left its compartment, for whatever. A host that is not made for that
+	 * writes neither, and 0 is for not known.
+	 */
+	unsigned long resumed, left;
 	/* The call reads and writes nothing of the program's memory after it changed that (`owes`). */
 	bool changes_only;
 	/*
@@ -98,6 +104,10 @@ struct hosted_door {
 #define HOSTED_DOOR_TURN	(8 + 8 * HOSTED_DOOR_WORDS + 16)
 _Static_assert(__builtin_offsetof(struct hosted_door, turn) == HOSTED_DOOR_TURN,
 	       "the host looks elsewhere for whether a thread has the lock of its queue");
+
+#define HOSTED_DOOR_RESUMED	(HOSTED_DOOR_TURN + 8)
+_Static_assert(__builtin_offsetof(struct hosted_door, resumed) == HOSTED_DOOR_RESUMED,
+	       "the host writes elsewhere when a program goes on");
 
 struct hosted_host;
 struct pt_regs;

@@ -1491,6 +1491,9 @@ DSA_SERVED_INSTANCES = {
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
     "VENDOR/bin/hw/dsa-health": ("aidl", "android.hardware.health", "IHealth", "default"),
     "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
+    # It serves the radio's config, messaging, modem, network and SIM interfaces, which the same
+    # fragment declares (RADIO_INSTANCES).
+    "VENDOR/bin/hw/dsa-radio": ("aidl", "android.hardware.radio.messaging", "IRadioMessaging", "slot1"),
     "VENDOR/bin/hw/dsa-bluetooth": ("aidl", "android.hardware.bluetooth", "IBluetoothHci", "default"),
     "VENDOR/bin/hw/dsa-codec2": ("aidl", "android.hardware.media.c2", "IComponentStore", "default"),
     "VENDOR/bin/hw/dsa-sensors": ("aidl", "android.hardware.sensors", "ISensors", "default"),
@@ -4259,6 +4262,48 @@ CUTTLEFISH_GNSS_FOLDERS = [
     "VENDOR/etc/init/",
     "VENDOR/etc/vintf/manifest/",
 ]
+# DSA's radio HAL (subsystems/dsa/guest/radio), which lends Android the text messages of the host's
+# modem. Its service is disabled, and dsa-cellular.rc enables it in a boot the host gives a SIM, so
+# no other boot has its process. It runs in the vendor policy's radio HAL domain; radio.cil lets it
+# reach dsa-channeld, which gives it, and nobody else, what the modem says.
+RADIO_DIR = REPO / "subsystems/dsa/guest/radio"
+RADIO_FILES = {
+    "VENDOR/bin/hw/dsa-radio": None,
+    "VENDOR/etc/init/dsa-radio.rc": RADIO_DIR / "dsa-radio.rc",
+    "VENDOR/etc/vintf/manifest/dsa-radio.xml": RADIO_DIR / "dsa-radio.xml",
+}
+RADIO_CONTEXT = "/vendor/bin/hw/dsa-radio u:object_r:hal_radio_default_exec:s0"
+RADIO_INSTANCES = [
+    ("aidl", "android.hardware.radio.config", "IRadioConfig", "default"),
+    ("aidl", "android.hardware.radio.messaging", "IRadioMessaging", "slot1"),
+    ("aidl", "android.hardware.radio.modem", "IRadioModem", "slot1"),
+    ("aidl", "android.hardware.radio.network", "IRadioNetwork", "slot1"),
+    ("aidl", "android.hardware.radio.sim", "IRadioSim", "slot1"),
+]
+
+
+def radio_problems(names, read):
+    """The problems with an image's radio HAL, given the names in its target files and a function
+    that reads one."""
+    problems = [f"{name} is missing, so a computer's SIM carries no messages"
+                for name in RADIO_FILES if name not in names]
+    rc = "VENDOR/etc/init/dsa-radio.rc"
+    if rc in names:
+        lines = [line.strip() for line in read(rc).decode(errors="replace").splitlines()]
+        if "disabled" not in lines or any(line.startswith("on ") for line in lines):
+            problems.append("dsa-radio.rc starts dsa-radio in a boot without a SIM")
+    manifest = "VENDOR/etc/vintf/manifest/dsa-radio.xml"
+    if manifest in names:
+        declared = vintf_instances(read(manifest))
+        for instance in RADIO_INSTANCES:
+            if instance not in declared:
+                problems.append(f"dsa-radio.xml does not declare {instance[1]}.{instance[2]}/{instance[3]}")
+    contexts = "META/file_contexts.bin"
+    if contexts in names and b"/vendor/bin/hw/dsa-radio" not in read(contexts):
+        problems.append(f"{contexts} does not label dsa-radio, so init refuses to start it")
+    return problems
+
+
 # DSA's Bluetooth HAL (subsystems/dsa/guest/bluetooth), a virtual controller that lends the host's
 # Bluetooth to Android's stack, in the place of Cuttlefish's (com.google.cf.bt, removed with the
 # other HALs the guest has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
@@ -4323,6 +4368,8 @@ CELLULAR_MOUNTS = [
     f"lowerdir=/system/etc/dsa/cellular/{folder}:/system/{folder}" for folder in CELLULAR_APP_FOLDERS
 ] + ["mount none /vendor/etc/dsa/cellular-features.xml "
      "/vendor/etc/permissions/dsa-unavailable-features.xml bind"]
+# init starts the radio HAL with the other HALs, in this boot alone.
+CELLULAR_HAL_START = "enable vendor.dsa-radio"
 # The properties of a boot, by whether it has the SIM and whether it has the Google apps: the
 # fingerprint that makes the boot after a change of either an upgrade. Both set the one partition's
 # the image does not have, so a boot with both needs a value of its own.
@@ -4396,6 +4443,8 @@ def cellular_problems(names, read):
     for mount in CELLULAR_MOUNTS:
         if mount not in laid:
             problems.append(f"dsa-cellular.rc does not lay a boot's telephony over the system ({mount})")
+    if CELLULAR_HAL_START not in laid:
+        problems.append("dsa-cellular.rc does not start the radio HAL, and Android's phone process waits for it")
     for app in CELLULAR_APPS:
         if not any(re.fullmatch(rf"{CELLULAR_FOLDER}/(?:priv-)?app/{app}/{app}\.apk", name) for name in names):
             problems.append(f"{CELLULAR_FOLDER} has no {app}, so a computer's SIM carries no messages")
@@ -6297,6 +6346,9 @@ SHELL_SOCKET = "/dev/socket/dsa_shell"
 SHELL_SOCKET_CONTEXT = (rf"{SHELL_SOCKET} ", f"{SHELL_SOCKET} u:object_r:dsa_shell_socket:s0")
 # Features the guest lacks; SystemConfig drops them wherever else they are declared.
 UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
+# Parts of Android's own apps that nothing in the guest has a use for, turned off as the package
+# manager reads the apps (unused-apps.xml), so nothing starts them.
+UNUSED_APPS = "VENDOR/etc/permissions/dsa-unused-apps.xml"
 # The PC feature (android.hardware.type.pc), declared only when the user's device identity says
 # the device is a PC. SystemConfig reads vendor/etc/permissions/sku_<sku> when the boot sets
 # ro.boot.product.vendor.sku, and the host's boot properties set it to `pc` for a PC, so the
@@ -7478,7 +7530,7 @@ AGENT_FS_CONFIG = [
 
 def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power=False, codec2=False,
                                 audio=False, gnss=False, sensors=False,
-                                camera=False, keymint=False, bluetooth=False):
+                                camera=False, keymint=False, bluetooth=False, radio=False):
     """Adds same_process_hal_file contexts for guest graphics libraries if not present, and
     opens the DRM cards to every graphics client.
 
@@ -7518,6 +7570,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-audio", AUDIO_CONTEXT))
     if gnss:
         entries.append((r"/vendor/bin/hw/dsa-gnss", GNSS_CONTEXT))
+    if radio:
+        entries.append((r"/vendor/bin/hw/dsa-radio", RADIO_CONTEXT))
     if bluetooth:
         entries.append((r"/vendor/bin/hw/dsa-bluetooth", BLUETOOTH_CONTEXT))
         entries.append((f"{BLUETOOTH_DATA_DIR}(", BLUETOOTH_DATA_CONTEXT))
@@ -7644,7 +7698,7 @@ def add_filesystem_config(fs_config_text, rules):
 
 def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=False, power=False,
                                     codec2=False, audio=False, gnss=False, sensors=False,
-                                    camera=False, keymint=False, bluetooth=False):
+                                    camera=False, keymint=False, bluetooth=False, radio=False):
     """Adds filesystem configuration entries for the files DSA adds to vendor if not present."""
     lines = fs_config_text.splitlines()
     entries = [
@@ -7660,6 +7714,8 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
          "vendor/etc/selinux/vendor_service_contexts 0 0 644 capabilities=0x0"),
         ("vendor/etc/permissions/dsa-unavailable-features.xml",
          "vendor/etc/permissions/dsa-unavailable-features.xml 0 0 644 capabilities=0x0"),
+        ("vendor/etc/permissions/dsa-unused-apps.xml",
+         "vendor/etc/permissions/dsa-unused-apps.xml 0 0 644 capabilities=0x0"),
         ("vendor/etc/dsa/cellular-features.xml",
          "vendor/etc/dsa/cellular-features.xml 0 0 644 capabilities=0x0"),
         ("vendor/etc/permissions/sku_pc",
@@ -7683,6 +7739,7 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
         ]
     for name in ((list(POWER_FILES) if power else []) + (list(CODEC2_FILES) if codec2 else [])
                  + (list(GNSS_FILES) if gnss else [])
+                 + (list(RADIO_FILES) if radio else [])
                  + (list(BLUETOOTH_FILES) if bluetooth else [])
                  + (list(SENSORS_FILES) if sensors else [])
                  + (list(CAMERA_FILES) if camera else [])):
@@ -7713,6 +7770,7 @@ TERMINAL_POLICY = HERE / "sepolicy/terminal.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
+RADIO_POLICY = HERE / "sepolicy/radio.cil"
 # The guest programs that reach dsa-channeld through the shared channel client
 # (subsystems/dsa/guest/channel_link). Each subscribes when servicemanager calls it back with the daemon's
 # registration, a binder call SELinux refuses unless a rule lets servicemanager call the
@@ -7726,6 +7784,7 @@ CHANNEL_CALLBACK_HALS = [
     ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
      "an app's biometric prompt never hears the host's owner check"),
     ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
+    ("dsa-radio", "hal_telephony_server", "radio.cil", "a computer's SIM carries no messages"),
     ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
 ]
 CODEC2_POLICY = HERE / "sepolicy/codec2.cil"
@@ -8271,7 +8330,7 @@ def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_vers
 
 def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=None, channeld=None,
            agent=None, hwcomposer=None, framework_overlay=None, settings_overlay=None, power_hal=None,
-           codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None,
+           codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None, radio_hal=None,
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
            arch=None, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
@@ -8284,7 +8343,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
     and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
     when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
-    Bluetooth features it brings back, when `bluetooth_hal` names it, and DSA's sensors HAL in
+    Bluetooth features it brings back, when `bluetooth_hal` names it, and DSA's radio HAL, which
+    lends the host's modem for text messages, when `radio_hal` names it, and DSA's sensors HAL in
     place of Cuttlefish's when `sensors`
     names it, and DSA's camera HAL, which lends the host's cameras, in place of Cuttlefish's
     emulated cameras when `camera` names it, and the default ARM translation package's system
@@ -8366,6 +8426,15 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             for name, source in BLUETOOTH_FILES.items()
         }
     has_bluetooth = bluetooth_payloads is not None
+    radio_payloads = None
+    if radio_hal is not None:
+        if channeld is None:
+            raise ValueError("the radio HAL reaches the host through dsa-channeld; give --channeld too")
+        radio_payloads = {
+            name: Path(radio_hal).read_bytes() if source is None else source.read_bytes()
+            for name, source in RADIO_FILES.items()
+        }
+    has_radio = radio_payloads is not None
     sensors_payloads = None
     if sensors is not None:
         sensors_payloads = {
@@ -8389,7 +8458,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         overlay_payload, settings_overlay_payload, *design_payloads.values(),
         *(power_payloads or {}).values(), *(codec2_payloads or {}).values(),
         audio_payload, *(gnss_payloads or {}).values(), *(bluetooth_payloads or {}).values(),
-        *(sensors_payloads or {}).values(),
+        *(radio_payloads or {}).values(), *(sensors_payloads or {}).values(),
         *(camera_payloads or {}).values(), *(framework or {}).values(),
         *(default_apps_payloads or {}).values(),
     ])
@@ -8518,6 +8587,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if has_gnss:
                 # The GNSS HAL reaches the daemon.
                 plat_patched += "\n" + GNSS_POLICY.read_text()
+            if has_radio:
+                # The radio HAL reaches the daemon.
+                plat_patched += "\n" + RADIO_POLICY.read_text()
             if has_bluetooth:
                 # The Bluetooth HAL reaches the daemon.
                 plat_patched += "\n" + BLUETOOTH_POLICY.read_text()
@@ -8574,7 +8646,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 text = update_plat_file_contexts(text)
             if name == "VENDOR/etc/selinux/vendor_file_contexts":
                 text = update_vendor_file_contexts(text, channeld_payload is not None, has_hwcomposer,
-                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
+                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
         # A new /data made small: the ext4 the guest lays on a wiped /data partition, made with
@@ -8793,7 +8865,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                             text += f"{prefix}{HOSTED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
-                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
+                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
                         if overlay_payload is not None:
                             text = add_filesystem_config(text, FRAMEWORK_OVERLAY_FS_CONFIG)
                         if settings_overlay_payload is not None:
@@ -8814,7 +8886,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in ("VENDOR/etc/selinux/vendor_file_contexts", "META/vendor_file_contexts"):
                     data = update_vendor_file_contexts(data.decode(), channeld_payload is not None,
                                                        has_hwcomposer, has_power, codec2=has_codec2,
-                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth).encode()
+                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio).encode()
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
                 elif name == VENDOR_SERVICE_CONTEXTS:
@@ -8888,6 +8960,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
         zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth, fingerprint=has_power))
+        zout.writestr(UNUSED_APPS, (HERE / "unused-apps.xml").read_bytes())
         zout.writestr(CELLULAR_FEATURES_FILE, cellular_features(has_bluetooth, fingerprint=has_power))
         zout.writestr(CELLULAR_RC, (HERE / "dsa-cellular.rc").read_bytes())
         for name, text in cellular_prop_files().items():
@@ -8922,6 +8995,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(AUDIO_RC, (AUDIO_DIR / "dsa-audio.rc").read_bytes())
         if has_gnss:
             for name, payload in gnss_payloads.items():
+                zout.writestr(name, payload)
+        if has_radio:
+            for name, payload in radio_payloads.items():
                 zout.writestr(name, payload)
         if has_bluetooth:
             for name, payload in bluetooth_payloads.items():
@@ -8971,7 +9047,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             replaced_vulkan_payload = True
         if "VENDOR/etc/selinux/vendor_file_contexts" not in names:
             contexts = update_vendor_file_contexts("", channeld_payload is not None, has_hwcomposer, has_power,
-                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth)
+                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
             if widevine_hal:
                 contexts = with_widevine_file_contexts(contexts)
             zout.writestr("VENDOR/etc/selinux/vendor_file_contexts", contexts.encode())
@@ -11624,6 +11700,9 @@ def main():
     parser.add_argument("--gnss-hal", type=Path,
                         help="DSA's GNSS HAL (dsa-gnss) built for the guest; it replaces Cuttlefish's "
                              "and gives the guest the host computer's location")
+    parser.add_argument("--radio-hal", type=Path,
+                        help="DSA's radio HAL (dsa-radio) built for the guest; it lends the text messages "
+                             "of the host computer's modem to Android, in a boot the host gives a SIM")
     parser.add_argument("--bluetooth-hal", type=Path,
                         help="DSA's Bluetooth HAL (dsa-bluetooth) built for the guest; it lends the "
                              "host computer's Bluetooth to the apps, and brings the Bluetooth features back")
@@ -11739,6 +11818,7 @@ def main():
            otatools=otatools, channeld=args.channeld, agent=args.agent, hwcomposer=args.hwcomposer,
            framework_overlay=framework_overlay, settings_overlay=settings_overlay, power_hal=args.power_hal,
            codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal, bluetooth_hal=args.bluetooth_hal,
+           radio_hal=args.radio_hal,
            sensors=args.sensors, camera=args.camera, arm_translation=args.arm_translation,
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
            arch=args.arch,

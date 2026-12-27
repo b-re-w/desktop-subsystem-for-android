@@ -31,6 +31,8 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
 /* Whether they say nothing at all of it, with the lock of the address space. */
 bool hosted_page_none(struct mm_struct *mm, unsigned long address);
+/* The same without the lock of the address space, with the interrupts off. It may be another a moment later. */
+bool hosted_page_none_now(struct mm_struct *mm, unsigned long address);
 
 /* Whether the tables hold a page at `address` attached for `access` (HOSTED_ACCESS_*). */
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access);
@@ -50,7 +52,12 @@ void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
  * of the address space.
  */
 void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped);
-/* The last page of a run is there: the host is told of them all. */
+/*
+ * The host is told of the pages of a run that came so far, by a caller that holds the lock of the address
+ * space.
+ */
+void hosted_run_tell(struct mm_struct *mm, struct hosted_run *run);
+/* The last page of a run is there: the host is told of them all, and what is left of its pages is free. */
 void hosted_run_end(struct mm_struct *mm, struct hosted_run *run);
 
 /*
@@ -87,6 +94,8 @@ void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long
 void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end);
 /* The same for what the task changed and for what others did who have not told the host yet. */
 void hosted_gather_flush_all(struct mm_struct *mm);
+/* The pages of a flush are let go of next. */
+void hosted_pages_go(void);
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

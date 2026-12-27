@@ -9,17 +9,18 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED, OWN_DESCRIPTOR};
+mod guest_thread;
+
+use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED};
 use dsx_syscall::pass::{
-    self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ, READ_AT,
+    self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, MARKED, READ, READ_AT,
 };
-use dsx_syscall::trap::{self, Memory, Setup};
+use dsx_syscall::trap::{self, Setup};
+use guest_thread::GuestThread;
 
 /// The host process's own pages in these tests: the test program and its libraries are there,
 /// and the guest's code below. In a guest process the guest's kernel sets far fewer aside.
 const HOST: std::ops::Range<u64> = 0x4000_0000_0000..1 << 48;
-/// Where the guest's kernel set aside the host's pages for the guest thread's handler.
-const THREAD_HOST_AT: u64 = 0x3900_0000;
 const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
@@ -30,32 +31,6 @@ const FUTEX: u64 = libc::SYS_futex as u64;
 const WAIT: u64 = libc::FUTEX_WAIT as u64;
 const WAKE: u64 = libc::FUTEX_WAKE as u64;
 const PRIVATE: u64 = libc::FUTEX_PRIVATE_FLAG as u64;
-
-/// A test's guest process keeps no memory of its own for the kernel: nothing to follow.
-struct NoMemory;
-
-impl Memory for NoMemory {
-    fn apply(&self) -> bool {
-        true
-    }
-    fn renew(&self, _changes_at: u64, _changes_pages: u64) -> bool {
-        true
-    }
-    fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
-        None
-    }
-    fn make_way(&self, _address: u64, _len: u64) -> bool {
-        true
-    }
-    fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
-        false
-    }
-    fn write_kernel(&self, _at: u64, _bytes: &[u8]) -> bool {
-        false
-    }
-}
-
-static NO_MEMORY: NoMemory = NoMemory;
 
 /// Words a child writes and its parent reads once it ended.
 struct Shared(*mut u64);
@@ -120,6 +95,36 @@ fn run_from(at: *mut u8) {
     assert_eq!(unsafe { libc::mprotect(at.cast(), 4096, protection) }, 0);
 }
 
+/// Has `handler` called for SIGSYS, and return to the code at `back`.
+fn handled_by(handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void), back: u64) {
+    /// `struct sigaction` as the host's kernel takes it, which the C library's differs from.
+    #[repr(C)]
+    struct Action {
+        handler: usize,
+        flags: u64,
+        back: u64,
+        mask: u64,
+    }
+    const SA_RESTORER: u64 = 0x0400_0000;
+    let action = Action {
+        handler: handler as usize,
+        flags: libc::SA_SIGINFO as u64 | SA_RESTORER,
+        back,
+        mask: 0,
+    };
+    // SAFETY: a whole action in the kernel's layout, whose mask is eight bytes long.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigaction,
+            libc::SIGSYS,
+            std::ptr::from_ref(&action),
+            0u64,
+            8u64,
+        )
+    };
+    assert_eq!(done, 0);
+}
+
 /// Maps `len` bytes at exactly `at`, for the guest's code or its stack.
 fn map_at(at: u64, len: usize) -> *mut u8 {
     let protection = libc::PROT_READ | libc::PROT_WRITE;
@@ -152,13 +157,6 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 processor::set_result(context, 0x7eed);
             }
         }
-        // SAFETY: a zeroed sigaction with a handler and SA_SIGINFO is whole.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_sigsys as *const () as usize;
-            action.sa_flags = libc::SA_SIGINFO;
-            libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut());
-        }
         let code = map_at(CODE_AT, 4096);
         let calls = [FUTEX, GETPID];
         for (index, number) in calls.iter().enumerate() {
@@ -168,29 +166,54 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), code.add(index * 64), bytes.len())
             };
         }
-        run_from(code);
-        let program = pass::filter(&List::first(), Processor::this().unwrap(), &HOST).unwrap();
-        pass::install(&program, false).unwrap();
-        type Guest = extern "C" fn(u64, u64, u64, u64) -> u64;
-        // SAFETY: the page holds the code written above.
-        let futex: Guest = unsafe { std::mem::transmute(CODE_AT as usize) };
+        // Where the handler returns to. The C library's way back has no mark, and the filter refuses
+        // it: a guest process has a way back of its own.
+        let back = calls_code(&[(libc::SYS_rt_sigreturn as u64, [0, 0, 0, 0, 0, MARKED])]);
         // SAFETY: as above.
-        let getpid: Guest = unsafe { std::mem::transmute(CODE_AT as usize + 64) };
-        let word = 0u32;
-        let at = std::ptr::from_ref(&word) as u64;
-        // A wake within the process passes: the host's kernel answers that nobody waits, and no
-        // SIGSYS is raised.
-        shared.set(0, futex(at, WAKE | PRIVATE, 1, 0));
-        shared.set(1, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
-        // A wait reads the word, so the handler makes it: SIGSYS, and the handler's answer is the
-        // call's result.
-        shared.set(3, futex(at, WAIT | PRIVATE, 1, 0));
-        shared.set(4, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
-        shared.set(5, getpid(0, 0, 0, 0));
-        shared.set(6, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
-        // The host process's own code makes any call it likes.
-        // SAFETY: plain call.
-        shared.set(7, unsafe { libc::getpid() } as u64);
+        unsafe { std::ptr::copy_nonoverlapping(back.as_ptr(), code.add(128), back.len()) };
+        run_from(code);
+        handled_by(on_sigsys, CODE_AT + 128);
+        let program = pass::filter(&List::first(), Processor::this().unwrap(), 0).unwrap();
+        let words = shared.0 as u64;
+        let guest = std::thread::spawn(move || {
+            let shared = Shared(words as *mut u64);
+            pass::install(&program, false).unwrap();
+            type Guest = extern "C" fn(u64, u64, u64, u64) -> u64;
+            // SAFETY: the page holds the code written above.
+            let futex: Guest = unsafe { std::mem::transmute(CODE_AT as usize) };
+            // SAFETY: as above.
+            let getpid: Guest = unsafe { std::mem::transmute(CODE_AT as usize + 64) };
+            let word = 0u32;
+            let at = std::ptr::from_ref(&word) as u64;
+            // A wake within the process passes: the host's kernel answers that nobody waits, and no
+            // SIGSYS is raised.
+            shared.set(0, futex(at, WAKE | PRIVATE, 1, 0));
+            shared.set(1, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
+            // A wait reads the word, so the handler makes it: SIGSYS, and the handler's answer is the
+            // call's result.
+            shared.set(3, futex(at, WAIT | PRIVATE, 1, 0));
+            shared.set(4, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
+            shared.set(5, getpid(0, 0, 0, 0));
+            shared.set(6, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
+            // The host process's own code may make no call that the guest's may not: where it is
+            // says nothing about who called it, and neither does the mark.
+            // SAFETY: plain calls.
+            unsafe {
+                shared.set(7, libc::getpid() as u64);
+                let marked = libc::syscall(libc::SYS_getpid, 0u64, 0u64, 0u64, 0u64, 0u64, MARKED);
+                shared.set(8, marked as u64);
+                // Nothing of the C library's could end the thread any more.
+                loop {
+                    libc::syscall(libc::SYS_exit, 0u64, 0u64, 0u64, 0u64, 0u64, MARKED);
+                }
+            }
+        });
+        let guest = std::os::unix::thread::JoinHandleExt::into_pthread_t(guest);
+        // SAFETY: the thread is joined once.
+        assert_eq!(
+            unsafe { libc::pthread_join(guest, std::ptr::null_mut()) },
+            0
+        );
     });
     assert_eq!(status, 0);
     assert_eq!(shared.get(0), 0, "the passed call failed");
@@ -199,76 +222,131 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
     assert_eq!(shared.get(4), FUTEX + 1);
     assert_eq!(shared.get(5), 0x7eed);
     assert_eq!(shared.get(6), GETPID + 1);
-    assert_ne!(shared.get(7), 0x7eed);
+    assert_eq!(shared.get(7), 0x7eed, "a call from the host's code ran");
+    assert_eq!(shared.get(8), 0x7eed, "a marked call off the list ran");
 }
 
-/// The kernel's process holds the sockets a guest process made, and connects them on the guest
-/// kernel's processors. Whatever runs in the guest process, that never waits.
+/// The kernel's process holds the sockets of a guest process's connections, and connects them on
+/// the guest kernel's processors. Whatever runs in the guest process, that never waits.
 #[test]
 fn nfr5_a_guest_process_cannot_have_a_shared_socket_wait() {
-    let status = in_child(|| {
-        let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        // SAFETY: plain values.
-        let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
-        assert!(socket >= 0);
-        let program = pass::filter(&List::first(), Processor::this().unwrap(), &HOST).unwrap();
-        pass::install(&program, false).unwrap();
-        // From here on as code that broke into the host process's own, which every call here
-        // comes from.
-        let refused = |done: i32| {
-            assert_eq!(done, -1);
-            let why = std::io::Error::last_os_error();
-            assert_eq!(why.raw_os_error(), Some(libc::EPERM));
-        };
-        // SAFETY: plain values, and room of this frame's as large as is said.
-        unsafe {
-            refused(libc::fcntl(socket, libc::F_SETFL, 0));
-            let mut off: libc::c_int = 0;
-            refused(libc::ioctl(socket, libc::FIONBIO, &mut off));
-            let long = libc::linger {
-                l_onoff: 1,
-                l_linger: 60_000,
-            };
-            refused(libc::setsockopt(
-                socket,
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                std::ptr::from_ref(&long).cast(),
-                std::mem::size_of_val(&long) as libc::socklen_t,
-            ));
-            let flags = libc::fcntl(socket, libc::F_GETFL);
-            assert_ne!(flags & libc::O_NONBLOCK, 0);
-            // What does not take it off is the process's own business.
-            assert_eq!(libc::fcntl(socket, libc::F_SETFL, flags), 0);
+    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    assert!(socket >= 0);
+    let program = pass::filter(&List::first(), Processor::this().unwrap(), 0).unwrap();
+    let mut off: libc::c_int = 0;
+    let long = libc::linger {
+        l_onoff: 1,
+        l_linger: 60_000,
+    };
+    let calls = [
+        (libc::SYS_fcntl, [libc::F_SETFL as u64, 0, 0, 0]),
+        (
+            libc::SYS_ioctl,
+            [libc::FIONBIO, std::ptr::from_mut(&mut off) as u64, 0, 0],
+        ),
+        (
+            libc::SYS_setsockopt,
+            [
+                libc::SOL_SOCKET as u64,
+                libc::SO_LINGER as u64,
+                std::ptr::from_ref(&long) as u64,
+                std::mem::size_of_val(&long) as u64,
+            ],
+        ),
+    ];
+    for (number, [second, third, fourth, fifth]) in calls {
+        for by_descriptor in [None, Some(false), Some(true)] {
+            let plain = [socket as u64, second, third, fourth, fifth, 0];
+            let [a, b, c, d, e, f] =
+                by_descriptor.map_or(plain, |marks| pass::marked(marks, plain));
+            // As code that broke into the host process's own, which every call here comes from.
+            let status = in_child(|| {
+                pass::install(&program, false).unwrap();
+                // SAFETY: pointers to this frame's own, which live through the call.
+                unsafe { libc::syscall(number, a, b, c, d, e, f) };
+            });
+            assert_eq!(status, -libc::SIGSYS, "the call {number} ran");
         }
-    });
-    assert_eq!(status, 0);
+    }
+    // The child had the same socket, with one set of flags for both.
+    let mut linger = libc::linger {
+        l_onoff: 0,
+        l_linger: 0,
+    };
+    let mut length = std::mem::size_of_val(&linger) as libc::socklen_t;
+    // SAFETY: plain values, and room of this frame's as large as is said.
+    unsafe {
+        assert_ne!(libc::fcntl(socket, libc::F_GETFL) & libc::O_NONBLOCK, 0);
+        let asked = libc::getsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            std::ptr::from_mut(&mut linger).cast(),
+            &mut length,
+        );
+        assert_eq!((asked, linger.l_onoff), (0, 0));
+        libc::close(socket);
+    }
 }
 
-/// Sends `descriptor` over `socket` with SCM_RIGHTS, as the kernel's process gives a guest
-/// process a host descriptor.
-fn send_descriptor(socket: i32, descriptor: i32) {
-    let mut byte = 0u8;
-    let mut io = libc::iovec {
-        iov_base: std::ptr::from_mut(&mut byte).cast(),
-        iov_len: 1,
-    };
-    let mut control = [0u64; 4];
-    // SAFETY: a zeroed msghdr is valid; its buffers are this frame's.
-    unsafe {
-        let mut message: libc::msghdr = std::mem::zeroed();
-        message.msg_iov = &mut io;
-        message.msg_iovlen = 1;
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = libc::CMSG_SPACE(4) as usize;
-        let header = libc::CMSG_FIRSTHDR(&message);
-        (*header).cmsg_level = libc::SOL_SOCKET;
-        (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(4) as usize;
-        libc::CMSG_DATA(header)
-            .cast::<i32>()
-            .write_unaligned(descriptor);
-        assert_eq!(libc::sendmsg(socket, &message, 0), 1);
+/// What a waiting thread's code had in the processor is where the thread says, and is read and
+/// written without a word to it. Nothing is read elsewhere.
+fn looked_at_from_outside(kernel: &Channel, results_at: u64) {
+    let first = processor::frame(0, STACK_AT + STACK_LEN as u64, results_at);
+    let (registers, state) = guest_thread::waiting(kernel, |it| {
+        (it.registers().unwrap(), it.extended().unwrap())
+    });
+    // The code changed neither its stack nor where its results go.
+    for (now, first) in registers.iter().zip(first).filter(|it| it.1 > 0xffff) {
+        assert_eq!(*now, first);
+    }
+    // Every processor's begins with its floating point registers, which take 512 bytes.
+    let (mut bytes, parts) = state.clone();
+    assert!(bytes.len() >= 512);
+    let last = processor::LAST_VECTOR;
+    bytes[last.clone()].fill(0x5a);
+    guest_thread::waiting(kernel, |it| {
+        assert!(it.set_extended(&bytes));
+        let (now, its) = it.extended().unwrap();
+        assert_eq!((&now[last.clone()], its), (&bytes[last], parts));
+        assert!(!it.set_extended(&bytes[..100]));
+        assert!(it.set_extended(&state.0));
+    });
+    // Each of them is a call to the host when the kernel's process makes it.
+    let (reads, writes) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    guest_thread::waiting(kernel, |it| {
+        let counted = trap::Waiting {
+            stands: it.stands,
+            pages: it.pages.clone(),
+            read: &|at, into| {
+                reads.set(reads.get() + 1);
+                (it.read)(at, into)
+            },
+            write: &|at, bytes| {
+                writes.set(writes.get() + 1);
+                (it.write)(at, bytes)
+            },
+        };
+        // An ARM64 frame says where the rest is when its records do not fit in it.
+        let most = if cfg!(target_arch = "x86_64") { 1 } else { 2 };
+        assert_eq!(counted.extended().unwrap(), state);
+        assert!((1..=most).contains(&reads.take()) && writes.take() == 0);
+        assert!(counted.set_extended(&state.0));
+        assert!((1..=most).contains(&reads.take()) && writes.take() == 1);
+        assert_eq!(it.extended().unwrap(), state);
+    });
+    for pages in [0..kernel.stands()[0], kernel.stands()[0] + 4096..1 << 47] {
+        let none = trap::Waiting {
+            stands: kernel.stands(),
+            pages,
+            read: &|_, _| panic!("read outside the thread's pages"),
+            write: &|_, _| panic!("wrote outside the thread's pages"),
+        };
+        assert_eq!(none.registers(), None);
+        assert_eq!(none.extended(), None);
+        assert!(!none.set_extended(&bytes));
     }
 }
 
@@ -285,14 +363,6 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             assert_eq!(libc::write(pipe[1], b"xy".as_ptr().cast(), 2), 2);
             assert_eq!(libc::dup2(pipe[0], guests_from + 5), guests_from + 5);
         }
-        let mut sockets = [0; 2];
-        // SAFETY: as above.
-        unsafe {
-            assert_eq!(
-                libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sockets.as_mut_ptr()),
-                0
-            );
-        }
         // The table the kernel's process writes: descriptor 5 is passed for reading.
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
         // SAFETY: the mapping is the table's, aligned and long enough.
@@ -308,26 +378,19 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
         map_at(STACK_AT, STACK_LEN);
         let results = map_at(0x3800_0000, 4096).cast::<u64>();
 
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::dup(channel.handles()[0] as i32);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
             descriptors: table,
-            socket: sockets[0],
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell: -1,
-            report: 2,
-            memory: &NO_MEMORY,
         })
         .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
 
-        let kernel_socket = sockets[1];
         let results_at = results as u64;
-        let writer = pipe[1];
         let kernel = std::thread::spawn(move || {
             let mut seen = Vec::new();
             let mut done = Vec::new();
@@ -344,15 +407,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                         seen.push(number);
                         match number {
                             GETPID => {
-                                // The guest's kernel passes a descriptor of its own at 9, and from
-                                // now on takes this thread's reads itself.
-                                // SAFETY: the child's own descriptor.
-                                send_descriptor(kernel_socket, unsafe { libc::dup(writer) });
-                                kernel.reply(Reply::TakeDescriptor { number: 9 });
-                                let Some(Request::Done(taken)) = kernel.next() else {
-                                    panic!("no answer to the descriptor");
-                                };
-                                done.push(taken);
+                                // The guest's kernel from now on takes this thread's reads itself.
                                 let mut narrowed = Narrowed::NONE;
                                 narrowed.add(READ_CALL);
                                 let (calls, _) = narrowed.words();
@@ -361,12 +416,12 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                                     calls,
                                     all: false,
                                     monotonic: false,
-                                    all_threads: false,
                                 });
                                 let Some(Request::Done(narrow)) = kernel.next() else {
                                     panic!("no answer to the narrowing");
                                 };
                                 done.push(narrow);
+                                looked_at_from_outside(&kernel, results_at);
                                 kernel.reply(Reply::Return(4242));
                             }
                             READ_CALL => kernel.reply(Reply::Return(77)),
@@ -384,25 +439,18 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             (seen, done)
         });
 
-        let after = trap::enter(channel, THREAD_HOST_AT);
         let (seen, done) = kernel.join().unwrap();
+        guest.ended();
         // SAFETY: the results page is the child's own; the guest thread is done with it.
         let written: [u64; 3] = unsafe { std::array::from_fn(|index| results.add(index).read()) };
         shared.set(0, written[0]);
         shared.set(1, written[1]);
         shared.set(2, written[2]);
-        shared.set(3, (after == trap::After::End) as u64);
         shared.set(4, seen.len() as u64);
         for (index, number) in seen.iter().enumerate().take(8) {
             shared.set(5 + index, *number);
         }
         shared.set(13, done.first().copied().unwrap_or(u64::MAX));
-        shared.set(14, done.get(1).copied().unwrap_or(u64::MAX));
-        // SAFETY: plain call on the child's own descriptor table.
-        shared.set(
-            15,
-            (unsafe { libc::fcntl(guests_from + 9, libc::F_GETFD) } >= 0) as u64,
-        );
         // SAFETY: the buffer is in the guest's page, which the child maps.
         shared.set(16, u64::from(unsafe { *(buffer as *const u8) }));
     });
@@ -414,158 +462,12 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(1), 4242);
     // After the narrowing the same read went to the guest's kernel.
     assert_eq!(shared.get(2), 77);
-    assert_eq!(shared.get(3), 1, "the thread did not end where it entered");
     assert_eq!(shared.get(4), 3);
     assert_eq!(
         [shared.get(5), shared.get(6), shared.get(7)],
         [GETPID, READ_CALL, EXIT]
     );
-    assert_eq!(shared.get(13), 0, "the descriptor was not taken");
-    assert_eq!(shared.get(14), 0, "the filter was not added");
-    assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
-}
-
-/// Which file the descriptor `number` is of: its device and its number there. 0 for none.
-fn file_at(number: i32) -> (u64, u64) {
-    // SAFETY: the structure is plain data, and zero is a valid value of it.
-    let mut about: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: the call writes at most the structure.
-    if unsafe { libc::fstat(number, &mut about) } != 0 {
-        return (0, 0);
-    }
-    (about.st_dev, about.st_ino)
-}
-
-/// Whatever makes a descriptor in the process of a guest, a call the kernel has a thread make, a
-/// library or what the kernel's process sends it, the guest may be given the same number while it is
-/// there. Both stay what they are.
-#[test]
-fn nfr5_a_guest_is_given_no_number_that_its_process_has_a_descriptor_at() {
-    let shared = Shared::new();
-    let status = in_child(|| {
-        let guests_from = trap::allow_descriptors().unwrap() as i32;
-        let mut pipe = [0; 2];
-        let mut sockets = [0; 2];
-        // SAFETY: plain calls on the child's own descriptors.
-        unsafe {
-            assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
-            assert_eq!(
-                libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sockets.as_mut_ptr()),
-                0
-            );
-        }
-        let code = map_at(CODE_AT, 4096);
-        let bytes = calls_code(&[(GETPID, [0; 6]), (EXIT, [0; 6])]);
-        // SAFETY: the page is the child's own and large enough.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
-        run_from(code);
-        map_at(STACK_AT, STACK_LEN);
-        let results = map_at(0x3800_0000, 4096) as u64;
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::dup(channel.handles()[0] as i32);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
-        trap::prepare(Setup {
-            list: List::first(),
-            host: HOST,
-            descriptors: map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096)),
-            socket: sockets[0],
-            bell: -1,
-            report: 2,
-            memory: &NO_MEMORY,
-        })
-        .unwrap();
-
-        let null = c"/dev/null".as_ptr() as u64;
-        let name = c"own".as_ptr() as u64;
-        let own = std::process::id().into();
-        let here = libc::AT_FDCWD as u64;
-        let (inet, datagrams) = (libc::AF_INET as u64, libc::SOCK_DGRAM as u64);
-        let makes = [
-            (libc::SYS_memfd_create, [name, 0, 0, 0, 0, 0]),
-            (libc::SYS_eventfd2, [0; 6]),
-            (libc::SYS_epoll_create1, [0; 6]),
-            (libc::SYS_inotify_init1, [0; 6]),
-            (libc::SYS_openat, [here, null, 0, 0, 0, 0]),
-            (libc::SYS_dup, [2, 0, 0, 0, 0, 0]),
-            (libc::SYS_socket, [inet, datagrams, 0, 0, 0, 0]),
-            (libc::SYS_pidfd_open, [own, 0, 0, 0, 0, 0]),
-        ];
-        let (kernel_socket, given) = (sockets[1], pipe[1]);
-        let kernel = std::thread::spawn(move || {
-            let done = |reply| {
-                kernel.reply(reply);
-                match kernel.next() {
-                    Some(Request::Done(result)) => result as i64,
-                    said => panic!("no answer, but {said:?}"),
-                }
-            };
-            // What is sent stays with the sender too.
-            // SAFETY: the child's own descriptor.
-            let send = || send_descriptor(kernel_socket, unsafe { libc::dup(given) });
-            // One bit for each way to make a descriptor after which something was not as it should.
-            let mut wrong = 0u64;
-            loop {
-                match kernel.next() {
-                    Some(Request::Start { .. }) => {
-                        kernel.reply(Reply::SetFrame(processor::frame(
-                            CODE_AT,
-                            STACK_AT + STACK_LEN as u64,
-                            results,
-                        )));
-                    }
-                    Some(Request::Syscall(Call { number: GETPID, .. })) => {
-                        for way in 0..=makes.len() {
-                            let made = match makes.get(way) {
-                                Some((number, arguments)) => done(Reply::Host(Call {
-                                    number: *number as u64,
-                                    arguments: *arguments,
-                                    next: 0,
-                                })),
-                                None => {
-                                    send();
-                                    done(Reply::TakeDescriptor {
-                                        number: OWN_DESCRIPTOR,
-                                    })
-                                }
-                            };
-                            assert!(made >= 0, "way {way} made no descriptor: {made}");
-                            let was = file_at(made as i32);
-                            // Another file for the guest than the one the process may have by now.
-                            let mut files = [0; 2];
-                            // SAFETY: room for both ends, which are the child's own.
-                            assert_eq!(unsafe { libc::pipe(files.as_mut_ptr()) }, 0);
-                            send_descriptor(kernel_socket, files[0]);
-                            let taken = done(Reply::TakeDescriptor {
-                                number: made as u64,
-                            });
-                            let theirs = file_at(guests_from + made as i32);
-                            let fine = taken == 0
-                                && file_at(made as i32) == was
-                                && theirs == file_at(files[1])
-                                && theirs != was;
-                            wrong |= u64::from(!fine) << way;
-                        }
-                        kernel.reply(Reply::Return(1));
-                    }
-                    Some(Request::Syscall(_)) => {
-                        kernel.reply(Reply::End);
-                        return wrong;
-                    }
-                    said => panic!("the guest thread said {said:?}"),
-                }
-            }
-        });
-        trap::enter(channel, THREAD_HOST_AT);
-        shared.set(0, 1);
-        shared.set(1, kernel.join().unwrap());
-    });
-    assert_eq!(status, 0, "the child did not run to its end");
-    assert_eq!(shared.get(0), 1);
-    let wrong = shared.get(1);
-    assert_eq!(wrong, 0, "ways to make a descriptor, by bit: {wrong:#b}");
+    assert_eq!(shared.get(13), 0, "the filter was not added");
 }
 
 #[test]
@@ -575,36 +477,26 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
         // Where the thread is to run, and nothing is: its page comes with its first instruction.
         const NOWHERE: u64 = CODE_AT + 0x1_0000;
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
             descriptors: table,
-            socket: -1,
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell: -1,
-            report: 2,
-            memory: &NO_MEMORY,
         })
         .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
+        let place = guest.id;
         let kernel = std::thread::spawn(move || {
-            let Some(Request::Start { place }) = kernel.next() else {
+            let Some(Request::Start { .. }) = kernel.next() else {
                 panic!("the thread did not start");
             };
             // The thread is in its handler, which holds the signal off until it goes to its code.
             // SAFETY: plain values; the thread is this process's.
             let sent = unsafe {
-                libc::syscall(
-                    libc::SYS_tgkill,
-                    libc::getpid(),
-                    place as libc::pid_t,
-                    trap::kick_signal(),
-                )
+                libc::syscall(libc::SYS_tgkill, libc::getpid(), place, trap::kick_signal())
             };
             assert_eq!(sent, 0);
             let frame = processor::frame(NOWHERE, STACK_AT, 0);
@@ -613,14 +505,51 @@ fn fr49_a_kick_before_a_thread_has_its_code_takes_it_to_the_kernel() {
             kernel.reply(Reply::End);
             said
         });
-        let after = trap::enter(channel, THREAD_HOST_AT);
         let said = kernel.join().unwrap();
+        guest.ended();
         shared.set(0, (said == Some(Request::Stopped)) as u64);
-        shared.set(1, (after == trap::After::End) as u64);
     });
     assert_eq!(status, 0, "the process did not live through the kick");
     assert_eq!(shared.get(0), 1, "the kernel did not hear that it stopped");
-    assert_eq!(shared.get(1), 1, "the thread did not end where it entered");
+}
+
+/// The kernel takes a thread's pages away as soon as it hears that the thread is off them, and does not
+/// wait for the thread's end. Whatever the thread still did there would end the process.
+#[test]
+fn nfr5_a_thread_told_to_end_rings_once_it_uses_its_pages_no_more() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            rights_from_outside: false,
+            moves_from_outside: false,
+            bell: -1,
+        })
+        .unwrap();
+        for _ in 0..200 {
+            let bell = guest_thread::new_bell();
+            let kernel = Channel::create(Channel::SPIN).unwrap();
+            let guest = GuestThread::ringing(&kernel, Some(bell));
+            assert!(matches!(kernel.next(), Some(Request::Start { .. })));
+            assert!(!kernel.left(), "it is on its pages until it is told to end");
+            kernel.reply(Reply::End);
+            let mut count = 0u64;
+            // SAFETY: eight bytes of this frame's; the call waits until the bell rings.
+            let read = unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+            assert_eq!((read, count), (8, 1));
+            assert!(kernel.left(), "it rang and did not say why");
+            guest_thread::unmap();
+            guest.ended();
+            // SAFETY: the thread that had it is gone.
+            unsafe { libc::close(bell) };
+        }
+        shared.set(0, 1);
+    });
+    assert_eq!(status, 0, "the process did not live through a thread's end");
+    assert_eq!(shared.get(0), 1);
 }
 
 /// The time on the host's monotonic clock `later` nanoseconds from now, in seconds and
@@ -641,7 +570,8 @@ fn monotonic(later: u64) -> [u64; 2] {
 
 #[test]
 fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_ends_it() {
-    const WAIT_BITSET: u64 = 9;
+    // Private to the process, as every wait is that the guest's kernel has a thread make.
+    const WAIT_BITSET: u64 = libc::FUTEX_WAIT_BITSET as u64 | PRIVATE;
     const LATER: u64 = 3_600_000_000_000;
     const ROUNDS: usize = 200;
     let failed = |error: i32| (-i64::from(error)) as u64;
@@ -657,27 +587,22 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
         // The word nobody ever changes from 0.
         let word = map_at(0x3800_0000, 4096) as u64;
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
             descriptors: table,
-            socket: -1,
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell: -1,
-            report: 2,
-            memory: &NO_MEMORY,
         })
         .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
         let shared = shared.0 as u64;
+        let place = guest.id;
         let kernel = std::thread::spawn(move || {
             let shared = Shared(shared as *mut u64);
-            let Some(Request::Start { place }) = kernel.next() else {
+            let Some(Request::Start { .. }) = kernel.next() else {
                 panic!("the thread did not start");
             };
             let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results);
@@ -730,7 +655,7 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             let there = told.number == futex && told.arguments[..3] == [word, WAIT_BITSET, 0];
             shared.set(5, u64::from(there && stack == STACK_AT + STACK_LEN as u64));
             // SAFETY: a wake changes no memory.
-            while unsafe { libc::syscall(libc::SYS_futex, word, libc::FUTEX_WAKE, 1) } != 1 {
+            while unsafe { libc::syscall(libc::SYS_futex, word, WAKE | PRIVATE, 1) } != 1 {
                 std::thread::yield_now();
             }
             shared.set(3, done());
@@ -747,9 +672,8 @@ fn fr49_a_futex_call_the_guest_kernel_took_waits_in_the_hosts_queue_and_a_stop_e
             kernel.reply(Reply::End);
             shared.set(4, 1);
         });
-        let after = trap::enter(channel, THREAD_HOST_AT);
         kernel.join().unwrap();
-        assert_eq!(after, trap::After::End);
+        guest.ended();
     });
     assert_eq!(status, 0, "the child did not run to its end");
     assert_eq!(shared.get(0), failed(libc::EAGAIN));
@@ -826,28 +750,23 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
         // SAFETY: the mapping is the table's, aligned and long enough.
         unsafe { Descriptors::at(table) }.set(5, READ_AT);
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
             descriptors: table,
-            socket: -1,
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell: -1,
-            report: 2,
-            memory: &NO_MEMORY,
         })
         .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
         let results_at = results as u64;
         let [seconds, nanoseconds] = monotonic(LATER * 1_000_000_000);
         let ends = seconds * 1_000_000_000 + nanoseconds;
+        let place = guest.id;
         let kernel = std::thread::spawn(move || {
-            let Some(Request::Start { place }) = kernel.next() else {
+            let Some(Request::Start { .. }) = kernel.next() else {
                 panic!("the thread did not start");
             };
             let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results_at);
@@ -889,9 +808,8 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
             }
             broke
         });
-        let after = trap::enter(channel, THREAD_HOST_AT);
         let broke = kernel.join().unwrap();
-        assert_eq!(after, trap::After::End);
+        guest.ended();
         // The guest's kernel ends either wait as Linux does: the one with a time goes on to the
         // moment that time says, counted from the call.
         let (arguments, result, until) = broke[0];
@@ -913,81 +831,40 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
     assert_eq!(shared.get(8), u64::from_ne_bytes(*b"12345678"));
 }
 
-/// Memory whose changes cannot be applied without a fault, as with a mistake of the host's code.
-struct Faults;
-
-/// Where [`Faults`] reads, and nothing is.
-const NOTHING_AT: u64 = 0x1238;
-
-impl Memory for Faults {
-    fn apply(&self) -> bool {
-        // SAFETY: none: the read faults, which is what the test is about.
-        unsafe { (NOTHING_AT as *const u8).read_volatile() == 0 }
-    }
-    fn renew(&self, _changes_at: u64, _changes_pages: u64) -> bool {
-        false
-    }
-    fn word(&self, _address: u64, _op: u32, _operand: u32, _expected: u32) -> Option<u32> {
-        None
-    }
-    fn make_way(&self, _address: u64, _len: u64) -> bool {
-        true
-    }
-    fn read_kernel(&self, _at: u64, _bytes: &mut [u8]) -> bool {
-        false
-    }
-    fn write_kernel(&self, _at: u64, _bytes: &[u8]) -> bool {
-        false
-    }
-}
-
-static FAULTS: Faults = Faults;
-
 #[test]
 fn nfr5_a_fault_in_the_handler_says_where_it_was() {
-    let mut pipe = [0i32; 2];
-    // SAFETY: `pipe` is two descriptors of this frame's.
-    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
-    let [read, write] = pipe;
+    /// Where the process has its table of passed descriptors, and nothing is.
+    const NOTHING_AT: u64 = 0x2000;
+    // The parent's side of the page too, which shows what the child wrote.
+    let kernel = Channel::create(Channel::SPIN).unwrap();
     let status = in_child(|| {
-        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
-        let kernel = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
-            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
-        };
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&[(READ_CALL, [5, CODE_AT, 1, 0, 0, 0])]);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
-            descriptors: table,
-            socket: -1,
+            // As with a mistake of the host's code: whether a read passes is looked up there.
+            descriptors: NOTHING_AT as *const u8,
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell: -1,
-            report: write,
-            memory: &FAULTS,
         })
         .unwrap();
-        std::thread::spawn(move || {
-            kernel.next();
-            kernel.reply(Reply::Resume);
-            kernel.next()
-        });
-        trap::enter(channel, THREAD_HOST_AT);
+        let guest = GuestThread::begin(&kernel);
+        kernel.next();
+        kernel.reply(Reply::SetFrame(processor::frame(CODE_AT, STACK_AT, 0)));
+        guest.ended();
     });
-    let mut said = [0u8; 512];
-    // SAFETY: the descriptors are this test's, and `said` takes as many bytes as asked for.
-    let got = unsafe {
-        libc::close(write);
-        let got = libc::read(read, said.as_mut_ptr().cast(), said.len());
-        libc::close(read);
-        got
-    };
-    let said = String::from_utf8_lossy(&said[..usize::try_from(got).unwrap()]);
+    let said = kernel.last_words().unwrap_or_default();
     assert_eq!(status, 125, "{said}");
     assert!(said.contains("signal 11"), "{said}");
+    // The word with the rights of descriptor 5.
+    let address = NOTHING_AT + 4;
     assert!(
-        said.contains(&format!("for address {NOTHING_AT:#x}")),
+        said.contains(&format!("for address {address:#x}")),
         "{said}"
     );
 }
@@ -997,47 +874,115 @@ fn fr21_nfr5_a_guest_process_that_cannot_go_on_rings_with_its_thread_and_waits()
     let shared = Shared::new();
     let status = in_child(|| {
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
-        let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: new descriptors, of the channel's file, which the kernel's end owns, and of a
-        // bell.
-        let (kernel, bell) = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
-            let kernel = Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN);
-            (kernel.unwrap(), libc::eventfd(0, libc::EFD_CLOEXEC))
-        };
-        assert!(bell >= 0);
+        let bell = guest_thread::new_bell();
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
             descriptors: table,
-            socket: -1,
+            rights_from_outside: false,
+            moves_from_outside: false,
             bell,
-            report: 2,
-            memory: &FAULTS,
         })
         .unwrap();
-        // SAFETY: a plain call.
-        shared.set(0, unsafe { libc::syscall(libc::SYS_gettid) } as u64);
-        let heard = &shared as *const Shared as usize;
-        std::thread::spawn(move || {
-            kernel.next();
-            kernel.reply(Reply::Resume);
-            // What the kernel's process does: it hears the bell, and has this process ended.
-            let mut count = 0u64;
-            // SAFETY: eight bytes of this frame's, which an eventfd writes; the parent's words
-            // outlive this process; and the process ends here.
-            unsafe {
-                assert_eq!(libc::read(bell, (&raw mut count).cast(), 8), 8);
-                (*(heard as *const Shared)).set(1, count);
-                libc::_exit(3)
-            }
-        });
-        trap::enter(channel, THREAD_HOST_AT);
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
+        shared.set(0, guest.id as u64);
+        kernel.next();
+        // It has no registers to go on with.
+        kernel.reply(Reply::Resume);
+        // What the kernel's process does: it hears the bell, and has this process ended.
+        let mut count = 0u64;
+        // SAFETY: eight bytes of this frame's, which an eventfd writes; and the process ends here.
+        unsafe {
+            assert_eq!(libc::read(bell, (&raw mut count).cast(), 8), 8);
+            shared.set(1, count);
+            libc::_exit(3)
+        }
     });
     // It did not end itself, which it does with 125.
     assert_eq!(status, 3);
     assert_eq!(shared.get(1), shared.get(0) << 32);
+}
+
+/// What the guest's kernel has a thread call in place of the program, which the program's own
+/// filter would refuse, and requests to a device that no guest process may make.
+#[test]
+fn fr49_a_call_the_guests_kernel_has_a_thread_make_leaves_the_process_alive() {
+    let failed = |error: i32| (-i64::from(error)) as u64;
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&[(GETPID, [0; 6]), (EXIT, [0; 6])]);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let results = map_at(0x3700_0000, 4096) as u64;
+        let word = map_at(0x3800_0000, 4096) as u64;
+        let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: table,
+            rights_from_outside: false,
+            moves_from_outside: false,
+            bell: -1,
+        })
+        .unwrap();
+        let kernel = Channel::create(Channel::SPIN).unwrap();
+        let guest = GuestThread::begin(&kernel);
+        let shared = shared.0 as u64;
+        let kernel = std::thread::spawn(move || {
+            let shared = Shared(shared as *mut u64);
+            let Some(Request::Start { .. }) = kernel.next() else {
+                panic!("the thread did not start");
+            };
+            let frame = processor::frame(CODE_AT, STACK_AT + STACK_LEN as u64, results);
+            kernel.reply(Reply::SetFrame(frame));
+            let Some(Request::Syscall(Call { number: GETPID, .. })) = kernel.next() else {
+                panic!("the thread made no call");
+            };
+            let membarrier = libc::SYS_membarrier as u64;
+            let ioctl = libc::SYS_ioctl as u64;
+            for (index, (number, arguments)) in [
+                // futex_wake() of a 32-bit word private to the process.
+                (454, [word, u64::from(u32::MAX), 1, 0x82, 0, 0]),
+                // To register the process, as Android's runtime does, and no command at all.
+                (membarrier, [1 << 4, 0, 0, 0, 0, 0]),
+                (membarrier, [3, 0, 0, 0, 0, 0]),
+                // GEM_OPEN, and one that no device of graphics has.
+                (ioctl, [5, 0xc010_640b, word, 0, 0, 0]),
+                (ioctl, [5, 0x5401, word, 0, 0, 0]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                kernel.reply(Reply::Host(Call {
+                    number,
+                    arguments,
+                    next: 0,
+                }));
+                match kernel.next() {
+                    Some(Request::Done(result)) => shared.set(index, result),
+                    other => panic!("the thread said {other:?} of call {number}"),
+                }
+            }
+            kernel.reply(Reply::Return(1));
+            let Some(Request::Syscall(Call { number: EXIT, .. })) = kernel.next() else {
+                panic!("the thread did not go on");
+            };
+            kernel.reply(Reply::End);
+        });
+        kernel.join().unwrap();
+        guest.ended();
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    // Nobody waits, or the host's kernel is from before the call (6.7).
+    assert!([0, failed(libc::ENOSYS)].contains(&shared.get(0)));
+    assert_eq!(shared.get(1), 0, "the process was not registered");
+    assert_eq!(shared.get(2), failed(libc::EINVAL));
+    assert_eq!(shared.get(3), failed(libc::EACCES));
+    assert_eq!(shared.get(4), failed(libc::ENOTTY));
 }
 
 /// What the tests know of the processor: its calls' numbers, its code and its registers.
@@ -1047,6 +992,8 @@ mod processor {
     use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 
     pub const READ_CALL: u64 = 0;
+    /// Where the last vector register is in the extended state: XMM15 in an XSAVE area.
+    pub const LAST_VECTOR: std::ops::Range<usize> = 400..416;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
 
@@ -1136,6 +1083,8 @@ mod processor {
     use dsx_syscall::channel::{Frame, FRAME};
 
     pub const READ_CALL: u64 = 63;
+    /// Where the last vector register is in the extended state: V31 in an `fpsimd_context`.
+    pub const LAST_VECTOR: std::ops::Range<usize> = 512..528;
     pub const GETPID: u64 = 172;
     pub const EXIT: u64 = 93;
 

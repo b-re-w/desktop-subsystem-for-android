@@ -2025,6 +2025,12 @@ Handhabt eine App das nicht selbst, baut Android ihren Bildschirm neu auf und be
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>SMS mit der SIM-Karte dieses PCs</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android sendet und empfängt SMS mit der SIM-Karte in diesem PC. Nach dem Einschalten muss Android neu gestartet werden. Anrufe sind nicht möglich, also auch keine Notrufe.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Ports, an denen Apps lauschen</value>
   </data>

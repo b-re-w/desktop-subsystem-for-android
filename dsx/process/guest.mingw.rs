@@ -24,6 +24,7 @@ use dsx_base::{heap, wiped_heap};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
+use dsx_syscall::channel::no_way;
 use dsx_syscall::stop as stops;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread};
 use inside::{Inside, Next};
@@ -659,6 +660,16 @@ impl Process {
         self.apply_as_it_is(began)
     }
 
+    /// Has the compartment take up what came of the kernel's memory for its code, for which the lock of
+    /// `space` is held: the thread that asked for it touches it next.
+    fn take_up(&self, space: &mut AddressSpace) {
+        let came = space.came();
+        if !came.is_empty() && self.compartment.has_place_for_kernel() {
+            // SAFETY: the lock is held, and the process was given the pieces just now.
+            unsafe { inside::host::take_up(&self.compartment, &self.pool, &came) };
+        }
+    }
+
     /// Applies the changes the kernel queued, whether the process's code is to run or not. A
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     /// `began` is when it was asked for, in a build that says where the time goes.
@@ -678,6 +689,7 @@ impl Process {
             });
             space.tell_idle(changes);
             applied?;
+            self.take_up(space);
             return Ok(Passed::default());
         }
         let locked = clock();
@@ -707,6 +719,9 @@ impl Process {
                 began.elapsed(),
                 locked.map(|at| at - began)
             );
+        }
+        if applied.is_ok() {
+            self.take_up(space);
         }
         let passed = self.applying().applied(began, locked, count, timed);
         applied?;
@@ -867,7 +882,10 @@ fn run(
                     let applied = asked.apply_as_it_is(clock());
                     asked.compartment.fold();
                     match applied {
-                        Ok(passed) => passed.tell(&told),
+                        Ok(passed) => {
+                            spent::because(spent::For::Aside);
+                            passed.tell(&told)
+                        }
                         Err(error) => asked.fails(error),
                     }
                 }
@@ -913,6 +931,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.
             Some(Reply::Apply) => starts.apply().map(|passed| {
+                spent::because(spent::For::Aside);
                 passed.tell(control);
                 control.request(Request::Applied);
             }),
@@ -1105,6 +1124,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let kind = Asked::of(&request);
+        let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
         let reply = channel.request_or_after(request, LONG, &rest);
         spent.waited(kind, asked);
@@ -1144,6 +1164,10 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         // already changed.
         if matches!(reply, Reply::Apply) || !process.caught_up() {
             let applying = clock();
+            spent::because(spent::For::Answer {
+                piece: for_piece,
+                asked: matches!(reply, Reply::Apply),
+            });
             process.apply()?.tell(channel);
             spent.applied(applying);
             spent::cycled(channel, spent::On::Applying);
@@ -1161,7 +1185,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                     enter,
                 };
                 let entered = inside.enter(thread, &process.kernel, door, compartment)?;
-                if entered != 0 {
+                if no_way::says(entered).is_none() {
                     let at = door.state - process.kernel[0];
                     place.door.store(at, Ordering::Release);
                 }
@@ -1182,6 +1206,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 // One longer than the channel has room for is not told: the kernel hears 0.
                 let fits = channel.leave_state(&area);
                 request = Request::Extended {
+                    at: 0,
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(thread),
                 };
@@ -1275,18 +1300,13 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
-            Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())
             }
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
-            Reply::Pass(_)
-            | Reply::Host(_)
-            | Reply::Wait { .. }
-            | Reply::TakeDescriptor { .. }
-            | Reply::Narrow { .. } => {
+            Reply::Pass(_) | Reply::Host(_) | Reply::Wait { .. } | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End | Reply::Exit(_) | Reply::Empty => {
@@ -1303,13 +1323,16 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             next = match next {
                 Next::RunsOn => {
                     inside.runs(process, thread);
+                    inside.stamps(process, false);
                     let exit = thread.run()?;
+                    inside.stamps(process, true);
                     // It stands in its program's code, with nothing of the kernel's.
                     if matches!(exit, Exit::Stopped) && process.leaving.asked() {
                         process.leaving.is_out(&place.within);
                         process.stays_out();
                     }
                     spent::repeated(channel, thread, &exit);
+                    spent::because(spent::For::Exit(&exit));
                     inside.left(process, channel, thread, exit)?
                 }
                 Next::Left(exit) => break process.told(registers::request(thread, exit)?),

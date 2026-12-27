@@ -588,14 +588,27 @@ struct Loan {
     /// What the guest's program and the program of the host know each other by: only the program
     /// that heard it from the guest's gets the memory.
     key: [u64; 2],
-    links: Weak<Shared>,
-    cookie: u64,
+    of: Of,
 }
+
+/// What is lent.
+enum Of {
+    /// Pages of the kernel's, which hears that they are let go of as `cookie`.
+    Memory { links: Weak<Shared>, cookie: u64 },
+    /// What has to be kept until then, and no longer.
+    Kept(#[expect(dead_code, reason = "it is only kept")] Kept),
+}
+
+/// What a program of the host has through this process for as long as it lasts.
+pub type Kept = Box<dyn std::any::Any + Send + Sync>;
 
 impl Drop for Loan {
     fn drop(&mut self) {
-        if let Some(links) = self.links.upgrade() {
-            links.let_go(self.cookie);
+        let Of::Memory { links, cookie } = &self.of else {
+            return;
+        };
+        if let Some(links) = links.upgrade() {
+            links.let_go(*cookie);
         }
     }
 }
@@ -2545,6 +2558,12 @@ impl Links {
             return Err(NOBODY);
         }
         let carrier = link.carrier.get().ok_or(NOT_NOW)?;
+        // The program hears from the kernel before anything the guest sends, this included.
+        state.say_none();
+        link.go_on(&mut state);
+        if state.broken {
+            return Err(NOBODY);
+        }
         if !state.made || state.putting || state.writing || state.out.length > 0 {
             state.giving = true;
             return Err(NOT_NOW);
@@ -2586,10 +2605,28 @@ impl Links {
             Loan {
                 bytes,
                 key,
-                links,
-                cookie,
+                of: Of::Memory { links, cookie },
             },
         );
+        Ok(())
+    }
+
+    /// Lends the program that serves connection `link` something else than memory, as [`Links::lend`] does:
+    /// `made` says what the program reads of it, and gives what is kept until the program lets go of it.
+    /// `made` is not called where no program borrows anything.
+    pub fn lend_kept(
+        &self,
+        link: u64,
+        key: [u64; 2],
+        made: impl FnOnce() -> Result<(Vec<u8>, Kept), i32>,
+    ) -> Result<(), i32> {
+        let link = self.link(link).ok_or(NOT_HERE)?;
+        let carrier = (link.carrier.get())
+            .filter(|carrier| carrier.lends())
+            .ok_or(NOT_HERE)?;
+        let (bytes, kept) = made()?;
+        let of = Of::Kept(kept);
+        carrier.lend(&link, Loan { bytes, key, of });
         Ok(())
     }
 

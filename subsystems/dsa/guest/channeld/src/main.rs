@@ -254,6 +254,17 @@ mod daemon {
         Err("this system has no Bluetooth HAL".to_string())
     }
 
+    #[cfg(target_os = "android")]
+    fn check_radio_hal(peer: Peer) -> Result<(), String> {
+        dsa_guest_channeld::binder::check_radio_hal(peer)
+    }
+
+    /// A Linux system other than Android has no radio HAL.
+    #[cfg(not(target_os = "android"))]
+    fn check_radio_hal(_peer: Peer) -> Result<(), String> {
+        Err("this system has no radio HAL".to_string())
+    }
+
     #[cfg(not(target_os = "android"))]
     fn serve_clients(_router: &Arc<Router>) {
         say!("no binder service off Android; only the connection runs");
@@ -862,6 +873,7 @@ mod daemon {
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .bluetooth_hal_check(check_bluetooth_hal)
+                .radio_hal_check(check_radio_hal)
                 .on_developer_mode(move |on| switch_adb(&adb, on))
                 .on_adb_key(Arc::new(dsa_guest_channeld::adb_key::AdbKeys::new(
                     put_adb_key,

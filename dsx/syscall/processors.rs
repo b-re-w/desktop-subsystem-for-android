@@ -114,9 +114,31 @@ pub struct Processor {
     pub clock: AtomicU64,
     /// Where processors are bound: the host thread that made it, or [`GONE`].
     owner: AtomicU64,
+    /// Whether code ran on it, or is about to.
+    ran: AtomicBool,
+    /// The number of the pass that it waits for before anything runs on it
+    /// ([`Processors::old_ones_pass`]). 0 for none.
+    waits_for: AtomicU64,
 }
 
 impl Processor {
+    /// Code runs on it from here on.
+    pub fn runs(&self) {
+        if !self.ran.load(Ordering::Relaxed) {
+            self.ran.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The pass that it waits for before anything runs on it, if there is one.
+    pub fn waits_for(&self) -> Option<u64> {
+        Some(self.waits_for.load(Ordering::Relaxed)).filter(|&pass| pass != 0)
+    }
+
+    /// That pass is over.
+    pub fn waited(&self) {
+        self.waits_for.store(0, Ordering::Relaxed);
+    }
+
     /// Whether a thread may be using a way here that telling `told` was to have forgotten.
     pub fn behind(&self, told: u64) -> bool {
         self.inside.load(Ordering::SeqCst) && self.forgot.load(Ordering::SeqCst) < told
@@ -240,21 +262,33 @@ pub struct Processors {
     /// How many wait for any processor to rest, because every one that can be is used.
     waiting: AtomicU32,
     rested: Condvar,
+    /// Whether one that is made later remembers what the others are still to forget
+    /// ([`Hypervisor::LATER_ONES_REMEMBER`]).
+    later_ones_remember: bool,
+    /// How many processors were made that wait for a pass of another one.
+    wanted: AtomicU64,
+    /// The last of those that asked a processor in use for it, and the last whose pass is over.
+    asked: AtomicU64,
+    passed: AtomicU64,
 }
 
 impl Processors {
-    pub fn new(most: u32, bound: bool, forgets_first: bool) -> Self {
+    pub fn new<H: Hypervisor>() -> Self {
         Self {
             start: Instant::now(),
-            most: most.min(ROOM as u32),
-            bound,
-            forgets_first,
+            most: H::most().min(ROOM as u32),
+            bound: H::BOUND,
+            forgets_first: H::FORGETS_FIRST,
             live: AtomicU32::new(0),
             made: [const { OnceLock::new() }; ROOM],
             count: AtomicU32::new(0),
             looking: Mutex::new(()),
             waiting: AtomicU32::new(0),
             rested: Condvar::new(),
+            later_ones_remember: H::LATER_ONES_REMEMBER,
+            wanted: AtomicU64::new(0),
+            asked: AtomicU64::new(0),
+            passed: AtomicU64::new(0),
         }
     }
 
@@ -486,7 +520,7 @@ impl Processors {
         let found = loop {
             let full = refused || self.made() == self.most as usize;
             let rest = if full { 0 } else { REST.as_nanos() as u64 };
-            if let Some((index, processor, holder)) = self.resting(rest) {
+            if let Some((index, processor, holder)) = self.resting(rest, |_| true) {
                 match self.take_from(hypervisor, index, processor, holder, seats, seat) {
                     Ok(true) => break Ok(index),
                     Ok(false) => continue,
@@ -598,11 +632,16 @@ impl Processors {
     }
 
     /// The processor whose registers nobody needs, or the one that rested longest of those that
-    /// rested `rest` nanoseconds, and whose registers are there.
-    fn resting(&self, rest: u64) -> Option<(u32, &Processor, u32)> {
+    /// rested `rest` nanoseconds, and whose registers are there. Only of those that `are` it.
+    fn resting(
+        &self,
+        rest: u64,
+        are: impl Fn(&Processor) -> bool,
+    ) -> Option<(u32, &Processor, u32)> {
         let now = self.now();
         (0..)
             .zip(self.all())
+            .filter(|&(_, one)| are(one))
             .filter_map(|(index, one)| {
                 let holder = one.holder.load(Ordering::SeqCst);
                 let since = one.since.load(Ordering::Relaxed);
@@ -656,6 +695,13 @@ impl Processors {
     fn make<H: Hypervisor>(&self, hypervisor: &H, seat: &Seat<H::Saved>) -> Result<u32, Error> {
         let index = self.made() as u32;
         hypervisor.make(index)?;
+        // Where no code ran yet, or runs first after this, nothing was used that this one could remember.
+        let late =
+            self.later_ones_remember && (self.all()).any(|one| one.ran.load(Ordering::SeqCst));
+        let waits_for = match late {
+            true => self.wanted.fetch_add(1, Ordering::SeqCst) + 1,
+            false => 0,
+        };
         self.made[index as usize].get_or_init(|| {
             Box::new(Processor {
                 holder: AtomicU32::new(seat.place | USED),
@@ -665,10 +711,94 @@ impl Processors {
                 outdated: AtomicBool::new(self.forgets_first),
                 clock: AtomicU64::new(UNSET),
                 owner: AtomicU64::new(GONE),
+                ran: AtomicBool::new(false),
+                waits_for: AtomicU64::new(waits_for),
             })
         });
         self.count.store(index + 1, Ordering::SeqCst);
         Ok(index)
+    }
+
+    /// The last pass that is wanted now. Code that begins to run after this makes it.
+    pub fn wanted(&self) -> u64 {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    /// Whether a processor in use is to pass before its code goes on.
+    pub fn is_to_pass(&self) -> bool {
+        self.asked.load(Ordering::SeqCst) > self.passed.load(Ordering::SeqCst)
+    }
+
+    /// A processor ran an instruction after [`Processors::wanted`] said `wanted`.
+    pub fn passed(&self, wanted: u64) {
+        if self.passed.load(Ordering::Relaxed) < wanted {
+            self.passed.fetch_max(wanted, Ordering::SeqCst);
+            self.rests();
+        }
+    }
+
+    /// Returns once a processor on which code ran before number `wanted` was made has run an instruction
+    /// since. Most often one rests, and `pass` has it do that here: whose registers it has finds them beside
+    /// it. Otherwise one of those whose code runs leaves it, passes ([`Processors::is_to_pass`]) and
+    /// goes on.
+    pub fn old_ones_pass<H: Hypervisor>(
+        &self,
+        hypervisor: &H,
+        seats: &Seats<H::Saved>,
+        seat: &Seat<H::Saved>,
+        wanted: u64,
+        pass: impl Fn(u32) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let ran = |one: &Processor| one.ran.load(Ordering::SeqCst);
+        let mut looking = self.looking();
+        let mut waits = false;
+        let done = loop {
+            if self.passed.load(Ordering::SeqCst) >= wanted {
+                break Ok(());
+            }
+            if let Some((index, processor, holder)) = self.resting(0, ran) {
+                match self.take_from(hypervisor, index, processor, holder, seats, seat) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => break Err(error),
+                }
+                // The others need not wait for as long as this takes.
+                drop(looking);
+                let now = self.wanted();
+                let done = pass(index);
+                processor.holder.store(NOBODY, Ordering::SeqCst);
+                if done.is_ok() {
+                    self.passed(now);
+                }
+                self.rests();
+                looking = self.looking();
+                match done {
+                    Ok(()) => continue,
+                    error => break error,
+                }
+            }
+            if !waits {
+                // One that came to rest before this was seen is found by looking once more.
+                self.waiting.fetch_add(1, Ordering::SeqCst);
+                waits = true;
+                self.asked.fetch_max(wanted, Ordering::SeqCst);
+                // One that is not inside yet looks at that before its code runs.
+                let told = (0..)
+                    .zip(self.all())
+                    .filter(|&(_, one)| ran(one) && one.inside.load(Ordering::SeqCst))
+                    .try_for_each(|(index, _)| hypervisor.cancel(index));
+                match told {
+                    Ok(()) => continue,
+                    error => break error,
+                }
+            }
+            looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+        };
+        if waits {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+        drop(looking);
+        done
     }
 }
 

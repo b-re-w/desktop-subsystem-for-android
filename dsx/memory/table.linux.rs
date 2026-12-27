@@ -25,7 +25,7 @@ pub(super) fn reserve(len: usize) -> Result<*mut u8> {
     }
     // One entry written would otherwise take a huge page, which is a large part of the table.
     // SAFETY: the range was made above.
-    unsafe { crate::own::small_pages(base as u64, len as u64) };
+    unsafe { crate::small::small_pages(base as u64, len as u64) };
     Ok(base.cast())
 }
 

@@ -28,7 +28,7 @@ use std::sync::{MutexGuard, OnceLock};
 #[path = "compartment.mingw.rs"]
 mod host;
 #[cfg(windows)]
-pub(crate) use host::Partition;
+pub(crate) use host::{name as register_name, Aligned, Partition, BASE_ATTRIBUTES};
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
 type HostCompartment = crate::partition::Compartment<host::Partition>;
@@ -214,8 +214,8 @@ impl Compartment {
 
     /// Where the memory of `kernel` begins in every compartment of this computer that has a place for
     /// it ([`Compartment::resting_with`]).
-    pub fn place_for(kernel: Kernel) -> Option<u64> {
-        <Inside>::new(kernel, end()).map(|inside| inside.at())
+    pub fn place_for(kernel: Kernel) -> Result<Option<u64>, Error> {
+        Ok(<Inside>::new(kernel, end()).map(|inside| inside.at()))
     }
 
     fn around(
@@ -239,21 +239,17 @@ impl Compartment {
             // SAFETY: the compartment keeps the pages for longer than its host's part.
             unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
             let tables = &mut host.ways().tables;
-            let (at, code) = door::instructions();
-            let (segments_at, segments) = door::segments();
-            let (gate_at, gate) = door::gate();
-            let entry = inside::x86_64::slots_entry(bytes.len()).to_le_bytes();
-            for (to, what) in [
-                (x86_64::ENTRY_PAGE + at as u64, code),
-                (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
-                (x86_64::ENTRY_PAGE + gate_at as u64, &gate),
-                (x86_64::RING0_TABLE + 8, &entry[..]),
-            ] {
+            for (to, what) in Self::way_in(inside) {
                 // SAFETY: both are within the fixed pages, which no thread uses yet.
                 unsafe { tables.fixed(to).copy_from(what.as_ptr(), what.len()) };
             }
             // Kept with the fixed pages.
             tables.show_in(pages, inside::x86_64::shown(bytes.len()));
+            // The table of the handlers and the handler, and the tables that lead there and to the slots.
+            let (at, len) = x86_64::TABLES;
+            host.on_way_to_handler(at, len, true);
+            host.on_way_to_handler(x86_64::ENTRY_PAGE, x86_64::PAGE, false);
+            host.on_way_to_handler(inside::TOP, bytes.len() as u64, true);
         }
         Ok(Compartment {
             host,
@@ -262,6 +258,62 @@ impl Compartment {
             blank: OnceLock::new(),
             kernel: inside.map(KernelMemory::new),
         })
+    }
+
+    /// What [`Compartment::around`] wrote into the fixed pages for the way of a thread to the kernel's code and
+    /// back: where each part goes, and its bytes.
+    fn way_in(inside: &Inside) -> Vec<(u64, Vec<u8>)> {
+        let (at, code) = door::instructions();
+        let (segments_at, segments) = door::segments();
+        let (gate_at, gate) = door::gate();
+        let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
+        vec![
+            (x86_64::ENTRY_PAGE + at as u64, code.to_vec()),
+            (x86_64::ENTRY_PAGE + segments_at as u64, segments),
+            (x86_64::ENTRY_PAGE + gate_at as u64, gate.to_vec()),
+            (x86_64::RING0_TABLE + 8, entry.to_vec()),
+        ]
+    }
+
+    /// Whether those bytes are there, and the entries that lead to them.
+    fn way_is_whole(&self) -> bool {
+        let Some(kernel) = &self.kernel else {
+            return true;
+        };
+        let made = x86_64::fixed_pages();
+        let entries = [x86_64::TOP_TABLE + 511 * 8, x86_64::RING0_TABLE]
+            .map(|at| (at, made[at as usize..][..8].to_vec()));
+        let tables = &mut self.host.ways().tables;
+        (Self::way_in(&kernel.inside).into_iter().chain(entries)).all(|(at, bytes)| {
+            let there = tables.fixed(at);
+            // SAFETY: they are within the fixed pages, which are there as long as the tables.
+            (0..bytes.len()).all(|byte| unsafe { there.add(byte).read_volatile() } == bytes[byte])
+        })
+    }
+
+    /// Which entries of the kernel's page tables are not as they were made, with where each is in the
+    /// compartment and what it says: the first few, and how many there are. Those that lead to the process's
+    /// memory change with that, and are left out.
+    fn tables_changed(&self) -> (usize, Vec<(u64, u64)>) {
+        let Some(kernel) = &self.kernel else {
+            return (0, Vec::new());
+        };
+        let made = kernel.inside.tables();
+        let shown = inside::x86_64::shown(made.len());
+        let shows = |at: usize| {
+            (shown.first..shown.first + shown.parts as usize * 8).contains(&at)
+                || (shown.last..shown.last + x86_64::PAGE as usize).contains(&at)
+        };
+        let tables = &self.host.ways().tables;
+        let now = tables.kernels().unwrap_or_default();
+        let changed: Vec<_> = (made.chunks_exact(8).zip(now.chunks_exact(8)).enumerate())
+            .filter(|&(word, (made, now))| made != now && !shows(word * 8))
+            .map(|(word, (_, now))| {
+                let now = u64::from_le_bytes(now.try_into().expect("eight bytes"));
+                (inside::TOP + word as u64 * 8, now)
+            })
+            .collect();
+        (changed.len(), changed.into_iter().take(8).collect())
     }
 
     /// Attaches `len` bytes at `memory` as the kernel's own from byte `from` of its memory on, in
@@ -299,6 +351,16 @@ impl Compartment {
         let kernel = self.kernel.as_ref().ok_or(NO_PLACE)?;
         // SAFETY: the caller's contract is this method's own.
         unsafe { kernel.attach_around(&self.host, from, base) }
+    }
+
+    /// Has the hypervisor take up the pages of the kernel's memory that `pieces` name, before its code
+    /// touches them: each piece by its first byte, with a bit for each page of it that is in memory, the
+    /// first in the lowest. The first touch of a page costs about as much as taking up a whole piece. One
+    /// that is not in memory must not be named, as it would come to be. A failure changes nothing.
+    pub fn take_up_kernel(&self, pieces: &[(u64, u16)]) {
+        if let Some(kernel) = &self.kernel {
+            kernel.take_up(&self.host, pieces);
+        }
     }
 
     /// Whether the compartment has a place for the kernel's memory
@@ -522,6 +584,9 @@ impl Compartment {
             enters: false,
             stands: Default::default(),
             parked: Default::default(),
+            taken_at: Default::default(),
+            failed_by: Default::default(),
+            missed: Default::default(),
             #[cfg(feature = "counts")]
             repeats: Default::default(),
         };
@@ -586,6 +651,12 @@ pub struct Thread<'a> {
     // Where it was as it left behind a page fault, until it runs again or something changes its
     // registers: the processor has it in ring 0 then, and these are in its slot.
     parked: std::cell::Cell<Option<Parked>>,
+    // Where its own code was, and with which flags, as it was taken to the kernel's for an interrupt last.
+    taken_at: std::cell::Cell<(u64, u64)>,
+    // The number of the last exception of the kernel's code.
+    failed_by: std::cell::Cell<u8>,
+    // Where in the compartment it reached for what is not there, as it could go on no more.
+    missed: std::cell::Cell<u64>,
     // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
     #[cfg(feature = "counts")]
     repeats: std::cell::Cell<Option<Repeats>>,
@@ -821,6 +892,11 @@ impl Thread<'_> {
     pub fn left_words(&self, address: u64, code: u64) -> Result<Option<[u64; LEFT_WORDS]>, Error> {
         // One call of the hypervisor's for them all: every call that leaves in the middle comes here.
         let Some(words) = words_of(&self.get(&left_registers())?, address, code) else {
+            #[cfg(feature = "counts")]
+            eprint!(
+                "the last ways of a thread that cannot leave, the oldest first:\n{}",
+                host::trace::said()
+            );
             return Ok(None);
         };
         if let Some(slot) = self.slot {
@@ -834,6 +910,34 @@ impl Thread<'_> {
             }
         }
         Ok(Some(words))
+    }
+
+    /// What there is to say of a thread that cannot leave ([`Thread::left_words`]): the last exception of the
+    /// kernel's code, the processor's registers, what the thread's slot says, and whether the pages by which
+    /// it comes and goes are as they were made, as this process has them. An exception in code that is as
+    /// it was made says that the processor had something else there.
+    pub fn stuck(&self) -> String {
+        const WANTED: [Reg; 7] = [
+            Reg::Rip,
+            Reg::Rflags,
+            Reg::Rsp,
+            Reg::Cr3,
+            Reg::GsBase,
+            Reg::KernelGsBase,
+            Reg::Tr,
+        ];
+        let registers = self.host.get(&WANTED);
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let slot = self.slot.map(|slot| unsafe { slot.read_volatile() });
+        format!(
+            "exception {}; rip, flags, rsp, cr3, gs, the other gs and tr: {registers:x?}; {slot:x?}; the \
+             pages of the way in are as they were made: {}; entries of the kernel's page tables that are not: \
+             {:x?}; the memory it missed last: {:#x}",
+            self.failed_by.get(),
+            self.compartment.way_is_whole(),
+            self.compartment.tables_changed(),
+            self.missed.get(),
+        )
     }
 
     /// As [`Thread::run`], for a thread whose calls go to the kernel's code in the compartment.
@@ -940,11 +1044,12 @@ impl Thread<'_> {
                     address,
                     ..
                 } => {
+                    self.failed_by.set(vector);
                     return Ok(Exit::KernelFault {
                         vector,
                         code,
                         address,
-                    })
+                    });
                 }
                 Left::Memory { at, .. } if self.compartment.is_kernels(at) => {
                     let kernel = self.compartment.kernel.as_ref();
@@ -974,6 +1079,14 @@ impl Thread<'_> {
                 (was[0], was[1])
             }
         };
+        self.taken_at.set((ip, flags));
+        self.begins_interrupt(slot)?;
+        Ok(true)
+    }
+
+    /// Has the thread begin with an interrupt in the kernel's code, from where [`Thread::taken_at`] says.
+    fn begins_interrupt(&self, slot: *mut Slot) -> Result<(), Error> {
+        let (ip, flags) = self.taken_at.get();
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
         unsafe {
             (&raw mut (*slot).ip).write_volatile(ip);
@@ -986,8 +1099,39 @@ impl Thread<'_> {
             (Reg::Rflags, Value::Word(door::FLAGS_FIXED)),
             (Reg::Cs, Value::Segment(x86_64::RING0_CODE)),
             (Reg::Ss, Value::Segment(x86_64::RING0_DATA)),
-        ])?;
-        Ok(true)
+        ])
+    }
+
+    /// Whether a page fault that the processor says ring 0's code made is one of the thread's own code from
+    /// before it was taken there. The processor says in the error code which ring's access it was, and no
+    /// access of ring 0's code is ring 3's: the two disagree only for an exception that the platform kept
+    /// as the thread was stopped and gave the processor at its next run. The thread is then as if it had not
+    /// come, and its own code makes the fault again when it goes on.
+    ///
+    /// On the way in from an interrupt the processor wrote over what the slot said of where the thread was,
+    /// so that begins again: nothing of it had run. In the kernel's own code nothing is lost.
+    fn came_late(&self, slot: *mut Slot) -> Result<bool, Error> {
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let held = unsafe { slot.read_volatile() };
+        if held.code as u32 & door::FAULT_RING3 == 0 {
+            return Ok(false);
+        }
+        #[cfg(feature = "counts")]
+        eprint!(
+            "a page fault of a program's came late, at {:#x} for {:#x} with error code {:#x}, and is \
+             dropped; the thread's last ways, the oldest first:\n{}",
+            held.ip,
+            held.address,
+            held.code,
+            host::trace::said()
+        );
+        if held.ip == Doorway::get().interrupt {
+            // The stack pointer is the thread's own there.
+            self.park(slot, true);
+            self.begins_interrupt(slot)?;
+            return Ok(true);
+        }
+        Ok(held.ip < x86_64::RING0_BASE)
     }
 
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
@@ -1148,7 +1292,11 @@ impl Thread<'_> {
             }
             Left::Stopped { .. } => Ok(Exit::Stopped),
             // The tables themselves are not there.
-            Left::Memory { reason, .. } | Left::Broken { reason } => Ok(Exit::Broken { reason }),
+            Left::Memory { at, reason } => {
+                self.missed.set(at);
+                Ok(Exit::Broken { reason })
+            }
+            Left::Broken { reason } => Ok(Exit::Broken { reason }),
         }
     }
 
@@ -1224,11 +1372,16 @@ impl Thread<'_> {
                 self.park(slot, held.cs & 3 == 0);
                 let rax = [(Reg::Rax, Value::Word(held.address))];
                 self.set(if at == way.seen { &rax } else { &[] })?;
+                if held.cs & 3 == 0 {
+                    // One that came late has the way in begin again, and there is nothing else to undo.
+                    self.came_late(slot)?;
+                }
                 Some(Left::Stopped {
                     at: held.ip,
                     flags: held.flags,
                 })
             }
+            Left::Halted { at } if at == way.failed && self.came_late(slot)? => None,
             Left::Halted { at } if at == way.told || at == way.failed => {
                 let ring0 = at == way.failed;
                 let held = self.park(slot, ring0);
@@ -1265,8 +1418,45 @@ impl Thread<'_> {
                 unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
                 None
             }
-            left => Some(left),
+            left => {
+                #[cfg(feature = "counts")]
+                self.say_refused(slot, &left);
+                Some(left)
+            }
         })
+    }
+
+    /// Says what an instruction of the way in or out had when the processor refused it, for a build that
+    /// counts: that is no fault of the thread's own code, and only the slot tells what it was given.
+    #[cfg(feature = "counts")]
+    fn say_refused(&self, slot: *mut Slot, left: &Left) {
+        let way = Doorway::get();
+        let Left::Exception {
+            vector,
+            at,
+            flags,
+            ring0,
+            code,
+            address,
+            ..
+        } = *left
+        else {
+            return;
+        };
+        if !(way.begin..way.end).contains(&at) {
+            return;
+        }
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let held = unsafe { slot.read_volatile() };
+        let tables = self.get(&[Reg::Cr3]);
+        eprintln!(
+            "the way in or out was refused at {:#x} of its code, exception {vector:#x} ({code:#x}, {address:#x}), \
+             ring 0 {ring0}, flags {flags:#x}: place {}, \
+             enters {}, tables {tables:x?}, {held:x?}",
+            at - way.begin,
+            self.place(),
+            self.enters,
+        );
     }
 
     /// The thread stands behind a page fault, whose place is in the slot. Returns what that says.
@@ -1287,6 +1477,14 @@ impl Thread<'_> {
     #[cfg(feature = "counts")]
     pub fn left_for_host(&self) -> u64 {
         self.host.left_for_host()
+    }
+
+    /// How often since this was asked before the code had to ask its kernel for the time, how often
+    /// it was then told how the processor's counter goes with the host's, and how often that could not be
+    /// told.
+    #[cfg(feature = "counts")]
+    pub fn clock_asked(&self) -> [u64; 3] {
+        self.host.clock_asked()
     }
 
     /// The values of `registers`, in their order.

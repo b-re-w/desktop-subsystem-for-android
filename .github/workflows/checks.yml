@@ -65,6 +65,21 @@ on:
         type: boolean
         required: false
         default: true
+      core_kernel_against:
+        description: "Core kernel test: also time it on Linux against this branch or commit (empty: none)"
+        type: string
+        required: false
+        default: ""
+      core_kernel_each:
+        description: "Core kernel test: also run the first program many times on Linux ARM64 with each of these commits, a JSON list (empty: none)"
+        type: string
+        required: false
+        default: ""
+      core_kernel_spawn:
+        description: "Core kernel test: only start thousands of children on Windows, for what goes wrong once in many"
+        type: boolean
+        required: false
+        default: false
       wasm:
         description: "WebAssembly test: build the core's kernel for a browser and boot it there"
         type: boolean
@@ -153,10 +168,14 @@ jobs:
 
   core-kernel:
     name: Run the core kernel test
-    if: inputs.core_kernel
+    if: inputs.core_kernel || inputs.core_kernel_spawn
     permissions:
       contents: read
     uses: ./.github/workflows/test-kernel-core.yml
+    with:
+      against: ${{ inputs.core_kernel_against }}
+      each: ${{ inputs.core_kernel_each }}
+      spawns_only: ${{ inputs.core_kernel_spawn }}
 
   wasm:
     name: Run the WebAssembly test

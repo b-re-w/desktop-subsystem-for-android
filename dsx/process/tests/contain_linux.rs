@@ -29,6 +29,14 @@ const AT_ONCE_TEST: &str = "fr49_containers_started_at_the_same_time_all_start";
 const NETWORK_TEST: &str = "fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services";
 /// Set for the run of a test that is inside the container.
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
+/// The process number of the run outside, a file of the user's home, where there is one, and the
+/// home: for the runs inside, which must reach none of them.
+const OUTSIDE_PROCESS: &str = "DSX_TEST_OUTSIDE_PROCESS";
+const HOME_FILE: &str = "DSX_TEST_HOME_FILE";
+const HOME: &str = "DSX_TEST_HOME";
+/// Set for a program that the first one inside starts, as the kernel's process starts the host
+/// processes of guest processes.
+const STARTED_INSIDE: &str = "DSX_TEST_STARTED_INSIDE";
 /// The network namespace of the run outside.
 const HOST_NETWORK: &str = "DSX_TEST_HOST_NETWORK";
 /// The host's services the run outside keeps, for the run inside to try: a TCP listener and a
@@ -114,8 +122,69 @@ fn makes(family: i32, kind: i32, protocol: i32) -> bool {
     socket >= 0
 }
 
+/// Has the runs inside know the home of the user, and a file in it that the user can read.
+fn tell_of_the_home() {
+    std::env::set_var(OUTSIDE_PROCESS, std::process::id().to_string());
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let entries = std::fs::read_dir(&home).into_iter().flatten().flatten();
+    let mut files = entries.map(|entry| entry.path());
+    let file = files.find(|it| it.is_file() && File::open(it).is_ok());
+    if let Some(file) = file {
+        std::env::set_var(HOME_FILE, file);
+    }
+    std::env::set_var(HOME, home);
+}
+
+/// The user's home and the processes outside, for the first program inside and for one it starts.
+fn no_home_and_nobody_outside() {
+    let (shared, kept) = folders();
+    assert!(
+        std::fs::read(kept.join("secret")).is_err(),
+        "a file outside was read"
+    );
+    if let Some(file) = std::env::var_os(HOME_FILE) {
+        assert!(
+            File::open(&file).is_err(),
+            "{file:?} of the home was opened"
+        );
+    }
+    // What was let in may be in the home: then the way there is all there is of it.
+    if let Some(home) = std::env::var_os(HOME) {
+        let program = std::env::current_exe().unwrap();
+        for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+            let path = entry.path();
+            assert!(
+                shared.starts_with(&path) || program.starts_with(&path),
+                "{path:?} of the home is there"
+            );
+        }
+    }
+    let own = std::process::id();
+    let seen: Vec<u32> = (std::fs::read_dir("/proc").unwrap().flatten())
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    assert!(
+        seen.contains(&own) && seen.iter().all(|&it| it == own || it == 1),
+        "process {own} sees others: {seen:?}"
+    );
+    let outside: i32 = std::env::var(OUTSIDE_PROCESS).unwrap().parse().unwrap();
+    // SAFETY: a signal of 0 is none: the host only says whether one could be sent.
+    let sent = unsafe { libc::kill(outside, 0) };
+    let why = std::io::Error::last_os_error();
+    assert_eq!(
+        (sent, why.raw_os_error()),
+        (-1, Some(libc::ESRCH)),
+        "a signal reaches process {outside} outside"
+    );
+}
+
 #[test]
 fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
+    if std::env::var_os(STARTED_INSIDE).is_some() {
+        return no_home_and_nobody_outside();
+    }
     if is_inside() {
         return inside();
     }
@@ -129,6 +198,7 @@ fn fr52_a_program_in_the_linux_container_is_refused_what_it_was_not_let_into() {
     // Read before the container starts, by this test's only thread that sets them.
     std::env::set_var(INSIDE, std::process::id().to_string());
     std::env::set_var(HOST_NETWORK, network());
+    tell_of_the_home();
     let container = Container::open("dsx-test").unwrap();
     container.admit_writing(&shared).unwrap();
     let program = std::env::current_exe().unwrap();
@@ -181,11 +251,17 @@ fn moves(shared: &std::path::Path) {
 }
 
 fn inside() {
-    let (shared, kept) = folders();
+    let (shared, _) = folders();
     std::fs::write(shared.join("written"), b"from inside").expect("the shared folder");
     moves(&shared);
-    let refused = std::fs::read(kept.join("secret"));
-    assert!(refused.is_err(), "a file outside was read");
+    no_home_and_nobody_outside();
+    // Nor does a program that this one starts reach more, as those of guest processes are started.
+    let started = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .env(STARTED_INSIDE, "1")
+        .status()
+        .expect("a program is started inside");
+    assert!(started.success(), "the program started inside failed");
     // The program is the first of its own processes.
     assert_eq!(std::process::id(), 1);
     // A network namespace of its own, whatever the kernel's Landlock can do.

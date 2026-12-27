@@ -506,6 +506,10 @@ haben oder nicht.
   Öffnen Sie Fehlerbehebungen gegen `preview` und neue Funktionen gegen `develop`, mit einer logischen Änderung pro Commit und einem Test für jede Verhaltensänderung. Generierter
   Protokollcode wird nie von Hand bearbeitet. Bitte verwenden Sie in Texten keine Geviertstriche
   (em dashes): Eine Prüfung des Repositorys weist sie zurück.
+- **So arbeiten wir.** Wir verwenden drei Methoden zusammen:
+  - **SDD (Spec Driven Development)**: Die Anforderung wird vor dem Code aufgeschrieben und abgestimmt.
+  - **TDD (Test Driven Development)**: Zuerst kommt ein fehlschlagender Test, dann die Änderung, die ihn bestehen lässt.
+  - **NDD (No-Drift Development)**: Ein Feature-Branch wird sofort in `develop` gemergt, und was noch fehlt, wird auf einem neuen Branch behoben. Nur ein Branch, der andere Arbeit beschädigen würde, bleibt offen und übernimmt fortlaufend `develop`.
 
 ## Lizenz
 

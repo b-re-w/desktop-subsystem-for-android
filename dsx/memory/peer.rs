@@ -9,6 +9,8 @@
 #[cfg_attr(target_os = "macos", path = "peer.macos.rs")]
 mod host;
 
+#[cfg(target_os = "linux")]
+pub use host::Gives;
 #[cfg(windows)]
 pub use host::Right;
 #[cfg(target_os = "macos")]
@@ -27,6 +29,21 @@ impl Peer {
     #[cfg(target_os = "linux")]
     pub fn of(child: &Child) -> Result<Self> {
         host::Peer::of(child).map(Self)
+    }
+
+    /// As [`Peer::of`], for a process that is only being started, and hands over its own memory once it has
+    /// one: the file of its `/proc/self/mem`, opened for reading, which `gives` returns once and from then on
+    /// not again. Until then nothing of the process is read or written, and every such call fails.
+    #[cfg(target_os = "linux")]
+    pub fn that_gives(child: &Child, gives: Gives) -> Result<Self> {
+        host::Peer::that_gives(child, gives).map(Self)
+    }
+
+    /// The process with the host's number `id`: a child of this one that nobody waited for yet, or this
+    /// one itself.
+    #[cfg(target_os = "linux")]
+    pub fn numbered(id: u32) -> Result<Self> {
+        host::Peer::numbered(id).map(Self)
     }
 
     /// The process that `process` is a handle of, with every right. The peer stays usable after
@@ -117,6 +134,36 @@ impl Peer {
         self.0.take_view(address)
     }
 
+    /// Has the peer hold no page of what it has mapped in the `len` bytes from `address`, one view of a
+    /// section, until it touches it again. The view stays, and what is in the pages.
+    ///
+    /// None of the peer's threads runs for it, so one that sleeps goes on sleeping. The host has the memory
+    /// of a page that this process discards back at once then, and otherwise only when the peer lets go
+    /// of it too: a page that several processes touched is each one's.
+    #[cfg(windows)]
+    pub fn rest(&self, address: u64, len: u64) {
+        self.0.rest(address, len as usize)
+    }
+
+    /// Has the host put away up to `most` bytes of what the peer alone has in the computer's memory: its own
+    /// pages, from `from` on. The peer keeps them with what is in them, and has one back as it touches it.
+    /// Pages that others may have too stay, and those that are locked.
+    ///
+    /// Returns how many bytes went, and where to go on when there may be more. None of the peer's threads
+    /// runs for it.
+    #[cfg(windows)]
+    pub fn put_away(&self, from: u64, most: u64) -> Result<(u64, Option<u64>)> {
+        self.0.put_away(from, most)
+    }
+
+    /// How much the peer has worked, as the host counts it. The same number twice says that none of its
+    /// threads ran between, so it holds no page that it did not hold before. `None` when the host does not
+    /// say.
+    #[cfg(windows)]
+    pub fn worked(&self) -> Option<u64> {
+        self.0.worked()
+    }
+
     /// Has the peer's pages from `address` for `len` bytes, inside a reservation, be there. Those
     /// that were read as zeros; those that were keep what is in them.
     #[cfg(windows)]
@@ -131,6 +178,34 @@ impl Peer {
     /// away to learn whether it is used): they are read all the same.
     pub fn read(&self, address: u64, into: &mut [u8]) -> Result<()> {
         self.0.read(address, into)
+    }
+
+    /// As [`Peer::read`], but it fails where the peer's code may not read, and leaves nothing there.
+    /// Read the other way, private memory with no access has a page of zeros from then on.
+    #[cfg(target_os = "linux")]
+    pub fn read_allowed(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        self.0.read_allowed(address, into)
+    }
+
+    /// Has the host put a page of zeros at each of the `len` bytes from `at` where none is, as at a read by the
+    /// peer's code, which may read there.
+    #[cfg(target_os = "linux")]
+    pub fn fill(&self, at: u64, len: u64) -> Result<()> {
+        self.0.fill(at, len)
+    }
+
+    /// What each way to read the peer's memory finds in each page of the `len` bytes from `at`, for a message
+    /// about a read that failed.
+    #[cfg(target_os = "linux")]
+    pub fn said_of(&self, at: u64, len: u64) -> String {
+        self.0.said_of(at, len)
+    }
+
+    /// The peer's memory is written as that of the process `pid` from now on, a child of this one that has
+    /// the same memory and stays when the peer itself is killed. It is read as before.
+    #[cfg(target_os = "linux")]
+    pub fn goes_on_as(&self, pid: i32) {
+        self.0.goes_on_as(pid);
     }
 
     /// Writes `bytes` to the peer's memory at `address`. Fails when any of it is not there.

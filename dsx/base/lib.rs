@@ -4,6 +4,7 @@
 //! core. The plain files are the same on every host; a file with a host's suffix is that
 //! host's own.
 //!
+//! - [`allowed`]: what each app of a guest may use of the host, where its user has switches for that.
 //! - [`app_bundle`]: the text of a macOS application bundle's `Info.plist`.
 //! - [`background_process`]: starting a helper program without the busy pointer (the starting
 //!   part on Windows only).
@@ -45,6 +46,7 @@
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 //! - [`wiped_heap`]: a program's heap whose blocks are overwritten as they are let go of.
 
+pub mod allowed;
 pub mod app_bundle;
 pub mod background_process;
 pub mod child_probe;

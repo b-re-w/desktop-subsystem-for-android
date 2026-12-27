@@ -2025,6 +2025,12 @@ DSA 不會隨附或轉發此轉譯器。</value>
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>使用此電腦的 SIM 卡收發簡訊</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android 使用此電腦中的 SIM 卡收發簡訊。開啟後需要重新啟動 Android。不支援通話，因此無法撥打緊急電話。</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>應用程式正在接聽的連接埠</value>
   </data>

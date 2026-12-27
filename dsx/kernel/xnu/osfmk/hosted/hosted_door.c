@@ -177,16 +177,17 @@ static bool
 give_host_pages(struct hosted_thread *hosted, vm_map_t map)
 {
 	static const unsigned long none[NARROW_WORDS];
+	vm_map_offset_t at;
 
-	if (!hosted_space_thread_pages(map, &hosted->host_at)) {
+	if (!hosted_space_thread_pages(map, &at)) {
 		return false;
 	}
-	if (hosted->host_at == 0) {
+	if (at == 0) {
 		return true;
 	}
-	vm_map_reference(map);
-	hosted->host_map = map;
-	hosted_table->guest_host_pages(hosted->number, hosted->host_at);
+	if (hosted_table->guest_host_pages(hosted->number, at) != 0 && !hosted_thread_begins(hosted)) {
+		return false;
+	}
 	hosted_table->pass_narrow(hosted->number, none, NARROW_ALL, 0);
 	return true;
 }
@@ -244,18 +245,9 @@ hosted_thread_close(thread_t thread)
 	struct hosted_thread *hosted = thread_hosted(thread);
 
 	if (hosted != NULL && hosted->number != 0) {
-		const bool gone = hosted_table->guest_close(hosted->number) != 0;
-
+		/* The host's thread may be on its pages still: hosted_space_thread_pages() takes them back. */
+		hosted_table->guest_close(hosted->number);
 		hosted->number = 0;
-		if (hosted->host_at != 0) {
-			/* Those that the host's thread may be on still are nobody else's as long as the map is there. */
-			if (gone) {
-				hosted_space_thread_pages_gone(hosted->host_map, hosted->host_at);
-			}
-			hosted->host_at = 0;
-			vm_map_deallocate(hosted->host_map);
-			hosted->host_map = VM_MAP_NULL;
-		}
 	}
 }
 

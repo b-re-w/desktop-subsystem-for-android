@@ -1,0 +1,8 @@
+# The guest's radio HAL, which lends Android the text messages of the computer's modem. It is
+# disabled, and dsa-cellular.rc enables it in a boot the host gives a SIM. In any other boot it
+# never runs.
+service vendor.dsa-radio /vendor/bin/hw/dsa-radio
+    class hal
+    user radio
+    group radio system
+    disabled

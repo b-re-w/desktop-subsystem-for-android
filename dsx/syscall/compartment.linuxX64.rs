@@ -20,17 +20,17 @@ use crate::x86_64::{user_start, Reg, Segment as Loaded, Value};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-const CHECK_EXTENSION: u64 = 0xAE03;
-const CREATE_VM: u64 = 0xAE01;
-const GET_VCPU_MMAP_SIZE: u64 = 0xAE04;
+pub(crate) const CHECK_EXTENSION: u64 = 0xAE03;
+pub(crate) const CREATE_VM: u64 = 0xAE01;
+pub(crate) const GET_VCPU_MMAP_SIZE: u64 = 0xAE04;
 const GET_SUPPORTED_CPUID: u64 = 0xC008_AE05;
-const CREATE_VCPU: u64 = 0xAE41;
-const SET_USER_MEMORY_REGION: u64 = 0x4020_AE46;
+pub(crate) const CREATE_VCPU: u64 = 0xAE41;
+pub(crate) const SET_USER_MEMORY_REGION: u64 = 0x4020_AE46;
 const SET_TSS_ADDR: u64 = 0xAE47;
-const RUN: u64 = 0xAE80;
-const GET_SREGS: u64 = 0x8138_AE83;
+pub(crate) const RUN: u64 = 0xAE80;
+pub(crate) const GET_SREGS: u64 = 0x8138_AE83;
 const SET_MSRS: u64 = 0x4008_AE89;
-const SET_CPUID2: u64 = 0x4008_AE90;
+pub(crate) const SET_CPUID2: u64 = 0x4008_AE90;
 const GET_TSC_KHZ: u64 = 0xAEA3;
 
 const CAP_SYNC_REGS: u64 = 74;
@@ -38,14 +38,14 @@ const CAP_LEAVE_AT_ONCE: u64 = 136;
 /// The registers, the system registers and the events KVM can leave in the shared page.
 const SYNC_ALL: u64 = 7;
 
-const EXIT_IO: u32 = 2;
-const EXIT_HLT: u32 = 5;
+pub(crate) const EXIT_IO: u32 = 2;
+pub(crate) const EXIT_HLT: u32 = 5;
 pub const EXIT_SHUTDOWN: u32 = 8;
 
 const MSR_STAR: u32 = 0xC000_0081;
 const MSR_LSTAR: u32 = 0xC000_0082;
 const MSR_SFMASK: u32 = 0xC000_0084;
-const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
+pub(crate) const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -82,12 +82,12 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// The task whose stack a fault goes to, `base` its address.
-    fn task(base: u64) -> Self {
+    /// The task whose stack a fault goes to: its selector, its address and its last byte.
+    pub(crate) fn task(selector: u16, base: u64, limit: u32) -> Self {
         Self {
             base,
-            limit: 103,
-            selector: 0x28,
+            limit,
+            selector,
             kind: 11,
             present: 1,
             ..Self::default()
@@ -127,30 +127,31 @@ pub struct Table {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Sregs {
     pub cs: Segment,
-    ds: Segment,
-    es: Segment,
-    fs: Segment,
+    pub(crate) ds: Segment,
+    pub(crate) es: Segment,
+    pub(crate) fs: Segment,
     pub gs: Segment,
-    ss: Segment,
+    pub(crate) ss: Segment,
     pub tr: Segment,
     ldt: Segment,
     pub gdt: Table,
     pub idt: Table,
-    cr0: u64,
+    pub(crate) cr0: u64,
     pub cr2: u64,
     pub cr3: u64,
-    cr4: u64,
+    pub(crate) cr4: u64,
     cr8: u64,
-    efer: u64,
+    pub(crate) efer: u64,
     apic_base: u64,
     interrupts: [u64; 4],
 }
 
 impl Table {
-    fn new(base: u64, len: u16) -> Self {
+    /// The one at `base` whose last byte is `limit`.
+    pub(crate) fn new(base: u64, limit: u16) -> Self {
         Self {
             base,
-            limit: len - 1,
+            limit,
             padding: [0; 3],
         }
     }
@@ -186,14 +187,14 @@ impl State {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Msr {
+pub(crate) struct Msr {
     index: u32,
     reserved: u32,
     data: u64,
 }
 
 impl Msr {
-    fn new(index: u32, data: u64) -> Self {
+    pub(crate) fn new(index: u32, data: u64) -> Self {
         Self {
             index,
             reserved: 0,
@@ -210,12 +211,12 @@ struct Msrs<const N: usize> {
 }
 
 #[repr(C)]
-struct Slot {
-    slot: u32,
-    flags: u32,
-    at: u64,
-    len: u64,
-    host: u64,
+pub(crate) struct Slot {
+    pub slot: u32,
+    pub flags: u32,
+    pub at: u64,
+    pub len: u64,
+    pub host: u64,
 }
 
 const _: () = {
@@ -235,10 +236,10 @@ const STATE: usize = 304;
 
 /// The page KVM shares with whoever maps the file of a virtual processor.
 #[derive(Clone, Copy)]
-struct Page(*mut u8);
+pub(crate) struct Page(*mut u8);
 
 impl Page {
-    fn map(vcpu: RawFd, len: usize) -> Result<Self> {
+    pub(crate) fn map(vcpu: RawFd, len: usize) -> Result<Self> {
         // SAFETY: a new mapping anywhere the host chooses.
         let at = unsafe {
             libc::mmap(
@@ -256,7 +257,41 @@ impl Page {
         Ok(Self(at.cast()))
     }
 
-    fn exit_reason(self) -> u32 {
+    /// # Safety
+    ///
+    /// Nobody uses the page afterwards, and it is `len` bytes long, as it was mapped.
+    pub(crate) unsafe fn unmap(self, len: usize) {
+        // SAFETY: the caller's contract.
+        unsafe { libc::munmap(self.0.cast(), len) };
+    }
+
+    /// The bytes at `at` of the page, which the caller knows to be in it.
+    pub(crate) fn read(self, at: usize, into: &mut [u8]) {
+        for (index, byte) in into.iter_mut().enumerate() {
+            // SAFETY: a byte of the page.
+            *byte = unsafe { self.0.add(at + index).read_volatile() };
+        }
+    }
+
+    pub(crate) fn bytes<const N: usize>(self, at: usize) -> [u8; N] {
+        let mut bytes = [0; N];
+        self.read(at, &mut bytes);
+        bytes
+    }
+
+    pub(crate) fn write(self, at: usize, from: &[u8]) {
+        for (index, byte) in from.iter().enumerate() {
+            // SAFETY: a byte of the page.
+            unsafe { self.0.add(at + index).write_volatile(*byte) };
+        }
+    }
+
+    /// Writes `len` zeros.
+    pub(crate) fn fill(self, at: usize, len: usize) {
+        self.write(at, &vec![0; len]);
+    }
+
+    pub(crate) fn exit_reason(self) -> u32 {
         // SAFETY: a field of the page.
         unsafe { self.0.add(EXIT_REASON).cast::<u32>().read_volatile() }
     }
@@ -267,13 +302,13 @@ impl Page {
         unsafe { self.0.add(LEAVE_AT_ONCE).write_volatile(leave.into()) };
     }
 
-    fn state(self) -> State {
+    pub(crate) fn state(self) -> State {
         // SAFETY: a field of the page, plain numbers.
         unsafe { self.0.add(STATE).cast::<State>().read_volatile() }
     }
 
     /// Has every end of a run leave the registers here.
-    fn keep(self) {
+    pub(crate) fn keep(self) {
         // SAFETY: a field of the page.
         unsafe {
             self.0
@@ -284,7 +319,7 @@ impl Page {
     }
 
     /// Has the next run begin with `state`.
-    fn begin_with(self, state: &State) {
+    pub(crate) fn begin_with(self, state: &State) {
         // SAFETY: fields of the page.
         unsafe {
             self.0.add(STATE).cast::<State>().write_volatile(*state);
@@ -338,7 +373,7 @@ unsafe fn ioctl(file: RawFd, what: u64, with: u64) -> i64 {
 /// # Safety
 ///
 /// As [`ioctl`].
-unsafe fn asked(file: RawFd, what: u64, with: u64) -> Result<i64> {
+pub(crate) unsafe fn asked(file: RawFd, what: u64, with: u64) -> Result<i64> {
     // SAFETY: the caller's contract.
     match unsafe { ioctl(file, what, with) } {
         answer if answer < 0 => Err(Error::from_raw_os_error(-answer as i32)),
@@ -507,6 +542,79 @@ impl Drop for Kept {
     }
 }
 
+/// The host's KVM, when it has what a compartment here needs.
+pub(crate) fn kvm() -> Result<std::fs::File> {
+    let kvm = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")?;
+    let has = |what: u64| {
+        // SAFETY: the request takes a number.
+        unsafe { asked(kvm.as_raw_fd(), CHECK_EXTENSION, what) }
+    };
+    let registers = has(CAP_SYNC_REGS)? as u64;
+    if registers & SYNC_ALL != SYNC_ALL {
+        return Err(Error::other(format!(
+            "the host's KVM leaves only some of a processor's registers ({registers:#x})"
+        )));
+    }
+    if has(CAP_LEAVE_AT_ONCE)? == 0 {
+        return Err(Error::other(
+            "the host's KVM cannot be told to end a run before it begins",
+        ));
+    }
+    Ok(kvm)
+}
+
+/// The descriptor that a request of KVM's just made.
+pub(crate) fn owned(fd: i64) -> OwnedFd {
+    // SAFETY: nothing else owns it.
+    unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
+}
+
+/// Gives Intel's processors the three pages of a machine that they want for themselves, behind the `len`
+/// bytes of the guest's memory.
+pub(crate) fn take_room(vm: &OwnedFd, len: u64) -> Result<()> {
+    const OWN_PAGES: u64 = 0xFFFB_D000;
+    if len > OWN_PAGES {
+        return Err(Error::other(
+            "the guest's memory reaches the pages that the processor wants for itself",
+        ));
+    }
+    // SAFETY: the request takes an address of the machine's.
+    unsafe { asked(vm.as_raw_fd(), SET_TSS_ADDR, OWN_PAGES) }.map(drop)
+}
+
+/// What KVM says of a processor, which is what the host's own says: a count, a gap, and entries of ten
+/// words, as [`SET_CPUID2`] takes them.
+pub(crate) fn supported(kvm: &std::fs::File) -> Result<Vec<u32>> {
+    const ENTRIES: usize = 256;
+    let mut described = vec![0u32; 2 + ENTRIES * 10];
+    described[0] = ENTRIES as u32;
+    // SAFETY: room for as many entries as the first word says.
+    unsafe {
+        asked(
+            kvm.as_raw_fd(),
+            GET_SUPPORTED_CPUID,
+            described.as_mut_ptr() as u64,
+        )?
+    };
+    Ok(described)
+}
+
+pub(crate) fn set_msrs<const N: usize>(vcpu: &OwnedFd, entries: [Msr; N]) -> Result<()> {
+    let msrs = Msrs {
+        count: N as u32,
+        pad: 0,
+        entries,
+    };
+    // SAFETY: a count and as many entries.
+    match unsafe { asked(vcpu.as_raw_fd(), SET_MSRS, &raw const msrs as u64)? } {
+        done if done == N as i64 => Ok(()),
+        done => Err(Error::other(format!("only {done} of {N} registers set"))),
+    }
+}
+
 /// A compartment with one processor.
 pub struct Compartment {
     _vm: OwnedFd,
@@ -534,39 +642,13 @@ impl Compartment {
     /// They are mapped for as long as the compartment or a copy of its [`Processor`] is used, and
     /// whoever reads them expects the guest's code to write them at any time.
     pub unsafe fn new(memory: *mut u8, len: u64) -> Result<Self> {
-        let kvm = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open("/dev/kvm")?;
+        let kvm = kvm()?;
         let ask = |file: RawFd, what: u64, with: u64| {
             // SAFETY: every request below takes the number or the structure it is given here.
             unsafe { asked(file, what, with) }
         };
-        let has = ask(kvm.as_raw_fd(), CHECK_EXTENSION, CAP_SYNC_REGS)? as u64;
-        if has & SYNC_ALL != SYNC_ALL {
-            return Err(Error::other(format!(
-                "the host's KVM leaves only some of a processor's registers ({has:#x})"
-            )));
-        }
-        if ask(kvm.as_raw_fd(), CHECK_EXTENSION, CAP_LEAVE_AT_ONCE)? == 0 {
-            return Err(Error::other(
-                "the host's KVM cannot be told to end a run before it begins",
-            ));
-        }
-        let owned = |fd: i64| {
-            // SAFETY: a descriptor KVM just made that nothing else owns.
-            unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
-        };
         let vm = owned(ask(kvm.as_raw_fd(), CREATE_VM, 0)?);
-        // Three pages of the compartment that Intel's processors want for themselves, behind the
-        // guest's memory.
-        const OWN_PAGES: u64 = 0xFFFB_D000;
-        if len > OWN_PAGES {
-            return Err(Error::other(
-                "the guest's memory reaches the pages that the processor wants for itself",
-            ));
-        }
-        ask(vm.as_raw_fd(), SET_TSS_ADDR, OWN_PAGES)?;
+        take_room(&vm, len)?;
         let slot = Slot {
             slot: 0,
             flags: 0,
@@ -581,15 +663,8 @@ impl Compartment {
         )?;
         let vcpu = owned(ask(vm.as_raw_fd(), CREATE_VCPU, 0)?);
 
-        // The processor is described as the host's own: a count, a gap, and entries of 40 bytes.
-        const ENTRIES: usize = 256;
-        let mut described = vec![0u32; 2 + ENTRIES * 10];
-        described[0] = ENTRIES as u32;
-        ask(
-            kvm.as_raw_fd(),
-            GET_SUPPORTED_CPUID,
-            described.as_mut_ptr() as u64,
-        )?;
+        // The processor is described as the host's own.
+        let described = supported(&kvm)?;
         ask(vcpu.as_raw_fd(), SET_CPUID2, described.as_ptr() as u64)?;
 
         let page_len = ask(kvm.as_raw_fd(), GET_VCPU_MMAP_SIZE, 0)? as usize;
@@ -649,34 +724,24 @@ impl Compartment {
                 other => return Err(Error::other(format!("no place for {other:?}"))),
             }
         }
-        self.set_msrs([
-            Msr::new(MSR_STAR, star),
-            Msr::new(MSR_LSTAR, lstar),
-            Msr::new(MSR_SFMASK, mask),
-            Msr::new(MSR_KERNEL_GS_BASE, inside),
-        ])?;
-        state.sregs.gdt = Table::new(faults.segments, 5 * 8);
-        state.sregs.idt = Table::new(faults.gates, 32 * 16);
-        state.sregs.tr = Segment::task(faults.task);
+        set_msrs(
+            &self.vcpu,
+            [
+                Msr::new(MSR_STAR, star),
+                Msr::new(MSR_LSTAR, lstar),
+                Msr::new(MSR_SFMASK, mask),
+                Msr::new(MSR_KERNEL_GS_BASE, inside),
+            ],
+        )?;
+        state.sregs.gdt = Table::new(faults.segments, 5 * 8 - 1);
+        state.sregs.idt = Table::new(faults.gates, 32 * 16 - 1);
+        state.sregs.tr = Segment::task(0x28, faults.task, 103);
         self.page.begin_with(&state);
         Ok(())
     }
 
-    fn set_msrs<const N: usize>(&self, entries: [Msr; N]) -> Result<()> {
-        let msrs = Msrs {
-            count: N as u32,
-            pad: 0,
-            entries,
-        };
-        // SAFETY: a count and as many entries.
-        match unsafe { asked(self.vcpu.as_raw_fd(), SET_MSRS, &raw const msrs as u64)? } {
-            done if done == N as i64 => Ok(()),
-            done => Err(Error::other(format!("only {done} of {N} registers set"))),
-        }
-    }
-
     fn set_other_gs(&self, base: u64) -> Result<()> {
-        self.set_msrs([Msr::new(MSR_KERNEL_GS_BASE, base)])
+        set_msrs(&self.vcpu, [Msr::new(MSR_KERNEL_GS_BASE, base)])
     }
 
     /// Finishes in this compartment what a thread of another one had to do in the kernel's code, from

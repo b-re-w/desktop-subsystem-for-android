@@ -142,14 +142,23 @@ impl Passed {
         Self { own, ..self }
     }
 
-    /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
+    /// Counts the pass, which was made for what [`because`] was told last, for the thread of
+    /// `channel`, which made it, in a build that counts.
     pub fn tell(&self, _channel: &Channel) {
         #[cfg(feature = "settle-dump")]
         {
-            use dsx_syscall::channel::counts::Work;
+            use dsx_syscall::channel::counts::{Passes, Work};
             if self.changes == 0 && self.named == 0 {
                 return;
             }
+            let passes = Passes {
+                times: 1,
+                changes: self.changes,
+                took: self.took.as_nanos() as u64,
+                single: (self.changes == 1).into(),
+                told: (self.settling.forgot != 0).into(),
+            };
+            _channel.passed(BECAUSE.get(), passes);
             let ns = |took: Duration| took.as_nanos() as u64;
             let [attached, detached, settled, released, ..] = self.calls;
             for (count, (times, took)) in self.calls[CALLS..].iter().zip([
@@ -172,6 +181,7 @@ impl Passed {
                 (Work::Same, self.calls[CALLS + SAME].0),
                 (Work::Filled, self.settling.filled),
                 (Work::Filling, self.settling.filling),
+                (Work::Unfilled, self.settling.unfilled),
                 (Work::Forgot, self.settling.forgot),
                 (Work::Forgetting, self.settling.forgetting),
                 (Work::Canceled, self.settling.canceled),
@@ -206,6 +216,47 @@ impl Passed {
     }
 }
 
+/// What the kernel's changes are applied for next.
+// Read by nobody in a build that counts nothing.
+#[cfg_attr(not(feature = "settle-dump"), allow(dead_code))]
+pub enum For<'a> {
+    /// The kernel's answer to the thread's request, which was for a piece of the kernel's memory or
+    /// not, and which asks for it or not.
+    Answer { piece: bool, asked: bool },
+    /// The kernel's word to the process.
+    Aside,
+    /// What the thread left its code for.
+    Exit(&'a Exit),
+}
+
+#[cfg(feature = "settle-dump")]
+thread_local! {
+    static BECAUSE: Cell<dsx_syscall::channel::counts::Why> = const {
+        Cell::new(dsx_syscall::channel::counts::Why::Asked)
+    };
+}
+
+/// Keeps what the calling thread applies changes for from here on, in a build that counts.
+pub fn because(_what: For<'_>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Why;
+        BECAUSE.set(match _what {
+            For::Answer { asked: false, .. } => Why::Answered,
+            For::Answer { piece: true, .. } => Why::Piece,
+            For::Answer { .. } => Why::Asked,
+            For::Aside => Why::AskedAside,
+            For::Exit(Exit::Memory { .. }) => Why::TouchedGiven,
+            For::Exit(Exit::Touched) => Why::Touched,
+            For::Exit(Exit::Changed) => Why::Changed,
+            For::Exit(Exit::KernelFault { .. }) => Why::KernelTouched,
+            For::Exit(Exit::KernelMemory { .. }) => Why::Reached,
+            // Nothing is applied for any other.
+            For::Exit(_) => Why::Stopped,
+        });
+    }
+}
+
 /// Counts for the thread of `channel` that its code ran since `from`, in a build that counts.
 pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
     #[cfg(feature = "settle-dump")]
@@ -224,6 +275,10 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::Runs, 1);
         _channel.did(Work::Ran, took.as_nanos() as u64);
         _channel.did(Work::LeftForHost, _thread.left_for_host());
+        let [asked, told, unsure] = _thread.clock_asked();
+        _channel.did(Work::ClockAsked, asked);
+        _channel.did(Work::ClockTold, told);
+        _channel.did(Work::ClockUnsure, unsure);
     }
 }
 

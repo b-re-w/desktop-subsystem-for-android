@@ -118,6 +118,24 @@ first)
     grep "hosted_bytes" "$said" >&2 || true
     exit 1
   fi
+  if ! grep -q "hosted_aes: PASSED" "$said"; then
+    echo "the kernel's AES by the processor's instructions is not the one in C" >&2
+    grep "hosted_aes\|alg: " "$said" >&2 || true
+    exit 1
+  fi
+  grep "hosted_aes: a page takes" "$said"
+  # Also that the data's disk, which was encrypted apart from the kernel, reads the same by both.
+  if ! grep -q "the ciphers: PASSED" "$said" || ! grep -q "the ciphers: .* data is read by" "$said"; then
+    echo "what is on the guest's disk is not the same to both of its ciphers" >&2
+    grep "the ciphers: " "$said" >&2 || true
+    exit 1
+  fi
+  grep "the ciphers: " "$said"
+  # nfr4_a_program_has_its_vector_registers_after_the_kernel_used_them
+  if ! grep -q "init: the vector registers are the program's own" "$said"; then
+    echo "a program lost what it had in its vector registers as the kernel encrypted" >&2
+    exit 1
+  fi
   if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
     echo "the program was not told that the file it had mapped was lost" >&2
     exit 1

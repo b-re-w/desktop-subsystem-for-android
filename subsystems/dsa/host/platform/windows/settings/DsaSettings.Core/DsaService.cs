@@ -198,7 +198,8 @@ public sealed partial class DsaService
         Bool(json, "start_at_sign_in", missing: true),
         json.TryGetProperty("network", out var network) && network.ValueKind == JsonValueKind.Object
             ? ReadNetwork(network)
-            : null);
+            : null,
+        Bool(json, "cellular", missing: true));
 
     /// <summary>The network as the settings print it. A connection this app does not know, as a
     /// newer service may name, is unknown.</summary>
@@ -336,6 +337,8 @@ public sealed partial class DsaService
     /// <summary>Whether Android restarts by itself into an Android image the service
     /// downloaded.</summary>
     public Task<SettingsInfo> SetImageAutoRestartAsync(bool on) => SetAsync("image-auto-restart", on ? "on" : "off");
+
+    public Task<SettingsInfo> SetCellularAsync(bool on) => SetAsync("cellular", on ? "on" : "off");
 
     public Task<SettingsInfo> SetStartAtSignInAsync(bool on) => SetAsync("start-at-sign-in", on ? "on" : "off");
 

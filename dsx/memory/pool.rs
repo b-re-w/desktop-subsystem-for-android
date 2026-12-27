@@ -100,6 +100,10 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// Whether what [`Pool::empty`] takes is gone for every process that shows the pages too, and each
+    /// page takes memory again only once one of them touches it.
+    pub const EMPTIES_FOR_ALL: bool = host::Section::EMPTIES_FOR_ALL;
+
     /// A pool of up to `len` bytes, a whole number of pages. No page of it is committed yet.
     pub fn create(len: u64) -> Result<Self> {
         Self::make(len, 0, crate::VIEW)
@@ -918,6 +922,17 @@ impl Pool {
         crate::held::pages(self.address(at).cast_const(), &mut held[..pages]);
     }
 
+    /// The pages that this process holds in the host's memory of the piece at `piece` of all that the kernel
+    /// has ([`Pool::inside_len`]): a bit for each, the first in the lowest. It touches none of them.
+    #[cfg(windows)]
+    pub fn piece_held(&self, piece: u64) -> u16 {
+        let mut held = [0; (crate::VIEW / PAGE) as usize];
+        if piece % crate::VIEW == 0 && piece < self.inside_len() {
+            crate::held::pages(self.address(piece).cast_const(), &mut held);
+        }
+        (held.iter().rev()).fold(0, |all, &page| all << 1 | u16::from(page))
+    }
+
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
@@ -1183,6 +1198,22 @@ impl Pool {
     /// take a file's page that nobody touches back from every process by themselves, and count
     /// it as memory there is.
     pub fn rest_file(&self, at: u64, len: u64) -> Result<()> {
+        self.check_room(at, len)?;
+        #[cfg(windows)]
+        self.host.rest_file(at, len);
+        Ok(())
+    }
+
+    /// Has the host read the whole pages of files shown in the `len` bytes from `at`, in the pool's room
+    /// ([`Pool::show_file`]), into its cache now, those that are not there: they are touched next, one
+    /// after the other. Every byte of the range is shown.
+    pub fn file_soon(&self, at: u64, len: u64) -> Result<()> {
+        self.check_room(at, len)?;
+        crate::soon::reads(self.address(at), len as usize)
+    }
+
+    /// An error where the `len` bytes from `at` are not whole pages of the room.
+    fn check_room(&self, at: u64, len: u64) -> Result<()> {
         let inside = at >= self.len
             && at
                 .checked_add(len)
@@ -1193,8 +1224,6 @@ impl Pool {
                 "the range is not whole pages inside the room",
             ));
         }
-        #[cfg(windows)]
-        self.host.rest_file(at, len);
         Ok(())
     }
 

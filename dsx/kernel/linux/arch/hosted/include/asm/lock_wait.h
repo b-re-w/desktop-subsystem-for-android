@@ -98,6 +98,6 @@ void arch_write_unlock(arch_rwlock_t *lock);
  */
 struct task_struct;
 void hosted_sleeps_for(struct task_struct *task);
-extern struct task_struct *hosted_slept_for;
+extern struct task_struct *hosted_test_sleeper, *hosted_slept_for;
 
 #endif

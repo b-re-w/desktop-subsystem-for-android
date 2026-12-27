@@ -4997,6 +4997,9 @@ pub fn describe_settings(report: &SettingsReport) -> String {
 ///
 /// `host` has each process by itself. Its `working_set_kb` counts what it shares too, so their
 /// sum is no total. `ballooned_kb` is memory added while Android ran that the host has taken back.
+///
+/// `not_in_ram_kb` is in no total: what the processes have of their own that the host packed, wrote to
+/// its disk or never had to give, which it does not tell apart.
 pub fn memory_json(memory: &MemorySnapshot) -> Value {
     dsa_host_core::memory::snapshot_json(memory)
 }

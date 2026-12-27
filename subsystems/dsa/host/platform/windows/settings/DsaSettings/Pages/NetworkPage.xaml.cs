@@ -18,7 +18,11 @@ public partial class NetworkPage : Page
         // mode, are read again when the watch says the settings changed.
         StatusFollow.Attach(this, StatusFollow.Once(news =>
             news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : Task.CompletedTask));
-        Loaded += async (_, _) => await ViewModel.LoadAsync();
+        Loaded += async (_, _) =>
+        {
+            ViewModel.LookForModem();
+            await ViewModel.LoadAsync();
+        };
     }
 
     private async void OnPortToggled(object sender, RoutedEventArgs e)
@@ -44,6 +48,9 @@ public partial class NetworkPage : Page
             await ViewModel.SetHostPortAsync(row, box.Text);
         }
     }
+
+    private async void OnCellularToggled(object sender, RoutedEventArgs e) =>
+        await ViewModel.SetCellularAsync(CellularSwitch.IsChecked == true);
 
     private async void OnHostCertificatesToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetHostCertificatesAsync(HostCertificatesSwitch.IsChecked == true);

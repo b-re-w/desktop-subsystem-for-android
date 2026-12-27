@@ -44,6 +44,32 @@ public class NetworkViewModelTests
         Assert.Null(typeof(SettingsViewModel).GetMethod("RefreshNetworkAsync"));
     }
 
+    [Fact]
+    public async Task Fr62_the_sim_is_lent_by_default_and_turned_off_through_the_service()
+    {
+        var settings = Settings(false, "null");
+        var cli = Cli(settings).Answer("settings set cellular off --json",
+            settings.Replace("\"freeze\":false", "\"freeze\":false,\"cellular\":false"));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText()) { FindsModem = () => true };
+        await vm.LoadAsync();
+        Assert.True(vm.Cellular, "on when the service does not say");
+        await vm.SetCellularAsync(false);
+        Assert.Contains("settings set cellular off --json", cli.Calls);
+        Assert.False(vm.Cellular);
+    }
+
+    [Fact]
+    public void Fr62_a_computer_without_a_modem_is_shown_no_switch_for_one()
+    {
+        foreach (var there in new[] { false, true })
+        {
+            var vm = new SettingsViewModel(new DsaService(Cli("{}")), new KeyText()) { FindsModem = () => there };
+            Assert.False(vm.ShowsCellular);
+            vm.LookForModem();
+            Assert.Equal(there, vm.ShowsCellular);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
     public void Fr28_no_language_names_androids_own_network(string file)

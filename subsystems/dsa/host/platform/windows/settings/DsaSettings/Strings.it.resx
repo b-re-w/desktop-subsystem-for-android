@@ -2025,6 +2025,12 @@ Per un'app che non dichiara di gestirlo, Android ricrea la schermata mantenendon
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>SMS con la scheda SIM di questo PC</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android invia e riceve SMS con la scheda SIM di questo PC. Dopo l'attivazione, Android deve essere riavviato. Le chiamate non sono disponibili, nemmeno quelle di emergenza.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Porte su cui le app sono in ascolto</value>
   </data>

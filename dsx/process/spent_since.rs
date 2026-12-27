@@ -8,7 +8,7 @@
 //! The guest asks as well, with a line in its kernel's messages ([`Marks`]): how far its start is
 //! only the guest knows.
 
-use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS, LENGTHS};
+use dsx_syscall::channel::counts::{Counts, Sum, Why, Work, KINDS, LENGTHS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -58,6 +58,22 @@ pub struct SpentSince {
     asked: Option<Instant>,
     before: BTreeMap<Key, Counts>,
     ended: BTreeMap<u32, (u64, Counts)>,
+    /// The cycles of all threads on a processor since the first, and of those of processes that ended.
+    whole: [u64; 2],
+}
+
+/// What a thread was on a processor for, in cycles.
+fn cycles(counts: &Counts) -> u64 {
+    [
+        Work::CyclesFirst,
+        Work::CyclesWaiting,
+        Work::CyclesApplying,
+        Work::CyclesAttaching,
+        Work::CyclesRunning,
+    ]
+    .map(|which| counts.work(which))
+    .iter()
+    .sum()
 }
 
 impl SpentSince {
@@ -140,6 +156,15 @@ impl SpentSince {
         // Each of those said its own numbers as it ended.
         let (there, gone): (Vec<_>, Vec<_>) =
             (processes.into_iter()).partition(|(_, process, _)| process.space.is_some());
+        self.whole[0] += cycles(&whole);
+        self.whole[1] += gone.iter().map(|(.., all)| cycles(all)).sum::<u64>();
+        let _ = writeln!(
+            said,
+            "spent: since the start {} million cycles on a processor in all, {} of them by what had ended as \
+             this was asked",
+            self.whole[0] / 1_000_000,
+            self.whole[1] / 1_000_000
+        );
         if !gone.is_empty() {
             let threads: u64 = gone.iter().map(|(_, process, _)| process.ended.0).sum();
             let all = (gone.iter()).fold(Counts::default(), |all, one| all.and(&one.2));
@@ -198,6 +223,51 @@ impl SpentSince {
                 small.0,
                 little / 1000,
                 small.1 / 1000
+            );
+        }
+        said
+    }
+}
+
+/// How the processes use the pieces of the kernel's memory that they were given.
+#[derive(Default)]
+pub struct Uses {
+    processes: u64,
+    given: u64,
+    /// For each piece, how many processes hold some of its pages, and how many pages of it in all.
+    held: BTreeMap<u64, (u64, u64)>,
+}
+
+impl Uses {
+    /// One more process, which was `given` so many pieces and holds pages of those in `held`, a bit for each.
+    pub fn process(&mut self, given: usize, held: impl Iterator<Item = (u64, u16)>) {
+        self.processes += 1;
+        self.given += given as u64;
+        for (at, pages) in held.filter(|one| one.1 != 0) {
+            let (holders, all) = self.held.entry(at).or_default();
+            *holders += 1;
+            *all += u64::from(pages.count_ones());
+        }
+    }
+
+    pub fn said(&self) -> String {
+        let sum = |some: &dyn Fn(u64) -> bool| {
+            let few = (self.held.values()).filter(|one| some(one.0));
+            few.fold((0, 0, 0), |(pieces, uses, pages), one| {
+                (pieces + 1, uses + one.0, pages + one.1)
+            })
+        };
+        let whole = sum(&|_| true);
+        let mut said = format!(
+            "spent: pieces: {} processes were given {} of the kernel's, and hold pages of {}: {} different ones, \
+             {} pages in all",
+            self.processes, self.given, whole.1, whole.0, whole.2
+        );
+        for (name, part) in [("three in four", 3), ("half", 2), ("a quarter", 1)] {
+            let (pieces, uses, pages) = sum(&|holders| holders * 4 >= self.processes * part);
+            let _ = write!(
+                said,
+                "; {pieces} are held by {name} of the processes or more, {uses} times with {pages} pages"
             );
         }
         said
@@ -490,6 +560,21 @@ impl std::fmt::Display for Told<'_> {
             us(Work::Locked),
             count(Work::Same),
         )?;
+        for (why, name) in Why::ALL {
+            let passes = counts.passes(why);
+            if passes.times != 0 {
+                write!(
+                    to,
+                    ", for {name} {} passes with {} changes in {} us ({} with one, {} that others \
+                     were told of)",
+                    passes.times,
+                    passes.changes,
+                    passes.took / 1000,
+                    passes.single,
+                    passes.told
+                )?;
+            }
+        }
         // Only what there was: most threads did few of these.
         for (name, times, took) in [
             ("attached", Work::Attached, Work::Attaching),
@@ -509,6 +594,9 @@ impl std::fmt::Display for Told<'_> {
         ] {
             if count(times) != 0 {
                 write!(to, ", {name} {} in {} us", count(times), us(took))?;
+            }
+            if name == "pages taken up" && count(Work::Unfilled) != 0 {
+                write!(to, " but for {} that failed", count(Work::Unfilled))?;
             }
         }
         if count(Work::Canceled) != 0 {
@@ -617,6 +705,16 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::LeftNoCall)
             )?;
         }
+        if count(Work::ClockAsked) + count(Work::ClockTold) + count(Work::ClockUnsure) != 0 {
+            write!(
+                to,
+                ", asked the kernel for the time {} times, as the counter was not told yet or could \
+                 not be: told {}, not told {}",
+                count(Work::ClockAsked),
+                count(Work::ClockTold),
+                count(Work::ClockUnsure)
+            )?;
+        }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
             let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
             write!(to, ", named {named} pieces idle and let go of {let_go}")?;
@@ -641,6 +739,29 @@ impl std::fmt::Display for Told<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr4_the_pieces_that_most_processes_use_are_told_from_those_of_one() {
+        let mut uses = Uses::default();
+        for process in 0..4u64 {
+            // One that all have, one that three have, one of its own, and one it was given and never used.
+            let held = [
+                (0, 0b11),
+                (1 << 16, u16::from(process != 3)),
+                ((9 + process) << 16, 1),
+            ];
+            uses.process(4, held.into_iter());
+        }
+        let said = uses.said();
+        for part in [
+            "4 processes were given 16 of the kernel's, and hold pages of 11: 6 different ones, 15 pages",
+            "; 2 are held by three in four of the processes or more, 7 times with 11 pages",
+            "; 6 are held by a quarter of the processes or more, 11 times with 15 pages",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+    }
+    use dsx_syscall::channel::counts::Passes;
     use dsx_syscall::{Call, Channel, Request};
     use std::sync::Arc;
 
@@ -756,6 +877,17 @@ mod tests {
         channel.did(Work::PieceBehind, 3);
         channel.did(Work::PieceFirstNear, 1);
         channel.did(Work::LeftStopped, 1);
+        channel.did(Work::ClockAsked, 7);
+        channel.did(Work::ClockUnsure, 1);
+        let passes = Passes {
+            times: 1,
+            changes: 6,
+            took: 9_000,
+            single: 0,
+            told: 1,
+        };
+        channel.passed(Why::Touched, passes);
+        channel.passed(Why::Touched, passes);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
@@ -777,6 +909,18 @@ mod tests {
         );
         assert!(
             second.contains(" 0 times by itself, 1 stopped and 0 without a piece,"),
+            "{second}"
+        );
+        assert!(
+            second.contains(
+                ", for a touch 2 passes with 12 changes in 18 us (0 with one, 2 that others were told of)"
+            ),
+            "{second}"
+        );
+        assert!(!second.contains("for a call"), "{second}");
+        assert!(
+            second.contains(", asked the kernel for the time 7 times, as")
+                && second.contains(" not be: told 0, not told 1;"),
             "{second}"
         );
         assert!(!second.contains("runs of 100 ms"), "{second}");

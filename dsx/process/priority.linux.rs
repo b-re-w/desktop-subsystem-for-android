@@ -9,6 +9,12 @@
 //! whoever started it says how far it may (`RLIMIT_NICE`). Where nobody did, the nice values stay
 //! as they are: a process that was behind the others once would never come before them again.
 //!
+//! The threads that work for the guest as a whole do so in moments, with others waiting for each: those
+//! of the kernel's process, and in each guest process the two that act for it ([`crate::errands`]).
+//! They have a short slice ([`SHORT`]), and those two the level of the kernel's process, whatever that
+//! of the guest process is: were they behind the user's other programs with it, the kernel would wait
+//! there with them.
+//!
 //! A guest whose kernel runs in its apps' own processes (`compartment-on-linux`) gives an app's level
 //! to a control group of the app's own instead (`group.linux.rs`): such an app may hold a lock of
 //! that kernel's, and has to come forward again until it let go.
@@ -32,13 +38,56 @@ struct SchedAttr {
 }
 
 const UTIL_CLAMP_MAX: u64 = 0x40;
+/// A thread that this one makes begins with nothing of what puts this one before others
+/// (`SCHED_FLAG_RESET_ON_FORK`).
+const MAKES_USUAL: u64 = 0x01;
 /// All of a processor's speed, which is no bound.
 const WHOLE_SPEED: u32 = 1024;
 /// The speed that processors which save power reach by themselves.
 const SAVING_SPEED: u32 = 256;
 
+/// How long a thread is to run at a time that never needs longer, in nanoseconds: the shortest the
+/// host's kernel takes. It gives the thread no more of a processor than any other has, and has it run
+/// sooner: a thread that is woken is not kept waiting until another's slice, which is longer, is over
+/// (Linux 6.12 and later; one before has a single length for all).
+const SHORT: u64 = 100_000;
+/// As long as any thread's.
+const USUAL: u64 = 0;
+
 /// Gives the process `pid`, which the caller has not reaped, what `level` stands for.
 pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
+    give_all(pid, level, USUAL)
+}
+
+/// Gives one thread of a process that the caller has not reaped `level`.
+pub(crate) fn give_thread(thread: libc::pid_t, level: Level) -> Result<()> {
+    let (nice, speed) = wanted(level, least_nice());
+    thread_as(thread, nice, speed, USUAL, 0)
+}
+
+/// [`give_thread`] for one that works for the kernel's process, whose `level` it is.
+pub(crate) fn give_worker(thread: libc::pid_t, level: Level) -> Result<()> {
+    let (nice, speed) = wanted(level, least_nice());
+    // The host lets nobody take that back who may not put a program before the others.
+    thread_as(thread, nice, speed, SHORT, MAKES_USUAL)
+}
+
+/// Has each thread that the calling one makes from now on begin without what that has before others, a
+/// short slice and a nice value below 0. The kernel's process gives it the level of its process later,
+/// once it knows of it.
+pub(crate) fn makes_usual_threads() -> Result<()> {
+    const RESET_ON_FORK: libc::c_int = 0x4000_0000;
+    // The rest of the thread's own stays.
+    let usual = libc::sched_param { sched_priority: 0 };
+    let how = libc::SCHED_OTHER | RESET_ON_FORK;
+    // SAFETY: the structure lives for the call, which is about the calling thread.
+    match unsafe { libc::syscall(libc::SYS_sched_setscheduler, 0, how, &usual) } {
+        0 => Ok(()),
+        _ => Err(Error::last_os_error()),
+    }
+}
+
+fn give_all(pid: libc::pid_t, level: Level, slice: u64) -> Result<()> {
     let (nice, speed) = wanted(level, least_nice());
     let mut told: Vec<libc::pid_t> = Vec::new();
     // A thread begins with what the one that made it has, so none is missed once a look finds no
@@ -54,7 +103,7 @@ pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
                 continue;
             }
             told.push(thread);
-            match thread_as(thread, nice, speed) {
+            match thread_as(thread, nice, speed, slice, 0) {
                 // It ended meanwhile.
                 Err(why) if why.raw_os_error() == Some(libc::ESRCH) => {}
                 other => other?,
@@ -66,9 +115,10 @@ pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
     }
 }
 
-/// [`give`] for the process that calls it.
+/// Gives the process that calls it, the kernel's, what `level` stands for. The threads it makes from
+/// then on have it too, and so do the processes it starts, until they are given their own.
 pub(crate) fn own(level: Level) -> Result<()> {
-    give(std::process::id() as libc::pid_t, level)
+    give_all(std::process::id() as libc::pid_t, level, SHORT)
 }
 
 /// The nice value for `level`, if there is one to set where a process may go down to `least`, and
@@ -106,7 +156,13 @@ fn least_nice() -> i32 {
     }
 }
 
-fn thread_as(thread: libc::pid_t, nice: Option<i32>, speed: u32) -> Result<()> {
+fn thread_as(
+    thread: libc::pid_t,
+    nice: Option<i32>,
+    speed: u32,
+    slice: u64,
+    flags: u64,
+) -> Result<()> {
     // SAFETY: plain calls; `errno` is this thread's.
     let nice = match nice {
         Some(nice) => nice,
@@ -119,30 +175,35 @@ fn thread_as(thread: libc::pid_t, nice: Option<i32>, speed: u32) -> Result<()> {
             now
         },
     };
-    let attributes = SchedAttr {
+    let mut attributes = SchedAttr {
         size: size_of::<SchedAttr>() as u32,
         policy: libc::SCHED_OTHER as u32,
-        flags: UTIL_CLAMP_MAX,
+        flags: UTIL_CLAMP_MAX | flags,
         nice,
         priority: 0,
-        runtime: 0,
+        runtime: slice,
         deadline: 0,
         period: 0,
         util_min: 0,
         util_max: speed,
     };
-    // SAFETY: the structure is as long as it says and outlives the call.
-    if unsafe { libc::syscall(libc::SYS_sched_setattr, thread, &attributes, 0) } == 0 {
-        return Ok(());
+    match set(thread, &attributes) {
+        Err(why)
+            if matches!(
+                why.raw_os_error(),
+                Some(libc::EOPNOTSUPP | libc::EINVAL | libc::E2BIG)
+            ) => {}
+        other => return other,
     }
-    let why = Error::last_os_error();
-    match why.raw_os_error() {
-        // A kernel built without uclamp, which has the nice values alone.
-        Some(libc::EOPNOTSUPP | libc::EINVAL | libc::E2BIG) => {}
-        _ => return Err(why),
-    }
-    // SAFETY: a plain call.
-    match unsafe { libc::setpriority(libc::PRIO_PROCESS, thread as libc::id_t, nice) } {
+    // A kernel built without uclamp, or before there was one, has the rest alone.
+    attributes.flags = flags;
+    attributes.size = std::mem::offset_of!(SchedAttr, util_min) as u32;
+    set(thread, &attributes)
+}
+
+fn set(thread: libc::pid_t, attributes: &SchedAttr) -> Result<()> {
+    // SAFETY: the structure is at least as long as it says and outlives the call.
+    match unsafe { libc::syscall(libc::SYS_sched_setattr, thread, attributes, 0) } {
         0 => Ok(()),
         _ => Err(Error::last_os_error()),
     }
@@ -163,6 +224,80 @@ mod tests {
         // One that lets it go nowhere keeps the nice values, and the speed follows alone.
         assert_eq!(wanted(Level::Low, 20), (None, SAVING_SPEED));
         assert_eq!(wanted(Level::Usual, 20), (None, WHOLE_SPEED));
+    }
+
+    /// How long the thread runs at a time.
+    fn slice(thread: libc::pid_t) -> u64 {
+        // SAFETY: the structure is plain data, for which zero is a value; the call writes at most it.
+        unsafe {
+            let mut has: SchedAttr = std::mem::zeroed();
+            let len = size_of::<SchedAttr>() as u32;
+            let got = libc::syscall(libc::SYS_sched_getattr, thread, &mut has, len, 0);
+            assert_eq!(got, 0, "{}", Error::last_os_error());
+            has.runtime
+        }
+    }
+
+    /// Set for this program where it runs one test alone.
+    const ALONE: &str = "DSX_TEST_ALONE";
+
+    /// A thread that works for the kernel makes one of the guest's, which has nothing of its maker's: also
+    /// before anybody gave it the level of its process.
+    ///
+    /// It runs in a process of its own: other tests here have their process work as the kernel's, which
+    /// gives each of its threads the short slice ([`own`]), and those they make after that.
+    #[test]
+    fn nfr1_a_thread_that_works_for_the_kernel_keeps_its_short_slice_and_a_guests_has_none() {
+        if std::env::var_os(ALONE).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::nfr1_a_thread_that_works_for_the_kernel_keeps_its_short_slice_and_a_guests_has_none"
+            );
+            // The harness names a test without its crate.
+            let name = name.split_once("::").unwrap().1;
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            let failed = String::from_utf8_lossy(&ran.stderr);
+            println!("{said}");
+            assert!(ran.status.success(), "{}: {said}{failed}", ran.status);
+            assert!(said.contains("1 passed"), "it did not run: {said}");
+            return;
+        }
+        // SAFETY: plain calls about the calling thread.
+        let this = || unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
+        // SAFETY: as above.
+        let nice = |thread| unsafe { libc::getpriority(libc::PRIO_PROCESS, thread as libc::id_t) };
+        // Whoever started this one may have a slice of its own.
+        give_thread(this(), Level::Usual).unwrap();
+        let begun = (slice(this()), nice(this()));
+        let maker = std::thread::spawn(move || {
+            makes_usual_threads().unwrap();
+            let worker = |level| {
+                give_worker(this(), level).unwrap();
+                slice(this())
+            };
+            let short = [worker(Level::Usual), worker(Level::Raised)];
+            let made = std::thread::spawn(move || {
+                let begins = (slice(this()), nice(this()));
+                give_thread(this(), Level::Low).unwrap();
+                (begins, slice(this()))
+            });
+            let (begins, guests) = made.join().unwrap();
+            (short, begins, guests)
+        });
+        let (short, begins, guests) = maker.join().unwrap();
+        println!("a slice was {begun:?}, a worker's {short:?} ns, a guest thread's {begins:?}");
+        assert_eq!(begins, (begun.0, begun.1.max(0)));
+        assert_eq!(guests, begun.0);
+        if short[0] == begun.0 {
+            println!("this host's kernel has one length for all (before Linux 6.12)");
+            return;
+        }
+        assert_eq!(short, [SHORT; 2]);
     }
 
     #[test]

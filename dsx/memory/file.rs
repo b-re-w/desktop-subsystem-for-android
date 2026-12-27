@@ -16,8 +16,6 @@ use std::io::Result;
 #[cfg_attr(target_os = "linux", path = "file.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "file.macos.rs")]
 mod host;
-#[cfg(target_os = "linux")]
-pub(crate) use host::{map_at, protection};
 
 /// A file that can be attached as memory.
 ///

@@ -53,6 +53,28 @@ fn fr48_a_side_that_sleeps_is_woken_by_the_other() {
 }
 
 #[test]
+fn nfr5_a_request_that_is_not_there_is_not_waited_for() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    assert_eq!(channel.next_asked(), None);
+    assert!(!channel.closed());
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || channel.call(call(1)))
+    };
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    assert_eq!(channel.next_asked(), Some(Request::Syscall(call(1))));
+    // Taken once: it is not there again until the thread asks again.
+    assert_eq!(channel.next_asked(), None);
+    channel.answer(3);
+    assert_eq!(caller.join().unwrap(), Some(3));
+    channel.close();
+    assert_eq!(channel.next_asked(), None);
+    assert!(channel.closed());
+}
+
+#[test]
 fn fr48_closing_a_channel_releases_both_sides() {
     let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
     // The kernel's side takes a call and never answers it.
@@ -274,6 +296,234 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     unsafe { libc::close(bell) };
     assert_eq!(lost, None, "this request did not ring");
     assert!(answered);
+}
+
+/// The kernel's side waits awake for a moment and lets the thread go when that is over, which may be while
+/// the thread is in the middle of asking. That request is seen then, or rings.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr5_a_thread_that_asks_as_it_is_let_go_is_heard() {
+    const ROUNDS: u64 = 200_000;
+    // SAFETY: plain values; the descriptor is this test's own until its end.
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    assert!(bell >= 0);
+    let channel = Arc::new(Channel::create(Duration::from_micros(1)).unwrap());
+    // SAFETY: the bell is closed after the thread that asks has ended.
+    unsafe { channel.rings(bell as usize) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            (0..ROUNDS).all(|number| {
+                // Before, at and after the end of that moment, whatever the processor.
+                (0..number % 256).for_each(|_| std::hint::spin_loop());
+                channel.call(call(number)).is_some()
+            })
+        })
+    };
+    let mut lost = None;
+    'rounds: for number in 0..ROUNDS {
+        if !channel.asks_soon() {
+            channel.will_ring();
+            while !channel.asked() {
+                let mut waits = libc::pollfd {
+                    fd: bell,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one entry, which lives for the call.
+                let rung = unsafe { libc::poll(&mut waits, 1, 10_000) };
+                let mut count = 0u64;
+                // SAFETY: the eight bytes live for the call, which does not wait.
+                unsafe { libc::read(bell, std::ptr::from_mut(&mut count).cast(), 8) };
+                if rung == 0 {
+                    lost = Some((number, channel.stage()));
+                    break 'rounds;
+                }
+            }
+        }
+        assert!(matches!(channel.next_asked(), Some(Request::Syscall(_))));
+        channel.reply(Reply::Return(number));
+    }
+    // Closed only for a caller that nobody would answer.
+    if lost.is_some() {
+        channel.close();
+    }
+    let answered = caller.join().unwrap();
+    // SAFETY: nobody rings it any more.
+    unsafe { libc::close(bell) };
+    assert_eq!(lost, None, "this request did not ring");
+    assert!(answered);
+}
+
+/// Who changes the process's memory is woken as a thread asks for what needs it, and by no other
+/// request, nor by one whose change the kernel's process makes itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
+    use std::sync::atomic::AtomicU32;
+    static WORD: AtomicU32 = AtomicU32::new(0);
+    static DESCRIPTORS: AtomicU32 = AtomicU32::new(0);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    // SAFETY: a word of the test's own, for as long as it runs.
+    unsafe {
+        channel.wakes(WORD.as_ptr() as u64);
+        channel.wakes_for_descriptors(DESCRIPTORS.as_ptr() as u64);
+    }
+    let kernel = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            while channel.next().is_some() {
+                channel.reply(Reply::Resume);
+            }
+        })
+    };
+    let waits = |word: &'static AtomicU32| {
+        std::thread::spawn(move || {
+            // SAFETY: the word is a static's. Only a wake ends the wait: nothing changes the word.
+            unsafe {
+                let none = std::ptr::null::<libc::timespec>();
+                libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAIT, 0, none)
+            }
+        })
+    };
+    let (waiter, descriptors) = (waits(&WORD), waits(&DESCRIPTORS));
+    // getppid(), which has nothing to do with memory.
+    let other = if cfg!(target_arch = "x86_64") {
+        110
+    } else {
+        173
+    };
+    for _ in 0..2_000 {
+        channel.request(Request::Syscall(call(other)));
+    }
+    assert!(!waiter.is_finished(), "a call without memory woke it");
+    let touch = || Request::Memory {
+        address: 0x1000,
+        write: true,
+        execute: false,
+    };
+    for _ in 0..2_000 {
+        channel.kernel_changes();
+        channel.request(touch());
+    }
+    assert!(!waiter.is_finished(), "a change of the kernel's woke it");
+    // It is said of one request alone.
+    while !waiter.is_finished() {
+        channel.request(touch());
+    }
+    assert_eq!(waiter.join().unwrap(), 0);
+    // Nor does any of them wake who has the descriptors.
+    assert!(!descriptors.is_finished(), "a change of memory woke it");
+    while !descriptors.is_finished() {
+        channel.descriptor_goes();
+        channel.request(Request::Syscall(call(other)));
+    }
+    assert_eq!(descriptors.join().unwrap(), 0);
+    channel.close();
+    kernel.join().unwrap();
+}
+
+/// How often a thread that makes `request` sleeps until its answer, when the kernel's side takes the
+/// request after `before` and answers it `after` that.
+#[cfg(target_os = "linux")]
+fn sleeps(request: Request, awake: Duration, before: Duration, after: Duration) -> i64 {
+    use std::sync::atomic::AtomicU32;
+    static WORD: AtomicU32 = AtomicU32::new(0);
+    let channel = Arc::new(Channel::create(awake).unwrap());
+    // SAFETY: a word of the test's own, for as long as it runs.
+    unsafe { channel.wakes(WORD.as_ptr() as u64) };
+    let caller = {
+        let channel = channel.clone();
+        std::thread::spawn(move || {
+            let slept = || {
+                // SAFETY: a zeroed value is a valid one, and it lives for the call.
+                unsafe {
+                    let mut used: libc::rusage = std::mem::zeroed();
+                    assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut used), 0);
+                    used.ru_nvcsw
+                }
+            };
+            let had = slept();
+            assert!(channel.request(request).is_some());
+            slept() - had
+        })
+    };
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(before);
+    assert!(channel.next().is_some());
+    std::thread::sleep(after);
+    channel.reply(Reply::Resume);
+    caller.join().unwrap()
+}
+
+/// What ends in a change of the memory takes the kernel's process longer than an ordinary call, so
+/// the thread stays awake as long again once the kernel has begun with it, and no longer.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_a_thread_waits_awake_again_once_the_kernel_works_on_its_memory() {
+    let touch = || Request::Memory {
+        address: 0x1000,
+        write: true,
+        execute: false,
+    };
+    let other = Request::Syscall(call(if cfg!(target_arch = "x86_64") {
+        110
+    } else {
+        173
+    }));
+    let [awake, before, after, long] = [2_000, 1_000, 1_500, 3_000].map(Duration::from_millis);
+    assert_eq!(sleeps(touch(), awake, before, after), 0);
+    assert!(sleeps(other, awake, before, after) > 0);
+    assert!(
+        sleeps(touch(), awake, before, long) > 0,
+        "it waits once more, not on and on"
+    );
+}
+
+/// The channels of a process's threads are parts of one file. One that is gone leaves nothing of what
+/// was in it to the next that has its part, and no memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr1_channels_in_one_file_are_apart_and_take_memory_only_while_they_are_there() {
+    use dsx_syscall::channel::Channels;
+    use std::os::fd::AsRawFd;
+    let channels = Channels::new().unwrap();
+    let blocks = || {
+        // SAFETY: zeroed is a valid value of the plain structure, which the call fills.
+        unsafe {
+            let mut about: libc::stat = std::mem::zeroed();
+            assert_eq!(libc::fstat(channels.file().as_raw_fd(), &mut about), 0);
+            about.st_blocks
+        }
+    };
+    assert_eq!(blocks(), 0);
+    let make = || Arc::new(channels.channel(Channel::SPIN).unwrap());
+    let (first, second) = (make(), make());
+    assert_ne!(first.place(), second.place());
+    let kernels = [kernel(first.clone()), kernel(second.clone())];
+    for number in 0..100 {
+        assert_eq!(first.call(call(number)), Some(2 * number + 1));
+        assert_eq!(second.call(call(number + 7)), Some(2 * number + 15));
+    }
+    first.say_last(&["the first's"]);
+    first.close();
+    second.close();
+    assert_eq!(kernels.map(|it| it.join().unwrap()), [100, 100]);
+    assert_eq!(second.last_words(), None);
+    let place = first.place();
+    let both = blocks();
+    drop(first);
+    assert_eq!(blocks(), both / 2);
+    let next = make();
+    assert_eq!(next.place(), place);
+    assert_eq!(next.last_words(), None);
+    assert!(!next.left());
+    let kernel = kernel(next.clone());
+    assert_eq!(next.call(call(1)), Some(3), "it is open again");
+    next.close();
+    assert_eq!(kernel.join().unwrap(), 1);
 }
 
 /// The kernel's side stays near a thread that runs on, and lets it go whenever something else wants it:

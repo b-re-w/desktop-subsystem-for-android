@@ -5,14 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, Peer, Router, SendError, AGENT_PROCESS,
+    agent_caller, bluetooth_hal_caller, radio_hal_caller, Delivery, Listener, Peer, Router,
+    SendError, AGENT_PROCESS,
 };
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AgentConnected, ApkChunk, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat,
-    CloseTask, DataChecked, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello, LaunchApp,
-    LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved,
-    TaskUpdated, TasksShown,
+    CellularAcknowledge, CellularListening, CellularReceived, CellularRoom, CellularSend,
+    CellularSent, CloseTask, DataChecked, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello,
+    HostCellular, LaunchApp, LocationRequest, PowerHint, PowerHintKind, PowerState, Rect,
+    TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -1662,6 +1664,163 @@ fn fr26_the_bluetooth_hal_is_told_by_its_domain() {
     assert!(bluetooth_hal_caller(Some("u:r:hal_bluetooth_default_exec:s0")).is_err());
     assert!(bluetooth_hal_caller(Some("u:object_r:hal_bluetooth_default:s0")).is_err());
     assert!(bluetooth_hal_caller(None).is_err());
+}
+
+const RADIO_HAL: Peer = Peer(960);
+
+/// A daemon whose platform knows the radio HAL, with the HAL and the agent subscribed.
+fn router_with_a_radio_hal() -> (
+    Router,
+    dsa_guest_channeld::to_host::FromGuest,
+    Arc<Recorder>,
+    Arc<Recorder>,
+) {
+    let (router, host) = router();
+    let router = router.radio_hal_check(|peer| {
+        if peer == RADIO_HAL {
+            Ok(())
+        } else {
+            Err("not the radio HAL".to_string())
+        }
+    });
+    let radio = Arc::new(Recorder::default());
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(RADIO_HAL, radio.clone());
+    router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
+    apart_from_boot(&host);
+    // What every agent is told as it connects, such as whether Bluetooth is in use.
+    agent.frames.lock().unwrap().clear();
+    (router, host, radio, agent)
+}
+
+fn cellular_listening(listening: bool) -> Vec<u8> {
+    frame(Body::CellularListening(CellularListening { listening }))
+}
+
+/// A text message, the SIM and the end of a message, as the host sends them.
+fn from_the_modem() -> [Vec<u8>; 3] {
+    [
+        frame(Body::HostCellular(HostCellular {
+            number: "+15550100".into(),
+            ..Default::default()
+        })),
+        frame(Body::CellularReceived(CellularReceived {
+            id: 1,
+            pdu: vec![0, 4, 1],
+        })),
+        frame(Body::CellularSent(CellularSent {
+            id: 1,
+            ..Default::default()
+        })),
+    ]
+}
+
+#[test]
+fn fr62_only_the_radio_hal_hears_the_modem() {
+    let (router, host, radio, agent) = router_with_a_radio_hal();
+    // Before it listens, nobody does.
+    for said in from_the_modem() {
+        router.from_host(&said);
+    }
+    assert!(radio.frames().is_empty() && agent.frames().is_empty());
+
+    router
+        .from_guest(RADIO_HAL, cellular_listening(true))
+        .unwrap();
+    assert_eq!(apart_from_boot(&host), vec![cellular_listening(true)]);
+    let late = Arc::new(Recorder::default());
+    router.subscribe(ANOTHER_PROCESS, late.clone());
+    for said in from_the_modem() {
+        router.from_host(&said);
+    }
+    assert_eq!(radio.frames(), from_the_modem());
+    assert!(agent.frames().is_empty() && late.frames().is_empty());
+}
+
+#[test]
+fn fr62_only_the_radio_hal_sends_messages_and_answers_for_them() {
+    let (router, host, _radio, _agent) = router_with_a_radio_hal();
+    let send = frame(Body::CellularSend(CellularSend {
+        id: 1,
+        pdu: vec![0, 1, 0],
+    }));
+    let answer = frame(Body::CellularAcknowledge(CellularAcknowledge {
+        id: 1,
+        has_it: true,
+    }));
+    let room = frame(Body::CellularRoom(CellularRoom {}));
+    for said in [&send, &answer, &room, &cellular_listening(true)] {
+        assert!(matches!(
+            router.from_guest(AGENT, said.clone()),
+            Err(SendError::NotAllowed(_))
+        ));
+    }
+    // Nor the HAL itself before it listens, nor what is the host's to say.
+    assert!(router.from_guest(RADIO_HAL, send.clone()).is_err());
+    router
+        .from_guest(RADIO_HAL, cellular_listening(true))
+        .unwrap();
+    for said in from_the_modem() {
+        assert!(router.from_guest(RADIO_HAL, said).is_err());
+    }
+    apart_from_boot(&host);
+    for said in [&send, &answer, &room] {
+        router.from_guest(RADIO_HAL, said.clone()).unwrap();
+    }
+    assert_eq!(apart_from_boot(&host), vec![send, answer, room]);
+
+    // A system whose platform knows no radio HAL has none.
+    let (router, _host) = self::router();
+    router.subscribe(RADIO_HAL, Arc::new(Recorder::default()));
+    assert!(router
+        .from_guest(RADIO_HAL, cellular_listening(true))
+        .is_err());
+}
+
+#[test]
+fn fr62_the_host_hears_that_the_radio_hal_is_gone_and_a_new_host_that_it_is_there() {
+    let (router, host, radio, _agent) = router_with_a_radio_hal();
+    router
+        .from_guest(RADIO_HAL, cellular_listening(true))
+        .unwrap();
+    apart_from_boot(&host);
+    router.host_connected();
+    assert_eq!(apart_from_boot(&host), vec![cellular_listening(true)]);
+    // The HAL hears that what the host before had not answered has no answer.
+    assert_eq!(
+        radio.frames(),
+        vec![frame(Body::HostCellular(HostCellular::default()))]
+    );
+
+    radio.die();
+    router.from_host(&from_the_modem()[1]);
+    assert_eq!(apart_from_boot(&host), vec![cellular_listening(false)]);
+    router.host_connected();
+    assert!(apart_from_boot(&host).is_empty());
+
+    // It says itself that it stops, too.
+    router.subscribe(RADIO_HAL, Arc::new(Recorder::default()));
+    for listening in [true, false] {
+        router
+            .from_guest(RADIO_HAL, cellular_listening(listening))
+            .unwrap();
+        assert_eq!(apart_from_boot(&host), vec![cellular_listening(listening)]);
+    }
+}
+
+#[test]
+fn fr62_the_radio_hal_is_told_by_its_domain() {
+    assert_eq!(radio_hal_caller(Some("u:r:hal_radio_default:s0")), Ok(()));
+    for other in [
+        "u:r:radio:s0",
+        "u:r:hal_radio_default_exec:s0",
+        "u:object_r:hal_radio_default:s0",
+        "u:r:platform_app:s0:c512,c768",
+    ] {
+        assert!(radio_hal_caller(Some(other)).is_err(), "{other}");
+    }
+    assert!(radio_hal_caller(None).is_err());
 }
 
 /// The guest's mouse, keeping every report it is given.

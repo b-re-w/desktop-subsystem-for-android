@@ -325,6 +325,7 @@ static struct hosted_door *ends(struct pt_regs *at)
 	else
 		thread->in_syscall = false;
 	*at = thread->regs;
+	hosted_spent_returns();
 	return &thread->door;
 }
 
@@ -351,6 +352,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	hosted_shown_visit();
 	*regs = *at;
 	number = syscall_get_nr(current, regs);
+	hosted_spent_enters(number);
 	syscall_get_arguments(current, regs, arguments);
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
@@ -385,6 +387,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	struct pt_regs *regs = &current->thread.regs;
 
 	hosted_shown_visit();
+	hosted_spent_enters(code == HOSTED_INSIDE_INTERRUPT ? HOSTED_SPENT_REST : HOSTED_SPENT_MEMORY);
 	*regs = *at;
 	begins(false);
 	if (code == HOSTED_INSIDE_INTERRUPT) {
@@ -451,15 +454,30 @@ bool hosted_went_outside(unsigned long irqs_on)
 	/* It stands on this stack, with room for its registers below, and in the kernel's code. */
 	if (sp > door_stack() || sp < bottom + 1024 ||
 	    (!host_call(ip) && !is_code(ip))) {
-		pr_err("hosted: %s[%d] left the kernel at %lx, with its stack at %lx\n",
-		       current->comm, task_pid_nr(current), ip, sp);
+		bool on_stack = IS_ALIGNED(sp, sizeof(long)) && sp <= door_stack() && sp >= bottom + 1024;
+		/*
+		 * Code that returned to nowhere took the address from just below its stack pointer. When the
+		 * kernel's process finds an address of its code there, the processor had something else.
+		 */
+		const unsigned long *took = (const unsigned long *)sp - 1;
+
+		pr_err("hosted: %s[%d] left the kernel at %lx, with its stack at %lx, for %lx with %lx; its stack is %lx to %lx\n",
+		       current->comm, task_pid_nr(current), ip, sp, READ_ONCE(words[HOSTED_DOOR_IP + 2]),
+		       READ_ONCE(words[HOSTED_DOOR_IP + 3]), bottom, door_stack());
+		if (on_stack)
+			pr_err("hosted: below its stack pointer and from there on it has %lx, %lx, %lx and %lx: %s\n",
+			       READ_ONCE_NOCHECK(took[0]), READ_ONCE_NOCHECK(took[1]),
+			       READ_ONCE_NOCHECK(took[2]), READ_ONCE_NOCHECK(took[3]),
+			       is_code(READ_ONCE_NOCHECK(took[0])) ? "the first is the kernel's code" :
+								     "the first is none of the kernel's code");
 		return false;
 	}
+	hosted_spent_leaves();
 	/* Of a call of the host's and of hosted_go_outside(), whoever called that. */
 	hosted_spent_left(at_touch(current) ? HOSTED_SPENT_MEMORY :
 					      syscall_get_nr(current, &thread->regs),
-			  host_call(ip) || ip - (unsigned long)hosted_go_outside < 64 ?
-				  hosted_door_caller(words) : ip);
+			  hosted_spent_place(host_call(ip) || ip - (unsigned long)hosted_go_outside < 64 ?
+						     hosted_door_caller(words) : ip, sp));
 	/* The rest of the program's registers were in thread->regs as the call began. */
 	hosted_door_rest(thread, words);
 	thread->whole = true;

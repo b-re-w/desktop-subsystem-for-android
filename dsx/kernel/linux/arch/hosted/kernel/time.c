@@ -48,6 +48,7 @@
 #include <asm/inside.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/spent.h>
 #include <asm/vdso/gettimeofday.h>
 
 /* What the host's clock said as the kernel began. */
@@ -133,9 +134,50 @@ static u64 hosted_counter_inside(void)
 #endif
 }
 
+#ifdef CONFIG_HOSTED_TEST_SPENT
+/*
+ * Not a clock's reading: it does not leave the compartment when that does not know how its counter goes
+ * with the host's.
+ */
+u64 hosted_spent_counter(void)
+{
+	u64 cycles;
+
+	if (hosted_is_inside()) {
+		cycles = hosted_counter_inside();
+		return cycles == HOSTED_NO_CYCLES ? 0 : cycles;
+	}
+	if (!hosted_host->counter_frequency)
+		return 0;
+#ifdef CONFIG_HOSTED_ARM64
+	return hosted_host->counter();
+#else
+	return hosted_counter_outside();
+#endif
+}
+#endif
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+static DEFINE_PER_CPU(u64, clock_reads);
+
+u64 hosted_clock_reads(void)
+{
+	unsigned int cpu;
+	u64 all = 0;
+
+	for_each_possible_cpu(cpu)
+		all += READ_ONCE(per_cpu(clock_reads, cpu));
+	return all;
+}
+#endif
+
 /* The counter as a guest's program reads it (asm/vdso/gettimeofday.h). */
 static u64 hosted_counter_read(struct clocksource *clock)
 {
+#ifdef CONFIG_HOSTED_TEST_SPENT
+	/* The clock is read with every kind of lock held, so nothing here may take one. */
+	raw_cpu_inc(clock_reads);
+#endif
 #ifdef CONFIG_HOSTED_ARM64
 	u64 cycles = hosted_counter_inside();
 

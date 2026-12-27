@@ -18,6 +18,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
 
+#include <asm/ending.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/current.h>
@@ -115,7 +116,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->pass_filter = NULL;
 		/* The new host thread's own pages are set aside when it first runs (mm/host.c). */
 		thread->host_pages = 0;
-		thread->host_mm = NULL;
+		hosted_lives(task, task->mm);
 		thread->guest_mm = NULL;
 		hosted_pass_clone(task, args->flags);
 	}
@@ -162,21 +163,20 @@ void flush_thread(void)
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */
 void exit_thread(struct task_struct *task)
 {
-	bool gone = true;
-
 	if (task == current && (task->flags & PF_EXITING))
 		hosted_look_home_end();
+	/* One that could not be made after all. Any other left its address space before. */
+	if (task != current && task->mm)
+		hosted_lives_no_more(task, task->mm);
 	/* With a new program, or with the last thread. */
 	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
 		hosted_limits_end();
 	/* Last: from here on the host does nothing for the program. */
 	if (task == current && (task->flags & PF_EXITING) && task->thread.guest_mm)
 		hosted_leave_over(task->thread.guest_mm);
-	/* Its pages go once the host thread is gone from them. */
 	if (task->thread.guest)
-		gone = hosted_host->guest_close(task->thread.guest);
+		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;
-	hosted_host_thread_pages_gone(task, gone);
 	if (task->thread.guest_mm)
 		hosted_space_let_go(task->thread.guest_mm);
 	task->thread.guest_mm = NULL;

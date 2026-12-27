@@ -5,9 +5,9 @@
 //! memory or handle of its own. One side writes (the kernel's process) and one side reads
 //! (the guest process, before its code runs again).
 //!
-//! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). A
-//! guest process that has no view of the whole pool (Linux) maps only the queue's pages, from the
-//! pool's file, among the host's own pages ([`Changes::map`]).
+//! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). On
+//! Linux both ends are there: a guest process can reach neither the queue nor the pool, and the
+//! kernel's process applies the changes to it from outside.
 //!
 //! Where a process is given pieces of the pool (Windows), the last words of the queue's pages go
 //! the other way: the process names the pieces it has no page of any more ([`Changes::tell_idle`]),
@@ -39,6 +39,12 @@ const NOTE_WORDS: u64 = if NOTES == 0 {
 } else {
     NOTE_HEADER + NOTES * NOTE
 };
+
+/// How many places the kernel's process offers the kernel's code in a process's compartment for new pages, on
+/// a host whose processes keep their own pages in slots ([`crate::slots`]): `HOSTED_OFFERS`. They follow the
+/// records as `struct hosted_offers`: how many were taken, and a word for each.
+pub const OFFERS: usize = if cfg!(target_os = "macos") { 64 } else { 0 };
+const OFFER_WORDS: u64 = if OFFERS == 0 { 0 } else { OFFERS as u64 + 1 };
 
 const READ: u64 = 1;
 const WRITE: u64 = 1 << 1;
@@ -80,9 +86,16 @@ enum Keep {
     Pool(Arc<Pool>, u64),
     /// Memory the caller keeps there.
     Given,
-    /// The queue's pages, mapped from the pool's file at their address in this process.
-    #[cfg(target_os = "linux")]
-    Mapped,
+}
+
+/// Whether the kernel's code in the process's compartment may queue changes ([`Changes::open`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    No = 0,
+    /// A new page has its place by its number.
+    ByPage = 1,
+    /// It takes one of the places that are offered: `HOSTED_QUEUE_OFFERS`.
+    Offered = 2,
 }
 
 /// One end of a process's queue of changes.
@@ -119,21 +132,6 @@ impl Drop for Changes {
             #[cfg(not(windows))]
             Keep::Pool(..) => {}
             Keep::Given => {}
-            // The addresses stay the host's own: nothing else lands where the queue was.
-            #[cfg(target_os = "linux")]
-            Keep::Mapped => {
-                // SAFETY: the pages are this value's own mapping, which nothing reads any more.
-                let _ = unsafe {
-                    crate::own::map_fixed(
-                        self.base as u64,
-                        self.pages * PAGE,
-                        libc::PROT_NONE,
-                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                        -1,
-                        0,
-                    )
-                };
-            }
         }
     }
 }
@@ -195,53 +193,6 @@ impl Changes {
         unsafe { Self::over(NOTHING.0.as_ptr().cast_mut().cast(), 1) }
     }
 
-    /// The queue in `pages` pages of the pool from `at`, mapped from the pool's file `pool` at
-    /// `place` in this process and nowhere else: the guest process of a host whose processes
-    /// have no view of the whole pool. `place` is among the host's own pages of the process, and
-    /// keeps a reservation that takes no memory when the value goes.
-    ///
-    /// # Safety
-    ///
-    /// The `pages` pages from `place` are the caller's to replace, and stay the value's until it
-    /// goes.
-    #[cfg(target_os = "linux")]
-    pub unsafe fn map(
-        pool: &crate::PoolFile,
-        at: u64,
-        pages: u64,
-        place: u64,
-    ) -> std::io::Result<Self> {
-        let fits = (pages.checked_mul(PAGE))
-            .and_then(|len| at.checked_add(len))
-            .is_some_and(|end| end <= pool.len());
-        if at % PAGE != 0 || place % PAGE != 0 || pages == 0 || !fits {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        // SAFETY: the caller's contract.
-        unsafe {
-            crate::own::map_fixed(
-                place,
-                pages * PAGE,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                pool.descriptor(),
-                at,
-            )?
-        };
-        Ok(Self {
-            base: place as *mut u8,
-            pages,
-            capacity: Self::capacity_of(pages),
-            queued: AtomicU64::new(0),
-            shared: false,
-            hold: AtomicU64::new(0),
-            #[cfg(windows)]
-            heard: AtomicU64::new(0),
-            keep: Keep::Mapped,
-        }
-        .counted())
-    }
-
     /// The queue, whose count goes on from what is in it.
     fn counted(self) -> Self {
         let queued = self.word(0).load(Ordering::Acquire);
@@ -276,20 +227,35 @@ impl Changes {
         Self::halves(base)[0].cast()
     }
 
+    /// The words of the offers of a queue of `pages` pages that begins at `base`: how many were taken, and
+    /// then each. For who has [`Changes::turn`].
+    ///
+    /// # Safety
+    ///
+    /// The queue's pages are committed ones of the kernel's memory, and stay for as long as the words.
+    pub unsafe fn offers<'a>(base: *mut u8, pages: u64) -> &'a [AtomicU64] {
+        let at = HEADER + Self::capacity_of(pages) * RECORD;
+        // SAFETY: the words are in those pages, and both sides reach them as atomics alone.
+        unsafe {
+            let first = base.add((at * WORD) as usize).cast::<AtomicU64>();
+            std::slice::from_raw_parts(first, OFFER_WORDS as usize)
+        }
+    }
+
     /// Says whether the kernel's code may queue changes by itself in the queue that begins at `base`:
     /// none waits behind the queue, and the process reads it. For who has [`Changes::turn`].
     ///
     /// # Safety
     ///
     /// `base` is the beginning of a queue's pages, committed ones of the kernel's memory.
-    pub unsafe fn open(base: *mut u8, open: bool) {
+    pub unsafe fn open(base: *mut u8, open: Opens) {
         // SAFETY: the word is in those pages, and both sides reach it as an atomic alone.
         let word = unsafe { &*Self::halves(base)[1].cast::<AtomicU32>() };
-        word.store(u32::from(open), Ordering::Release);
+        word.store(open as u32, Ordering::Release);
     }
 
     fn capacity_of(pages: u64) -> u64 {
-        (pages * PAGE / WORD - HEADER - NOTE_WORDS) / RECORD
+        (pages * PAGE / WORD - HEADER - NOTE_WORDS - OFFER_WORDS) / RECORD
     }
 
     /// How many changes the queue holds when nothing is read.
@@ -350,9 +316,17 @@ impl Changes {
                 own,
             } => (guest, pages, at, BRING | slot(own)),
             Change::Drop { pages, at, own } => (0, pages, at, DROP | slot(own)),
-            Change::Give { at, handle, stays } => {
-                (handle, 0, at, GIVE | if stays { STAYS } else { 0 })
-            }
+            Change::Give {
+                at,
+                handle,
+                stays,
+                there,
+            } => (
+                handle,
+                u64::from(there),
+                at,
+                GIVE | if stays { STAYS } else { 0 },
+            ),
             Change::Take { at } => (0, 0, at, TAKE),
             Change::Home {
                 guest,
@@ -475,8 +449,7 @@ impl Changes {
     /// memory the page was in before is applied.
     ///
     /// The changes are read from the queue's records one at a time as `apply` goes through them,
-    /// into no memory of their own: a guest process applies them from a signal handler, which
-    /// may not ask the program's allocator for any.
+    /// into no memory of their own.
     pub fn apply<R>(&self, apply: impl FnOnce(Taken<'_>) -> R) -> R {
         self.apply_after(|taken, _| apply(taken))
     }
@@ -608,6 +581,7 @@ impl Changes {
                 at,
                 handle: guest,
                 stays: flags & STAYS != 0,
+                there: pages as u16,
             }
         } else if flags & TAKE != 0 {
             Change::Take { at }

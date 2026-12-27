@@ -9,17 +9,9 @@
 
 /*
  * Sets aside the host's pages of the calling thread, whose host thread was just made, and tells
- * the host where they are. false when there is no room for them.
+ * the host where they are. false when there is no room for them. `begins` says whether the host
+ * thread only begins with that, and is not there yet.
  */
-bool hosted_host_thread_pages(void);
-
-struct task_struct;
-
-/*
- * The host thread of `task`, which ended or runs another program, is `gone` (exit_thread): its
- * pages go from the address space they stayed in, if it lives on. One that is not gone may use them
- * still: they stay.
- */
-void hosted_host_thread_pages_gone(struct task_struct *task, bool gone);
+bool hosted_host_thread_pages(bool *begins);
 
 #endif

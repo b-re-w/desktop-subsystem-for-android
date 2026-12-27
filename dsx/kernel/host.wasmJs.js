@@ -90,6 +90,8 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     memory_commit: () => 1n,
     memory_free: () => 0n,
     memory_empty: () => 0n,
+    /** The page of zeros that a guest process may be shown: it is the kernel's own here. */
+    page_of_zeros() {},
     /** The guest's programs are not this processor's: nothing is known of the ARM64 they run on. */
     processor_ids(at) {
       bytes.fill(0, Number(at), Number(at) + 64 * 8);

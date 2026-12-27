@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop Subsystem for Android (DSA)
+     Android's on-device personalization, which makes advertising fit the user from what they did
+     in their apps, and the training of its models across devices (federated compute). Android has
+     the first one off by a switch of its own (its global kill switch), and yet starts both apps at the
+     end of each boot: they plan their jobs or find that they are off, and stay in memory with
+     about 10 MiB each until something ends them. Without their receivers nothing starts them,
+     and without the services that apps call, an app that asks for the feature hears an error, as it
+     does while the feature is off. -->
+<config>
+    <component-override package="com.android.ondevicepersonalization.services">
+        <component class=".OnDevicePersonalizationBroadcastReceiver" enabled="false" />
+        <component class=".OnDevicePersonalizationManagingServiceImpl" enabled="false" />
+        <component class=".OnDevicePersonalizationDebugServiceImpl" enabled="false" />
+    </component-override>
+    <component-override package="com.android.federatedcompute.services">
+        <component class=".FederatedComputeBroadcastReceiver" enabled="false" />
+        <component class=".FederatedComputeManagingServiceImpl" enabled="false" />
+    </component-override>
+</config>

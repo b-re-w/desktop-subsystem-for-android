@@ -127,7 +127,8 @@ public sealed record SettingsInfo(
     bool AlternativeStoresAllowed = true,
     bool GooglePlayAllowed = true,
     bool StartAtSignIn = true,
-    NetworkInfo? Network = null)
+    NetworkInfo? Network = null,
+    bool Cellular = true)
 {
     /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
     /// none from a service that does not report it.</summary>

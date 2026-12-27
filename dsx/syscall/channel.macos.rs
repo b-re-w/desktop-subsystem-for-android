@@ -5,7 +5,7 @@ use super::{Side, Slot};
 use crate::shared::{self, Mapping};
 use std::io::Result;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LEN: usize = crate::pass::CHANNEL_LEN;
 /// Where the two sides' wake-ups are, behind the slot.
@@ -126,6 +126,11 @@ impl Shared {
         unsafe { self.memory.at(at) }
     }
 
+    /// The time, for how long a side waits awake.
+    pub(crate) fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     pub(crate) fn wake(&self, side: Side) {
         shared::wake(self.word(side));
     }
@@ -143,6 +148,14 @@ impl Shared {
     pub(crate) fn rings(&self, bell: usize) {
         self.bell.store(bell as i32, Ordering::Relaxed);
     }
+
+    /// The thread that asked changes its process's memory itself here.
+    pub(crate) fn wake_mapper(&self) -> bool {
+        false
+    }
+
+    /// No thread of the process has descriptors of the guest's here.
+    pub(crate) fn wake_leader(&self) {}
 
     /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
     pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {

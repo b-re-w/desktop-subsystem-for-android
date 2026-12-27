@@ -194,10 +194,10 @@ impl Process {
         self.held().1.behind()
     }
 
-    /// The kernel's code in the compartment hears of no touch of a thread's: which place a new page has in
-    /// the process's memory the kernel's process alone knows here, so it would leave for each.
+    /// The kernel's code in the compartment hears of each touch of a thread's: a new page goes where the
+    /// kernel's process offers a place for one.
     fn hears_touches(&self) -> bool {
-        false
+        true
     }
 
     /// Applies the changes the kernel queued, for code that runs or is about to.
@@ -476,6 +476,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 // One longer than the channel has room for is not told: the kernel hears 0.
                 let fits = channel.leave_state(&area);
                 request = Request::Extended {
+                    at: 0,
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(&thread),
                 };
@@ -569,18 +570,13 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
-            Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())
             }
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
-            Reply::Pass(_)
-            | Reply::Host(_)
-            | Reply::Wait { .. }
-            | Reply::TakeDescriptor { .. }
-            | Reply::Narrow { .. } => {
+            Reply::Pass(_) | Reply::Host(_) | Reply::Wait { .. } | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
             Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),

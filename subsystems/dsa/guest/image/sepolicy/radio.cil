@@ -1,0 +1,14 @@
+; Desktop Subsystem for Android (DSA)
+; The guest's radio HAL (/vendor/bin/hw/dsa-radio) runs in the platform's radio HAL domain,
+; labelled by vendor_file_contexts, which already lets it serve android.hardware.radio. It
+; reaches the host through dsa-channeld's binder service: it sends the messages Android's apps
+; write, and hears those that arrive. The daemon tells it from every other process by this domain.
+
+(allow hal_telephony_server dsa_channel_service (service_manager (find)))
+(allow hal_telephony_server dsa_channeld (binder (call transfer)))
+(allow dsa_channeld hal_telephony_server (binder (call transfer)))
+; It subscribes each time servicemanager tells it the daemon's service is registered, which is
+; servicemanager calling it back. The platform's policy already allows that on Android 16 and 17
+; through wakelock_use(hal_telephony_server), which calls binder_use; this rule keeps the HAL
+; from depending on it.
+(allow servicemanager hal_telephony_server (binder (call transfer)))

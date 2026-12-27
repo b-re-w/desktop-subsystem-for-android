@@ -1,7 +1,7 @@
 # channel_link
 
 How a guest HAL reaches `dsa-channeld`'s binder service, shared by the HALs that do:
-`dsa-hwcomposer`, `dsa-bluetooth`, `dsa-gnss`, `dsa-power` and `dsa-health`. Each builds these
+`dsa-hwcomposer`, `dsa-bluetooth`, `dsa-gnss`, `dsa-radio`, `dsa-power` and `dsa-health`. Each builds these
 files, so a fix here reaches all of them.
 
 The daemon can start after a HAL and can restart while it runs. A HAL never looks for it on a

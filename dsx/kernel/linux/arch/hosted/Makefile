@@ -190,6 +190,11 @@ endif
 # kernel keeps of it goes, in mm/space.c.
 LDFLAGS_vmlinux += --wrap=exit_mmap
 
+ifndef CONFIG_HOSTED_WASM
+# What a process brought of shared memory and nobody used goes as the process lets go of it, in mm/walks.c.
+LDFLAGS_vmlinux += --wrap=unmap_vmas --wrap=zap_page_range_single_batched
+endif
+
 # Who a fault is for, for the copy of a page that it makes, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=handle_mm_fault
 

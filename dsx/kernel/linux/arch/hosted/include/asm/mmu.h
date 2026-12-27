@@ -8,6 +8,7 @@
 
 struct hosted_leave;
 struct hosted_touched;
+struct hosted_walks;
 struct hosted_program_name;
 struct mm_struct;
 struct task_struct;
@@ -62,6 +63,8 @@ typedef struct {
 	struct list_head pieces;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
 	struct xarray *held;
+	/* Where the program writes new memory from one end to the other (mm/walks.c), or NULL. */
+	struct hosted_walks *walks;
 	/*
 	 * The descriptors whose calls the host's kernel carries out for the process, where it
 	 * does (kernel/pass.c). NULL until the first is passed.
@@ -79,6 +82,17 @@ typedef struct {
 	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
+	/*
+	 * How many runs of the host's pages are set aside here for host threads that were told to end
+	 * and had not left them when this kernel last looked (mm/host.c).
+	 */
+	atomic_t leaving;
+	/*
+	 * How many tasks run its code or will, and whether one that does no more waits for the host to
+	 * stop the process (kernel/ending.c).
+	 */
+	atomic_t lives;
+	bool stops;
 	/* The pages of its own it had when it ended (mm/small.c), 0 until then. */
 	unsigned long had;
 #ifdef CONFIG_HOSTED_ARM64

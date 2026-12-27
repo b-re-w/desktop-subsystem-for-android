@@ -87,6 +87,8 @@ const GONE: u8 = 2;
 const WHOLE: u8 = 3;
 const LENT: u8 = 4;
 const BACK: u8 = 5;
+/// As [`CAME`], for a folder that is only read.
+const CAME_TO_READ: u8 = 6;
 
 const OPEN: u8 = 1;
 const LOOK: u8 = 2;
@@ -175,6 +177,18 @@ impl<'a> Request<'a> {
         }
     }
 
+    /// Whether something of the folder may be another than before once this is answered. What is not
+    /// known here counts as well.
+    fn changes(&self) -> bool {
+        match self.what {
+            OPEN => ![For::Looking, For::Reading, For::ReadingDirect]
+                .into_iter()
+                .any(|purpose| purpose as u8 == self.how),
+            LOOK | SPELLED | SPACE | LIST | SYNC => false,
+            _ => true,
+        }
+    }
+
     fn change(&self) -> Option<Change> {
         let [first, second] = self.numbers;
         let given = |mark, time| (self.how & mark != 0).then_some(time);
@@ -251,6 +265,8 @@ fn write_about(about: &About, into: &mut Vec<u8>) {
 struct Share {
     number: u32,
     name: String,
+    /// Nothing in it is changed.
+    only_read: bool,
     /// `None` once it was taken away. Whoever answers a request about it holds this until the
     /// answer is sent.
     own: RwLock<Option<Own>>,
@@ -321,6 +337,12 @@ fn wait(told: Receiver<Errno>) -> Result<()> {
     }
 }
 
+/// How it is told that a folder is offered.
+fn came(share: &Share) -> Vec<u8> {
+    let what = if share.only_read { CAME_TO_READ } else { CAME };
+    of_share(what, share)
+}
+
 /// How `what` is told of a folder that is offered.
 fn of_share(what: u8, share: &Share) -> Vec<u8> {
     [
@@ -359,6 +381,18 @@ impl Offered {
     /// guest mounts it by. A kernel that runs has it when this returns. The folder itself is
     /// looked at first when a file of it is asked for.
     pub fn add(&self, name: &str, path: &Path) -> Result<()> {
+        self.offer(name, path, false)
+    }
+
+    /// As [`Offered::add`], for a folder whose files are read and never changed. Each is given open
+    /// for reading alone. Where an open file is given whole (Linux and macOS), its times and whether
+    /// it may be written can be changed through that by its owner; the kernel's process refuses
+    /// this itself, as it is the only one there that could.
+    pub fn add_to_read(&self, name: &str, path: &Path) -> Result<()> {
+        self.offer(name, path, true)
+    }
+
+    fn offer(&self, name: &str, path: &Path, only_read: bool) -> Result<()> {
         let own = Own::unseen(path)?;
         let told = {
             let mut state = lock(&self.0);
@@ -369,10 +403,11 @@ impl Offered {
             let share = Arc::new(Share {
                 number: state.last,
                 name: name.to_owned(),
+                only_read,
                 own: RwLock::new(Some(own)),
             });
             state.shares.push(Arc::clone(&share));
-            state.tell(&of_share(CAME, &share))
+            state.tell(&came(&share))
         };
         wait(told)
     }
@@ -495,7 +530,7 @@ impl Offered {
             }
             // Nobody waits for these.
             let (done, _) = channel();
-            let shares = state.shares.iter().map(|share| of_share(CAME, share));
+            let shares = state.shares.iter().map(|share| came(share));
             let lent =
                 (state.lent.iter()).filter_map(|(name, path)| Some(of_lent(name, path.to_str()?)));
             for bytes in shares.chain(lent).chain([vec![WHOLE]]) {
@@ -535,6 +570,7 @@ impl Offered {
         };
         let own = share.own.read().unwrap_or_else(PoisonError::into_inner);
         give(match &*own {
+            Some(_) if share.only_read && request.changes() => Err(errno::EROFS),
             Some(own) => answer(own, &request, file),
             None => Err(errno::EIO),
         })
@@ -568,6 +604,7 @@ fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
                 For::Writing,
                 For::Both,
                 For::Direct,
+                For::ReadingDirect,
             ]
             .into_iter()
             .find(|purpose| *purpose as u8 == request.how)
@@ -681,15 +718,16 @@ fn hear(connection: &mut Passing, asking: &Arc<Asking>, shelf: &Shelf) -> Result
     match what {
         WHOLE => {}
         BACK => done = shelf.take_back(&text(rest)?),
-        CAME | GONE | LENT => {
+        CAME | CAME_TO_READ | GONE | LENT => {
             let (number, rest) = rest.split_first_chunk().ok_or(ErrorKind::InvalidData)?;
             let number = u32::from_le_bytes(*number);
             match what {
-                CAME => shelf.add(Shared {
+                CAME | CAME_TO_READ => shelf.add(Shared {
                     name: text(rest)?,
                     opener: Arc::new(Remote {
                         asking: Arc::clone(asking),
                         folder: number,
+                        only_read: what == CAME_TO_READ,
                     }),
                     offered: Some(number),
                 }),
@@ -753,6 +791,7 @@ impl Asking {
 struct Remote {
     asking: Arc<Asking>,
     folder: u32,
+    only_read: bool,
 }
 
 impl Remote {
@@ -852,6 +891,9 @@ impl Opener for Remote {
         path: &str,
         change: Change,
     ) -> std::result::Result<(), Errno> {
+        if self.only_read {
+            return Err(errno::EROFS);
+        }
         if host::GIVEN_WHOLE {
             return change.make(file);
         }
@@ -961,6 +1003,26 @@ mod tests {
         // What the kernel's process has no use for is not given either.
         assert_eq!(open(For::Looking, "/a"), Ok(false));
         assert_eq!(open(For::Changing, "/a"), Err(errno::EINVAL));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn x_fr21_nothing_is_changed_in_a_folder_that_is_only_read() {
+        let folder = std::env::temp_dir().join(format!("dsx-read-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        let offered = Offered::new();
+        offered.add_to_read("one", &folder).unwrap();
+        let ask = |what, how| asked(&offered, what, how, 1, "/a");
+        assert_eq!(ask(OPEN, For::Reading), Ok(true));
+        assert_eq!(ask(LOOK, For::Looking), Ok(false));
+        for how in [For::Writing, For::Both, For::Direct] {
+            assert_eq!(ask(OPEN, how), Err(errno::EROFS));
+        }
+        for what in [MAKE, REMOVE, RENAME, CHANGE, CHANGE_OPEN, u8::MAX] {
+            assert_eq!(ask(what, For::Looking), Err(errno::EROFS), "{what}");
+        }
+        assert_eq!(std::fs::read(folder.join("a")).unwrap(), b"a");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

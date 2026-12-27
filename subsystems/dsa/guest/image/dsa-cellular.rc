@@ -11,8 +11,12 @@
 # /system/etc/dsa/cellular-on-gapps-*.prop, which the product build.prop imports on the same
 # condition, makes the first such boot an upgrade, and so does the first one without.
 #
+# The radio HAL (dsa-radio.rc) is disabled, and is enabled here before init starts the HALs. The
+# phone process waits for it.
+#
 # Only init may lay anything over a partition, so this is a system script.
 on post-fs-data && property:ro.boot.dsa.cellular=on
     mount overlay overlay /system/app ro nodev lowerdir=/system/etc/dsa/cellular/app:/system/app
     mount overlay overlay /system/priv-app ro nodev lowerdir=/system/etc/dsa/cellular/priv-app:/system/priv-app
     mount none /vendor/etc/dsa/cellular-features.xml /vendor/etc/permissions/dsa-unavailable-features.xml bind
+    enable vendor.dsa-radio

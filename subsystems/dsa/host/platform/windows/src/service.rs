@@ -390,6 +390,14 @@ pub fn create_user_android(
         }
     }
     let (programs, ends) = app_programs(config, sid)?;
+    // Before the first boot, which says whether there is a SIM. A computer without a cellular
+    // adapter is asked for nothing more.
+    let cellular = dsa_host_core::cellular::AndroidCellular::new(
+        Box::new(dsa_host_core::cellular::Modems::new(sid)),
+        settings_store(config),
+        sid,
+    );
+    let modem = Arc::clone(&cellular);
     let own_programs = Arc::clone(&programs);
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
@@ -419,6 +427,7 @@ pub fn create_user_android(
                 &crate::power::ComputerFacts,
                 &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
+                + &modem.bootconfig()
         }),
     )
     .with_records(Records::new(crashes, None))
@@ -446,6 +455,7 @@ pub fn create_user_android(
         orders: launcher.orders(),
         log_signs: launcher.log_signs(),
         image_restart,
+        cellular,
     };
     serve_android(
         host, launcher, running, shares, identity, trace_on, programs,
@@ -531,6 +541,8 @@ struct Running {
     log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
     /// Which image each boot ran, and its restarts into new ones.
     image_restart: Arc<ImageRestart>,
+    /// The computer's modem, which said what each boot has of telephony.
+    cellular: Arc<dsa_host_core::cellular::AndroidCellular>,
 }
 
 /// Tells `programs` which apps come with the image that `guest`, the Android of `sid`, is about to
@@ -610,6 +622,7 @@ fn serve_android(
         orders,
         log_signs,
         image_restart,
+        cellular,
     } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
@@ -664,6 +677,8 @@ fn serve_android(
     if let Err(why) = session.follow_host_connection(sid) {
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
+    // The computer's modem, for text messages in a boot with its SIM.
+    session.serve_cellular(cellular);
     // Each app has its own programs, which follow what Android says of the app.
     session.set_app_programs(programs.clone());
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears

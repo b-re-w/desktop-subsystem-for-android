@@ -239,6 +239,8 @@ only as being on `develop`.
     they are pushed; nobody waits for a pull request's checks. CI runs only on `develop`, and only
     when started by hand (nothing starts on a push to `develop`; Release sync starts on a push to `preview`), where the dispatching session builds and tests the integrated whole once and fixes what
     breaks there. Waiting for every branch's own run cost days of queues and conflicts.
+11. **A feature branch is merged, or it keeps absorbing `develop`.** "Not merged yet" is never the
+    whole decision: see "No-Drift Development".
 
 ## CI naming
 
@@ -388,6 +390,8 @@ These bind the agent and whoever dispatches it equally.
    the work is not called done. On 2026-12-05 a merged change polled the screen orientation
    and cached it for 100 ms although every host sends an event when the screen turns, and the
    report said so.
+   On `develop`, "No-Drift Development" decides where it is removed: a compromise that affects
+   no other feature is merged and removed on a new branch at once, and it is still not called done.
 
 ## Window behaviour changes
 
@@ -605,6 +609,26 @@ so a requirement without a test is not done.
 Not everything can be automated. IME behaviour, resizing and the clean install are manual
 checklists (SPEC §6). When a requirement can only be checked by hand, say so in the SPEC item
 instead of leaving it untested silently.
+
+## No-Drift Development
+
+SDD says what to build, TDD how it gets built, and No-Drift Development (NDD) when it joins the
+rest. Several agents change `develop` at once, so a branch that lives apart becomes harder to merge
+every hour. A feature branch therefore never drifts: it is merged, or it keeps up.
+
+1. **Decide the same turn.** When a branch is finished but not perfect, choose one of the two below.
+   "Do not merge it yet" is not a decision by itself.
+2. **Merge, and fix on a new branch.** This is the default. The branch goes into `develop` right away.
+   What is still missing is solved on a new branch from `develop` with a new pull request. The merged
+   pull request names what is missing, and `PROJECT.md` lists it until the new one is in.
+3. **Absorb, only when merging would hurt others.** That is when the change does not work at all, or
+   when what it lacks can affect other features that are being added. The branch stays open and
+   merges `develop` into itself (never a rebase) whenever `develop` has moved, at the latest before
+   each CI run and at the end of each turn of work on it. Conflicts are settled then, while they are
+   small, so that the branch merges at once when it is ready.
+4. **A failure is first shown to be the branch's own.** One that `develop` has fixed already only says
+   that the branch did not absorb.
+5. **Only for `develop`.** `preview`, `release` and `main` keep their own rules ("Branches" 1).
 
 ## WSA as the baseline
 

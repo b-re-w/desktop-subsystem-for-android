@@ -285,6 +285,7 @@ impl Tables {
         for part in at / VIEW..(at + len).div_ceil(VIEW) {
             left.remove(&part);
         }
+        self.pieces.begin_free(at, len);
         self.pieces.commit(at, len)
     }
 
@@ -349,6 +350,9 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
+    /// The host takes the pages when it needs some, and until then a process may find what was there.
+    pub(crate) const EMPTIES_FOR_ALL: bool = false;
+
     pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
         let host_page = mach::host_page();
         if len % host_page != 0 || room % host_page != 0 {
@@ -918,6 +922,17 @@ impl Section {
         match &self.ready {
             Some(ready) => ready.as_ptr().cast(),
             None => std::ptr::null(),
+        }
+    }
+
+    /// Where there is no piece yet in the `len` bytes from `at`, the one to come begins with all its pages
+    /// free. For memory that nobody touches before it was told of: a table, unlike the kernel's own.
+    fn begin_free(&self, at: u64, len: u64) {
+        let mut parts = self.held();
+        for (part, ..) in Self::parts_of(at, len) {
+            if parts.made[part] == 0 {
+                parts.free[part] = marks(0, self.place(part).1);
+            }
         }
     }
 

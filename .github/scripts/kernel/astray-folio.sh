@@ -55,7 +55,7 @@ place=0
 smallest=""
 for try in 1 2 3 4 5 6 7 8; do
   # Nothing of the other tests is run: they are not about where the memory begins.
-  $timed "$start" --memory 1024 "$folder/astray-tests" "rdinit=/none hosted_folio.astray bpf_test.test_suite=none test_vmalloc.nr_threads=1 test_vmalloc.run_test_mask=0" < /dev/null > "$said" 2>&1
+  $timed "$start" --memory 1024 "$folder/astray-tests" "rdinit=/none hosted_folio.astray bpf_test.test_suite=none test_vmalloc.nr_threads=1 test_vmalloc.run_test_mask=0 cryptomgr.notests=1" < /dev/null > "$said" 2>&1
   if ! grep -aq "hosted: the kernel's memory does not begin at a multiple of its largest block" "$said"; then
     continue
   fi

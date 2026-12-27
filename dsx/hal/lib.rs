@@ -7,6 +7,7 @@
 //! device it serves. When two hosts reach a device with the same kind of call, the plain file
 //! keeps all but the call itself, as a function that takes the call from the host.
 //!
+//! - [`allowed`]: a camera or the microphone for one process of the guest, where each app has switches.
 //! - [`app_audio`]: each app's sound under its own name and volume in the host's mixer.
 //! - [`audio`]: the guest's sound on the host's output device, and the host's microphone in the
 //!   guest.
@@ -49,6 +50,7 @@
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
 //!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 
+pub mod allowed;
 pub mod app_audio;
 pub mod audio;
 pub mod bluetooth;

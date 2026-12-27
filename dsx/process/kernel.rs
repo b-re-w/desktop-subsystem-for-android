@@ -64,9 +64,8 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::SetKeys { .. } => Wait::Keys,
         Reply::Word { .. } => Wait::Word,
         Reply::Host(_) | Reply::Wait { .. } => Wait::Call,
-        Reply::TakeDescriptor { .. } | Reply::Narrow { .. } => Wait::Call,
+        Reply::Narrow { .. } => Wait::Call,
         Reply::Spawn(_) => Wait::Thread,
-        Reply::Release(_) => Wait::Pages,
         Reply::Socket(_) => Wait::Socket,
         Reply::Names(_) => Wait::Names,
         Reply::Proxy(_) => Wait::Proxy,
@@ -335,13 +334,6 @@ impl Control {
     /// when the process is gone, and with it whatever its threads had.
     pub fn settle(&self) -> bool {
         self.done(Reply::Apply)
-    }
-
-    /// Has the process let go of the pages of the host's at `at`, of a thread that ended, and
-    /// returns once its host thread is gone from them ([`Reply::Release`]). `false` when the
-    /// process is gone, and with it the thread.
-    pub fn release(&self, at: u64) -> bool {
-        self.done(Reply::Release(at))
     }
 }
 

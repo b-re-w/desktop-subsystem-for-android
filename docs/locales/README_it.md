@@ -513,6 +513,10 @@ no una correzione pronta.
   logica per commit e un test per ogni cambiamento di comportamento. Il codice del protocollo
   generato non si modifica mai a mano. La preghiamo di non usare trattini lunghi (em dash) nel
   testo: un controllo del repository li rifiuta.
+- **Come lavoriamo.** Usiamo tre pratiche insieme:
+  - **SDD (Spec Driven Development)**: il requisito viene scritto e concordato prima del codice.
+  - **TDD (Test Driven Development)**: prima si scrive un test che fallisce, poi la modifica lo fa passare.
+  - **NDD (No-Drift Development)**: un branch di funzionalità viene unito subito a `develop`, e ciò che manca si corregge in un nuovo branch. Resta aperto solo un branch che romperebbe altro lavoro, e continua a integrare `develop`.
 
 ## Licenza
 

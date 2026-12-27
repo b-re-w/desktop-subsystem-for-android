@@ -2025,6 +2025,12 @@ Pour une application qui n'indique pas gérer ce changement, Android recrée son
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>SMS avec la carte SIM de ce PC</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android envoie et reçoit des SMS avec la carte SIM de ce PC. Après l'activation, Android doit redémarrer. Les appels ne sont pas possibles, y compris les appels d'urgence.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Ports écoutés par les applications</value>
   </data>

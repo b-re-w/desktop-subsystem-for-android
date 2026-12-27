@@ -494,6 +494,10 @@ memiliki perbaikannya maupun tidak.
   untuk setiap perubahan perilaku. Kode protokol yang dihasilkan tidak pernah diedit secara
   manual. Mohon jangan gunakan tanda pisah panjang (em dash) dalam teks: pemeriksaan
   repositori akan menolaknya.
+- **Cara kami bekerja.** Kami memakai tiga praktik bersama-sama:
+  - **SDD (Spec Driven Development)**: kebutuhan ditulis dan disepakati sebelum kode.
+  - **TDD (Test Driven Development)**: tes yang gagal ditulis lebih dulu, lalu perubahan membuatnya lulus.
+  - **NDD (No-Drift Development)**: branch fitur langsung digabungkan ke `develop`, dan yang masih kurang diperbaiki di branch baru. Hanya branch yang akan merusak pekerjaan lain yang tetap terbuka, dan branch itu terus menggabungkan `develop` ke dalamnya.
 
 ## Lisensi
 

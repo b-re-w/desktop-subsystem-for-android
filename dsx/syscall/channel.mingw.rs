@@ -4,7 +4,7 @@
 use super::{Side, Slot};
 use std::io::{Error, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
 };
@@ -175,6 +175,11 @@ impl Shared {
         }
     }
 
+    /// The time, for how long a side waits awake.
+    pub(crate) fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     pub(crate) fn wake(&self, side: Side) {
         // SAFETY: the event is open for as long as `self` lives.
         unsafe { SetEvent(self.event(side)) };
@@ -191,6 +196,14 @@ impl Shared {
     pub(crate) fn rings(&self, bell: usize) {
         self.bell.store(bell, Ordering::Relaxed);
     }
+
+    /// The thread that asked changes its process's memory itself here.
+    pub(crate) fn wake_mapper(&self) -> bool {
+        false
+    }
+
+    /// No thread of the process has descriptors of the guest's here.
+    pub(crate) fn wake_leader(&self) {}
 
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.

@@ -30,6 +30,9 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
+//! - `handover`: a descriptor on its way between two processes, on Linux.
+//! - `hands`: the two threads of a guest process that map its memory and hold its descriptors for the
+//!   kernel's process, on Linux.
 //! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`last_lines`]: the last lines the guest's programs wrote, which outlive the kernel's
@@ -83,6 +86,12 @@ pub mod ahead;
 ))]
 #[path = "alarms.linux.rs"]
 mod alarms;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "answers.linux.rs"]
+pub mod answers;
 #[cfg(any(windows, test))]
 mod aside;
 pub mod awake;
@@ -102,6 +111,7 @@ pub mod child;
 #[path = "clock.linux.rs"]
 mod clock;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod cold;
 pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
@@ -126,6 +136,12 @@ pub mod echoes;
 pub mod ended;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ending;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "errands.linux.rs"]
+pub mod errands;
 pub mod exit_code;
 #[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
 #[path = "first_to_go.linux.rs"]
@@ -152,6 +168,18 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "handover.linux.rs"]
+mod handover;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "hands.linux.rs"]
+mod hands;
 #[cfg(all(windows, feature = "settle-dump"))]
 #[path = "heap_sites.mingw.rs"]
 mod heap_sites;
@@ -183,6 +211,11 @@ pub mod kernel;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_main;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod kernel_place;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[path = "keys.linuxArm64.rs"]
 pub mod keys;
@@ -312,6 +345,12 @@ mod stack;
 #[path = "stand_in.linuxX64.rs"]
 pub mod stand_in;
 mod start;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "stops.linux.rs"]
+mod stops;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;

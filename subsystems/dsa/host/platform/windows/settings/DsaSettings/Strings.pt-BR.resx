@@ -2025,6 +2025,12 @@ Para um app que não diz tratar isso, o Android recria a tela e mantém o estado
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>Mensagens de texto com o chip deste PC</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>O Android envia e recebe mensagens de texto com o chip (SIM) deste PC. Depois de ativar, é preciso reiniciar o Android. Não é possível fazer chamadas, nem de emergência.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Portas em que os aplicativos estão escutando</value>
   </data>

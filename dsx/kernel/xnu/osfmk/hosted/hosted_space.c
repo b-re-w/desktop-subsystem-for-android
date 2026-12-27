@@ -186,19 +186,19 @@ hosted_space_host_pages(vm_map_t map)
 bool
 hosted_space_thread_pages(vm_map_t map, vm_map_offset_t *at)
 {
+	vm_map_offset_t off;
+
 	*at = 0;
 	if (hosted_table->host_thread_pages == 0) {
 		return true;
 	}
+	/* Those of threads that ended, once nothing of the host's is there any more. */
+	while ((off = hosted_table->guest_pages_free(map->pmap->pm_space)) != 0) {
+		(void)vm_map_remove_guard(map, off, off + ptoa(hosted_table->host_thread_pages),
+		    VM_MAP_REMOVE_IMMUTABLE, KMEM_GUARD_NONE);
+	}
 	*at = set_aside(map, hosted_table->host_thread_pages);
 	return *at != 0;
-}
-
-void
-hosted_space_thread_pages_gone(vm_map_t map, vm_map_offset_t at)
-{
-	(void)vm_map_remove_guard(map, at, at + ptoa(hosted_table->host_thread_pages),
-	    VM_MAP_REMOVE_IMMUTABLE, KMEM_GUARD_NONE);
 }
 
 /* Nobody uses the pmap any more. */

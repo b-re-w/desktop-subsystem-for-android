@@ -6,12 +6,12 @@
 use super::{Begins, Guests, Host};
 use crate::clock::HostClock;
 use crate::debug;
-use crate::kernel::{start_line, Asked, Guest};
+use crate::kernel::{start_line, Asked, Begin, Guest, BELL};
 use crate::layout::{self, Layout};
 use crate::named::Program;
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
-use dsx_syscall::pass::{self, Instruction, List, Processor};
+use dsx_syscall::pass::{self, Filters, Instruction, List, Processor};
 use std::io::{Error, Read, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -30,10 +30,14 @@ pub struct ThisHost {
     image: std::result::Result<u64, String>,
     /// The calls that pass, as the processes' trap has them.
     list: List,
+    /// What the guest threads and the one that makes them run under, or why it could not be made.
+    filters: std::result::Result<Filters, String>,
     asked: Asked,
     /// How far the host's own function for the time is before the end of the host's pages of a
     /// process, or 0.
     clock: u64,
+    /// The kernel's page of zeros.
+    zeros: OnceLock<u64>,
 }
 
 impl ThisHost {
@@ -54,13 +58,12 @@ impl Host for ThisHost {
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;
 
+    const OUTSIDE: bool = true;
+
     // A page is at the guest's address, or on the shelf when something else is there.
     const OWN_MOVES: bool = true;
 
     const OWN_COPIES: bool = true;
-
-    // A process maps the whole pool, and its thread has its state in the frame of a signal.
-    const STATE_IN_POOL: bool = true;
 
     /// A process takes this host 0.4 to 1.7 ms, which is no more than the kernel's own part of a start:
     /// one that waits would cost its memory and bring nothing.
@@ -82,15 +85,24 @@ impl Host for ThisHost {
         let host_at = begins.host_at.ok_or_else(|| {
             Error::other("the guest's kernel did not say where the host's pages of the process are")
         })?;
-        if queue_pages > layout::QUEUE_PAGES {
-            return Err(Error::other(
-                "the queue of changes is larger than its place",
-            ));
-        }
         let layout = Layout::new(*image, Room::len_for(pool.len()));
-        let asked = self.asked.clone();
-        let start = start_line(pool.len(), queue_at, queue_pages, host_at, begins.barriers);
-        Guest::start(&self.program, pool, start, layout, asked)
+        let filters = (self.filters.as_ref()).map_err(|why| Error::other(why.clone()))?;
+        let begin = Begin {
+            pool,
+            queue: (queue_at, queue_pages),
+            start: start_line(pool.len(), host_at, begins.barriers),
+            layout,
+            filters,
+        };
+        let guest = Guest::start(&self.program, begin, self.asked.clone())?;
+        if let Some(&at) = self.zeros.get() {
+            guest.zeros_at(at);
+        }
+        Ok(guest)
+    }
+
+    fn zeros_at(&self, at: u64) {
+        let _ = self.zeros.set(at);
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -154,12 +166,17 @@ impl Guests<ThisHost> {
                 program.display()
             )
         });
+        let list = List::first();
+        let filters = pass::filters(&list, THIS, BELL as u32)
+            .map_err(|why| format!("a guest thread's filters cannot be made: {why}"));
         Self::with_host(ThisHost {
             program,
             image,
-            list: List::first(),
+            list,
+            filters,
             asked: Arc::new(OnceLock::new()),
             clock: HostClock::find().map_or(0, |clock| clock.before_end()),
+            zeros: OnceLock::new(),
         })
     }
 }

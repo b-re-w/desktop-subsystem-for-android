@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub const KINDS: usize = 3;
 /// How many calls, by their numbers, a thread counts one by one. Those of any other number are
 /// among its calls only.
-pub const NUMBERS: usize = 104;
+pub const NUMBERS: usize = 85;
 /// The answers of a kind are also counted by how long the kernel worked for each: under one
 /// microsecond, under two, under four and so on, and in the last all that took longer.
 pub const LENGTHS: usize = 16;
@@ -135,6 +135,8 @@ pub enum Work {
     /// told to forget where pages were, with the time until all had, and those taken out for it.
     Filled,
     Filling,
+    /// The calls for that after which some pages were left for the code's touch.
+    Unfilled,
     Forgot,
     Forgetting,
     Canceled,
@@ -187,8 +189,74 @@ pub enum Work {
     LeftStopped,
     LeftWithoutPiece,
     LeftNoCall,
+    /// How often its code had to ask the kernel for the time, how often it was then told how the
+    /// processor's counter goes with the host's, and how often that could not be told.
+    ClockAsked,
+    ClockTold,
+    ClockUnsure,
 }
-const WORKS: usize = 77;
+const WORKS: usize = 81;
+
+/// What had a thread apply the kernel's changes to the address space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Why {
+    /// The kernel, with a word to the thread that waits for nothing of what follows, or to the
+    /// thread of the process that hears such words.
+    #[default]
+    Asked,
+    AskedAside,
+    /// The kernel, as it gave the process a piece of its memory that the thread waited for.
+    Piece,
+    /// Changes were there as the kernel answered, with no word of them.
+    Answered,
+    /// The kernel's code in the compartment gave the program the page it touched.
+    Touched,
+    /// The program touched a page that the process was yet to put there.
+    TouchedGiven,
+    /// The kernel's code did, as it wrote for the program.
+    KernelTouched,
+    /// A call in the compartment took memory away or changed what it may be used for.
+    Changed,
+    /// The thread was stopped, and changes were there.
+    Stopped,
+    /// The kernel's code reached for a piece of its memory, and changes were there.
+    Reached,
+}
+impl Why {
+    /// Each, with what it is called where the sums are said.
+    pub const ALL: [(Why, &'static str); 10] = [
+        (Why::Asked, "the kernel asked the thread"),
+        (Why::AskedAside, "the kernel asked the process"),
+        (Why::Piece, "a piece came"),
+        (Why::Answered, "with an answer"),
+        (Why::Touched, "a touch"),
+        (Why::TouchedGiven, "a touch of what was given"),
+        (Why::KernelTouched, "a touch by the kernel's code"),
+        (Why::Changed, "a call"),
+        (Why::Stopped, "a stop"),
+        (Why::Reached, "a reach for a piece"),
+    ];
+}
+
+/// The passes of one [`Why`]: how many, the changes in them, their time in nanoseconds, those that
+/// had one change alone, and those that had another processor of the process forget where pages
+/// were.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Passes {
+    pub times: u64,
+    pub changes: u64,
+    pub took: u64,
+    pub single: u64,
+    pub told: u64,
+}
+const PASSES: usize = 5;
+
+impl Passes {
+    fn words(self) -> [u64; PASSES] {
+        [self.times, self.changes, self.took, self.single, self.told]
+    }
+}
 
 #[repr(C)]
 struct Number {
@@ -219,6 +287,7 @@ pub(super) struct Kept {
     sums: [[AtomicU64; SUMS]; KINDS],
     lengths: [[AtomicU64; LENGTHS]; KINDS],
     works: [AtomicU64; WORKS],
+    passes: [[AtomicU64; PASSES]; Why::ALL.len()],
     asked_on: [AtomicU32; PROCESSORS],
     taken_on: [AtomicU32; PROCESSORS],
     numbers: [Number; NUMBERS],
@@ -354,6 +423,12 @@ impl Kept {
         add(&self.works[work as usize], more);
     }
 
+    pub(super) fn passed(&self, why: Why, passes: Passes) {
+        for (sum, more) in self.passes[why as usize].iter().zip(passes.words()) {
+            add(sum, more);
+        }
+    }
+
     pub(super) fn work(&self, work: Work) -> u64 {
         self.works[work as usize].load(Ordering::Relaxed)
     }
@@ -370,6 +445,9 @@ impl Kept {
                 std::array::from_fn(|at| word(&self.lengths[kind][at]))
             }),
             works: std::array::from_fn(|at| word(&self.works[at])),
+            passes: std::array::from_fn(|why| {
+                std::array::from_fn(|at| word(&self.passes[why][at]))
+            }),
             asked_on: std::array::from_fn(|at| half(&self.asked_on[at])),
             taken_on: std::array::from_fn(|at| half(&self.taken_on[at])),
             numbers: (self.numbers.iter())
@@ -393,6 +471,7 @@ pub struct Counts {
     /// By kind and by how long the kernel worked for each ([`LENGTHS`]): how many.
     pub lengths: [[u64; LENGTHS]; KINDS],
     works: [u64; WORKS],
+    passes: [[u64; PASSES]; Why::ALL.len()],
     /// How often it asked on each of the host's processors, and how often it was heard on each.
     pub asked_on: [u64; PROCESSORS],
     pub taken_on: [u64; PROCESSORS],
@@ -409,6 +488,7 @@ impl Default for Counts {
             sums: [[0; SUMS]; KINDS],
             lengths: [[0; LENGTHS]; KINDS],
             works: [0; WORKS],
+            passes: Default::default(),
             asked_on: [0; PROCESSORS],
             taken_on: [0; PROCESSORS],
             numbers: Default::default(),
@@ -423,6 +503,18 @@ impl Counts {
 
     pub fn work(&self, which: Work) -> u64 {
         self.works[which as usize]
+    }
+
+    /// The passes that applied changes for `why`.
+    pub fn passes(&self, why: Why) -> Passes {
+        let [times, changes, took, single, told] = self.passes[why as usize];
+        Passes {
+            times,
+            changes,
+            took,
+            single,
+            told,
+        }
     }
 
     /// The time in which the thread kept somebody busy or was on its way, in nanoseconds: all but
@@ -444,11 +536,13 @@ impl Counts {
         let theirs = (other.sums.iter().flatten())
             .chain(other.lengths.iter().flatten())
             .chain(&other.works)
+            .chain(other.passes.iter().flatten())
             .chain(&other.asked_on)
             .chain(&other.taken_on);
         let ours = (all.sums.iter_mut().flatten())
             .chain(all.lengths.iter_mut().flatten())
             .chain(&mut all.works)
+            .chain(all.passes.iter_mut().flatten())
             .chain(&mut all.asked_on)
             .chain(&mut all.taken_on);
         for (ours, theirs) in ours.zip(theirs) {

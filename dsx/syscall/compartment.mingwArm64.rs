@@ -673,6 +673,8 @@ unsafe impl partition::Hypervisor for Vm {
 
     const BOUND: bool = false;
     const FORGETS_FIRST: bool = true;
+    /// Seen with this platform on x86-64 processors.
+    const LATER_ONES_REMEMBER: bool = true;
     const GRAIN: u64 = 0x1000;
 
     fn available() -> bool {
@@ -825,6 +827,11 @@ unsafe impl partition::Hypervisor for Vm {
     /// The broadcast `tlbi` of the fixed pages has every processor of the partition forget.
     fn forget(&self, index: u32) -> Result<Option<u64>, Error> {
         self.call(index, aarch64::FORGET, aarch64::FORGOTTEN)
+    }
+
+    /// Forgetting is instructions of the compartment's own.
+    fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
+        partition::Hypervisor::forget(self, index)
     }
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {

@@ -319,10 +319,16 @@ static void say(const struct record *record)
 		call_name(call[1], sizeof(call[1]), record->by.asks));
 }
 
+/*
+ * How many of the waits that are said in one answer, the last ones. The host keeps no more than some of what
+ * the kernel says.
+ */
+#define SAID	64
+
 /* The records from `first` on, up to the ones that are there now. Returns where those end. */
 static unsigned int say_from(unsigned int first)
 {
-	unsigned int at, end = min_t(unsigned int, atomic_read(&made), RECORDS), lines = 0;
+	unsigned int at, end = min_t(unsigned int, atomic_read(&made), RECORDS), lines = 0, many = 0;
 
 	for (at = first; at < end; at++) {
 		if (!smp_load_acquire(&records[at].ended) || !is_named(&records[at].who))
@@ -331,11 +337,15 @@ static unsigned int say_from(unsigned int first)
 		look_into(at, 1);
 	}
 	/* What was said before is said again where a wait of now goes back to it. */
+	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++)
+		many += !!records[at].step;
 	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++) {
 		if (!records[at].step)
 			continue;
-		say(&records[at]);
 		records[at].step = 0;
+		if (many-- > SAID)
+			continue;
+		say(&records[at]);
 		/* The log keeps less than this may be, so its readers catch up. */
 		if (++lines % 32 == 0) {
 			console_lock();

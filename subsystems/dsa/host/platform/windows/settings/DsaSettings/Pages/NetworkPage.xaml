@@ -39,6 +39,20 @@
                     </ui:CardControl.Header>
                 </ui:CardControl>
 
+                <!-- This PC's SIM, for text messages. Only on a PC with a cellular modem. -->
+                <ui:CardControl Icon="{ui:SymbolIcon Chat24}"
+                                Visibility="{Binding ShowsCellular, Converter={StaticResource Visible}}">
+                    <ui:CardControl.Header>
+                        <StackPanel>
+                            <TextBlock Text="{l:Text CellularCard.Header}" Style="{StaticResource CardTitle}" />
+                            <TextBlock Text="{l:Text CellularCard.Description}" Style="{StaticResource CardDescription}" />
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <l:SettingSwitch x:Name="CellularSwitch" IsChecked="{Binding Cellular, Mode=OneWay}"
+                                     IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnCellularToggled"
+                                     AutomationProperties.Name="{l:Text CellularCard.Header}" />
+                </ui:CardControl>
+
                 <!-- The ports Android's apps listen on, each with a switch that opens it at this
                      PC's localhost. The change applies at once. -->
                 <StackPanel Visibility="{Binding ShowsNetworkPorts, Converter={StaticResource Visible}}">

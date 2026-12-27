@@ -7,7 +7,8 @@ use std::arch::global_asm;
 // long dsx_open_call(const u64 call[7], u64 masks[3])
 //
 // `call` is the number and the six arguments, `masks` the signals held off during the call and
-// after it, and then whether the kick came, 0 before the call.
+// after it, and then whether the kick came, 0 before the call. The two calls around it have the mark
+// that the thread's filter looks for in their last argument; the call itself is as it is given.
 global_asm!(
     ".pushsection .text.dsx_open_call, \"ax\", @progbits",
     ".balign 4",
@@ -29,6 +30,8 @@ global_asm!(
     "mov x0, #2",
     "mov x2, #0",
     "mov x3, #8",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     "dsx_open_call_from:",
     "ldr x8, [x19]",
@@ -45,6 +48,8 @@ global_asm!(
     "add x1, x20, #8",
     "mov x2, #0",
     "mov x3, #8",
+    "movz x5, #{low}, lsl #32",
+    "movk x5, #{high}, lsl #48",
     "svc #0",
     "mov x0, x21",
     "dsx_open_call_end:",
@@ -53,6 +58,8 @@ global_asm!(
     "ret",
     ".size dsx_open_call, . - dsx_open_call",
     ".popsection",
+    low = const crate::pass::MARKED >> 32 & 0xffff,
+    high = const crate::pass::MARKED >> 48,
 );
 
 extern "C" {

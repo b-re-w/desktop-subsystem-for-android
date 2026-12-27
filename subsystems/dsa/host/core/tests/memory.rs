@@ -396,6 +396,27 @@ fn nfr1_the_log_line_says_each_part_of_the_sum_and_where_the_guests_memory_goes(
     );
 }
 
+/// What a host packs or writes to its disk leaves the total, and is no saving: it is said beside it.
+#[test]
+fn nfr1_memory_that_is_not_in_ram_is_said_beside_the_total() {
+    let mut memory = MemorySnapshot::default();
+    assert_eq!(memory.not_in_ram_kb(), None);
+    assert!(!memory.to_string().contains("Not counted above"));
+    let uncounted = HostProcessMemory {
+        private_working_set_kb: None,
+        ..host(HostRole::Service, 3, 80)
+    };
+    // Of each that was counted, half is committed and a quarter in RAM.
+    memory.host = vec![
+        host(HostRole::Service, 1, 40),
+        host(HostRole::Service, 2, 20),
+        uncounted,
+    ];
+    assert_eq!(memory.not_in_ram_kb(), Some(15 * MIB));
+    let text = memory.to_string();
+    assert!(text.contains("Not counted above: 15 MiB"), "{text}");
+}
+
 #[test]
 fn nfr1_the_snapshot_crosses_the_local_api_unchanged() {
     let snapshot = snapshot();

@@ -2025,6 +2025,12 @@ Bunu işlediğini belirtmeyen bir uygulamada Android ekranı durumu koruyarak ye
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>Bu bilgisayarın SIM kartıyla SMS</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android, bu bilgisayardaki SIM kartla SMS gönderir ve alır. Açtıktan sonra Android'in yeniden başlatılması gerekir. Arama yapılamaz, acil aramalar da buna dahildir.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Uygulamaların dinlediği bağlantı noktaları</value>
   </data>

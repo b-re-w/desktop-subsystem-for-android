@@ -478,6 +478,10 @@ không.
   mở pull request sửa lỗi vào `preview` và tính năng mới vào `develop`, với một thay đổi logic cho mỗi commit và một bài kiểm thử cho mỗi
   thay đổi hành vi. Mã giao thức được sinh ra không bao giờ được sửa bằng tay. Xin đừng dùng dấu
   gạch ngang dài (em dash) trong văn bản: một kiểm tra của kho mã sẽ từ chối chúng.
+- **Cách chúng tôi làm việc.** Chúng tôi dùng kết hợp ba phương pháp:
+  - **SDD (Spec Driven Development)**: yêu cầu được viết ra và thống nhất trước khi viết mã.
+  - **TDD (Test Driven Development)**: viết trước một bài kiểm thử thất bại, rồi thay đổi mã để nó vượt qua.
+  - **NDD (No-Drift Development)**: nhánh tính năng được hợp nhất ngay vào `develop`, phần còn thiếu được sửa trên một nhánh mới. Chỉ nhánh có thể làm hỏng công việc khác mới được để mở, và nhánh đó liên tục hợp nhất `develop` vào chính nó.
 
 ## Giấy phép
 

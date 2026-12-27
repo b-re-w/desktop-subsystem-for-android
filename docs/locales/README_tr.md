@@ -489,6 +489,10 @@ ya da olmasın her rapor yardımcı olur.
   Hata düzeltmelerini `preview`'a, yeni özellikleri `develop`'a karşı, commit başına tek bir mantıksal değişiklik ve her davranış
   değişikliği için bir test ile açın. Üretilen protokol kodu hiçbir zaman elle düzenlenmez. Lütfen
   metinlerde uzun tire (em dash) kullanmayın: bir depo denetimi bunları reddeder.
+- **Nasıl çalışıyoruz.** Üç yöntemi birlikte kullanıyoruz:
+  - **SDD (Spec Driven Development)**: gereksinim koddan önce yazılır ve üzerinde anlaşılır.
+  - **TDD (Test Driven Development)**: önce başarısız olan bir test yazılır, değişiklik de onu geçirir.
+  - **NDD (No-Drift Development)**: özellik dalı hemen `develop` dalına birleştirilir, eksik kalanlar yeni bir dalda düzeltilir. Yalnızca başka işleri bozacak bir dal açık kalır ve `develop` dalını sürekli kendine birleştirir.
 
 ## Lisans
 

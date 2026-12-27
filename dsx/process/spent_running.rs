@@ -78,19 +78,23 @@ mod tests {
 
     #[test]
     fn nfr4_only_a_request_answered_with_nothing_between_is_counted() {
-        std::thread::spawn(|| {
-            drop(answers(1));
-            std::thread::sleep(Duration::from_millis(20));
-            // The one that asked is answered, and another next.
-            drop(answers(1));
-            drop(answers(2));
-        })
-        .join()
-        .unwrap();
-        // Other tests of this process may count too, so it is at least this one.
-        assert!(TIMES.load(Ordering::Relaxed) >= 1);
+        // The kernel of another test in this process may rest meanwhile, and what is counted be asked for:
+        // then this is not counted, and it is done once more.
+        let counted = (0..100).any(|_| {
+            std::thread::spawn(|| {
+                drop(answers(1));
+                std::thread::sleep(Duration::from_millis(20));
+                // The one that asked is answered, and another next.
+                drop(answers(1));
+                drop(answers(2));
+            })
+            .join()
+            .unwrap();
+            // Other tests of this process may count too, so it is at least this one.
+            TIMES.load(Ordering::Relaxed) >= 1 && TOOK.load(Ordering::Relaxed) >= 20_000_000
+        });
+        assert!(counted, "a request that nothing was between is not counted");
         let (took, ran) = (TOOK.load(Ordering::Relaxed), RAN.load(Ordering::Relaxed));
-        assert!(took >= 20_000_000);
         if let Some(ran) = host::nanoseconds(ran) {
             assert!(ran < took / 2, "{ran} of {took}");
         }

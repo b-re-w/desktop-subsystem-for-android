@@ -17,7 +17,7 @@
 
 use super::spent::{self, Leaves, On, Touch};
 use super::{registers, Failure, Process};
-use dsx_syscall::channel::LEFT_WORDS;
+use dsx_syscall::channel::{no_way, LEFT_WORDS};
 #[cfg(windows)]
 use dsx_syscall::compartment::LeftBy;
 use dsx_syscall::door::{self, Door, OUTSIDE};
@@ -37,6 +37,10 @@ const WORDS_AT: u64 = 8;
 /// Behind them and one word of the kernel's own is what the kernel's code sets before it leaves only
 /// because the processor does not say how its counter goes with the host's.
 const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
+/// Behind that and two words of 32 bits is where a build that counts writes when the program's own code last
+/// went on, and behind it when the thread last left its compartment.
+#[cfg(feature = "settle-dump")]
+const RESUMED_AT: u64 = CLOCK_AT + 16;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
 /// ([`crate::Start::kernel`]) and the processor has the addresses.
@@ -145,7 +149,24 @@ pub(super) struct Inside {
 unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), Failure> {
     spent::cycled(channel, On::Running);
     let began = spent::clock();
-    let (compartment, pool) = (&process.compartment, &process.pool);
+    // SAFETY: the caller's contract.
+    unsafe { attach_piece(&process.compartment, &process.pool, from) }?;
+    spent::attached(channel, began);
+    Ok(())
+}
+
+/// As [`attach`], which counts it. This is the one place that says how a piece is attached: what of the
+/// kernel's is one view for its whole length ([`Pool::block`]) is attached whole, or the rest of it would
+/// count as attached and never be found.
+///
+/// # Safety
+///
+/// As for [`attach`].
+unsafe fn attach_piece(
+    compartment: &Compartment,
+    pool: &dsx_memory::Pool,
+    from: u64,
+) -> Result<(), dsx_syscall::Error> {
     match pool.block().is_some_and(|block| block.all.contains(&from)) {
         // SAFETY: the caller's contract.
         true => unsafe {
@@ -154,9 +175,7 @@ unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), 
         // SAFETY: the pool has all addresses of the kernel's memory for as long as the process lives,
         // and a piece that goes leaves its own reserved.
         false => unsafe { host::attach(compartment, pool, from) },
-    }?;
-    spent::attached(channel, began);
-    Ok(())
+    }
 }
 
 /// Whether byte `from` of the kernel's addresses is in the room behind its memory where its own process
@@ -167,7 +186,7 @@ fn of_files(process: &Process, from: u64) -> bool {
 
 impl Inside {
     /// [`dsx_syscall::Reply::Enter`]: what the kernel hears of it, which is the host's number of
-    /// this thread, and 0 when its calls go on leaving the compartment.
+    /// this thread, or why there is no way in ([`no_way`]).
     pub(super) fn enter(
         &mut self,
         thread: &mut Thread,
@@ -176,7 +195,10 @@ impl Inside {
         compartment: &Compartment,
     ) -> Result<u64, Failure> {
         if !compartment.has_place_for_kernel() {
-            return Ok(0);
+            return Ok(match kernel[1] {
+                0 => no_way::NOT_TOLD,
+                _ => no_way::NO_ROOM,
+            });
         }
         thread.open(door)?;
         *self = Self {
@@ -194,6 +216,31 @@ impl Inside {
     pub(super) fn runs(&self, process: &Process, thread: &mut Thread) {
         if self.door.is_some() {
             thread.hears_touches(process.hears_touches());
+        }
+    }
+
+    /// Says to the kernel when the thread goes on in its program, if it does, or with `left` that it just
+    /// left its compartment, in a build that counts.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn stamps(&self, _process: &Process, _left: bool) {
+        #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+        if let Some((base, state)) = self.door {
+            let at = state - base;
+            let _memory = _process.still();
+            if !_process.pool.has_given(at) {
+                return;
+            }
+            // SAFETY: the words are the kernel's for this thread, in one piece with the one that says where
+            // it is, which this process has while the lock is held. The counter can always be read.
+            unsafe {
+                let word = |at| _process.pool.address(at);
+                // In the kernel's code the program does not go on yet.
+                let own = (*word(at).cast::<AtomicU32>()).load(Ordering::Acquire) == door::USER;
+                let to = word(at + RESUMED_AT + if _left { 8 } else { 0 }).cast::<AtomicU64>();
+                if _left || own {
+                    (*to).store(core::arch::x86_64::_rdtsc(), Ordering::Release);
+                }
+            }
         }
     }
 
@@ -273,6 +320,12 @@ impl Inside {
                 // no to a thread that asks for the same again, which goes nowhere with it.
                 self.wanted = Some((from, None));
                 Ok(Next::Piece(from))
+            }
+            // The kernel's code writes for the program to a page that it just gave it, and that the
+            // process has yet to put there. With nothing left to apply it leaves, as with any other.
+            Exit::KernelFault { .. } if registers::is_touch(&exit) && process.is_behind() => {
+                process.applies(channel)?;
+                Ok(Next::RunsOn)
             }
             Exit::KernelFault { .. } => {
                 let fault = registers::kernel_fault(&exit);
@@ -363,7 +416,8 @@ impl Inside {
             let at = registers::stands_at(thread)?;
             return Err(format!(
                 "a thread cannot leave on its way into the kernel's code or back: at {at:#x}, for \
-                 {why:?} at {address:#x}, error code {code:#x}"
+                 {why:?} at {address:#x}, error code {code:#x}; {}",
+                thread.stuck()
             )
             .into());
         };
@@ -409,4 +463,4 @@ impl Inside {
     }
 }
 
-const _: () = assert!(CLOCK_AT + 8 <= door::TOGETHER);
+const _: () = assert!(CLOCK_AT + 32 <= door::TOGETHER);

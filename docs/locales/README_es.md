@@ -530,6 +530,10 @@ corrección preparada.
   una prueba para cada cambio de comportamiento. El código de protocolo generado nunca se
   edita a mano. Por favor, no use rayas (em dash) en el texto: una comprobación del
   repositorio las rechaza.
+- **Cómo trabajamos.** Usamos tres prácticas a la vez:
+  - **SDD (Spec Driven Development)**: el requisito se escribe y se acuerda antes que el código.
+  - **TDD (Test Driven Development)**: primero se escribe una prueba que falla y el cambio hace que pase.
+  - **NDD (No-Drift Development)**: una rama de funcionalidad se fusiona en `develop` de inmediato, y lo que falte se corrige en una rama nueva. Solo queda abierta la rama que rompería otro trabajo, y sigue incorporando `develop`.
 
 ## Licencia
 

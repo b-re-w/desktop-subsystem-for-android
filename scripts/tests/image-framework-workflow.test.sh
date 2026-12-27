@@ -20,7 +20,7 @@ fi
 key="$(step "Name the image's inputs")"
 grep -Fq 'args+=(--framework .scratch/framework)' <<<"$key" \
   || { echo "the image is made without the patched framework"; exit 1; }
-grep -Eq '^ +\.scratch/agent \.scratch/framework$' <<<"$key" \
+sed -n '/programs=(/,/)/p' <<<"$key" | grep -Eq '(^| )\.scratch/framework( |$)' \
   || { echo "the image's cache key does not name the framework's files"; exit 1; }
 
 # Only a release made with its framework input off asks for the published framework; one that

@@ -76,6 +76,8 @@
 //! - The diagnostics the agent gathers go to the log port ([`Router::divert_diagnostics`]),
 //!   never on the control channel, and only the agent may send them. The guest's log is the
 //!   daemon's own to send; no client may.
+//! - What the host says of its modem, the user's text messages above all, goes to the radio HAL
+//!   alone, and no other process may send or answer for a message.
 //!
 //! None of this knows about binder: a listener is anything that can take a frame, so the
 //! rules run and are tested on any platform. The binder service in `binder` is a thin layer
@@ -90,8 +92,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AdbKeyInPlace, AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse,
-    Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
-    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig, TaskRemoved,
+    CellularListening, Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot,
+    GuestMemory, HostCellular, HostCertificates, LocationRequest, PowerHintKind,
+    RootElevationConfig, TaskRemoved,
 };
 
 use crate::arm_translation::ArmTranslation;
@@ -150,6 +153,26 @@ pub fn bluetooth_hal_caller(context: Option<&str>) -> Result<(), String> {
     if domain != BLUETOOTH_HAL_DOMAIN {
         return Err(format!(
             "the caller runs in {context:?}, not as the Bluetooth HAL"
+        ));
+    }
+    Ok(())
+}
+
+/// The SELinux domain the guest's radio HAL runs in: the image labels `/vendor/bin/hw/dsa-radio`
+/// `hal_radio_default_exec`.
+pub const RADIO_HAL_DOMAIN: &str = "hal_radio_default";
+
+/// Whether a caller is the radio HAL, from its SELinux context as binder reports it. Text messages
+/// go to it and come from it, so an error says that it is not, and which domain it is.
+pub fn radio_hal_caller(context: Option<&str>) -> Result<(), String> {
+    let context = context.ok_or_else(|| "binder did not say the caller's context".to_string())?;
+    let domain = context
+        .strip_prefix("u:r:")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_default();
+    if domain != RADIO_HAL_DOMAIN {
+        return Err(format!(
+            "the caller runs in {context:?}, not as the radio HAL"
         ));
     }
     Ok(())
@@ -302,6 +325,23 @@ struct State {
     /// stack holds, nor died: what the platform keeps to hear of its death, dropped once
     /// either comes.
     bluetooth_hal_unheard: Option<Box<dyn Send>>,
+    /// The process of the radio HAL, while it says it listens to the host's modem. What the host
+    /// says of the modem and the messages that arrive go to it alone.
+    radio: Option<Peer>,
+}
+
+/// The word to the radio HAL that the host it spoke to is gone, and another one is there.
+fn host_cellular_gone() -> Vec<u8> {
+    dsa_protocol::encode(&Envelope {
+        body: Some(Body::HostCellular(HostCellular::default())),
+    })
+}
+
+/// The word that the guest's radio HAL listens, or does no longer, as the host is told it.
+fn cellular_listening(listening: bool) -> Vec<u8> {
+    dsa_protocol::encode(&Envelope {
+        body: Some(Body::CellularListening(CellularListening { listening })),
+    })
 }
 
 impl State {
@@ -421,6 +461,36 @@ impl State {
         });
     }
 
+    /// Hands `frame` to the radio HAL alone. With none that listens, nobody gets it: the host
+    /// keeps a message the HAL has not answered for.
+    fn deliver_cellular(&mut self, frame: &[u8]) {
+        let Some(radio) = self.radio else {
+            return;
+        };
+        self.listeners.retain(|s| {
+            if s.peer != radio {
+                return true;
+            }
+            let delivery = s.listener.deliver(frame);
+            if delivery == Delivery::Failed {
+                // Not what was in it: that is the user's.
+                eprintln!("dsa-channeld: the radio HAL did not take a message of the modem's");
+            }
+            delivery != Delivery::Gone
+        });
+    }
+
+    /// Whether the radio HAL's listener is gone; then forgets it.
+    fn radio_left(&mut self) -> bool {
+        let gone = self
+            .radio
+            .is_some_and(|radio| !self.listeners.iter().any(|s| s.peer == radio));
+        if gone {
+            self.radio = None;
+        }
+        gone
+    }
+
     /// Whether the agent's listener is gone, which ends its connection; then forgets it.
     fn agent_left(&mut self) -> bool {
         let gone = self
@@ -440,6 +510,8 @@ pub struct Router {
     agent_check: AgentCheck,
     /// Says whether a caller is the Bluetooth HAL.
     bluetooth_hal_check: Option<CallerCheck>,
+    /// Says whether a caller is the radio HAL. Without it, no caller is.
+    radio_hal_check: Option<CallerCheck>,
     developer_mode: Option<DeveloperModeSwitch>,
     /// Gives adbd the user's adb key, as the host sends it.
     adb_keys: Option<Arc<AdbKeys>>,
@@ -530,6 +602,7 @@ impl Router {
             state: Mutex::new(State::default()),
             agent_check: Box::new(agent_check),
             bluetooth_hal_check: None,
+            radio_hal_check: None,
             developer_mode: None,
             adb_keys: None,
             device_port: None,
@@ -1012,6 +1085,9 @@ impl Router {
             let _ = self.to_host.send(state.bluetooth_used());
             state.tell_agent_bluetooth();
         }
+        if state.radio_left() {
+            let _ = self.to_host.send(cellular_listening(false));
+        }
     }
 
     /// How many listeners take frames now.
@@ -1189,6 +1265,12 @@ impl Router {
                 self.tell_host_of_departures(&mut state);
                 return;
             }
+            // The user's text messages, numbers and SIM: no other process may see them.
+            Some(Body::HostCellular(_) | Body::CellularReceived(_) | Body::CellularSent(_)) => {
+                state.deliver_cellular(frame);
+                self.tell_host_of_departures(&mut state);
+                return;
+            }
             _ => {}
         }
         state.deliver(frame, None);
@@ -1292,6 +1374,12 @@ impl Router {
         }
         if !state.bluetooth_uses.is_empty() {
             let _ = self.to_host.send(state.bluetooth_used());
+        }
+        if state.radio.is_some() {
+            // The host before this one is gone, and with it what it had not answered: the HAL hears
+            // so by a word about the modem that says nothing, which no host sends.
+            state.deliver_cellular(&host_cellular_gone());
+            let _ = self.to_host.send(cellular_listening(true));
         }
         for frame in state.apps.values() {
             let _ = self.to_host.send(frame.clone());
@@ -1416,6 +1504,48 @@ impl Router {
                     "KeyMint's root key is asked for on a port of its own, by the daemon alone"
                         .to_string(),
                 ))
+            }
+            Some(Body::HostCellular(_) | Body::CellularReceived(_) | Body::CellularSent(_)) => {
+                return Err(SendError::NotAllowed(
+                    "what the modem says is the host's to send".to_string(),
+                ))
+            }
+            // A message sent costs the user money, and one acknowledged is never handed over
+            // again: only the radio HAL, through which the guest's own rules went, says either.
+            Some(
+                ref body @ (Body::CellularListening(_)
+                | Body::CellularAcknowledge(_)
+                | Body::CellularRoom(_)
+                | Body::CellularSend(_)),
+            ) => {
+                self.radio_hal_check
+                    .as_ref()
+                    .map_or_else(
+                        || Err("this system has no radio HAL".to_string()),
+                        |check| check(sender),
+                    )
+                    .map_err(|why| {
+                        SendError::NotAllowed(format!(
+                            "only the radio HAL uses the host's modem: {why}"
+                        ))
+                    })?;
+                match body {
+                    Body::CellularListening(it) if it.listening => {
+                        if !state.listeners.iter().any(|s| s.peer == sender) {
+                            return Err(SendError::NotAllowed(
+                                "the radio HAL subscribes before it says it listens".to_string(),
+                            ));
+                        }
+                        state.radio = Some(sender);
+                    }
+                    _ if state.radio != Some(sender) => {
+                        return Err(SendError::NotAllowed(
+                            "the radio HAL says it listens before it uses the modem".to_string(),
+                        ))
+                    }
+                    Body::CellularListening(_) => state.radio = None,
+                    _ => {}
+                }
             }
             Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
                 return Err(SendError::NotAllowed(
@@ -1569,6 +1699,15 @@ impl Router {
         }
         drop(state);
         drop(watch);
+    }
+
+    /// Says whether a caller is the radio HAL, the one process that uses the host's modem.
+    pub fn radio_hal_check(
+        mut self,
+        check: impl Fn(Peer) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Router {
+        self.radio_hal_check = Some(Box::new(check));
+        self
     }
 
     /// Says whether a caller is the Bluetooth HAL, whose word on what the stack holds ends the

@@ -576,9 +576,11 @@ impl Doorway {
 }
 
 /// The bits of the processor's error code of a page fault: the page is there, it was written to, the
-/// tables are not ones, an instruction was taken from it, and its protection key refused it.
+/// code was ring 3's, the tables are not ones, an instruction was taken from it, and its protection key
+/// refused it.
 const FAULT_THERE: u32 = 1;
 pub(crate) const FAULT_WROTE: u32 = 1 << 1;
+pub(crate) const FAULT_RING3: u32 = 1 << 2;
 const FAULT_BROKEN: u32 = 1 << 3;
 const FAULT_RAN: u32 = 1 << 4;
 const FAULT_KEY: u32 = 1 << 5;

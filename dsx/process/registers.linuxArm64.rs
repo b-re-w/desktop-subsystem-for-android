@@ -57,9 +57,10 @@ pub(crate) fn tagged_call(on: bool) -> Option<Call> {
     })
 }
 
-/// Has the program this process runs next start with vector registers as long as this process's:
-/// the host's kernel starts a program with a length of its own choice otherwise, which another
-/// program may have changed since. Only a system call, for use between fork and exec.
+/// Has the programs that this thread starts next begin with vector registers as long as this process's:
+/// the host's kernel starts a program with a length of its own choice otherwise, which another program may
+/// have changed since. A new process has this from the thread that made it, and nothing else of that
+/// thread's changes: it runs no other program itself.
 pub(crate) fn before_program() -> std::io::Result<()> {
     const PR_SVE_SET_VL: libc::c_int = 50;
     const PR_SVE_SET_VL_ONEXEC: libc::c_ulong = 1 << 18;
@@ -67,7 +68,7 @@ pub(crate) fn before_program() -> std::io::Result<()> {
         return Ok(());
     };
     let asked = libc::c_ulong::from(length) | PR_SVE_SET_VL_ONEXEC;
-    // SAFETY: plain values; only this process's next program changes.
+    // SAFETY: plain values; only the next program changes, and not this thread.
     match unsafe { libc::prctl(PR_SVE_SET_VL, asked, 0, 0, 0) } {
         -1 => Err(std::io::Error::last_os_error()),
         _ => Ok(()),

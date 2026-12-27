@@ -311,6 +311,7 @@ fn x_fr33_the_queue_gives_and_takes_the_windows_pieces_too() {
                 at,
                 handle,
                 stays: false,
+                there: 0,
             }],
         )
         .unwrap();

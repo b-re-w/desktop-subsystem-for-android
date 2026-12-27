@@ -2025,6 +2025,12 @@ DSA не поставляет и не передаёт транслятор.</va
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>SMS через SIM-карту этого компьютера</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>Android отправляет и получает SMS через SIM-карту этого компьютера. После включения нужно перезапустить Android. Звонки недоступны, в том числе экстренные.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>Порты, которые слушают приложения</value>
   </data>

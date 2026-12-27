@@ -103,11 +103,14 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 /// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
 ///   the names and inodes of files that nobody holds and nothing used since the last time, and
 ///   the blocks of its disks that say where files are.
-const MEMORY_WORDS: [&str; 4] = [
+/// - `hosted_at_hand=`: the programs that carry the guest's sound, the audio service and its HAL. The host
+///   puts away the memory of system programs at rest, and these would be late for an alarm or a call.
+const MEMORY_WORDS: [&str; 5] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",
     "nf_conntrack.hashsize=16384",
     "hosted_let_go=names",
+    "hosted_at_hand=audioserver,dsa-audio",
 ];
 
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
@@ -435,6 +438,15 @@ mod tests {
     fn nfr1_a_hosted_boot_keeps_no_names_of_files_nobody_looks_at() {
         let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
         assert_eq!(value_of(&line, "hosted_let_go").as_deref(), Some("names"));
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boot_has_the_programs_of_the_sound_stay_at_hand() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert_eq!(
+            value_of(&line, "hosted_at_hand").as_deref(),
+            Some("audioserver,dsa-audio")
+        );
     }
 
     #[test]

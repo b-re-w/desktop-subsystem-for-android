@@ -117,6 +117,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
         at,
         handle: duplicate(pool.piece(at).unwrap().0) as u64,
         stays: false,
+        there: 0,
     };
     let last = 2 * VIEW / PAGE - 1;
     space
@@ -182,6 +183,7 @@ fn nfr1_a_process_names_the_pieces_it_has_no_page_of() {
         at,
         handle: duplicate(pool.piece(at).unwrap().0) as u64,
         stays: false,
+        there: 0,
     };
     let compartment = Recorder::of(&there);
     // SAFETY: the handle is made for this view alone.
@@ -255,6 +257,7 @@ fn x_fr33_a_process_does_not_name_the_pieces_of_the_kernels_code() {
             at,
             handle: duplicate(pool.piece(at).unwrap().0) as u64,
             stays: at != last,
+            there: 0,
         }));
     }
     let apply = |space: &mut AddressSpace| {
@@ -277,6 +280,7 @@ fn x_fr33_a_process_does_not_name_the_pieces_of_the_kernels_code() {
         at: VIEW,
         handle: duplicate(pool.piece(VIEW).unwrap().0) as u64,
         stays: false,
+        there: 0,
     }));
     assert_eq!(apply(&mut space), [VIEW]);
 }
@@ -567,6 +571,7 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
         at: VIEW,
         handle: duplicate(pool.piece(VIEW).unwrap().0) as u64,
         stays: false,
+        there: 0,
     };
     space
         .apply(

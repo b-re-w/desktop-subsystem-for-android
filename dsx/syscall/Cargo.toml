@@ -37,6 +37,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     # The host's clock as both processes of a channel read it, for `counts`.
     "Win32_System_Performance",
+    # Which processors are two threads of one core, for the counter.
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
@@ -46,9 +48,11 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# Which of the computer's processors are fast and which share a core, for examples/cost.rs, and the
-# host's clock that a process's creation is told by and the time a thread ran, for examples/start.rs.
+# Which of the computer's processors are fast, for examples/cost.rs, and the host's clock that a
+# process's creation is told by and the time a thread ran, for examples/start.rs.
 windows-sys = { version = "0.61", features = [
+    # The test that has a process hold none of its pages while code writes to them.
+    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_WindowsProgramming",
 ] }

@@ -2025,6 +2025,12 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
+  <data name="CellularCard.Header" xml:space="preserve">
+    <value>이 PC의 SIM으로 문자 주고받기</value>
+  </data>
+  <data name="CellularCard.Description" xml:space="preserve">
+    <value>이 PC에 꽂힌 SIM으로 Android에서 문자를 주고받습니다. 켠 뒤에는 Android를 다시 시작해야 합니다. 통화는 할 수 없으므로 긴급 통화도 할 수 없습니다.</value>
+  </data>
   <data name="NetworkPortsCard.Header" xml:space="preserve">
     <value>앱이 듣고 있는 포트</value>
   </data>

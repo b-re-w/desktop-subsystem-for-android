@@ -55,17 +55,15 @@
 # of the guest's has another such clock than the host, so there the guest's kernel takes the call.
 
 # Reads and writes of an opened stream: a socket, a pipe, a device. A regular file is never
-# passed for these, because they use the file's position, which the guest's kernel keeps.
+# passed for these, because they use the file's position, which the guest's kernel keeps. Nor are
+# the calls that carry messages here (sendmsg, recvmsg and those of several): a message names
+# descriptors in memory that no filter reads, and one that comes adds some to the process's table.
 read          0    63   fd 0 read waits
 write         1    64   fd 0 write waits
 readv         19   65   fd 0 read waits
 writev        20   66   fd 0 write waits
 recvfrom      45   207  fd 0 read waits
 sendto        44   206  fd 0 write waits
-recvmsg       47   212  fd 0 read waits
-sendmsg       46   211  fd 0 write waits
-recvmmsg      299  243  fd 0 read waits
-sendmmsg      307  269  fd 0 write waits
 
 # Reads and writes at a place the call names: the file's own position is not used, so the
 # guest's kernel's stays right. -1 as the place of preadv2 and pwritev2 means the position, and
