@@ -649,9 +649,11 @@ impl KernelLauncher {
             .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
         // An app that listens is reached from this computer too (LocalSend, KDE Connect), not only
         // from other computers. Windows drops that otherwise, as it comes to a container.
-        let reachable = admitted.container.reachable_from_host().map_err(|why| {
-            format!("programs of this computer could not be let reach Android's apps: {why}")
-        })?;
+        let reachable = (admitted.container.reachable_from_host())
+            .map_err(|why| {
+                eprintln!("programs of this computer do not reach Android's apps: {why}");
+            })
+            .ok();
 
         // Another program that ends one of Android's processes waits until that did what it does for the
         // kernel. The kernel hears of it from here.
