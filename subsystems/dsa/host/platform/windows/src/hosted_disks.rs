@@ -22,7 +22,7 @@ use dsa_host_core::direct_mapped_disk::{worker::CurrentImage, DirectMappedImages
 /// removes it); users read, since each user's kernel opens its system disk as that user, read
 /// only. Inherited by what the folder holds.
 pub const KERNEL_DISKS_SDDL: &str =
-    "D:P(A;OICI;FA;;;SY)(A;OICI;0x1300e9;;;BA)(A;OICI;0x1200a9;;;BU)";
+    "D:P(A;OICI;FA;;;SY)(A;OICI;0x1300e9;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;IU)";
 
 /// The folder in the user's Android folder that holds the user's disk.
 pub const USER_DISK_FOLDER: &str = "kernel-disk";

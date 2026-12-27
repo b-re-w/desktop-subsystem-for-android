@@ -23,7 +23,7 @@ use dsx_files::plain_file;
 /// A log over this size at the start of a boot is moved aside to `<name>.1`.
 pub const ROTATE_AT_BYTES: u64 = 4 * 1024 * 1024;
 /// The most bytes of console output one boot writes to the log.
-pub const BOOT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+pub const BOOT_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 /// How many of the last non-empty console lines a failed start reports.
 pub const TAIL_LINES: usize = 20;
 /// Longer console lines are cut to this many characters in the report (not in the file).
