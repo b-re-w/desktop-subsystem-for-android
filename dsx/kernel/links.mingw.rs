@@ -123,7 +123,7 @@ type Told = [u64; 64];
 fn kept_by(pipe: HANDLE, keeper: Keeper) -> bool {
     owned(pipe, |owner| match keeper {
         // SAFETY: the owner was just read.
-        Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 },
+        Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 || is_this_user(owner) },
         Keeper::User => is_this_user(owner),
     })
 }
