@@ -101,7 +101,7 @@ use dsx_window::compositor::manager_start::{
     start_manager, ManagerFrames, ManagerStart, StartedManager,
 };
 /// The named mutex in the session namespace that keeps one DSA window manager per session.
-pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
+pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance_PcTest";
 use crate::app_programs::window::{ProgramLauncher, ServicePrograms};
 use crate::guest_address::{self, GuestAddress};
 use crate::guest_listener::{BindFn, GuestBoundListener, GuestSlot};

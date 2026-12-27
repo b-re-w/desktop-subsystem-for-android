@@ -139,7 +139,7 @@ pub const OWN_VM_KEYS: [&str; 5] = [
 
 /// The local API's named pipe when the configuration names none. The compositor and the
 /// CLI connect to it too.
-pub const DEFAULT_PIPE_NAME: &str = "dsa-host";
+pub const DEFAULT_PIPE_NAME: &str = "dsa-host-pc-test";
 
 fn default_pipe_name() -> String {
     DEFAULT_PIPE_NAME.into()

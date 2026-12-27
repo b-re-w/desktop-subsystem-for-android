@@ -20,7 +20,7 @@ pub const DSA_HOSTS_LOOKS: HostsLooks = HostsLooks {
 
 /// The name of the pipe the window hosts of session `session` dial.
 pub fn pipe_name(session: u32) -> String {
-    format!("dsa-wm-{session}")
+    format!("dsa-wm-pc-test-{session}")
 }
 
 /// Opens DSA's settings (the settings app installed beside this window manager) on the Apps
