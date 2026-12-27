@@ -49,7 +49,7 @@ static unsigned int exchange(unsigned int *word, unsigned int old, unsigned int 
 _Static_assert(sizeof(struct hosted_change) == 32, "four words for each change");
 _Static_assert(__builtin_offsetof(struct hosted_queue, turn) == 16, "the lock is behind two counts");
 _Static_assert(__builtin_offsetof(struct hosted_queue, open) == 20, "and shares a word with this");
-_Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 32, "four words before the changes");
+_Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 40, "five words before the changes");
 _Static_assert(sizeof(struct hosted_offers) == 8 + 8 * 64, "a count and a word for each place");
 _Static_assert(sizeof(struct hosted_owner) == 16, "two words for each page");
 
@@ -75,6 +75,21 @@ bool hosted_page_stays(unsigned long at, unsigned long space, unsigned long gues
 	return owner && (hosted_owner_stays(owner, space, guest) ||
 			 (hosted_owner_new(owner, owner->guest) &&
 			  hosted_owner_holds_nothing(at, owner->guest)));
+}
+
+bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long offset)
+{
+	return guest != beside && offset;
+}
+
+unsigned long alone_at_once(struct hosted_queue *queue);
+unsigned long alone_at_once(struct hosted_queue *queue)
+{
+	const struct hosted_beside beside = { 0x2000, 0x1000 };
+	bool lost = 0;
+
+	return hosted_queue_whole(queue, 0x1000, 0x2000) +
+	       hosted_queue_at_once(queue, 1, 0x2000, 1, 0x3000, 3, &beside, &lost);
 }
 
 unsigned long alone_queue(struct hosted_queue *queue);

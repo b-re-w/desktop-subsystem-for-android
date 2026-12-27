@@ -59,6 +59,7 @@ fn snapshot(kernel_mib: u64, guest_used_mib: u64) -> MemorySnapshot {
                     working_set_kb: mib(kernel_mib + 300),
                     private_kb: mib(kernel_mib),
                     private_working_set_kb: None,
+                    elsewhere: None,
                 },
                 HostProcessMemory {
                     role: HostRole::GuestProcess,
@@ -66,6 +67,7 @@ fn snapshot(kernel_mib: u64, guest_used_mib: u64) -> MemorySnapshot {
                     working_set_kb: mib(400),
                     private_kb: mib(210),
                     private_working_set_kb: Some(mib(200)),
+                    elsewhere: None,
                 },
                 HostProcessMemory {
                     role: HostRole::WindowManager,
@@ -73,6 +75,7 @@ fn snapshot(kernel_mib: u64, guest_used_mib: u64) -> MemorySnapshot {
                     working_set_kb: mib(30),
                     private_kb: mib(20),
                     private_working_set_kb: None,
+                    elsewhere: None,
                 },
                 HostProcessMemory {
                     role: HostRole::AppWindow,
@@ -80,6 +83,7 @@ fn snapshot(kernel_mib: u64, guest_used_mib: u64) -> MemorySnapshot {
                     working_set_kb: mib(40),
                     private_kb: mib(25),
                     private_working_set_kb: None,
+                    elsewhere: None,
                 },
             ],
             kernel: None,

@@ -14,6 +14,8 @@ path = "lib.rs"
 dsx-base.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
+# A piece of a file that comes in pieces is known by its SHA-256.
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 # The user's known folders, their token, and file access as that user. WinFsp's DLL, loaded

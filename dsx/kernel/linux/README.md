@@ -96,6 +96,10 @@ reads its own records through the kernel's cache. With the mount option `dax` it
 host's own pages of the disk's file, as those of a shared folder are, and programs may be run from
 them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and the end of each file
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
+What such a file holds may come to the host only as it is read: where the host says so of a file
+(`file_comes`), whoever needs a piece of 64 KiB that is not there sleeps until the host has it, or says that
+it does not come (`fs/pieces.c`). Nobody waits with a lock that others need.
+
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
 there any more, also when it is a few blocks at a time and the host gives room back only in larger

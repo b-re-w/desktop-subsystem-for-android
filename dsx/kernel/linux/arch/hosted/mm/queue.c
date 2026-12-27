@@ -32,7 +32,17 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	struct hosted_door *door = &current->thread.door;
 	/* The host counts from 0, and the kernel's numbers for the same spaces are one higher. */
 	unsigned long space = mm->context.space - 1;
-	unsigned long flags, done;
+	unsigned long flags, done = 0, at_once = 0;
+	struct hosted_beside beside = { .at = mm->context.room_at, .guest = mm->context.room_guest };
+	/* New ones that this thread just took of its process's piece of them (mm/own.c). */
+	bool of_room = at >= current->thread.room_from &&
+		       at + (pages << PAGE_SHIFT) <= current->thread.room_to &&
+		       access == (HOSTED_ACCESS_READ | HOSTED_ACCESS_WRITE);
+	bool told = of_room && beside.at &&
+		    beside.at >> HOSTED_WHOLE_SHIFT == at >> HOSTED_WHOLE_SHIFT &&
+		    beside.at >> HOSTED_WHOLE_SHIFT ==
+			    (at + (pages << PAGE_SHIFT) - 1) >> HOSTED_WHOLE_SHIFT;
+	bool lost = false;
 
 	if (!hosted_is_inside() || mm != current->mm)
 		return 0;
@@ -43,10 +53,27 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	}
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_new(queue, space, guest, pages, at, access);
+	if (told) {
+		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
+		at_once = lost ? done - 1 : done;
+	}
+	if (done < pages)
+		done += hosted_queue_new(queue, space, guest + (done << PAGE_SHIFT), pages - done,
+					 at + (done << PAGE_SHIFT), access);
+	/* The process hears of the piece with its first page, and once more where that one's entry changed. */
+	if (of_room && done && (lost || !told)) {
+		beside.at = at + ((done - 1) << PAGE_SHIFT);
+		beside.guest = guest + ((done - 1) << PAGE_SHIFT);
+		if (~beside.at & ((1UL << HOSTED_WHOLE_SHIFT) - PAGE_SIZE) &&
+		    hosted_queue_whole(queue, beside.guest, beside.at)) {
+			mm->context.room_guest = beside.guest;
+			mm->context.room_at = beside.at;
+		}
+	}
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	hosted_spent_queued(queue, space, guest, pages, at, done);
+	hosted_spent_at_once(at_once);
 	/* It could not be told of them as the thread left with the lock (hosted_pages_behind()). */
 	if (!hosted_is_inside())
 		hosted_pages_behind();

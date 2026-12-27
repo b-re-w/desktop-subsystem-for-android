@@ -427,6 +427,15 @@ jobs:
             fr28_a_guest_program_on_linux_has_names_answered \
             fr28_a_guest_program_hears_at_once_that_who_answers_names_died
 
+      # A system whose files come to the host as they are read: who waits for a piece, and who does not.
+      - name: Wait for a piece of a file
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_pieces -- --ignored --nocapture --test-threads=1
+
       # What a guest process holds while its program waits, as the host's /proc shows it: no
       # descriptor of the kernel's memory, and nothing it can write that says where its memory is.
       - name: Look at what a guest process holds
@@ -655,17 +664,18 @@ jobs:
   # tests, on a runner of its own, and its first program runs many times. All of them run to the end, and
   # how often each kind of failure came is in the job's summary.
   each:
-    name: Run the first program many times (linux, arm64, ${{ matrix.commit }})
+    name: Run the first program many times (linux, ${{ matrix.arch }}, ${{ matrix.commit }})
     if: inputs.each != ''
     strategy:
       fail-fast: false
       matrix:
         commit: ${{ fromJSON(inputs.each) }}
-    runs-on: ubuntu-24.04-arm
+        arch: [x86_64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 75
     env:
-      DSX_KERNEL_ARCH: arm64
-      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
+      DSX_KERNEL_ARCH: ${{ matrix.arch }}
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-${{ matrix.arch }}
       DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
       DSX_KERNEL_TEST_INIT: "1"
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
@@ -716,9 +726,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-each
+          key: core-kernel-ccache-build-${{ matrix.arch == 'arm64' && 'arm64-' || '' }}${{ hashFiles('dsx/kernel/linux/revision') }}-each
           restore-keys: |
-            core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-${{ matrix.arch == 'arm64' && 'arm64-' || '' }}${{ hashFiles('dsx/kernel/linux/revision') }}-
 
       - name: Build the kernel and what its first program uses
         run: |
@@ -731,8 +741,9 @@ jobs:
       - name: Build the programs
         working-directory: dsx
         run: |
-          cargo build -q --release -p dsx-process --bin dsx-process-kernel
-          cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+          # As they are built to be tested, so that a run that fails says what came before.
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel --features settle-dump
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host --features settle-dump -- -C target-feature=+crt-static
           cargo build -q -p dsx-process --example echo
 
       - name: Run the first program many times
@@ -745,7 +756,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: core-kernel-each-${{ matrix.commit }}
+          name: core-kernel-each-${{ matrix.arch }}-${{ matrix.commit }}
           path: ${{ runner.temp }}/times/*.txt
           if-no-files-found: ignore
           retention-days: 7
@@ -1182,6 +1193,15 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/walks.sh "$DSX_KERNEL_OUT" "$RUNNER_TEMP/walks.txt" timeout 120 target/release/dsx-process-kernel
 
+      # A system whose files come to the host as they are read: who waits for a piece, and who does not.
+      - name: Wait for a piece of a file
+        if: ${{ !cancelled() && steps.programs.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_pieces -- --ignored --nocapture --test-threads=1
+
       # What a guest process holds while its program waits, as the host's /proc shows it: no
       # descriptor of the kernel's memory, and nothing it can write that says where its memory is.
       - name: Look at what a guest process holds
@@ -1413,6 +1433,18 @@ jobs:
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
+
+      # As on Linux, and with the kernel's code in the compartments of the programs that wait.
+      - name: Wait for a piece of a file
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          if ! target/debug/examples/hypervisor.exe; then
+            echo "::notice::nothing waited: this runner's hypervisor makes no compartments"
+            exit 0
+          fi
+          DSX_TEST_KERNEL_IMAGE="$(cygpath -m "$PWD/../.scratch/kernel-core/out-arm64/vmlinux")" \
+            cargo test -q -p dsx-process --test guest_pieces -- --ignored --nocapture --test-threads=1
 
       # Last, as these are other builds of the kernel's program and its guest processes' than the ones
       # above. The kernel's code does not run in the compartments of an ARM64 processor yet.
@@ -1992,6 +2024,14 @@ jobs:
           $ended = $LASTEXITCODE
           foreach ($one in $old) { Set-NetFirewallProfile -Name $one.Name -Enabled $one.Enabled }
           exit $ended
+
+      # As on Linux, and with the kernel's code in the compartments of the programs that wait.
+      - name: Wait for a piece of a file
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          DSX_TEST_KERNEL_IMAGE="$(cygpath -m "$PWD/../.scratch/kernel-core/out/vmlinux")" \
+            cargo test -q -p dsx-process --test guest_pieces -- --ignored --nocapture --test-threads=1
 
       # Its input is over as it starts, so the kernel is asked to power off before it looks for a
       # program, where it would panic. Nothing of the guest's shuts down for it.
@@ -2685,6 +2725,13 @@ jobs:
           if ! grep -a "hosted_marks: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a page that was written is taken for one that holds nothing" >&2
             grep -a "hosted_marks" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What nobody took of a process's piece of new pages goes back, with the room for it.
+          if ! grep -a "hosted_room: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "what is left of a piece of new pages did not go back" >&2
+            grep -a "hosted_room" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

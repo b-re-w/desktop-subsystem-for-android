@@ -3,11 +3,11 @@
 //! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
 //! sleeps in the host until there is something for it.
 
-use crate::bare::{described, Left, Standing, Start, Table, HYPERVISOR};
+use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISORS};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
-    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_VCPU_MMAP_SIZE, SET_CPUID2,
-    SET_USER_MEMORY_REGION,
+    CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_TSC_KHZ, GET_VCPU_MMAP_SIZE,
+    SET_CPUID2, SET_USER_MEMORY_REGION,
 };
 use crate::compartment::{set_msrs, Segment};
 use crate::x86_64::{Reg, Value};
@@ -49,6 +49,28 @@ enum Asked {
     Register,
 }
 
+/// What KVM says of a processor of its own.
+pub fn ticks() -> Result<u64> {
+    let kvm = kvm()?;
+    // SAFETY: each request takes a number.
+    let thousands = unsafe {
+        let vm = owned(asked(kvm.as_raw_fd(), CREATE_VM, 0)?);
+        let vcpu = owned(asked(vm.as_raw_fd(), CREATE_VCPU, 0)?);
+        asked(vcpu.as_raw_fd(), GET_TSC_KHZ, 0)?
+    };
+    Ok(thousands as u64 * 1000)
+}
+
+/// Never made.
+#[derive(Clone)]
+pub enum Stopper {}
+
+impl Stopper {
+    pub fn stop(&self) -> Result<()> {
+        match *self {}
+    }
+}
+
 pub struct Bare<'a> {
     // The page goes first: it is the processor's, and that is the machine's.
     page: Page,
@@ -56,6 +78,7 @@ pub struct Bare<'a> {
     vcpu: OwnedFd,
     _vm: OwnedFd,
     asked: Asked,
+    counts: Counts,
     _memory: PhantomData<&'a Pool>,
 }
 
@@ -67,7 +90,14 @@ impl Drop for Bare<'_> {
 }
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, name: [u8; 12]) -> Result<Self> {
+    /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
+    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
+        if watch.is_some() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the host's KVM does not tell of the faults that the code handles itself",
+            ));
+        }
         let kvm = kvm()?;
         // SAFETY (each request below): it takes the number or the structure it is given.
         let vm = owned(unsafe { asked(kvm.as_raw_fd(), CREATE_VM, 0)? });
@@ -108,7 +138,7 @@ impl<'a> Bare<'a> {
         let vcpu = owned(unsafe { asked(vm.as_raw_fd(), CREATE_VCPU, 0)? });
 
         let mut leaves = supported(&kvm)?;
-        describe(&mut leaves, &name);
+        describe(&mut leaves);
         unsafe { asked(vcpu.as_raw_fd(), SET_CPUID2, leaves.as_ptr() as u64)? };
         let page_len = unsafe { asked(kvm.as_raw_fd(), GET_VCPU_MMAP_SIZE, 0)? } as usize;
         let page = Page::map(vcpu.as_raw_fd(), page_len)?;
@@ -119,8 +149,39 @@ impl<'a> Bare<'a> {
             vcpu,
             _vm: vm,
             asked: Asked::Nothing,
+            counts: Counts::default(),
             _memory: PhantomData,
         })
+    }
+
+    /// KVM ends a run for another thread only by a signal to the one that runs it, and this module takes
+    /// none of the process's signals.
+    pub fn stopper(&self) -> Result<Stopper> {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "a run of the host's KVM is not stopped from another thread",
+        ))
+    }
+
+    /// Nothing is watched here.
+    pub fn look_at(&mut self, _: &[(u64, u64)]) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
+    pub fn look_at_all(&mut self, _: bool) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
+    pub fn tell_steps(&mut self) -> Result<()> {
+        Err(Error::from(ErrorKind::Unsupported))
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    pub fn controller(&self) -> Option<Controller> {
+        None
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {
@@ -160,7 +221,14 @@ impl<'a> Bare<'a> {
             Err(why) => return Ok(Left::Broken(format!("the host's KVM ended the run: {why}"))),
         }
         let page = self.page;
-        Ok(match page.exit_reason() {
+        let reason = page.exit_reason();
+        match reason {
+            EXIT_IO => self.counts.ports += 1,
+            EXIT_MMIO => self.counts.memory += 1,
+            EXIT_RDMSR | EXIT_WRMSR => self.counts.registers += 1,
+            _ => {}
+        }
+        Ok(match reason {
             EXIT_HLT => Left::Halted,
             EXIT_IO => {
                 let [is_write, len, port, port_high] = page.bytes::<4>(REASON);
@@ -242,6 +310,22 @@ impl<'a> Bare<'a> {
             stack: state.regs.rsp,
             flags: state.regs.rflags,
             result: state.regs.rax,
+            given: [
+                state.regs.rcx,
+                state.regs.rdx,
+                state.regs.r[0],
+                state.regs.r[1],
+            ],
+            kept: [
+                state.regs.rbx,
+                state.regs.rbp,
+                state.regs.rsi,
+                state.regs.rdi,
+                state.regs.r[4],
+                state.regs.r[5],
+                state.regs.r[6],
+                state.regs.r[7],
+            ],
             tables: state.sregs.cr3,
             fault: state.sregs.cr2,
             program: !state.in_kernel(),
@@ -253,23 +337,26 @@ fn nothing_asked() -> Error {
     Error::other("the code asked for nothing that could be answered so")
 }
 
-/// Changes what KVM says of a processor to what it says of the one here: a count, a gap, and entries of
-/// ten words, the leaf, the one below it, flags, four values, and room.
-fn describe(leaves: &mut Vec<u32>, name: &[u8; 12]) {
+/// Changes what KVM says of a processor to what it says of the one here, but for what the code turns on,
+/// which KVM adds itself: a count, a gap, and entries of ten words, the leaf, the one below it, flags,
+/// four values, and room. KVM's own leaves are taken out, and it answers for one that is not there as a
+/// processor does.
+fn describe(leaves: &mut Vec<u32>) {
     let count = leaves[0] as usize;
-    let mut is_named = false;
-    for entry in leaves[2..][..count * 10].chunks_exact_mut(10) {
+    let mut own = Vec::with_capacity(count * 10);
+    for entry in leaves[2..][..count * 10].chunks_exact(10) {
+        if HYPERVISORS.contains(&entry[0]) {
+            continue;
+        }
         let values = [entry[3], entry[4], entry[5], entry[6]];
-        let values = described(entry[0], entry[1], values, name);
-        entry[3..7].copy_from_slice(&values);
-        is_named |= entry[0] == HYPERVISOR;
+        let values = described(entry[0], entry[1], values, 0);
+        own.extend_from_slice(&entry[..3]);
+        own.extend(values);
+        own.extend_from_slice(&entry[7..]);
     }
-    if !is_named {
-        let [a, b, c, d] = described(HYPERVISOR, 0, [0; 4], name);
-        leaves.truncate(2 + count * 10);
-        leaves.extend([HYPERVISOR, 0, 0, a, b, c, d, 0, 0, 0]);
-        leaves[0] += 1;
-    }
+    leaves.truncate(2);
+    leaves[0] = (own.len() / 10) as u32;
+    leaves.extend(own);
 }
 
 impl State {
@@ -336,19 +423,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x_fr24_every_leaf_the_host_has_is_said_and_the_hypervisors_once() {
-        let name = b"DSX DSX DSX ";
-        let mut leaves = vec![2, 0];
-        leaves.extend([1, 0, 0, 5, 6, 7, 8, 0, 0, 0]);
+    fn x_fr24_every_leaf_the_host_has_is_said_but_the_hypervisors() {
+        let mut leaves = vec![3, 0];
+        leaves.extend([1, 0, 0, 5, 6, 1 << 31, 8, 0, 0, 0]);
+        leaves.extend([0x4000_0000, 0, 0, 1, 2, 3, 4, 0, 0, 0]);
         leaves.extend([7, 0, 1, 1, 2, 3, 4, 0, 0, 0]);
         // Room that KVM left empty.
         leaves.extend([0; 20]);
-        describe(&mut leaves, name);
-        assert_eq!((leaves[0], leaves.len()), (3, 32));
-        assert_eq!(leaves[22], HYPERVISOR);
-        assert_eq!(leaves[15..19], [1, 2, 3, 4]);
-        describe(&mut leaves, name);
-        assert_eq!(leaves[0], 3);
+        describe(&mut leaves);
+        assert_eq!((leaves[0], leaves.len()), (2, 22));
+        assert_eq!(leaves[2..9], [1, 0, 0, 5, 6 | 1 << 16, 0, 8]);
+        assert_eq!(leaves[12..19], [7, 0, 1, 1, 2, 3, 4]);
     }
 
     #[test]

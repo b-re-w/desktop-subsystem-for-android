@@ -332,6 +332,7 @@ impl HostMemory for MacHostMemory {
                     working_set_kb: has.all_kb,
                     private_kb: footprint,
                     private_working_set_kb: Some(has.alone_kb),
+                    elsewhere: None,
                 })
             })
             .collect();

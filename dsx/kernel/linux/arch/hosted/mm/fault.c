@@ -185,6 +185,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 					    told && hosted_page_attached(mm, address, access));
 		if (access & HOSTED_ACCESS_WRITE)
 			hosted_space_alone(vma, address);
+		else if (own && mapped.around && !unused && !attached)
+			hosted_space_further(vma, address);
 		if (walks) {
 			hosted_walk_goes_on(vma, address, &run);
 			hosted_walk_over(mm, &run, true);

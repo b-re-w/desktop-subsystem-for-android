@@ -106,7 +106,7 @@ pub enum Performance {
     Efficient,
     /// As a program the user works with: not before the others, and never slowed to save power.
     Normal,
-    /// At full speed, never throttled: a performance mode or a boost is on.
+    /// At full speed, never throttled: the guest boots, or a performance mode or a boost is on.
     Full,
 }
 
@@ -160,6 +160,8 @@ pub struct PowerHints {
     boosts: BTreeMap<i32, Instant>,
     /// Whether any task window is shown on the host.
     windows_shown: bool,
+    /// Whether the guest boots, which the user waits for.
+    boots: bool,
 }
 
 impl PowerHints {
@@ -215,11 +217,17 @@ impl PowerHints {
         *entry = (*entry).max(until);
     }
 
+    /// Says whether the guest boots: it runs at full speed until it is ready, whatever it asks for.
+    pub fn boots(&mut self, boots: bool) {
+        self.boots = boots;
+    }
+
     /// Forgets every mode and boost, as when the guest stops: a new guest starts with none.
     /// Whether a window is shown is the host's to say, and stays.
     pub fn clear(&mut self) {
         self.modes.clear();
         self.boosts.clear();
+        self.boots = false;
     }
 
     /// Whether `mode` is on.
@@ -230,7 +238,7 @@ impl PowerHints {
     /// The performance the guest wants at `now`.
     pub fn performance(&self, now: Instant) -> Performance {
         let boosted = self.boosts.values().any(|until| *until > now);
-        if boosted || PERFORMANCE_MODES.iter().any(|m| self.modes.contains(m)) {
+        if self.boots || boosted || PERFORMANCE_MODES.iter().any(|m| self.modes.contains(m)) {
             Performance::Full
         } else if !self.windows_shown && FRUGAL_MODES.iter().any(|m| self.modes.contains(m)) {
             Performance::Efficient
@@ -243,6 +251,9 @@ impl PowerHints {
     /// modes that are on and whether a window is shown.
     pub fn explain(&self, now: Instant) -> String {
         let mut parts = Vec::new();
+        if self.boots {
+            parts.push("it boots".to_string());
+        }
         for (id, until) in &self.boosts {
             if *until > now {
                 if *id == HOST_INPUT {
@@ -296,6 +307,7 @@ pub fn follow(
         match event {
             Ok(GuestPower::Hint(hint)) => policy.hint(hint, Instant::now()),
             Ok(GuestPower::WindowsShown(shown)) => policy.windows_shown(shown),
+            Ok(GuestPower::Boots(boots)) => policy.boots(boots),
             Ok(GuestPower::HostInput) => policy.host_input(Instant::now()),
             Ok(GuestPower::Stopped) => {
                 policy.clear();

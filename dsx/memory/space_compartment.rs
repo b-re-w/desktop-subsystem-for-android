@@ -29,7 +29,7 @@ use crate::own::Own;
 use crate::refusal::is_refusal;
 #[cfg(windows)]
 use crate::Changes;
-use crate::{Pool, PAGE, VIEW};
+use crate::{Pool, PAGE, VIEW, WHOLE};
 use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -106,6 +106,8 @@ pub struct AddressSpace {
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
     refused: bool,
+    // The page of its own that the last change made a copy, which is there: only until the next change.
+    copied: Option<u64>,
     // How many pages of each piece of the pool are attached. A piece none of whose pages are
     // is no part of the compartment.
     in_pieces: BTreeMap<u64, u64>,
@@ -167,6 +169,7 @@ impl AddressSpace {
             dropped: false,
             left: false,
             refused: false,
+            copied: None,
             in_pieces: BTreeMap::new(),
         }
     }
@@ -483,8 +486,11 @@ impl AddressSpace {
     ) -> Result<(), T::Error> {
         // Pages of its own the kernel let go of, one after the other: they leave together.
         let mut gone: Vec<(u64, u64)> = Vec::new();
+        // The pages may have gone with everything else since the last pass.
+        self.copied = None;
         for change in changes {
             let change = *change.borrow();
+            let copied = self.copied.take();
             // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
             change.check(match change {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
@@ -538,6 +544,8 @@ impl AddressSpace {
                     access,
                     ..
                 } => {
+                    // Nearly always the page that was copied just before, and the host has given its memory.
+                    self.copied = copied.filter(|&at| (at, 1) == (own, pages));
                     let from = Source::Own;
                     self.put(
                         to,
@@ -550,6 +558,14 @@ impl AddressSpace {
                         },
                     )?;
                 }
+                Change::Noted {
+                    guest,
+                    pages,
+                    own,
+                    access,
+                    ..
+                } => self.note(to, guest, (pages, own), access),
+                Change::Whole { guest, own, .. } => self.make_whole(to, guest, own)?,
                 Change::Bring {
                     guest,
                     pages,
@@ -688,6 +704,7 @@ impl AddressSpace {
                 false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
             }
         }
+        self.copied = Some(at);
         Ok(())
     }
 
@@ -841,8 +858,13 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
+                    let there = self.copied.take() == Some(run.at) && run.pages == 1;
                     let own = self.own_pages()?;
-                    match to.host(Step::Make, || own.have(run.at, run.pages * PAGE)) {
+                    let made = match there {
+                        true => Ok(()),
+                        false => to.host(Step::Make, || own.have(run.at, run.pages * PAGE)),
+                    };
+                    match made {
                         Err(why) if is_refusal(&why) => {
                             self.refused = true;
                             self.take(to, start, run.pages)?;
@@ -868,6 +890,68 @@ impl AddressSpace {
                 (was.from, run.from) != (Source::Pool, Source::Pool) || moved(*from, was)
             });
             self.leave(to, gone)?;
+        }
+        Ok(())
+    }
+
+    /// Knows from now on of `pages` pages of the process's own, from `at` of its memory, that the kernel's
+    /// code attached at `guest`.
+    fn note<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        (pages, at): (u64, u64),
+        access: crate::Access,
+    ) {
+        let from = Source::Own;
+        let run = Run {
+            pages,
+            from,
+            at,
+            access,
+        };
+        self.runs.add(guest, run);
+        to.noted(guest, pages * PAGE);
+    }
+
+    /// Notes what the kernel's code attached and the process has not heard of yet, of the changes that nobody
+    /// applies any more: what is attached is all to be detached.
+    #[cfg(windows)]
+    pub fn note_left<T: Attach>(&mut self, to: &T, change: &Change) {
+        if let Change::Noted {
+            guest,
+            pages,
+            own,
+            access,
+            ..
+        } = *change
+        {
+            change.check(self.pool.len());
+            self.note(to, guest, (pages, own), access);
+        }
+    }
+
+    /// Has the host promise memory for the piece that the process's own page at `at` is in, which is at
+    /// `guest`, and says so there. Where that page is not there, or the host has none to promise, the kernel
+    /// goes on having each page put there.
+    fn make_whole<T: Attach>(&mut self, to: &T, guest: u64, at: u64) -> Result<(), T::Error> {
+        let there = |(_, run): &(u64, Run)| run.from == Source::Own && run.at == at;
+        if !self.attached(guest, 1).first().is_some_and(there) {
+            return Ok(());
+        }
+        // As for any page that comes to be there ([`AddressSpace::put`]).
+        if self.dropped {
+            self.settle(to)?;
+        }
+        let first = at - at % WHOLE;
+        let len = WHOLE.min(self.pool.len() - first);
+        let own = self.own_pages()?;
+        match to.host(Step::Make, || own.have(first, len)) {
+            Err(why) if is_refusal(&why) => {}
+            done => {
+                done?;
+                to.has_room(guest);
+            }
         }
         Ok(())
     }
@@ -986,6 +1070,15 @@ impl AddressSpace {
             own.empty()?;
         }
         Ok(())
+    }
+
+    /// As [`AddressSpace::clear`], for a process whose next program has another queue than `changes`. All that
+    /// had to be applied of it is. What is left says what the kernel's code attached itself, which goes with
+    /// all the rest.
+    #[cfg(windows)]
+    pub fn clear_with<T: Attach>(&mut self, to: &T, changes: &Changes) -> Result<(), T::Error> {
+        changes.apply(|taken| taken.for_each(|change| self.note_left(to, &change)));
+        self.clear(to)
     }
 
     /// As [`AddressSpace::clear`], and lets go of every piece of the pool that this process was given:

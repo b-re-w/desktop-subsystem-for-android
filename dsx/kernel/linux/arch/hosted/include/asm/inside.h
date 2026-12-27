@@ -18,13 +18,16 @@ extern unsigned long hosted_inside_window;
 /* Whether the processor refuses ring 0 a program's page unless it says that it means it (SMAP). */
 extern bool hosted_inside_smap;
 
-/* The addresses of a program that the window does not show: the way into the kernel is in their place. */
+/*
+ * The addresses of a program that the window does not show: the way into the kernel is in their place, and on
+ * x86-64 the program's own page tables behind it.
+ */
 #ifdef CONFIG_HOSTED_ARM64
 #define HOSTED_INSIDE_GAP	0xffff80000000UL
 #define HOSTED_INSIDE_GAP_END	0x1000000000000UL
 #else
 #define HOSTED_INSIDE_GAP	0x7f8000000000UL
-#define HOSTED_INSIDE_GAP_END	0x7f8080000000UL
+#define HOSTED_INSIDE_GAP_END	0x7f80c0000000UL
 #endif
 
 /* On ARM64: whether the current task's thread is there (kernel/door_arm64.c). */

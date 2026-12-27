@@ -112,6 +112,11 @@ on:
         type: string
         required: false
         default: ""
+      against:
+        description: "Commit to time resizes against by turns on one Linux runner, instead of the checks there (empty: the checks)"
+        type: string
+        required: false
+        default: ""
   # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run. The
   # same inputs; android is a string here, since a called workflow has no choice type.
   workflow_call:
@@ -1692,6 +1697,30 @@ jobs:
           mkdir -p "$out"
           cp target/release/{dsa,dsa-linux-hostd,dsa-compositor,dsa-gfx,dsa-devices,dsa-kernel,dsa-process} "$out/"
 
+      # Another commit's programs, to be measured by turns with these. The image and the kernel are this
+      # commit's for both, so the two may differ in neither.
+      - name: Get the commit to measure against
+        if: ${{ env.CHECKED == 'true' && inputs.against != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.against }}
+          path: .scratch/against/source
+
+      - name: Build the programs of the commit to measure against
+        if: ${{ env.CHECKED == 'true' && inputs.against != '' }}
+        run: |
+          other="$GITHUB_WORKSPACE/.scratch/against/source"
+          for part in dsx/kernel/linux dsx/kernel/host_table.calls dsa/kernel; do
+            diff -rq "$part" "$other/$part" > /dev/null \
+              || { echo "::error::the two commits differ in $part, and only one kernel is there for both"; exit 1; }
+          done
+          cd "$other/subsystems/dsa"
+          features=dsx-process/settle-dump,dsx-process/pattern-video
+          cargo build --release -p dsa-host-kernel --bin dsa-kernel --features "$features"
+          cargo rustc --release -p dsa-host-kernel --bin dsa-process --features "$features" -- -C target-feature=+crt-static
+          mkdir -p "$GITHUB_WORKSPACE/.scratch/against/programs"
+          cp target/release/{dsa-kernel,dsa-process} "$GITHUB_WORKSPACE/.scratch/against/programs/"
+
       - name: Build the checks
         if: env.CHECKED == 'true'
         working-directory: subsystems/dsa
@@ -1803,6 +1832,8 @@ jobs:
       - name: Check what apps and the user see of Android ${{ matrix.android }}
         if: ${{ !cancelled() && env.CHECKED == 'true' && steps.boot.outcome != 'skipped' }}
         timeout-minutes: 220
+        env:
+          AGAINST: ${{ inputs.against }}
         run: |
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
@@ -1815,7 +1846,8 @@ jobs:
           bash .github/scripts/kernel-boot/check-android.sh \
             --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
             --image "$KERNEL_BOOT_IMAGE" --tests .scratch/kernel-boot/checks \
-            --work .scratch/kernel-boot/checks-work --logs .scratch/kernel-boot/check-logs
+            --work .scratch/kernel-boot/checks-work --logs .scratch/kernel-boot/check-logs \
+            ${AGAINST:+--against .scratch/against/programs}
 
       - name: Keep the checks' logs, pictures and measurements
         if: ${{ always() && env.CHECKED == 'true' }}

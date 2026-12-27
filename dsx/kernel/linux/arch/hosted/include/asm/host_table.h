@@ -1085,7 +1085,8 @@ struct hosted_host {
 	unsigned long (*guests_rung)(unsigned long *owners, unsigned long capacity);
 	/*
 	 * Writes a byte to `held` for each of the `pages` pages of the kernel's memory from byte `at`: 1 when
-	 * the host has it in memory for the kernel's process, 0 when nobody touched it since the host gave it,
+	 * the host has it in memory for the kernel's process, or for one of the guest's as they said when the
+	 * host asked for the census, 0 when nobody touched it since the host gave it,
 	 * or the bytes of the page are in the memory of the process that uses it. It touches none of them.
 	 */
 	void (*memory_held)(unsigned long at, unsigned long pages, void *held);
@@ -1399,6 +1400,18 @@ struct hosted_host {
 	 * (Linux). The kernel has pages that processes share read as zeros by it then, and writes none itself.
 	 */
 	unsigned long empties_for_all;
+	/*
+	 * Whether the content of an open file comes a piece of 64 KiB at a time, once it is asked for: 1, or 0 when all
+	 * of it is there. The kernel asks once, of a file that it opened to be read. Fails as file_read does.
+	 *
+	 * file_ready says whether the `length` bytes from byte `at` of such a file are there and right, which nothing of
+	 * them is read or shown before: 0 when some are asked for now, or 1 and how many pieces the host compared with
+	 * their list for it, which it does once for each. The host sets HOSTED_IRQ_PIECES in the first processor's word
+	 * whenever a piece came or did not, and the kernel asks again then. `asked` is 0 the first time and is left as it is
+	 * after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
+	 */
+	long (*file_comes)(unsigned long open);
+	long (*file_ready)(unsigned long open, unsigned long at, unsigned long length, unsigned long *asked);
 };
 
 #endif

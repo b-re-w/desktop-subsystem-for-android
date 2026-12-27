@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# Linux only, for a kernel made to be tested: when the host refuses a change of a process's memory, the
+# message says what was done to the page before (looked.linux.rs). It takes some 20 KiB for each process.
+history = []
+
 [target.'cfg(windows)'.dependencies]
 # A section of the paging file that the kernel's process and each guest process map.
 # The computer's physical and installed memory, for `host_facts`.

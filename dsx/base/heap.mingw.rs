@@ -8,6 +8,7 @@
 //! gives back by itself what it kept, about a second after its blocks were freed. What it has for
 //! each MiB of addresses that blocks were ever in, some 14 KiB, it never gives back.
 
+use crate::blocks_heap;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
     GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation, HeapSummary,
@@ -17,12 +18,22 @@ use windows_sys::Win32::System::SystemServices::{
     HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
 };
 
+/// Keeps the program's own blocks from now on in a heap without containers ([`blocks_heap`]), in a program
+/// whose heap is [`crate::wiped_heap::Wipes`]. In any other nothing changes.
+pub fn without_containers() {
+    blocks_heap::begin();
+}
+
 /// Gives the host back what this process's heap keeps and has no block in. On ARM64 those are the
 /// pages of large blocks, and the heap itself has those of small ones follow. It takes less than a
 /// tenth of a millisecond, for which a thread that asks for a block waits.
 pub fn give_back() {
     // SAFETY: the call takes nothing, and the heap is there for as long as the process.
     unsafe { give_back_of(GetProcessHeap()) };
+    if let Some(heap) = blocks_heap::made() {
+        // SAFETY: the heap has a lock, and is there for as long as the process.
+        unsafe { HeapCompact(heap, 0) };
+    }
 }
 
 /// Gives the host back the whole pages of this process's heap that no block is in, and leaves the
@@ -41,17 +52,36 @@ pub fn committed() -> u64 {
     takes().1 as u64
 }
 
-/// How many bytes the blocks of this process's heap have, and how many the heap has of the host.
+/// How many bytes the blocks of this process's heap have, and how many the heap has of the host,
+/// with those of the program's own blocks where they have a heap of their own ([`blocks_heap`]).
 /// Zeros when the host does not say.
 pub fn takes() -> (usize, usize) {
-    // SAFETY: zeros are a value of the structure, which the call fills, and the heap is there for
-    // as long as the process.
+    // SAFETY: the call takes nothing.
+    let (blocks, held) = takes_of(unsafe { GetProcessHeap() });
+    let own = blocks_heap::made().map_or((0, 0), takes_of);
+    (blocks + own.0, held + own.1)
+}
+
+/// [`takes`] for `heap`, which is there for as long as the process.
+pub(crate) fn takes_of(heap: HANDLE) -> (usize, usize) {
+    let told = summary(heap);
+    (told.cbAllocated, told.cbCommitted)
+}
+
+/// How many bytes of addresses `heap` has, 0 when the host does not say.
+pub(crate) fn reserved(heap: HANDLE) -> usize {
+    summary(heap).cbReserved
+}
+
+/// What the host says of `heap`, which is there for as long as the process: zeros when it says nothing.
+fn summary(heap: HANDLE) -> HEAP_SUMMARY {
+    // SAFETY: zeros are a value of the structure, which the call fills, and the heap is there.
     unsafe {
         let mut told: HEAP_SUMMARY = std::mem::zeroed();
         told.cb = size_of::<HEAP_SUMMARY>() as u32;
-        match HeapSummary(GetProcessHeap(), 0, &mut told) {
-            0 => (0, 0),
-            _ => (told.cbAllocated, told.cbCommitted),
+        match HeapSummary(heap, 0, &mut told) {
+            0 => std::mem::zeroed(),
+            _ => told,
         }
     }
 }

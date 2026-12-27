@@ -510,6 +510,20 @@ impl Thread<'_> {
         self.host.clock_asked()
     }
 
+    /// What the hypervisor counted for the processors that the thread ran on since this was asked before, in
+    /// nanoseconds: how long they ran, how much of that was the hypervisor's own code, how often code touched a
+    /// page that the hypervisor had yet to take up, and how long that took. All 0 where it counts nothing.
+    #[cfg(feature = "counts")]
+    pub fn hypervisor_counted(&self) -> [u64; 4] {
+        self.host.hypervisor_counted()
+    }
+
+    /// How many runs that is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.host.runs_looked()
+    }
+
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {
@@ -972,6 +986,14 @@ impl dsx_memory::Attach for Compartment {
 
     fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         self.host.settle_after(asked)
+    }
+
+    fn noted(&self, guest: u64, len: u64) {
+        self.host.noted(guest, len);
+    }
+
+    fn has_room(&self, guest: u64) {
+        self.host.has_room(guest);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {

@@ -6,8 +6,8 @@
  * Each touch of a new page is a way to the kernel and a call of the host's that has the page be there. The
  * host takes little longer for many pages in one call than for one. So once a program has written new pages
  * one after the other for a while, the kernel brings those behind the one it touches as well, in one run
- * (struct hosted_run): 64 KiB at first, then 256 KiB, then 2 MiB (hosted_walk_step()). A program that
- * touches here and there never gets more than the page it touched, since no touch follows on another.
+ * (struct hosted_run): two pages after eight, then more by and by, up to 2 MiB (hosted_walk_step()). A program
+ * that touches here and there never gets more than the page it touched, since no touch follows on another.
  *
  * They are pages like all others, each by itself, and no large folio. So a fork, a change of what may be
  * done with some of them, a part that is given back and a transfer that holds some of them all go as they
@@ -18,7 +18,9 @@
  * two ways:
  *
  * - A walk brings at most a quarter of what the program wrote of it without a gap, and at most 2 MiB.
- *   It counts as used once the program touches the page behind it. A process has a few walks at a time.
+ *   It counts as used once the program touches the page behind it. A process has a few walks at a time, and
+ *   one that goes on keeps its place before those that only began: its threads each write memory of their own,
+ *   and touch other pages in between.
  * - What a walk brought last goes back when the walk makes room for another, when the process is not in
  *   front any more, when the host's memory is short, and when nobody looks at the guest. A page that holds
  *   something is the program's and stays. One that holds zeros reads the same when it comes anew, so
@@ -77,6 +79,8 @@ struct hosted_walks {
 /* Pages that walks brought beside those that were touched, and those of them that went back unused. */
 static atomic_long_t brought = ATOMIC_LONG_INIT(0);
 static atomic_long_t given_back = ATOMIC_LONG_INIT(0);
+/* Those that came in steps of less than 64 KiB, and in how many of them. */
+static atomic_long_t brought_few = ATOMIC_LONG_INIT(0), few = ATOMIC_LONG_INIT(0);
 
 /* The pages of a walk that nobody touched yet, as far as is known. */
 struct tail {
@@ -141,29 +145,44 @@ void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long 
 	spin_unlock(&walks->lock);
 }
 
+/* A place among the young ones: that of one that did not go on since the last look, in turn. With the lock. */
+static struct hosted_walk *young_place(struct hosted_walks *walks)
+{
+	for (;;) {
+		struct hosted_walk *walk = &walks->walks[walks->young_next++ % HOSTED_WALKS_YOUNG];
+
+		if (!walk->lately)
+			return walk;
+		walk->lately = false;
+	}
+}
+
 /*
  * The new pages from `address` to `end` are the program's as it wrote there, or was about to: the walk that
- * they go on with, or one that begins. `tail` is what is to go back of the one that made room. With the lock.
+ * they go on with, or one that begins. `tails` is what is to go back of those that made room. With the lock.
  */
 static struct hosted_walk *walk_on(struct hosted_walks *walks, unsigned long address,
-				   unsigned long end, struct tail *tail)
+				   unsigned long end, struct tail tails[2])
 {
 	struct hosted_walk *walk = walk_to(walks, address);
 
 	if (!walk) {
-		walk = &walks->walks[walks->young_next++ % HOSTED_WALKS_YOUNG];
+		walk = young_place(walks);
+		tails[0] = (struct tail){ .from = walk->unused, .to = walk->next };
 		*walk = (struct hosted_walk){};
+	} else {
+		walk->lately = true;
 	}
 	walk->walked += end - address;
 	walk->next = end;
 	/* Whatever came before is used: the program came past it. */
 	walk->unused = end;
-	/* It is about to bring pages: those that only began make no room of its. */
-	if (walk < walks->walks + HOSTED_WALKS_YOUNG && hosted_walk_step(walk->walked)) {
+	/* It is about to bring many pages: those that only began make no room of its. */
+	if (walk < walks->walks + HOSTED_WALKS_YOUNG && hosted_walk_step(walk->walked) >= SZ_64K) {
 		struct hosted_walk *grown = &walks->walks[HOSTED_WALKS_YOUNG +
 							  walks->grown_next++ % HOSTED_WALKS_GROWN];
 
-		*tail = (struct tail){ .from = grown->unused, .to = grown->next };
+		tails[1] = (struct tail){ .from = grown->unused, .to = grown->next };
 		*grown = *walk;
 		*walk = (struct hosted_walk){};
 		walk = grown;
@@ -447,6 +466,13 @@ static void give_back(struct mm_struct *mm, struct tail tail)
 	atomic_long_add(went, &given_back);
 }
 
+/* As give_back(), of all that made room. */
+static void give_back_both(struct mm_struct *mm, const struct tail tails[2])
+{
+	give_back(mm, tails[0]);
+	give_back(mm, tails[1]);
+}
+
 /* Whether a walk with this step brings pages after the one at `page`, and which: `run` says so then. */
 static bool plans(struct vm_area_struct *vma, unsigned long page, unsigned long step,
 		  struct hosted_run *run)
@@ -469,7 +495,7 @@ bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long address, struc
 {
 	struct mm_struct *mm = vma->vm_mm;
 	unsigned long page = address & PAGE_MASK, step;
-	struct tail tail = {};
+	struct tail tails[2] = {};
 	struct hosted_walks *walks;
 	struct hosted_walk *walk;
 
@@ -479,10 +505,10 @@ bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long address, struc
 	if (!walks)
 		return false;
 	spin_lock(&walks->lock);
-	walk = walk_on(walks, page, page + PAGE_SIZE, &tail);
+	walk = walk_on(walks, page, page + PAGE_SIZE, tails);
 	step = hosted_walk_step(walk->walked);
 	spin_unlock(&walks->lock);
-	give_back(mm, tail);
+	give_back_both(mm, tails);
 	return plans(vma, page, step, run);
 }
 
@@ -571,6 +597,10 @@ void hosted_walk_goes_on(struct vm_area_struct *vma, unsigned long address, stru
 		}
 	}
 	atomic_long_add(came, &brought);
+	if (came && run->to - page < SZ_64K) {
+		atomic_long_add(came, &brought_few);
+		atomic_long_inc(&few);
+	}
 	spin_lock(&walks->lock);
 	walk = walk_to(walks, page + PAGE_SIZE);
 	if (walk) {
@@ -601,7 +631,7 @@ void hosted_walk_wrote(struct mm_struct *mm, unsigned long from, unsigned long t
 {
 	struct hosted_walks *walks;
 	struct vm_area_struct *vma;
-	struct tail tail = {};
+	struct tail tails[2] = {};
 	struct hosted_run run;
 	unsigned long step;
 
@@ -610,9 +640,9 @@ void hosted_walk_wrote(struct mm_struct *mm, unsigned long from, unsigned long t
 	walks = vma && to <= vma->vm_end && can_be_walked(vma) ? walks_of(mm) : NULL;
 	if (walks) {
 		spin_lock(&walks->lock);
-		step = hosted_walk_step(walk_on(walks, from, to, &tail)->walked);
+		step = hosted_walk_step(walk_on(walks, from, to, tails)->walked);
 		spin_unlock(&walks->lock);
-		give_back(mm, tail);
+		give_back_both(mm, tails);
 		/* A call that named a range itself brings what it named, and no more. */
 		if (!current->thread.run && plans(vma, to - PAGE_SIZE, step, &run)) {
 			current->thread.run = &run;
@@ -633,7 +663,7 @@ unsigned long hosted_walk_reads(struct vm_area_struct *vma, unsigned long from, 
 {
 	struct mm_struct *mm = vma->vm_mm;
 	struct hosted_walks *walks;
-	struct tail tail = {};
+	struct tail tails[2] = {};
 	unsigned long step;
 
 	if (mm != current->mm || (vma->vm_flags & (VM_EXEC | VM_RAND_READ)))
@@ -642,9 +672,9 @@ unsigned long hosted_walk_reads(struct vm_area_struct *vma, unsigned long from, 
 	if (!walks)
 		return 0;
 	spin_lock(&walks->lock);
-	step = hosted_walk_step(walk_on(walks, from, to, &tail)->walked);
+	step = hosted_walk_step(walk_on(walks, from, to, tails)->walked);
 	spin_unlock(&walks->lock);
-	give_back(mm, tail);
+	give_back_both(mm, tails);
 	return step > SZ_64K ? min(step, vma->vm_end - to) : 0;
 }
 
@@ -669,9 +699,10 @@ static void let_go(struct mm_struct *mm)
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
 	unsigned int at;
 
+	hosted_room_ends(mm, false);
 	if (!walks || mmap_read_lock_killable(mm))
 		return;
-	for (at = HOSTED_WALKS_YOUNG; at < ARRAY_SIZE(walks->walks); at++) {
+	for (at = 0; at < ARRAY_SIZE(walks->walks); at++) {
 		struct hosted_walk *walk = &walks->walks[at];
 		struct tail tail;
 
@@ -796,7 +827,7 @@ static unsigned long not_known(struct mm_struct *mm)
 	if (!walks)
 		return 0;
 	spin_lock(&walks->lock);
-	for (at = HOSTED_WALKS_YOUNG; at < ARRAY_SIZE(walks->walks); at++)
+	for (at = 0; at < ARRAY_SIZE(walks->walks); at++)
 		bytes += walks->walks[at].next - walks->walks[at].unused;
 	spin_unlock(&walks->lock);
 	return bytes >> PAGE_SHIFT;
@@ -868,8 +899,12 @@ void hosted_walks_rest(struct mm_struct *mm)
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
 	unsigned int at;
 
+	if (READ_ONCE(mm->context.room_left)) {
+		queue_work(system_unbound_wq, &resting);
+		return;
+	}
 	/* Most have nothing to let go of. What is about to come is the next word's. */
-	for (at = HOSTED_WALKS_YOUNG; walks && at < ARRAY_SIZE(walks->walks); at++) {
+	for (at = 0; walks && at < ARRAY_SIZE(walks->walks); at++) {
 		if (READ_ONCE(walks->walks[at].next) != READ_ONCE(walks->walks[at].unused)) {
 			queue_work(system_unbound_wq, &resting);
 			return;
@@ -892,8 +927,9 @@ void hosted_walks_say(void)
 	unsigned long came = atomic_long_read(&brought);
 
 	if (came)
-		pr_info("hosted_walks: brought %lu KiB beside what was touched, and took %lu KiB of it back unused; at most %lu KiB may be unused now\n",
-			came << (PAGE_SHIFT - 10),
+		pr_info("hosted_walks: brought %lu KiB beside what was touched, %lu KiB of them in %lu steps of less than 64 KiB, and took %lu KiB of it back unused; at most %lu KiB may be unused now\n",
+			came << (PAGE_SHIFT - 10), atomic_long_read(&brought_few) << (PAGE_SHIFT - 10),
+			atomic_long_read(&few),
 			atomic_long_read(&given_back) << (PAGE_SHIFT - 10),
 			each_process(not_known) << (PAGE_SHIFT - 10));
 }

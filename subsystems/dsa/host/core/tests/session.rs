@@ -765,6 +765,30 @@ fn pr4_the_guests_power_hints_reach_the_host_and_end_when_the_guest_stops() {
     assert_eq!(hints.recv_timeout(WAIT), Ok(GuestPower::Stopped));
 }
 
+/// The host hears of the boot as the guest runs, long before its power HAL is there, and of its end before
+/// anybody hears that Android is ready.
+#[test]
+fn nfr4_the_host_hears_when_android_boots_and_when_it_is_ready() {
+    let launcher = FakeLauncher::default();
+    let (listener, mut connector) = memory::pair();
+    let session = watched(Session::new(
+        launcher.clone(),
+        Box::new(listener),
+        ControlHandshake::new("dsa-host test", WAIT),
+        SessionConfig {
+            connect_timeout: WAIT,
+            stop_timeout: WAIT,
+            ..SessionConfig::default()
+        },
+    ));
+    let hints = session.watch_power_hints();
+    session.start();
+    assert_eq!(hints.recv_timeout(WAIT), Ok(GuestPower::Boots(true)));
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(hints.try_recv(), Ok(GuestPower::Boots(false)));
+}
+
 /// A position in Seoul with every value known.
 fn seoul() -> Fix {
     Fix {

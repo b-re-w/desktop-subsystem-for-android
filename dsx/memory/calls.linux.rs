@@ -120,6 +120,12 @@ pub trait Calls: Send {
     /// Returns once every call asked for was made.
     fn finish(&mut self) -> Result<()>;
 
+    /// What the host has at the page at `at` now, in words, for a message about a change that it refused.
+    #[cfg(feature = "history")]
+    fn said_of(&self, _at: u64) -> String {
+        String::new()
+    }
+
     /// Has every call asked for so far made, without waiting for them.
     fn leave(&mut self) -> Result<()> {
         self.finish()

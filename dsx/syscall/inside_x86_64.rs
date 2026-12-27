@@ -1,7 +1,7 @@
 //! What the kernel's page tables hold on an x86-64 processor.
 
 use super::{Entries, Rights, Shown, Table, PAGE, SLOTS, TOP};
-use crate::x86_64::{TABLES_END, X64};
+use crate::x86_64::{TABLES_AT, TABLES_END, X64};
 
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
@@ -32,7 +32,7 @@ impl Entries for X64 {
     /// in both.
     ///
     /// The entry behind the kernel's half has a table of its own ([`shown`]): it leads to
-    /// the fixed pages and to the threads' slots ([`crate::door`]), and further up to the end of the
+    /// the fixed pages, to the threads' slots ([`crate::door`]) and to the process's tables, and further up to the end of the
     /// process's memory ([`crate::tables::Tables::show_in`]). The last two tables lead to the slots, and
     /// are for the process's table of the fixed pages too.
     fn beside(tables: &mut Vec<Table>) {
@@ -44,6 +44,10 @@ impl Entries for X64 {
         let mut fixed = [0u64; 512];
         fixed[0] = PRESENT | ACCESSED | DIRTY | LARGE;
         fixed[1] = Self::table(own + PAGE);
+        // The process's own tables below its top one, which are all in this 1 GiB: ring 0 puts new pages into
+        // them. Ring 3 has no way there.
+        const { assert!(TABLES_AT == 1 << 30 && TABLES_END == 2 << 30) };
+        fixed[2] = TABLES_AT | PRESENT | WRITABLE | NO_EXECUTE | ACCESSED | DIRTY | LARGE;
         tables.push(fixed);
         let mut slots = [[0u64; 512]; 2];
         slots[0][0] = Self::table(last);
@@ -60,7 +64,7 @@ pub(crate) fn shown(len: usize) -> Shown {
         first: 256 * 8,
         parts: 255,
         last: len - 3 * PAGE as usize,
-        left_out: 0..2,
+        left_out: 0..3,
     }
 }
 

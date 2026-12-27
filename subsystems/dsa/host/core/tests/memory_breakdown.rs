@@ -21,6 +21,7 @@ fn process(role: HostRole, pid: u32, alone_mib: u64) -> HostProcessMemory {
         working_set_kb: (alone_mib + 100) * MIB,
         private_kb: alone_mib * 2 * MIB,
         private_working_set_kb: Some(alone_mib * MIB),
+        elsewhere: None,
     }
 }
 

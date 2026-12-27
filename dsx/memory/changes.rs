@@ -18,13 +18,18 @@
 //! [`Changes::turn`], a lock of the kernel's.
 
 use crate::{Access, Change, Pool, PAGE};
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 // Two counters, each of which counts changes since the queue was made. Then, for a queue that the
 // kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
-// changes the queue holds. Then the records. The kernel has the same as `struct hosted_queue`.
-const HEADER: u64 = 4;
+// changes the queue holds, and how many were queued up to the last that is more than a note
+// ([`Changes::hold`]). Then the records. The kernel has the same as `struct hosted_queue`.
+const HEADER: u64 = 5;
+/// The last of those words.
+const NEEDED: u64 = 4;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
 
@@ -67,6 +72,10 @@ const READ_ONLY: u64 = 1 << 16;
 const COPY: u64 = 1 << 17;
 /// With [`GIVE`]: the kernel's code in the process uses the piece ([`Change::Give`]).
 const STAYS: u64 = 1 << 18;
+/// With [`MAP`] and [`OWN`]: the pages are attached already ([`Change::Noted`]).
+const NOTED: u64 = 1 << 19;
+/// There is room for the whole piece of a page ([`Change::Whole`]).
+const WHOLE: u64 = 1 << 20;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -115,6 +124,10 @@ pub struct Changes {
     /// How many of the pieces that the process named this side heard of, for the same reason.
     #[cfg(windows)]
     heard: AtomicU64,
+    /// There was no room to name a piece ([`Changes::tell_idle`]): the next thread that would run comes by
+    /// there again.
+    #[cfg(windows)]
+    unnamed: AtomicBool,
     keep: Keep,
 }
 
@@ -155,6 +168,8 @@ impl Changes {
             hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
+            #[cfg(windows)]
+            unnamed: AtomicBool::new(false),
             keep: Keep::Pool(pool, at),
         }
         .counted()
@@ -178,6 +193,8 @@ impl Changes {
             hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
+            #[cfg(windows)]
+            unnamed: AtomicBool::new(false),
             keep: Keep::Given,
         }
         .counted()
@@ -307,6 +324,19 @@ impl Changes {
                 own,
                 access,
             } => (guest, pages, at, MAP | OWN | bits(access) | slot(own)),
+            Change::Noted {
+                guest,
+                pages,
+                at,
+                own,
+                access,
+            } => (
+                guest,
+                pages,
+                at,
+                MAP | OWN | NOTED | bits(access) | slot(own),
+            ),
+            Change::Whole { guest, at, own } => (guest, 1, at, WHOLE | slot(own)),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
             Change::Bring {
@@ -344,6 +374,11 @@ impl Changes {
             .store(written.wrapping_add(1), Ordering::Release);
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
+        // Behind the count: what has to be applied is there to be taken.
+        if !matches!(change, Change::Noted { .. }) {
+            self.word(NEEDED)
+                .store(written.wrapping_add(1), Ordering::Release);
+        }
         true
     }
 
@@ -360,9 +395,8 @@ impl Changes {
     pub fn tell_idle(&self, piece: u64) -> bool {
         let told = self.note(0).load(Ordering::Relaxed);
         if told.wrapping_sub(self.note(1).load(Ordering::Acquire)) >= NOTES {
-            // The next thread that would run comes by here again, and names it if there is room then.
-            let none = self.applied().wrapping_sub(1);
-            self.hold.store(none, Ordering::Release);
+            // Named by the next one that comes by, if there is room then.
+            self.unnamed.store(true, Ordering::Release);
             return false;
         }
         let at = NOTE_HEADER + (told % NOTES) * NOTE;
@@ -459,6 +493,9 @@ impl Changes {
     /// before. [`Changes::hold`] says so from there on. The kernel's side still counts the changes as
     /// queued until `apply` returns: what they took away may be in use until then.
     pub fn apply_after<R>(&self, apply: impl FnOnce(Taken<'_>, &dyn Fn()) -> R) -> R {
+        // Whoever applies names the pieces after it.
+        #[cfg(windows)]
+        self.unnamed.store(false, Ordering::Release);
         let taken = self.taken();
         let read = taken.end;
         let hold = || self.hold.store(read, Ordering::Release);
@@ -490,10 +527,20 @@ impl Changes {
     }
 
     /// Whether every change queued so far holds for a thread of this process whose code begins to run
-    /// now. For the side that applies. A thread that sees this sees all that was done for it.
+    /// now. For the side that applies. A thread that sees this sees all that was done for it. What is only
+    /// to be noted ([`Change::Noted`]) holds as it is queued.
     pub fn hold(&self) -> bool {
-        let written = self.word(0).load(Ordering::Acquire);
-        self.hold.load(Ordering::Acquire) == written
+        let needed = self.word(NEEDED).load(Ordering::Acquire);
+        // Counters that wrap: it holds for all before the last that is needed, or for more.
+        !self.unnamed() && self.hold.load(Ordering::Acquire).wrapping_sub(needed) < 1 << 63
+    }
+
+    /// Whether a piece is still to be named ([`Changes::tell_idle`]).
+    fn unnamed(&self) -> bool {
+        #[cfg(windows)]
+        return self.unnamed.load(Ordering::Acquire);
+        #[cfg(not(windows))]
+        false
     }
 
     /// Whether a change that was queued so far is still to be applied, by whoever asks. It is not only
@@ -545,6 +592,16 @@ impl Changes {
                 at,
                 access,
             }
+        } else if flags & MAP != 0 && flags & OWN != 0 && flags & NOTED != 0 {
+            Change::Noted {
+                guest,
+                pages,
+                at,
+                own,
+                access,
+            }
+        } else if flags & WHOLE != 0 {
+            Change::Whole { guest, at, own }
         } else if flags & MAP != 0 && flags & OWN != 0 {
             Change::MapOwn {
                 guest,

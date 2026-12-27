@@ -159,6 +159,11 @@ struct thread_struct {
 	bool changed;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/*
+	 * The new pages that the task took last of its process's piece of them, side by side, by their bytes in
+	 * the kernel's memory (mm/own.c). Whoever takes another one or a page from elsewhere begins anew.
+	 */
+	unsigned long room_from, room_to;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
 	/*
@@ -181,6 +186,8 @@ struct thread_struct {
 	 */
 	unsigned long touched;
 	bool touched_told;
+	/* The part of a file that the task is not to wait for, as it holds locks for a fault (fs/pieces.c). */
+	struct pieces_wanted *pieces_wanted;
 	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
 	struct vm_area_struct *faulted;
 	/* The thread's way into the kernel's code in its compartment (kernel/door.c). */

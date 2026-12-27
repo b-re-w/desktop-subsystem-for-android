@@ -135,6 +135,14 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// The memory stays valid until [`Hypervisor::unmap`] or the partition goes.
     unsafe fn map(&self, at: u64, memory: *mut u8, len: u64, write: bool) -> Result<(), Error>;
 
+    /// What processor `index` did since it was made, by the hypervisor's own count: how long it ran, how much
+    /// of that was the hypervisor's own code, how often the code touched a page that the hypervisor had yet to
+    /// take up, and how long that took. In nanoseconds. `None` where the hypervisor does not count that.
+    #[cfg(feature = "counts")]
+    fn counted(&self, _index: u32) -> Option<[u64; 4]> {
+        None
+    }
+
     /// Has the partition see nothing at the `len` bytes from `at`, which [`Hypervisor::map`]
     /// attached in one piece.
     fn unmap(&self, at: u64, len: u64) -> Result<(), Error>;
@@ -929,6 +937,21 @@ impl<H: Hypervisor> Compartment<H> {
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
+    /// The kernel's code wrote the entries of the `len` bytes at `guest` into the tables itself.
+    pub fn noted(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        ways.show();
+        ways.tables.noted(guest, len / PAGE);
+    }
+
+    /// The kernel's code may attach others of the piece that the page at `guest` is in, as that one is
+    /// ([`Tables::has_room`]).
+    pub fn has_room(&self, guest: u64) {
+        let mut ways = self.ways();
+        ways.show();
+        ways.tables.has_room(guest);
+    }
+
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
     /// code is taken out for it, and goes on. What was attached before is taken up by now.
     pub fn settle(&self) -> Result<(), Error> {
@@ -987,10 +1010,15 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(Thread {
             compartment: self,
             seat: self.seats.seat()?,
+            forgets: std::cell::Cell::default(),
             affinity: PhantomData,
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
             clock_asked: std::cell::Cell::default(),
+            #[cfg(feature = "counts")]
+            hypervisor_counted: std::cell::Cell::default(),
+            #[cfg(feature = "counts")]
+            runs_looked: std::cell::Cell::default(),
         })
     }
 
@@ -1076,11 +1104,19 @@ pub struct Thread<'a, H: Hypervisor> {
     compartment: &'a Compartment<H>,
     /// Where the thread stands: on a processor, or beside them all with its registers kept.
     seat: Arc<Seat<H::Saved>>,
+    /// What [`Thread::forgets_itself`] said, until its code ran or was given registers.
+    forgets: std::cell::Cell<bool>,
     affinity: PhantomData<H::Affinity>,
     #[cfg(feature = "counts")]
     left_for_host: std::cell::Cell<u64>,
     /// What [`Thread::clock_asked`] says.
     clock_asked: std::cell::Cell<[u64; 3]>,
+    /// What [`Thread::hypervisor_counted`] says.
+    #[cfg(feature = "counts")]
+    hypervisor_counted: std::cell::Cell<[u64; 4]>,
+    /// What [`Thread::runs_looked`] says.
+    #[cfg(feature = "counts")]
+    runs_looked: std::cell::Cell<u64>,
 }
 
 impl<H: Hypervisor> Thread<'_, H> {
@@ -1097,6 +1133,42 @@ impl<H: Hypervisor> Thread<'_, H> {
     #[cfg(feature = "counts")]
     pub fn clock_asked(&self) -> [u64; 3] {
         self.clock_asked.take()
+    }
+
+    /// How many runs what [`Thread::hypervisor_counted`] says is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.runs_looked.take()
+    }
+
+    /// What the hypervisor counted for the processors that this thread ran on, as [`Hypervisor::counted`]
+    /// says it, since this was asked before. Another thread may have run on them as well, and the count of a
+    /// processor is with whoever looked at it: in all threads together each is there once.
+    #[cfg(feature = "counts")]
+    pub fn hypervisor_counted(&self) -> [u64; 4] {
+        self.hypervisor_counted.take()
+    }
+
+    /// Asks what the hypervisor counted for the processor that the thread has. Each of the questions is a call
+    /// of the host's, so it is done once in a number of runs.
+    #[cfg(feature = "counts")]
+    fn counts_hypervisor(&self, held: &Held<H>) {
+        const RUNS: u64 = 16;
+        let processor = held.processor();
+        if processor.runs.fetch_add(1, Ordering::Relaxed) % RUNS != RUNS - 1 {
+            return;
+        }
+        let Some(now) = held.partition().hypervisor.counted(held.index) else {
+            return;
+        };
+        self.runs_looked.set(self.runs_looked.get() + RUNS);
+        let mut all = self.hypervisor_counted.get();
+        for (which, now) in now.into_iter().enumerate() {
+            let before = processor.counted[which].swap(now, Ordering::Relaxed);
+            // One that was made anew begins at 0.
+            all[which] += if now < before { now } else { now - before };
+        }
+        self.hypervisor_counted.set(all);
     }
 
     /// Counts one more of what [`Thread::clock_asked`] says.
@@ -1134,6 +1206,8 @@ impl<H: Hypervisor> Thread<'_, H> {
         processor.inside.store(true, Ordering::SeqCst);
         let left = self.run_inside(&held);
         processor.inside.store(false, Ordering::SeqCst);
+        #[cfg(feature = "counts")]
+        self.counts_hypervisor(&held);
         if compartment.forgets.load(Ordering::SeqCst) != processor.forgot.load(Ordering::Relaxed) {
             compartment.moved();
         }
@@ -1150,7 +1224,11 @@ impl<H: Hypervisor> Thread<'_, H> {
             || processor.forgot.load(Ordering::Relaxed) != told
         {
             let hypervisor = &held.partition().hypervisor;
-            while let Some(at) = hypervisor.forget(held.index)? {
+            // Code that is to do it itself first needs nobody to have the processor do it.
+            while let Some(at) = match self.forgets.get() {
+                true => None,
+                false => hypervisor.forget(held.index)?,
+            } {
                 // The fixed pages are attached for as long as the compartment exists.
                 if self.compartment.attach_late(held.partition(), at)? != Some(true) {
                     return Err(Error {
@@ -1280,6 +1358,8 @@ impl<H: Hypervisor> Thread<'_, H> {
             }
             let wanted = processors.wanted();
             let ran = hypervisor.run(held.index)?;
+            // It may be past that now.
+            self.forgets.set(false);
             // One that was canceled may have run nothing.
             if !matches!(ran, Ran::Canceled { .. }) {
                 processors.passed(wanted);
@@ -1317,12 +1397,21 @@ impl<H: Hypervisor> Thread<'_, H> {
         Ok(left)
     }
 
+    /// The first thing that the thread's code does as it goes on, before it touches anything that the
+    /// process's page tables lead to, is to have its processor forget where they led. So nobody has to see to
+    /// that before ([`Hypervisor::forget`]), as long as its registers stay as they are.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn forgets_itself(&self) {
+        self.forgets.set(true);
+    }
+
     pub fn get(&self, registers: &[H::Reg]) -> Result<Vec<u64>, Error> {
         let held = self.sit()?;
         held.partition().hypervisor.get(held.index, registers)
     }
 
     pub fn set(&self, registers: &[(H::Reg, H::Value)]) -> Result<(), Error> {
+        self.forgets.set(false);
         let held = self.sit()?;
         held.partition().hypervisor.set(held.index, registers)
     }

@@ -1051,8 +1051,16 @@ impl AndroidApi {
     /// new one and waiting at most the service's memory wait for it, and the host's processes
     /// as the platform measures them. The wait ends as soon as the report comes: it sleeps on
     /// [`UserAndroid::ring_on_memory_change`], not on a timer.
+    ///
+    /// An Android that dozes is not asked when it has reported before: it sends a report as it comes to
+    /// rest, and a new one has the agent read the page tables of every process, which brings back memory
+    /// of the agent and of Android's system that they had let go of. The report says how old it is, and
+    /// what the host and the kernel count is of now either way.
     pub fn memory_of(&self, user: &str, android: &dyn UserAndroid) -> MemorySnapshot {
         let before = android.guest_memory().map(|report| report.age);
+        if before.is_some() && android.state() == crate::session::SessionState::Dozing {
+            return self.last_memory_of(user, android);
+        }
         let bell = Bell::new();
         android.ring_on_memory_change(&bell);
         if android.request_guest_memory().is_ok() {

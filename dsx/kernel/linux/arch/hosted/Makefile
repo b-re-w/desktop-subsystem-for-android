@@ -224,6 +224,8 @@ ifdef CONFIG_HOSTED_DISK
 # Files there may have pages in common, which the kernel is told as it maps one, in the same file.
 LDFLAGS_vmlinux += --wrap=dax_copy_to_iter --wrap=iomap_iter \
 		   --wrap=unmap_mapping_pages
+# A fault that needs a piece of such a file that is still to come waits without its locks, in fs/pieces.c.
+LDFLAGS_vmlinux += --wrap=dax_iomap_fault
 # An ext4 on a disk whose file has holes has the host's room for what it changes before its journal
 # says so, and for the journal itself, in fs/room.c.
 ifdef CONFIG_EXT4_FS

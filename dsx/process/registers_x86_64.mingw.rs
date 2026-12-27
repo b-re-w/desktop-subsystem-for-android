@@ -28,6 +28,18 @@ pub(crate) fn set_frame(thread: &mut Thread, frame: &Frame) -> Result<(), dsx_sy
     thread.set_frame(&registers)
 }
 
+/// As [`set_frame`], for a thread that can go on with it by itself. `write` puts words at an address of the
+/// kernel's, or says that it cannot.
+pub(crate) fn goes_back(
+    thread: &mut Thread,
+    frame: &Frame,
+    write: impl FnOnce(u64, &[u64]) -> bool,
+) -> bool {
+    let mut registers = [0; GUEST_FRAME.len()];
+    registers.copy_from_slice(&frame[..GUEST_FRAME.len()]);
+    thread.goes_back(&registers, write)
+}
+
 /// The parts the thread's extended state has, as the bits of XCR0.
 pub(crate) fn features(thread: &Thread) -> u64 {
     thread.features()

@@ -152,18 +152,19 @@ fn x_fr33_a_queue_that_both_sides_write_is_one_queue() {
     // To be read and written, mapped, and the process's own.
     let flags = 1 | 2 | 1 << 8 | 1 << 10 | (at / PAGE) << 32;
     for (field, what) in [guest, 1, at, flags].into_iter().enumerate() {
-        write(4 + 4 * (number % read(3)) + field as u64, what);
+        write(5 + 4 * (number % read(3)) + field as u64, what);
     }
     write(0, number + 1);
     // Two pages that are not written any more.
     for (field, what) in [guest, 2, 0, 1 << 16].into_iter().enumerate() {
-        write(4 + 4 * ((number + 1) % read(3)) + field as u64, what);
+        write(5 + 4 * ((number + 1) % read(3)) + field as u64, what);
     }
     // One where nothing is any more.
     for (field, what) in [guest, 1, 0, 0].into_iter().enumerate() {
-        write(4 + 4 * ((number + 2) % read(3)) + field as u64, what);
+        write(5 + 4 * ((number + 2) % read(3)) + field as u64, what);
     }
     write(0, number + 3);
+    write(4, number + 3);
 
     assert_eq!(
         (kernel.written(), kernel.room()),
@@ -255,6 +256,42 @@ fn nfr1_changes_hold_for_who_begins_to_run_before_the_kernel_counts_them_as_appl
     process.apply(|taken| assert_eq!(taken.count(), 1));
     assert!(process.tell_idle(0));
     assert!(process.hold());
+}
+
+/// What the kernel's code attached by itself is there already: no thread waits for the process to hear of it,
+/// and the process hears of it in its turn, before anything that came later.
+#[test]
+fn nfr4_nobody_waits_for_what_is_only_to_be_noted() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let queue = Changes::new(pool, 0, 1);
+    let noted = |page: u64| Change::Noted {
+        guest: page * PAGE,
+        pages: 1,
+        at: page * PAGE,
+        own: page * PAGE,
+        access: Access::READ_WRITE,
+    };
+    let whole = Change::Whole {
+        guest: 7 * PAGE,
+        at: 7 * PAGE,
+        own: 7 * PAGE,
+    };
+    assert!(queue.push(whole));
+    assert!(!queue.hold() && queue.behind());
+    assert_eq!(queue.take(), [whole]);
+
+    assert!(queue.push(noted(8)) && queue.push(noted(9)));
+    assert!(queue.hold() && !queue.behind());
+    assert_eq!((queue.written(), queue.applied()), (3, 1));
+    let gone = Change::Unmap {
+        guest: 8 * PAGE,
+        pages: 1,
+    };
+    assert!(queue.push(gone));
+    assert!(!queue.hold() && queue.behind());
+    assert_eq!(queue.take(), [noted(8), noted(9), gone]);
+    assert!(queue.hold() && queue.applied_since(4));
 }
 
 /// Another view of `pool` in this process, as a guest process has it: given each piece of it

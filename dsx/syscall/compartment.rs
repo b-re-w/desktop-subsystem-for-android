@@ -584,6 +584,8 @@ impl Compartment {
             enters: false,
             stands: Default::default(),
             parked: Default::default(),
+            returns: Default::default(),
+            bases: Default::default(),
             taken_at: Default::default(),
             failed_by: Default::default(),
             missed: Default::default(),
@@ -651,6 +653,11 @@ pub struct Thread<'a> {
     // Where it was as it left behind a page fault, until it runs again or something changes its
     // registers: the processor has it in ring 0 then, and these are in its slot.
     parked: std::cell::Cell<Option<Parked>>,
+    // The registers that it takes the way back with, until it runs or something changes them: the processor has
+    // it behind a fault of the kernel's code, and these are on its kernel stack ([`Thread::goes_back`]).
+    returns: std::cell::Cell<Option<[u64; x86_64::FRAME.len()]>>,
+    // The bases of FS and GS that its own code has, as [`Thread::left_words`] said them, until it runs.
+    bases: std::cell::Cell<Option<[u64; 2]>>,
     // Where its own code was, and with which flags, as it was taken to the kernel's for an interrupt last.
     taken_at: std::cell::Cell<(u64, u64)>,
     // The number of the last exception of the kernel's code.
@@ -667,6 +674,8 @@ pub struct Thread<'a> {
 struct Parked {
     /// Whether it was the kernel's code.
     ring0: bool,
+    /// Whether it is on the way back, in the kernel's page tables, and goes on to its own code by itself.
+    leaving: bool,
     ip: u64,
     flags: u64,
     sp: u64,
@@ -891,7 +900,8 @@ impl Thread<'_> {
     /// thread's own code. `None` when the thread stands on the way in or out, which only it can go.
     pub fn left_words(&self, address: u64, code: u64) -> Result<Option<[u64; LEFT_WORDS]>, Error> {
         // One call of the hypervisor's for them all: every call that leaves in the middle comes here.
-        let Some(words) = words_of(&self.get(&left_registers())?, address, code) else {
+        let registers = self.get(&left_registers())?;
+        let Some(words) = words_of(&registers, address, code) else {
             #[cfg(feature = "counts")]
             eprint!(
                 "the last ways of a thread that cannot leave, the oldest first:\n{}",
@@ -899,6 +909,8 @@ impl Thread<'_> {
             );
             return Ok(None);
         };
+        self.bases
+            .set(Some([registers[LEFT_OWN], registers[LEFT_OWN + 1]]));
         if let Some(slot) = self.slot {
             // What it was at is the kernel's process's from here on, a touch too, and so is what a call
             // changed.
@@ -960,7 +972,7 @@ impl Thread<'_> {
         loop {
             match self.run_code()? {
                 Left::Halted { at } if at == way.left => {
-                    self.finish_leaving(slot)?;
+                    self.leaves_by_itself(slot)?;
                     // A stop has the kernel's process look at everything, also at the touch.
                     match took() {
                         0 => {}
@@ -1014,8 +1026,8 @@ impl Thread<'_> {
                         self.set(&registers)?;
                         return Ok(Exit::Stopped);
                     }
-                    if at == way.parting {
-                        // The `hlt` would have had this done. The stop has the kernel's process look
+                    if at == way.parting || at == way.left {
+                        // The `hlt` would have had this done, or it is about to do it itself. The stop has the kernel's process look
                         // at everything, also at what the way back was asked for.
                         self.finish_leaving(slot)?;
                         took();
@@ -1142,6 +1154,74 @@ impl Thread<'_> {
         registers.extend(Self::own_place(slot));
         registers.extend(self.user_segments());
         self.set(&registers)
+    }
+
+    /// The thread stands at the end of the way out of the kernel's code and goes on to its own by itself, as
+    /// its slot says: what is asked of it until then is as its own code has it.
+    fn leaves_by_itself(&mut self, slot: *mut Slot) -> Result<(), Error> {
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        let held = unsafe { slot.read_volatile() };
+        // The processor would refuse such an address in ring 0. In ring 3 it is the code's own fault.
+        if held.ip >= x86_64::USER_END {
+            return self.finish_leaving(slot);
+        }
+        // Those that `iretq` finds in the slot are none but these, as the way out made them.
+        let flags = held.flags & door::USER_FLAGS | door::FLAGS_FIXED;
+        self.parked.set(Some(Parked {
+            ring0: false,
+            leaving: true,
+            ip: held.ip,
+            flags,
+            sp: held.sp,
+        }));
+        self.stands.set(Some((held.ip, flags)));
+        self.host.forgets_itself();
+        Ok(())
+    }
+
+    /// As [`Thread::set_frame`], for a thread that left the kernel's code at a fault ([`Thread::left_words`])
+    /// and whose work there is over: it takes the way back itself, and the hypervisor is asked for nothing.
+    /// `write` puts the words it is given at the address it is given, on the thread's kernel stack, and says
+    /// whether it could. `false`, with the thread as it was, where it is not so.
+    pub fn goes_back(
+        &mut self,
+        frame: &[u64; x86_64::FRAME.len()],
+        write: impl FnOnce(u64, &[u64]) -> bool,
+    ) -> bool {
+        let Some(slot) = self.slot else {
+            return false;
+        };
+        let failed = self.parked.get().is_some_and(|parked| parked.ring0);
+        // The way back leaves the bases as they are.
+        let bases = self
+            .bases
+            .get()
+            .is_some_and(|bases| bases[..] == frame[LEFT_OWN..]);
+        if !self.enters || !failed || !bases {
+            return false;
+        }
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        let stack = unsafe { (&raw const (*slot).stack).read_volatile() };
+        if !write(stack - door::REGISTERS_LEN, &door::on_stack(frame)) {
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { (&raw mut (*slot).back).write_volatile(1) };
+        self.parked.set(None);
+        self.stands.set(None);
+        self.returns.set(Some(*frame));
+        self.host.forgets_itself();
+        self.in_target = false;
+        true
+    }
+
+    /// The thread takes the way back no more by itself ([`Thread::goes_back`]). Returns what it had for that.
+    fn stays(&self) -> Option<[u64; x86_64::FRAME.len()]> {
+        let frame = self.returns.take()?;
+        let slot = self.slot.expect("it has a way back");
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        unsafe { (&raw mut (*slot).back).write_volatile(0) };
+        Some(frame)
     }
 
     /// Where the thread's slot says that its own code goes on, with the flags and the stack that are
@@ -1311,6 +1391,8 @@ impl Thread<'_> {
         let mut hid = None;
         // It goes on from there, unless something changed its registers.
         self.parked.set(None);
+        self.returns.set(None);
+        self.bases.set(None);
         let left = loop {
             let left = match self.host.run() {
                 Ok(left) => self.at_fault(left),
@@ -1465,6 +1547,7 @@ impl Thread<'_> {
         let held = unsafe { slot.read_volatile() };
         self.parked.set(Some(Parked {
             ring0,
+            leaving: false,
             ip: held.ip,
             flags: held.flags,
             sp: held.sp,
@@ -1487,6 +1570,20 @@ impl Thread<'_> {
         self.host.clock_asked()
     }
 
+    /// What the hypervisor counted for the processors that the thread ran on since this was asked before, in
+    /// nanoseconds: how long they ran, how much of that was the hypervisor's own code, how often code touched a
+    /// page that the hypervisor had yet to take up, and how long that took. All 0 where it counts nothing.
+    #[cfg(feature = "counts")]
+    pub fn hypervisor_counted(&self) -> [u64; 4] {
+        self.host.hypervisor_counted()
+    }
+
+    /// How many runs that is of, since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn runs_looked(&self) -> u64 {
+        self.host.runs_looked()
+    }
+
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
         let mut values = self.host.get(registers)?;
@@ -1495,19 +1592,37 @@ impl Thread<'_> {
                 *value = parked.word(register).unwrap_or(*value);
             }
         }
+        if let Some(frame) = self.returns.get() {
+            for (value, register) in values.iter_mut().zip(registers) {
+                if let Some(at) = x86_64::FRAME.iter().position(|one| one == register) {
+                    *value = frame[at];
+                }
+            }
+        }
         Ok(values)
     }
 
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
         self.stands.set(None);
-        let Some(parked) = self.parked.take() else {
+        // The processor's own are of the way that the fault took, or of the way back: what is not set here is as
+        // the thread has it.
+        let mut others = Vec::new();
+        if let Some(parked) = self.parked.take() {
+            others.extend(parked.registers());
+            if parked.leaving {
+                others.push((Reg::Cr3, Value::Word(x86_64::TOP_TABLE)));
+            }
+        }
+        if let Some(frame) = self.stays() {
+            others.extend(self.whole(&frame));
+        }
+        if others.is_empty() {
             return self.host.set(registers);
-        };
-        // The processor's own are of the way that the fault took: what is not set here is as it was.
+        }
         let mut all = registers.to_vec();
         all.extend(
-            (parked.registers().into_iter())
+            (others.into_iter())
                 .filter(|(register, _)| !registers.iter().any(|(set, _)| set == register)),
         );
         self.host.set(&all)
@@ -1622,6 +1737,14 @@ impl Thread<'_> {
     /// thread with registers that a plain return from a system call cannot give (`sysretq`
     /// always overwrites rcx and r11).
     pub fn set_frame(&mut self, frame: &[u64; x86_64::FRAME.len()]) -> Result<(), Error> {
+        let registers = self.whole(frame);
+        self.set(&registers)?;
+        self.in_target = false;
+        Ok(())
+    }
+
+    /// Every register that is to be set for the thread to go on in user code with `frame`.
+    fn whole(&self, frame: &[u64; x86_64::FRAME.len()]) -> Vec<(Reg, Value)> {
         let mut registers: Vec<(Reg, Value)> = x86_64::FRAME
             .iter()
             .zip(frame)
@@ -1638,9 +1761,7 @@ impl Thread<'_> {
             registers.push((Reg::Cr3, Value::Word(x86_64::TOP_TABLE)));
             registers.push((Reg::KernelGsBase, Value::Word(self.slot_address())));
         }
-        self.set(&registers)?;
-        self.in_target = false;
-        Ok(())
+        registers
     }
 }
 
@@ -1670,6 +1791,14 @@ impl dsx_memory::Attach for Compartment {
 
     fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         self.host.settle_after(asked)
+    }
+
+    fn noted(&self, guest: u64, len: u64) {
+        self.host.noted(guest, len);
+    }
+
+    fn has_room(&self, guest: u64) {
+        self.host.has_room(guest);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {

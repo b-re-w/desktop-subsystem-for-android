@@ -71,7 +71,7 @@ on:
         required: false
         default: ""
       core_kernel_each:
-        description: "Core kernel test: also run the first program many times on Linux ARM64 with each of these commits, a JSON list (empty: none)"
+        description: "Core kernel test: also run the first program many times on Linux, x64 and ARM64, with each of these commits, a JSON list (empty: none)"
         type: string
         required: false
         default: ""

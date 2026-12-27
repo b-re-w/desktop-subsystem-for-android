@@ -2444,6 +2444,11 @@ message HostProcessMemory {
   // private_working_set_known is set: the figure Task Manager's Memory column shows.
   uint64 private_working_set_kb = 6;
   bool private_working_set_known = 7;
+  // Of private_kb, in KiB, when elsewhere_known is set: what the host packed or wrote to its disk, and
+  // what is in RAM and no process holds. The rest that is not in private_working_set_kb was never touched.
+  uint64 moved_kb = 9;
+  uint64 unheld_kb = 10;
+  bool elsewhere_known = 11;
   // Were pages counted by walking each working set.
   reserved 5, 8;
   reserved "mapped_kb", "section_kb";

@@ -183,6 +183,50 @@ static void count(struct counted *of, u64 began, unsigned long bytes)
 		;
 }
 
+/*
+ * The host's files since the start, whether or not a part is counted: a host may look into a file each time one
+ * is opened, and each time one that was written is closed. They are said with where the kernel's time went.
+ */
+enum { OPENED, OPENED_AGAIN, OPENED_CACHED, OPENED_NONE, MADE, CLOSED, CLOSED_WRITTEN, SINCE_START };
+
+static const char *const since_start[SINCE_START] = {
+	"opened for the first time", "opened again", "opened again to go through its cache",
+	"not there to open", "made", "closed as they were",
+	"closed after they were written",
+};
+
+static struct counted files[SINCE_START];
+/* The files that were opened, by the host's number for each, and the open ones that were written. */
+static DEFINE_XARRAY(opened_files);
+static DEFINE_XARRAY(written_files);
+
+static void count_opened(long answer, unsigned long id, unsigned long how, u64 began)
+{
+	unsigned int what = OPENED_NONE;
+
+	if (!answer && !xa_store(&opened_files, id, xa_mk_value(1), GFP_NOFS | __GFP_NOFAIL))
+		what = OPENED;
+	else if (!answer)
+		what = how & HOSTED_DIRECT ? OPENED_AGAIN : OPENED_CACHED;
+	count(&files[what], began, 0);
+}
+
+static void count_written(unsigned long open)
+{
+	if (!xa_load(&written_files, open))
+		xa_store(&written_files, open, xa_mk_value(1), GFP_NOFS | __GFP_NOFAIL);
+}
+
+void data_test_say(void)
+{
+	unsigned int what;
+
+	for (what = 0; what < SINCE_START; what++)
+		pr_info("hosted_spent: the host's files %s: %lld in %lld us, %lld us at most\n", since_start[what],
+			atomic64_read(&files[what].times), atomic64_read(&files[what].took) / NSEC_PER_USEC,
+			atomic64_read(&files[what].longest) / NSEC_PER_USEC);
+}
+
 static void count_call(int part, unsigned int kind, unsigned long open, u64 began, unsigned long bytes)
 {
 	if (part >= 0)
@@ -204,8 +248,10 @@ static void count_call(int part, unsigned int kind, unsigned long open, u64 bega
 static long count_open(unsigned long folder, const char *path, unsigned long length, unsigned long how,
 		       struct hosted_about *about, unsigned long *open)
 {
+	u64 began = ktime_get_ns();
 	long answer = COUNTED(OPEN, ULONG_MAX, 0, file_open(folder, path, length, how, about, open));
 
+	count_opened(answer, answer ? 0 : about->id, how, began);
 	if (!answer && READ_ONCE(first_file) == ULONG_MAX)
 		cmpxchg(&first_file, ULONG_MAX, *open);
 	if (!answer && !(how & HOSTED_DIRECT))
@@ -216,17 +262,23 @@ static long count_open(unsigned long folder, const char *path, unsigned long len
 static long count_make(unsigned long folder, const char *path, unsigned long length, unsigned long kind,
 		       struct hosted_about *about)
 {
-	return COUNTED(MAKE, ULONG_MAX, 0, file_make(folder, path, length, kind, about));
+	u64 began = ktime_get_ns();
+	long answer = COUNTED(MAKE, ULONG_MAX, 0, file_make(folder, path, length, kind, about));
+
+	count(&files[MADE], began, 0);
+	return answer;
 }
 
 static void count_close(unsigned long open)
 {
 	int part = READ_ONCE(counting);
-	u64 began = part < 0 ? 0 : ktime_get_ns();
+	bool written = xa_erase(&written_files, open);
+	u64 began = ktime_get_ns();
 
 	/* The number may be another file's as soon as it is closed. */
 	xa_erase(&cached_files, open);
 	real->file_close(open);
+	count(&files[written ? CLOSED_WRITTEN : CLOSED], began, 0);
 	count_call(part, CLOSE, open, began, 0);
 }
 
@@ -244,12 +296,14 @@ static long count_write(unsigned long open, unsigned long at, const char *bytes,
 {
 	if (READ_ONCE(full) && open >= READ_ONCE(first_file))
 		return -ENOSPC;
+	count_written(open);
 	return COUNTED(xa_load(&cached_files, open) ? CACHED : WRITE_IT, open, length,
 		       file_write(open, at, bytes, length));
 }
 
 static long count_resize(unsigned long open, unsigned long size)
 {
+	count_written(open);
 	return COUNTED(RESIZE, open, 0, file_resize(open, size));
 }
 

@@ -615,10 +615,19 @@ mod tests {
     #[test]
     fn l_fr6_the_input_reaches_the_shell_to_its_end() {
         let (shell, hears) = shell("wc -c", None);
-        // More than the pipe and the window hold.
-        for _ in 0..5 {
-            shell.write(&[b'a'; WINDOW]).unwrap();
-            takes(&hears, WINDOW);
+        // More than the pipe and the window hold. A shell that took less than half of the window since it
+        // last said so says nothing, so this sends what there is room for, as the host does.
+        let (mut left, mut room) = (5 * WINDOW, WINDOW);
+        while left > 0 {
+            let now = left.min(room);
+            shell.write(&vec![b'a'; now]).unwrap();
+            (left, room) = (left - now, room - now);
+            while room == 0 {
+                match hears.recv().unwrap() {
+                    Said::Taken(part) => room += part,
+                    said => panic!("the shell said {said:?}"),
+                }
+            }
         }
         shell.write(b"end").unwrap();
         shell.end_input();

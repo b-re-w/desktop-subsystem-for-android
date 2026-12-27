@@ -13,10 +13,12 @@
 //! - Whether a server may send on to another address is the caller's to say ([`Policy`]). Nobody
 //!   is ever sent on from `https:` to `http:`.
 //! - A download that was cut off goes on where it ended ([`Web::resume`]), if the server can.
+//! - Parts of a file come over one connection ([`Remote`]).
 //! - An answer is a body only with the status that says so, and no longer than the caller allows.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -29,6 +31,11 @@ use crate::update::download::{Fetch, FileFetch};
 #[cfg_attr(target_os = "macos", path = "web.macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "web.linux.rs")]
 mod host;
+mod parts;
+mod reconnects;
+
+pub use parts::Remote;
+pub use reconnects::reconnects;
 
 /// How often a server may send on to another address.
 const MOST_REDIRECTS: usize = 10;
@@ -41,6 +48,10 @@ const NOT_STARTED: i32 = 2;
 
 /// curl's exit code for a step that took too long.
 const TIMED_OUT: i32 = 28;
+
+/// curl's exit codes for a server, or a proxy, that is not found or not reached, or whose connection ended:
+/// nobody refused anything.
+const AWAY: [i32; 8] = [5, 6, 7, TIMED_OUT, 35, 52, 55, 56];
 
 /// How an address is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +96,26 @@ impl Policy {
             silence: Duration::from_secs(10),
             whole: Some(Duration::from_secs(20)),
             again: 0,
+        }
+    }
+}
+
+/// What of an address is asked for.
+#[derive(Debug, Clone, Copy)]
+enum What<'a> {
+    /// All from this byte on.
+    From(u64),
+    /// These parts: those of each group in one answer, and the answers one after the other.
+    Parts(&'a [&'a [Range<u64>]]),
+}
+
+impl What<'_> {
+    /// Whether an answer of this status has it.
+    fn is_in(&self, status: u16) -> bool {
+        match self {
+            What::From(0) => status == 200,
+            What::From(_) => matches!(status, 200 | 206),
+            What::Parts(_) => status == 206,
         }
     }
 }
@@ -134,7 +165,8 @@ impl Web {
         out: &mut dyn Write,
     ) -> Result<u64, String> {
         let agent = agent.unwrap_or(&self.agent);
-        let mut answer = self.ask(url, agent, policy, 0)?;
+        let answer = self.ask(url, agent, policy, &What::From(0));
+        let mut answer = answer.map_err(|refusal| refusal.why)?;
         copy(&mut answer, policy.limit, out)
     }
 
@@ -160,7 +192,8 @@ impl Web {
             if have == size {
                 return Ok(());
             }
-            let mut answer = self.ask(url, &self.agent, &self.policy, have)?;
+            let answer = self.ask(url, &self.agent, &self.policy, &What::From(have));
+            let mut answer = answer.map_err(|refusal| refusal.why)?;
             let mut file = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -193,12 +226,18 @@ impl Web {
         }
     }
 
-    /// Asks for `url` from its byte `from` on, and gives the answer that has the body.
-    fn ask(&self, url: &str, agent: &str, policy: &Policy, from: u64) -> Result<Answer, String> {
+    /// Asks for `what` of `url`, and gives the answer that has the body.
+    fn ask(
+        &self,
+        url: &str,
+        agent: &str,
+        policy: &Policy,
+        what: &What<'_>,
+    ) -> Result<Answer, Refusal> {
         let mut waited = Duration::from_secs(1);
         let mut left = policy.again;
         loop {
-            match self.go(url, agent, policy, from) {
+            match self.go(url, agent, policy, what) {
                 Ok(answer) => return Ok(answer),
                 Err(refusal) if refusal.may_pass && left > 0 => {
                     left -= 1;
@@ -206,20 +245,30 @@ impl Web {
                     std::thread::sleep(waited);
                     waited *= 2;
                 }
-                Err(refusal) => return Err(refusal.why),
+                Err(refusal) => return Err(refusal),
             }
         }
     }
 
     /// [`Web::ask`], once: to `url` and to where servers send on to.
-    fn go(&self, url: &str, agent: &str, policy: &Policy, from: u64) -> Result<Answer, Refusal> {
+    fn go(
+        &self,
+        url: &str,
+        agent: &str,
+        policy: &Policy,
+        what: &What<'_>,
+    ) -> Result<Answer, Refusal> {
         let mut at = url.to_owned();
         for _ in 0..=MOST_REDIRECTS {
             check_scheme(&at, policy)?;
-            let answer = self.over_ways(&at, agent, policy, from)?;
+            let answer = self.over_ways(&at, agent, policy, what)?;
             match answer.head.status {
-                200 => return Ok(answer),
-                206 if from > 0 => return Ok(answer),
+                status if what.is_in(status) => return Ok(answer),
+                200 => {
+                    return Err(Refusal::last(format!(
+                        "{at}: the server gives all of it and no parts"
+                    )))
+                }
                 300..=399 if !policy.follow_redirects => {
                     return Err(Refusal::last(format!(
                         "{at}: the server answered HTTP {}, a redirect, which is not followed: \
@@ -242,7 +291,7 @@ impl Web {
                 status => {
                     return Err(Refusal {
                         why: format!("{at}: the server answered HTTP {status}"),
-                        may_pass: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+                        may_pass: Refusal::passes(status),
                         code: None,
                     })
                 }
@@ -257,13 +306,13 @@ impl Web {
         url: &str,
         agent: &str,
         policy: &Policy,
-        from: u64,
+        what: &What<'_>,
     ) -> Result<Answer, Refusal> {
         let mut last = Err(Refusal::last(format!("{url}: the host names no way there")));
         for way in dsx_proxy::host::ways(url) {
             let signed_in = signs_in(&way, url, &|name| std::env::var(name).ok());
             let way = (!signed_in).then_some(&way);
-            match self.start(url, agent, policy, from, way) {
+            match self.start(url, agent, policy, what, way) {
                 // It is the proxy that says so, and another way may lead there.
                 Ok(answer) if matches!(answer.head.status, 407 | 502 | 504) => last = Ok(answer),
                 Ok(answer) => return Ok(answer),
@@ -281,32 +330,43 @@ impl Web {
         url: &str,
         agent: &str,
         policy: &Policy,
-        from: u64,
+        what: &What<'_>,
         way: Option<&Way>,
     ) -> Result<Answer, Refusal> {
-        let words = arguments(url, agent, policy, from, way);
         if !host::ARGUMENTS.is_empty() {
-            // Right behind the first, which has to stay the first.
-            let mut own = words.clone();
-            own.splice(1..1, host::ARGUMENTS.iter().map(|word| (*word).to_owned()));
-            match self.run(url, own) {
+            match self.run(
+                url,
+                &questions(url, agent, policy, what, way, host::ARGUMENTS),
+            ) {
                 Err(refusal) if refusal.code == Some(NOT_STARTED) => {}
                 other => return other,
             }
         }
-        self.run(url, words)
+        self.run(url, &questions(url, agent, policy, what, way, &[]))
     }
 
-    fn run(&self, url: &str, words: Vec<String>) -> Result<Answer, Refusal> {
+    /// Runs curl with these questions. Several are more than a command line has room for, so curl reads
+    /// them from this program.
+    fn run(&self, url: &str, questions: &[Vec<String>]) -> Result<Answer, Refusal> {
         let curl = host::program();
         let mut command = Command::new(&curl);
         if let Some(prepare) = &self.prepare {
             prepare(&mut command);
         }
         host::prepare(&mut command);
+        let several = match questions {
+            [one] => {
+                command.args(one).stdin(Stdio::null());
+                None
+            }
+            // No settings file of the user's, which only the first argument can say.
+            several => {
+                command.args(["--disable", "--config", "-"]);
+                command.stdin(Stdio::piped());
+                Some(settings(several).map_err(Refusal::last)?)
+            }
+        };
         let mut child = command
-            .args(words)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -317,6 +377,10 @@ impl Web {
                 _ => Refusal::last(format!("{}: {why}", curl.display())),
             })?;
         let output = child.stdout.take().expect("the output is a pipe");
+        if let (Some(text), Some(mut input)) = (several, child.stdin.take()) {
+            // curl reads all of it before it asks anybody. One that ended already says why below.
+            let _ = input.write_all(text.as_bytes());
+        }
         let mut answer = Answer {
             url: url.to_owned(),
             child,
@@ -371,6 +435,16 @@ struct Refusal {
 }
 
 impl Refusal {
+    /// Whether a server that answers this may answer otherwise a little later.
+    fn passes(status: u16) -> bool {
+        matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+    }
+
+    /// Whether nobody answered, as when the computer has no connection.
+    fn is_away(&self) -> bool {
+        self.code.is_some_and(|code| AWAY.contains(&code))
+    }
+
     fn last(why: String) -> Refusal {
         Refusal {
             why,
@@ -476,8 +550,72 @@ impl Write for Counted<'_> {
     }
 }
 
+/// The arguments of each of curl's questions for `what`, with the host's `own` among them.
+fn questions(
+    url: &str,
+    agent: &str,
+    policy: &Policy,
+    what: &What<'_>,
+    way: Option<&Way>,
+    own: &[&str],
+) -> Vec<Vec<String>> {
+    let question = |range: Option<String>| {
+        let mut words = arguments(url, agent, policy, range, way);
+        // Right behind the first, which has to stay the first.
+        words.splice(1..1, own.iter().map(|word| (*word).to_owned()));
+        words
+    };
+    match what {
+        What::From(0) => vec![question(None)],
+        What::From(from) => vec![question(Some(format!("{from}-")))],
+        What::Parts(groups) => (groups.iter())
+            .map(|group| {
+                let parts = group.iter();
+                let parts = parts.map(|part| format!("{}-{}", part.start, part.end - 1));
+                question(Some(parts.collect::<Vec<_>>().join(",")))
+            })
+            .collect(),
+    }
+}
+
+/// Several of curl's questions as a file of its settings has them.
+fn settings(questions: &[Vec<String>]) -> Result<String, String> {
+    // The first question that fails is the last: what comes after it would be taken for its answer.
+    let mut text = String::from("fail-early\n");
+    for (index, words) in questions.iter().enumerate() {
+        if index > 0 {
+            text.push_str("next\n");
+        }
+        // Not `--disable`, which was said, and `--` stands before the address.
+        let mut words = words.iter().skip(1).peekable();
+        while let Some(word) = words.next() {
+            let name = match word.as_str() {
+                "--" => "url",
+                word => word.trim_start_matches('-'),
+            };
+            text.push_str(name);
+            // An address may begin as an option does, and only it follows `--`.
+            if let Some(value) = words.next_if(|value| name == "url" || !value.starts_with("--")) {
+                if value.contains(char::is_control) {
+                    return Err(format!("{value:?} is nothing to ask a server with"));
+                }
+                let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+                text.push_str(&format!(" = \"{value}\""));
+            }
+            text.push('\n');
+        }
+    }
+    Ok(text)
+}
+
 /// curl's arguments. It is told a way unless it is to follow the environment's proxy.
-fn arguments(url: &str, agent: &str, policy: &Policy, from: u64, way: Option<&Way>) -> Vec<String> {
+fn arguments(
+    url: &str,
+    agent: &str,
+    policy: &Policy,
+    range: Option<String>,
+    way: Option<&Way>,
+) -> Vec<String> {
     // No settings file of the user's, which only the first argument can say.
     let mut words: Vec<String> = [
         "--disable",
@@ -501,8 +639,8 @@ fn arguments(url: &str, agent: &str, policy: &Policy, from: u64, way: Option<&Wa
     if let Some(whole) = policy.whole {
         say("--max-time", whole.as_secs().to_string());
     }
-    if from > 0 {
-        say("--range", format!("{from}-"));
+    if let Some(range) = range {
+        say("--range", range);
     }
     say("--user-agent", agent.to_owned());
     match way {
@@ -604,6 +742,10 @@ fn join(from: &str, to: &str) -> String {
 struct Head {
     status: u16,
     location: Option<String>,
+    /// The first byte of the part that it has of a file, and the one after its last.
+    part: Option<(u64, u64)>,
+    /// What stands between the parts, when it has several.
+    boundary: Option<String>,
 }
 
 impl Head {
@@ -655,7 +797,7 @@ impl Head {
             .ok_or("the server gave no status")?;
         let mut head = Head {
             status,
-            location: None,
+            ..Head::default()
         };
         loop {
             let field = line()?;
@@ -671,9 +813,39 @@ impl Head {
                 if name.eq_ignore_ascii_case("location") {
                     head.location = Some(value.trim().to_owned());
                 }
+                if name.eq_ignore_ascii_case("content-range") {
+                    head.part = part_of(value.trim());
+                }
+                if name.eq_ignore_ascii_case("content-type") {
+                    head.boundary = boundary_of(value.trim());
+                }
             }
         }
     }
+}
+
+/// What `multipart/byteranges; boundary=it` says stands between the parts.
+fn boundary_of(value: &str) -> Option<String> {
+    let mut words = value.split(';').map(str::trim);
+    let kind = words.next()?;
+    if !kind.eq_ignore_ascii_case("multipart/byteranges") {
+        return None;
+    }
+    words.find_map(|word| {
+        let (name, value) = word.split_once('=')?;
+        let is_it = name.eq_ignore_ascii_case("boundary");
+        is_it.then(|| value.trim_matches('"').to_owned())
+    })
+}
+
+/// The part that `bytes 0-9/20` says.
+fn part_of(value: &str) -> Option<(u64, u64)> {
+    let part = value.strip_prefix("bytes")?.split('/').next()?.trim();
+    let (first, last) = part.split_once('-')?;
+    Some((
+        first.parse().ok()?,
+        last.parse::<u64>().ok()?.checked_add(1)?,
+    ))
 }
 
 #[cfg(test)]
@@ -689,7 +861,7 @@ mod tests {
     #[test]
     fn fr14_a_download_goes_the_way_the_host_says_and_checks_who_answers() {
         let policy = Policy::DOWNLOAD;
-        let direct = arguments(FILE, "DSX/1", &policy, 0, Some(&Way::Direct));
+        let direct = arguments(FILE, "DSX/1", &policy, None, Some(&Way::Direct));
         assert_eq!(direct[0], "--disable", "only the first word can say it");
         assert!(has(&direct, ["--proto", "=https"]));
         assert!(has(&direct, ["--user-agent", "DSX/1"]));
@@ -699,13 +871,13 @@ mod tests {
         }
 
         let proxy = Way::Http("proxy.example".into(), 8080);
-        let through = arguments(FILE, "DSX/1", &policy, 7, Some(&proxy));
+        let through = arguments(FILE, "DSX/1", &policy, Some("7-".into()), Some(&proxy));
         assert!(has(&through, ["--proxy", "http://proxy.example:8080"]));
         assert!(has(&through, ["--proxy-user", ":"]));
         assert!(through.contains(&"--proxy-anyauth".to_owned()));
         assert!(has(&through, ["--range", "7-"]));
         let socks = Way::Socks("fd00::1".into(), 1080);
-        let through = arguments(FILE, "DSX/1", &policy, 0, Some(&socks));
+        let through = arguments(FILE, "DSX/1", &policy, None, Some(&socks));
         assert!(has(&through, ["--proxy", "socks5h://[fd00::1]:1080"]));
     }
 
@@ -714,7 +886,7 @@ mod tests {
         let policy = Policy::document(1024);
         assert!(policy.https_only && !policy.follow_redirects);
         assert_eq!((policy.limit, policy.again), (Some(1024), 0));
-        let words = arguments(FILE, "DSX/1", &policy, 0, None);
+        let words = arguments(FILE, "DSX/1", &policy, None, None);
         assert!(has(&words, ["--max-time", "20"]));
         assert!(has(&words, ["--connect-timeout", "10"]));
         for refused in ["http://bank.example/a.json", "/etc/passwd", "ftp://a/b"] {
@@ -727,11 +899,55 @@ mod tests {
 
     #[test]
     fn fr14_a_url_that_looks_like_an_option_is_never_one() {
-        let words = arguments("--output=/a", "DSX/1", &Policy::DOWNLOAD, 0, None);
+        let words = arguments("--output=/a", "DSX/1", &Policy::DOWNLOAD, None, None);
         assert_eq!(words[words.len() - 2..], ["--", "--output=/a"]);
         let mut out = Vec::new();
         assert!(Web::new("DSX/1").fetch("--output=/a", &mut out).is_err());
         assert!(Web::new("DSX/1").fetch("ftp://a/b", &mut out).is_err());
+    }
+
+    #[test]
+    fn x_fr36_several_parts_are_asked_for_by_one_curl() {
+        let proxy = Way::Http("proxy.example".into(), 8080);
+        let what = What::Parts(&[&[0..10, 40..50], &[20..21, 30..32]]);
+        let url = "https://dsx.invalid/a\"b\\c";
+        let asked = questions(
+            url,
+            "DSX/1",
+            &Policy::DOWNLOAD,
+            &what,
+            Some(&proxy),
+            &["--own"],
+        );
+        let text = settings(&asked).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[..2], ["fail-early", "own"]);
+        let next = lines.iter().position(|line| *line == "next").unwrap();
+        let (first, second) = (&lines[..next], &lines[next + 1..]);
+        assert!(
+            first.contains(&"range = \"0-9,40-49\"") && second.contains(&"range = \"20-20,30-31\"")
+        );
+        for each in [first, second] {
+            for line in [
+                "url = \"https://dsx.invalid/a\\\"b\\\\c\"",
+                "proto = \"=https\"",
+                "proxy = \"http://proxy.example:8080\"",
+                "proxy-user = \":\"",
+                "include",
+                "silent",
+            ] {
+                assert!(each.contains(&line), "{line} in {each:?}");
+            }
+        }
+        let broken = questions(
+            "https://a/\nurl = b",
+            "DSX/1",
+            &Policy::DOWNLOAD,
+            &what,
+            None,
+            &[],
+        );
+        assert!(settings(&broken).is_err());
     }
 
     #[test]
@@ -774,7 +990,7 @@ mod tests {
         };
         let ok = Head {
             status: 200,
-            location: None,
+            ..Head::default()
         };
         let (head, body) = read(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nHTTP/ body");
         assert_eq!((head, &*body), (Ok(Some(ok)), &b"HTTP/ body"[..]));
@@ -785,11 +1001,18 @@ mod tests {
         let moved = Head {
             status: 302,
             location: Some("/f".into()),
+            ..Head::default()
         };
         assert_eq!((head, &*body), (Ok(Some(moved)), &b""[..]));
         let (head, body) = read(b"HTTP/1.1 407 Who\r\n\r\nwho are you");
         assert_eq!(head.unwrap().unwrap().status, 407);
         assert_eq!(body, b"who are you");
+        let (head, _) =
+            read(b"HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 5-9/20\r\n\r\n");
+        assert_eq!(head.unwrap().unwrap().part, Some((5, 10)));
+        for broken in ["bytes */20", "bytes 5", "5-9", "bytes 5-x/20", ""] {
+            assert_eq!(part_of(broken), None, "{broken}");
+        }
         assert_eq!(read(b"").0, Ok(None));
         assert!(read(b"<html>").0.is_err());
         assert!(read(b"HTTP/1.1 200 OK\r\nA: b\r\n").0.is_err());

@@ -67,6 +67,14 @@ pub trait Attach {
         Ok(())
     }
 
+    /// The kernel's code attached the `len` bytes at `guest` itself, where nothing was. Everything else here
+    /// has to know of them from now on.
+    fn noted(&self, _guest: u64, _len: u64) {}
+
+    /// The host has room for the whole piece that the page at `guest` is attached from: the kernel's code may
+    /// attach others of it, for as long as this one is there as it is now.
+    fn has_room(&self, _guest: u64) {}
+
     /// `memory`, which nothing is attached from any more, is about to go.
     fn release(&self, memory: Memory) -> Result<(), Self::Error>;
 

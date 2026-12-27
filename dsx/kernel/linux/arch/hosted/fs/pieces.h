@@ -19,6 +19,8 @@ struct pieces {
 	struct mutex showing;
 	/* What the kernel's log calls the file. */
 	const char *name;
+	/* What the file holds comes to the host's disk a piece at a time, once it is asked for. */
+	bool come;
 };
 
 void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages,
@@ -29,6 +31,13 @@ void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages
  * together there, or an error. May wait.
  */
 long pieces_access(struct pieces *pieces, pgoff_t page, void **address, unsigned long *pfn);
+
+/*
+ * Has the `length` bytes from byte `at` of the file be there, of a file whose pieces come, and waits for them
+ * without a lock that others need for other pieces. An error when they do not come, or when the task is to
+ * end. Nothing of such a file is read or shown before.
+ */
+int pieces_ready(struct pieces *pieces, u64 at, u64 length);
 
 /* Shows nothing of the file any more. Nobody has a page of it by then. */
 void pieces_end(struct pieces *pieces);

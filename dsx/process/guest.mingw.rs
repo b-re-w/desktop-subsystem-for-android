@@ -603,6 +603,8 @@ impl Process {
         self.next_queue(&none);
         let old = std::mem::replace(&mut memory.1, none);
         for change in old.take() {
+            // What the kernel's code attached goes with all the rest.
+            memory.0.note_left(&*self.compartment, &change);
             // It was made for this process, which never came to take it.
             if let Change::Give { handle, .. } = change {
                 // SAFETY: the kernel's process made the handle for this process alone, and only the
@@ -1200,7 +1202,11 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 request = Request::Frame(registers::frame(thread)?);
                 continue;
             }
-            Reply::SetFrame(frame) => registers::set_frame(thread, &frame)?,
+            Reply::SetFrame(frame) => {
+                if !inside.goes_back(process, thread, &frame) {
+                    registers::set_frame(thread, &frame)?;
+                }
+            }
             Reply::WantState => {
                 let area = thread.extended()?;
                 // One longer than the channel has room for is not told: the kernel hears 0.
@@ -1250,7 +1256,8 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 // The new program's thread is this one.
                 thread.begin(registers::START, registers::START)?;
                 let mut memory = process.memory.first();
-                memory.0.clear(compartment)?;
+                let (space, changes) = &mut *memory;
+                space.clear_with(compartment, changes)?;
                 if piece != 0 {
                     let at = changes_at - changes_at % VIEW;
                     // SAFETY: the kernel's process made the handle for this process alone, which has

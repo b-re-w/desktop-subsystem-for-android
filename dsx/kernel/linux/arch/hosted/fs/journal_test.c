@@ -115,6 +115,8 @@ static int __init journal_own_test(void)
 	if (!journal || !transaction || !disk || !queue || IS_ERR(file))
 		goto out;
 	file->f_mapping->host->i_blkbits = PAGE_SHIFT;
+	/* As a disk's: blocks are written through the kernel's own addresses. */
+	mapping_set_gfp_mask(file->f_mapping, GFP_USER);
 	queue->limits.logical_block_size = PAGE_SIZE;
 	disk->bd_mapping = file->f_mapping;
 	disk->bd_queue = queue;

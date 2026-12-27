@@ -1202,6 +1202,8 @@ const ADB_KEY_WAIT: Duration = Duration::from_secs(5);
 pub enum GuestPower {
     /// One hint, as the guest sent it.
     Hint(PowerHint),
+    /// The guest boots, or is ready now. Nobody has it start but who waits for it.
+    Boots(bool),
     /// The guest stopped: none of its modes or boosts is on any longer.
     Stopped,
     /// Whether any task window is shown on the host, as the host said it.
@@ -2271,6 +2273,7 @@ impl Session {
             retry_boot: false,
             start_again: false,
             silent_retried: false,
+            boots: false,
             links_in_android: false,
             link_gate: LinkGate::default(),
             next_clock_probe: Instant::now(),
@@ -6438,6 +6441,8 @@ struct Worker {
     /// Whether the start the user asked for has already had its one retry of a boot whose guest
     /// never ran.
     silent_retried: bool,
+    /// The host was told that the guest boots, and not yet that it is ready.
+    boots: bool,
     /// Whether web links open in the guest, as the user last said.
     links_in_android: bool,
     /// Keeps a flood of links from reaching the host.
@@ -6492,7 +6497,13 @@ impl Worker {
     fn apply_acts_with(&mut self, mut reason: Option<StopReason>) {
         for act in self.lifecycle.take_acts() {
             match act {
-                Act::State(state) => self.shared.set(state, reason.take()),
+                Act::State(state) => {
+                    // Before who waits for the state goes on.
+                    if state == SessionState::Active && std::mem::take(&mut self.boots) {
+                        self.shared.publish_power(GuestPower::Boots(false));
+                    }
+                    self.shared.set(state, reason.take())
+                }
                 Act::Screen(on) => {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
                     // While the host sleeps, a window that is shown goes on where it was.
@@ -8877,6 +8888,9 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = self.launcher.graphics_window();
         self.shared.boot_runs(self.launcher.vm_id());
+        // Its power HAL comes late in the boot, and says nothing of the boot itself.
+        self.boots = true;
+        self.shared.publish_power(GuestPower::Boots(true));
         let started = Instant::now();
         self.lifecycle.launched(started);
         // A new boot of Android: the root policy is read again and no app keeps a grace.

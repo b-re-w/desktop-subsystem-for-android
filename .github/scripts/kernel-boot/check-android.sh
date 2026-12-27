@@ -7,7 +7,7 @@
 #   check-android.sh --kernel <vmlinux> --programs <folder, as boot-android.sh takes it>
 #                    --image <image folder> --tests <folder of the checks' programs>
 #                    --work <folder for the user's volume and the mirror> --logs <folder>
-#                    [--start-timeout <seconds>]
+#                    [--start-timeout <seconds>] [--against <folder with another dsa-kernel and dsa-process>]
 #
 # DSA_ADB, DSA_MEDIA_PROBE, DSA_WIDGET_PROBE, DSA_ARM_PROBE, DSA_GMS_PROBE and DSA_GRAPHICS_TEST_APPS
 # name the adb and the apps the checks take.
@@ -25,6 +25,11 @@
 # to look at (hostd.log, compositor.log, devices.log, guest.log, android-console.log, and a folder
 # and the words of each check) is in a folder of its own under the logs.
 #
+# With --against nothing of that runs. The kernel's program and that of the guest's processes are changed for
+# another commit's and back, with one image and one kernel, and Android starts by turns with each: two runners
+# differ by more than two commits do. Each start resizes an app some times, and compare-resizes.py says what
+# came of it. A resize over its limit is no failure there, since both commits are only measured.
+#
 # The user's volume is an ext4 of this script's own, so /data can be filled without the computer's
 # disk being. For that and for a new Android, what DSA has of this user is removed first,
 # so it runs on GitHub's runners only.
@@ -33,7 +38,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/linux-session.sh"
 host="$(cd "$packaging/.." && pwd)"
-kernel="" programs="" image="" tests="" work="" logs="" start_timeout=1200
+kernel="" programs="" image="" tests="" work="" logs="" start_timeout=1200 against=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --kernel) kernel="$2" ;;
@@ -43,6 +48,7 @@ while [[ $# -gt 0 ]]; do
         --work) mkdir -p "$2"; work="$(cd "$2" && pwd)" ;;
         --logs) mkdir -p "$2"; logs="$(cd "$2" && pwd)" ;;
         --start-timeout) start_timeout="$2" ;;
+        --against) against="$(cd "$2" && pwd)" ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -177,6 +183,51 @@ third_start() {
     check overlays nfr3_the_idle_time_with_google_apps_is_measured_on_the_booted_image
     check overlays nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted_image
 }
+
+# One start by turns for each of the two commits, after one that nobody looks at, in which a new Android
+# makes what it makes once.
+turns=3 rounds=3
+resizes=(resize fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in_time_on_the_real_image)
+by_turns() {
+    local turn which from round whole order
+    grep -m1 'model name' /proc/cpuinfo | tee "$logs/cpu.txt"
+    start_android first || return 0
+    turn_developer_mode_on
+    check "${resizes[@]}"
+    stop_android
+    for turn in $(seq "$turns"); do
+        # Each is first as often as the other, but for one.
+        order=(other this)
+        if ((turn % 2 == 0)); then order=(this other); fi
+        for which in "${order[@]}"; do
+            from="$programs"
+            if [[ "$which" == other ]]; then from="$against"; fi
+            sudo install -m 0755 "$from"/{dsa-kernel,dsa-process} /usr/lib/dsa/bin/
+            start_android "$turn-$which" || return 0
+            whole="$start_logs"
+            for round in $(seq "$rounds"); do
+                # The app is displayed anew, which the check waits for.
+                if ((round > 1)); then "$DSA_ADB" shell am force-stop com.android.settings || true; fi
+                start_logs="$whole/round-$round"
+                mkdir -p "$start_logs"
+                check "${resizes[@]}"
+            done
+            start_logs="$whole"
+            stop_android
+        done
+    done
+}
+
+if [[ -n "$against" ]]; then
+    by_turns
+    for problem in "${problems[@]}"; do echo "::notice::$problem"; done
+    "$DSA_ADB" kill-server || true
+    close_session
+    python3 -I "$here/compare-resizes.py" "$logs" "$turns" "$rounds" > "$logs/compared.md" \
+        || { cat "$logs/compared.md"; echo "::error::not every turn was measured"; exit 1; }
+    tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" < "$logs/compared.md"
+    exit 0
+fi
 
 start_logs="$logs"
 check overlays fr32_the_mirror_is_written_with_the_small_builds

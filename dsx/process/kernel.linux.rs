@@ -218,7 +218,7 @@ fn let_go_of(kept: &Kept) {
 
 /// What the process `pid` runs and has mapped at `at`, in the host's words, for a message, with the flags of that
 /// mapping, which say whether it is looked after from outside.
-fn mapped_at(pid: libc::pid_t, at: u64) -> String {
+pub(crate) fn mapped_at(pid: libc::pid_t, at: u64) -> String {
     let runs = std::fs::read_link(format!("/proc/{pid}/exe"));
     let maps = match std::fs::read_to_string(format!("/proc/{pid}/smaps")) {
         Ok(maps) => maps,

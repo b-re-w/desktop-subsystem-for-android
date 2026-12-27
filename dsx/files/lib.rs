@@ -1,6 +1,9 @@
 //! Files: where the host keeps its own, safe access to a folder a user can change, and the
 //! user's folders shared with the guest.
 //!
+//! - [`bytes`]: bytes that are read from any place on, wherever they are.
+//! - [`pieces`] (Windows, Linux and macOS): a file whose content comes a piece at a time, once it is
+//!   asked for, and goes again.
 //! - [`paths`]: where the host keeps its files, a port each host fills in.
 //! - [`file_write`]: writing a file so that a reader never sees half of it.
 //! - [`file_names`]: a name a user reads, made into a file's name every host takes.
@@ -24,6 +27,7 @@
 //!   file can take on some hosts.
 //! - `user_rights` (Windows): what a user may do to a file, who need not be signed in.
 
+pub mod bytes;
 pub mod errno;
 pub mod file_names;
 pub mod file_share;
@@ -49,6 +53,8 @@ pub mod lent_file;
 ))]
 pub mod passing;
 pub mod paths;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod pieces;
 pub mod plain_file;
 #[cfg(windows)]
 #[path = "safe_fs.mingw.rs"]

@@ -56,6 +56,11 @@ unsigned long hosted_direct_copy(void *to, const void *from, unsigned long count
 #define hosted_direct_from	hosted_direct_copy
 #define hosted_direct_to	hosted_direct_copy
 bool hosted_ring(unsigned long cpu);
+/*
+ * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
+ */
+unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
+				  unsigned long base);
 #endif
 unsigned long hosted_direct_clear(void *user, unsigned long count, hosted_direct_told told);
 bool hosted_direct_word(u32 *word, u32 *old, u32 new, hosted_direct_told told);

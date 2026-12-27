@@ -52,6 +52,39 @@ fn fr44_the_host_is_asked_once_for_each_change_of_androids_speed() {
     );
 }
 
+/// The user waits for Android from the start on, and its power HAL is there only at the end of the boot.
+#[test]
+fn nfr4_android_boots_at_full_speed_from_the_start_on() {
+    let (hints, events) = std::sync::mpsc::channel();
+    for event in [
+        GuestPower::Boots(true),
+        GuestPower::Hint(on(mode::DISPLAY_INACTIVE)),
+        GuestPower::Boots(false),
+        // The next one that boots does not get to be ready.
+        GuestPower::Stopped,
+        GuestPower::Boots(true),
+        GuestPower::Stopped,
+        GuestPower::Hint(on(mode::LOW_POWER)),
+    ] {
+        hints.send(event).unwrap();
+    }
+    drop(hints);
+    let mut asked = Vec::new();
+    follow(events, "a", |wanted| {
+        asked.push(wanted);
+        Ok(())
+    });
+    assert_eq!(
+        asked,
+        [
+            Performance::Full,
+            Performance::Efficient,
+            Performance::Full,
+            Performance::Efficient,
+        ]
+    );
+}
+
 #[test]
 fn fr5_a_shown_window_never_runs_the_guest_frugally() {
     let now = Instant::now();

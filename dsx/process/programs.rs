@@ -110,6 +110,9 @@ pub fn guest() -> i32 {
         all(target_os = "macos", target_arch = "aarch64")
     ))]
     {
+        // A test build has one heap below for this program and the kernel's, which keeps the host's.
+        #[cfg(windows)]
+        dsx_base::heap::without_containers();
         // Not `std::io::stdin`: it keeps 8 KiB for as long as the process runs, and all that ever
         // comes is one line.
         let input = crate::input::standard();

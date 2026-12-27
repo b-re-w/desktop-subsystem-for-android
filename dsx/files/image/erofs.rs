@@ -62,6 +62,12 @@ pub enum Kind<'a> {
         parts: &'a [(u64, u64)],
         data: &'a mut dyn Read,
     },
+    /// A file that has its place on the disk now and its data later ([`Writer::lay`]): so long, and known to the
+    /// caller by this number.
+    Later {
+        size: u64,
+        file: u64,
+    },
     /// A symbolic link to this.
     Link(&'a [u8]),
     /// Another name of the file at this path, which came before.
@@ -95,6 +101,16 @@ pub struct Writer<W> {
     /// How far `out` is written, in whole blocks.
     blocks: u64,
     inodes: Vec<Inode>,
+    later: Vec<Later>,
+}
+
+/// Where the data of a [`Kind::Later`] belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Later {
+    /// The byte of the disk that it begins at. What is after it in its last block is zeros.
+    pub at: u64,
+    pub size: u64,
+    pub file: u64,
 }
 
 impl<W: Write + Seek> Writer<W> {
@@ -115,6 +131,7 @@ impl<W: Write + Seek> Writer<W> {
             out,
             blocks: 1,
             inodes: vec![root],
+            later: Vec::new(),
         })
     }
 
@@ -159,6 +176,7 @@ impl<W: Write + Seek> Writer<W> {
             Kind::Folder => (FOLDER, 0, 0),
             Kind::File { size, data } => (0o100_000, size, self.data(size, &[(0, size)], data)?),
             Kind::Holes { size, parts, data } => (0o100_000, size, self.data(size, parts, data)?),
+            Kind::Later { size, file } => (0o100_000, size, self.leave_room(size, file)?),
             Kind::Link(target) => {
                 if target.is_empty() || target.len() >= BLOCK {
                     return Err(wrong(format!("{} is a link to no path", show(path))));
@@ -380,6 +398,26 @@ impl<W: Write + Seek> Writer<W> {
         Ok(first)
     }
 
+    /// Has the room of a file whose data comes later, and gives its first block.
+    fn leave_room(&mut self, size: u64, file: u64) -> io::Result<u32> {
+        if size == 0 {
+            return Ok(0);
+        }
+        let first = self.next()?;
+        let blocks = size.div_ceil(BLOCK as u64);
+        if self.blocks + blocks > u64::from(u32::MAX) {
+            return Err(too_large());
+        }
+        self.pass(blocks * BLOCK as u64)?;
+        self.blocks += blocks;
+        self.later.push(Later {
+            at: u64::from(first) * BLOCK as u64,
+            size,
+            file,
+        });
+        Ok(first)
+    }
+
     /// Leaves out so many bytes, which are zeros.
     fn pass(&mut self, bytes: u64) -> io::Result<()> {
         match bytes {
@@ -402,7 +440,13 @@ impl<W: Write + Seek> Writer<W> {
     }
 
     /// Writes the inodes, the folders and the superblock. Gives the disk's length.
-    pub fn finish(mut self) -> io::Result<u64> {
+    pub fn finish(self) -> io::Result<u64> {
+        self.lay().map(|(length, _)| length)
+    }
+
+    /// As [`Writer::finish`], and gives where the data of each [`Kind::Later`] belongs, in the order of the
+    /// disk. One whose file another one replaced has room there that nothing names.
+    pub fn lay(mut self) -> io::Result<(u64, Vec<Later>)> {
         // What replaced files leave behind has no name, and is not written.
         let named: Vec<usize> = (0..self.inodes.len())
             .filter(|&at| at == 0 || self.inodes[at].names > 0)
@@ -496,7 +540,7 @@ impl<W: Write + Seek> Writer<W> {
         self.out.seek(SeekFrom::Start(SUPERBLOCK))?;
         self.out.write_all(&superblock)?;
         self.out.flush()?;
-        Ok(u64::from(blocks) * BLOCK as u64)
+        Ok((u64::from(blocks) * BLOCK as u64, self.later))
     }
 
     /// What is in a folder, as the disk has it: in each block first the entries, then their

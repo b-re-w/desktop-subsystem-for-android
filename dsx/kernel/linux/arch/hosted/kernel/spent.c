@@ -14,6 +14,7 @@
  *   hosted_spent: queued in the compartments: new pages 40000, ...; and not, as the queue was closed 9, ...
  *   hosted_inside: call 257: 60000 times to its end in 90000 us, 8000 times left after 40000 us
  *   hosted_spent: ciphers: files read 9000 pages in 9000 us, files written 4000 pages in 4100 us, ...
+ *   hosted_spent: pieces of files compared with their lists: 12000 in 530000 us
  *   hosted_spent: the processor's vectors: 20000 times, interrupts off for 2100 ns at most, 12 calls left their compartment for them
  *   hosted_spent: memcpy: 5000000 times up to 64 bytes, 200000 less than a page, 90000 pages, 600 MiB
  */
@@ -45,6 +46,8 @@
 #include <asm/stack.h>
 #include <asm/syscall.h>
 #include <asm/vectors.h>
+
+#include "../fs/calls_test.h"
 
 /* So that a check that compiles every file has nothing to compile in this one. */
 #ifdef CONFIG_HOSTED_TEST_SPENT
@@ -83,7 +86,11 @@ enum { ROW_MEMORY, ROW_REST, ROW_NONE, ROWS };
 static DEFINE_PER_CPU(struct row *, rows);
 static DEFINE_PER_CPU(struct told, told[HOSTED_SPENT_WHYS]);
 static DEFINE_PER_CPU(u64, touched[HOSTED_SPENT_TOUCHES]);
+/* How many touches of files had pages further on mapped with them, and how many KiB. */
+static DEFINE_PER_CPU(u64, further_times);
+static DEFINE_PER_CPU(u64, further_kib);
 static DEFINE_PER_CPU(struct did, ciphered[HOSTED_SPENT_CIPHERS]);
+static DEFINE_PER_CPU(struct did, compared);
 
 static const char *const cipher_names[HOSTED_SPENT_CIPHERS] = {
 	[HOSTED_SPENT_FILE_READ]	= "files read",
@@ -149,6 +156,7 @@ static const char *const queue_names[HOSTED_SPENT_QUEUES] = {
 	[HOSTED_SPENT_QUEUED_NEW]	 = "new pages",
 	[HOSTED_SPENT_QUEUED_BEHIND]	 = "new ones that the kernel's memory held something of",
 	[HOSTED_SPENT_QUEUED_AGAIN]	 = "its own once more",
+	[HOSTED_SPENT_QUEUED_AT_ONCE]	 = "and of all these put in the program's tables at once",
 	[HOSTED_SPENT_QUEUE_CLOSED]	 = "the queue was closed",
 	[HOSTED_SPENT_QUEUE_FULL]	 = "it was full",
 	[HOSTED_SPENT_QUEUE_BEHIND_FULL] = "too many held something",
@@ -186,9 +194,18 @@ void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write,
 	this_cpu_inc(touched[touch_of(before, after, anonymous, write, fault)]);
 }
 
+void hosted_spent_further(unsigned long bytes)
+{
+	if (!bytes)
+		return;
+	this_cpu_inc(further_times);
+	this_cpu_add(further_kib, bytes >> 10);
+}
+
 static void say_touched(char *line)
 {
 	unsigned int which, cpu;
+	u64 times = 0, kib = 0;
 	int length = 0;
 
 	for (which = 0; which < HOSTED_SPENT_TOUCHES; which++) {
@@ -199,13 +216,23 @@ static void say_touched(char *line)
 		length += scnprintf(line + length, LINE - length, "%s%s %llu", length ? ", " : "",
 				    touch_names[which], all);
 	}
-	pr_info("hosted_spent: touched: %s\n", line);
+	for_each_possible_cpu(cpu) {
+		times += READ_ONCE(per_cpu(further_times, cpu));
+		kib += READ_ONCE(per_cpu(further_kib, cpu));
+	}
+	pr_info("hosted_spent: touched: %s; with %llu of those of files %llu KiB further on were mapped\n",
+		line, times, kib);
 }
 
 /* Interrupts are off, and the queue's lock is held. */
 void hosted_spent_page_goes(bool behind)
 {
 	this_cpu_inc(queued[behind ? HOSTED_SPENT_QUEUED_BEHIND : HOSTED_SPENT_QUEUED_NEW]);
+}
+
+void hosted_spent_at_once(unsigned long pages)
+{
+	this_cpu_add(queued[HOSTED_SPENT_QUEUED_AT_ONCE], pages);
 }
 
 void hosted_spent_queued(const struct hosted_queue *queue, unsigned long space, unsigned long guest,
@@ -799,6 +826,29 @@ void hosted_spent_ciphered(enum hosted_spent_cipher what, u64 since)
 	put_cpu_ptr(ciphered);
 }
 
+void hosted_spent_compared(unsigned long pieces, u64 since)
+{
+	struct did *did = get_cpu_ptr(&compared);
+
+	did->times += pieces;
+	did->took += hosted_spent_now() - since;
+	put_cpu_ptr(&compared);
+}
+
+static void say_compared(void)
+{
+	struct did all = {};
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		all.times += READ_ONCE(per_cpu(compared, cpu).times);
+		all.took += READ_ONCE(per_cpu(compared, cpu).took);
+	}
+	if (all.times)
+		pr_info("hosted_spent: pieces of files compared with their lists: %llu in %llu us\n", all.times,
+			div_u64(all.took, NSEC_PER_USEC));
+}
+
 static void say_ciphers(void)
 {
 	struct did all[HOSTED_SPENT_CIPHERS] = {};
@@ -863,7 +913,10 @@ void hosted_spent_say(void)
 			why_names[why], all.times, all.runs, all.pages, all.known);
 	}
 	say_ciphers();
+	say_compared();
 	say_bytes();
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
+		data_test_say();
 }
 
 static int __init spent_start(void)

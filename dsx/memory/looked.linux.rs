@@ -126,6 +126,22 @@ enum Due {
     Away { to: u64 },
 }
 
+#[cfg(feature = "history")]
+impl Due {
+    fn name(self) -> &'static str {
+        match self {
+            Due::Zeros { write: true } => "made: zeros to write",
+            Due::Zeros { write: false } => "made: zeros to read",
+            Due::Shown => "made: the page of zeros",
+            Due::Free => "made: left to the host",
+            Due::As { .. } => "made: a copy",
+            Due::Rights { write: true } => "made: may be written",
+            Due::Rights { write: false } => "made: may be read alone",
+            Due::Away { .. } => "made: moved away",
+        }
+    }
+}
+
 /// Addresses that pages go to which the guest has no more. The host takes them back only from a thread of
 /// their process, but they are gone from the guest once they were moved, so nobody waits for that thread.
 struct Away {
@@ -135,6 +151,31 @@ struct Away {
     used: u64,
     /// The process was asked to give those back, and may be at it.
     going: bool,
+}
+
+/// What was done to the pages of a process, the last some hundred things: for a message about a change that the
+/// host refused.
+#[cfg(feature = "history")]
+#[derive(Default)]
+struct History {
+    /// The pass, what was done, where, and to how many bytes.
+    done: std::collections::VecDeque<(u64, &'static str, u64, u64)>,
+    passes: u64,
+}
+
+#[cfg(feature = "history")]
+impl History {
+    const MOST: usize = 512;
+
+    /// The things that were done to a page at the `len` bytes from `at`, the last at the end.
+    fn of(&self, at: u64, len: u64) -> String {
+        let its = |&&(_, _, from, bytes): &&(u64, &str, u64, u64)| meet(at, len, from, bytes);
+        let mut said = format!("pass {}; done there:", self.passes);
+        for (pass, what, from, bytes) in self.done.iter().filter(its) {
+            said += &format!(" [{pass}: {what}, {from:#x} for {bytes:#x}]");
+        }
+        said
+    }
 }
 
 /// The calls of an address space, some of them made from here.
@@ -156,6 +197,8 @@ pub struct Looked {
     away: Option<Away>,
     /// The rights of the pages that move next ([`Calls::protect_to_move`]).
     come_with: Option<(u64, u64, Access)>,
+    #[cfg(feature = "history")]
+    history: History,
 }
 
 /// Whether two runs of bytes have one in common.
@@ -221,7 +264,33 @@ impl Looked {
             told: None,
             away: None,
             come_with: None,
+            #[cfg(feature = "history")]
+            history: History::default(),
         }
+    }
+
+    /// Writes down that `what` is done to the `len` bytes from `at`, in a build that keeps that.
+    fn note(&mut self, _what: &'static str, _at: u64, _len: u64) {
+        #[cfg(feature = "history")]
+        {
+            let History { done, passes } = &mut self.history;
+            if done.len() == History::MOST {
+                done.pop_front();
+            }
+            done.push_back((*passes, _what, _at, _len));
+        }
+    }
+
+    /// `error`, of a change that the host refused at the `len` bytes from `at`, with all that is known of
+    /// them.
+    fn with_history(&self, error: Error, _at: u64, _len: u64) -> Error {
+        #[cfg(feature = "history")]
+        if error.kind() != ErrorKind::BrokenPipe {
+            let (kind, now) = (error.kind(), self.inner.said_of(_at));
+            let done = self.history.of(_at, _len);
+            return Error::new(kind, format!("{error}; {now}; {done}"));
+        }
+        error
     }
 
     /// `away` is looked after by the process itself, before any code of its guest runs, and used for
@@ -244,6 +313,8 @@ impl Looked {
             return Ok(());
         };
         let mut refused = Vec::new();
+        #[cfg(feature = "history")]
+        let mut made = Vec::new();
         for (at, len, what) in due {
             let done = match what {
                 // Written at once: a page of its own, rather than the host's page of zeros first.
@@ -278,7 +349,21 @@ impl Looked {
                     })
                 }
             };
-            done.map_err(|error| failed(error, &format!("{what:?}"), at, len))?;
+            if let Err(error) = done {
+                let error = failed(error, &format!("{what:?}"), at, len);
+                // Those of this very pass too.
+                #[cfg(feature = "history")]
+                for (what, at, len) in made {
+                    self.note(what, at, len);
+                }
+                return Err(self.with_history(error, at, len));
+            }
+            #[cfg(feature = "history")]
+            made.push((what.name(), at, len));
+        }
+        #[cfg(feature = "history")]
+        for (what, at, len) in made {
+            self.note(what, at, len);
         }
         for (at, len) in refused {
             self.mark(at, len, How::Open);
@@ -292,6 +377,7 @@ impl Looked {
     /// host has no more mappings for the process they are not, and the process has to do what is next.
     fn take_back(&mut self, at: u64, len: u64, stay: bool) -> Result<bool> {
         self.settle()?;
+        self.note("looked after again", at, len);
         if stay {
             // Before: one that is looked after and not there can be written by nobody, and the kernel may
             // be about to.
@@ -364,10 +450,18 @@ impl Looked {
     /// No thread takes pages away from the pages from `at` any more: those that are there still go now.
     fn empty_for(&mut self, at: u64, len: u64) -> Result<()> {
         if let Some((from, bytes)) = self.going.take_if(|it| meet(at, len, it.0, it.1)) {
+            self.note("emptied, as it was to be told", from, bytes);
             self.inner.empty(from, bytes)?;
         }
         if let Some((from, bytes, thread)) = self.told.take_if(|it| meet(at, len, it.0, it.1)) {
-            if thread.takes_back()? {
+            let there = thread.takes_back();
+            let there = there.map_err(|error| self.with_history(error, from, bytes))?;
+            let what = match there {
+                true => "emptied, as its thread had not",
+                false => "its thread had emptied it",
+            };
+            self.note(what, from, bytes);
+            if there {
                 self.inner.empty(from, bytes)?;
             }
         }
@@ -451,10 +545,12 @@ impl Looked {
         };
         if let Some(thread) = self.thread.clone() {
             if thread.empties(at, len) {
+                self.note("its thread is told to empty it", at, len);
                 self.told = Some((at, len, thread));
                 return Ok(());
             }
         }
+        self.note("emptied, as its thread has others", at, len);
         self.inner.empty(at, len)?;
         self.inner.finish()
     }
@@ -585,6 +681,7 @@ impl Looked {
             return self.inner.map(at, len, NO_ACCESS, Shows::Nothing);
         }
         if how != How::Missing {
+            self.note("emptied", at, len);
             self.inner.empty(at, len)?;
         }
         if matches!(how, How::Aside { .. }) {
@@ -707,6 +804,14 @@ impl Looked {
 impl Calls for Looked {
     fn map(&mut self, address: u64, len: u64, access: Access, shows: Shows) -> Result<()> {
         self.settle_for(address, len)?;
+        let what = match shows {
+            Shows::Nothing => "nothing is there",
+            Shows::Fresh => "a new page",
+            Shows::Empty => "an empty place",
+            Shows::Pool(_) => "a page of the pool",
+            Shows::File { .. } => "a page of a file",
+        };
+        self.note(what, address, len);
         match shows {
             Shows::Nothing => self.map_nothing(address, len),
             Shows::Fresh => self.map_fresh(address, len, access),
@@ -758,6 +863,8 @@ impl Calls for Looked {
     fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()> {
         self.settle_for(from, len)?;
         self.settle_for(to, len)?;
+        self.note("moved from here", from, len);
+        self.note("moved to here", to, len);
         // What pages leave and where they come to are not looked after.
         self.forget(from, len, true)?;
         self.pages.cut(to, len / PAGE);
@@ -815,6 +922,10 @@ impl Calls for Looked {
     }
 
     fn finish(&mut self) -> Result<()> {
+        #[cfg(feature = "history")]
+        {
+            self.history.passes += 1;
+        }
         self.settle()?;
         self.tell()?;
         self.give_back()
@@ -845,6 +956,11 @@ impl Calls for Looked {
     fn look_after(&mut self, at: u64, len: u64, still: bool) -> Result<()> {
         // An error of what was asked for before is not one of this.
         self.settle()?;
+        let what = match still {
+            true => "looked after from now on, while no code runs",
+            false => "looked after from now on",
+        };
+        self.note(what, at, len);
         let Some(outside) = &self.outside else {
             return Ok(());
         };
@@ -967,6 +1083,7 @@ impl Calls for Looked {
 
     fn leave_alone(&mut self, at: u64, len: u64) -> Result<()> {
         self.settle_for(at, len)?;
+        self.note("left alone", at, len);
         self.pages.cut(at, len / PAGE);
         Ok(())
     }
@@ -974,6 +1091,7 @@ impl Calls for Looked {
     fn leave_all(&mut self) -> Result<()> {
         self.empty_for(0, u64::MAX)?;
         self.settle()?;
+        self.note("all let go of", 0, u64::MAX);
         let looked = std::mem::take(&mut self.pages);
         for (at, len) in joined(looked.all().map(|(at, pages, _)| (at, pages * PAGE))) {
             self.inner.map(at, len, NO_ACCESS, Shows::Nothing)?;

@@ -71,6 +71,20 @@ pub enum Change {
         own: u64,
         access: Access,
     },
+    /// As [`Change::MapOwn`] of new pages, which the kernel's code in the process's compartment attached
+    /// itself, where the process had said that there is room ([`Change::Whole`]). All that is left is to know
+    /// of them, in their turn among the changes, so nobody waits for it.
+    Noted {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        own: u64,
+        access: Access,
+    },
+    /// The process is to have room for the whole piece (64 KiB) of its own memory that the page at `own` is
+    /// in, and to say so where that page is attached, at `guest` ([`crate::Attach::has_room`]). The kernel gives
+    /// the others of the piece to nobody else. Room is what the host promises, and no memory.
+    Whole { guest: u64, at: u64, own: u64 },
     /// Nothing is at `guest` for `pages` pages any more.
     Unmap { guest: u64, pages: u64 },
     /// What the process has in `pages` pages from `guest` it may not write any more. Every page
@@ -166,6 +180,13 @@ impl Change {
                 own,
                 ..
             }
+            | Change::Noted {
+                guest,
+                pages,
+                at,
+                own,
+                ..
+            }
             | Change::Bring {
                 guest,
                 pages,
@@ -179,6 +200,9 @@ impl Change {
                 own,
             } => {
                 guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
+            }
+            Change::Whole { guest, at, own } => {
+                guest % PAGE == 0 && in_pool(at, 1) && in_pool(own, 1)
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,

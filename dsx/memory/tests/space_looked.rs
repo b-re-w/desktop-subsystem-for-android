@@ -439,6 +439,172 @@ fn nfr4_a_copy_of_a_page_asks_nothing_of_the_process() {
     }
 }
 
+/// Eight pages side by side whose places in the pool are not, each with its own number in it.
+fn apart(g: &mut Guest) -> [Change; 8] {
+    let places = [30, 9, 22, 3, 41, 17, 12, 36];
+    let pages =
+        std::array::from_fn(|index| own(g.page(20 + index as u64), 1, places[index] * PAGE, BOTH));
+    g.asks(&pages);
+    for index in 0..8 {
+        assert!(g.write(g.page(20 + index), [index as u8 + 1; 8]));
+    }
+    pages
+}
+
+/// The page that `mapped` maps is free.
+fn frees(mapped: &Change) -> Change {
+    let Change::MapOwn { at, .. } = *mapped else {
+        panic!("it maps no page of the process's own: {mapped:?}");
+    };
+    Change::Drop {
+        pages: 1,
+        at,
+        own: at,
+    }
+}
+
+/// A collector of garbage gives back what it moved everything out of. The kernel takes many addresses away at
+/// once and then says page by page which are free, as their places in the pool lie apart. They go together, in
+/// whatever order that is said, and with the addresses where it comes with them.
+#[test]
+fn nfr4_pages_that_lie_apart_in_the_pool_go_together() {
+    for looked in [false, true] {
+        for (order, most) in [([0, 1, 2, 3, 4, 5, 6, 7], 1), ([7, 6, 5, 4, 3, 2, 1, 0], 2)] {
+            for at_once in [true, false] {
+                let mut g = guest(looked);
+                let pages = apart(&mut g);
+                let gone = Change::Unmap {
+                    guest: g.page(20),
+                    pages: 8,
+                };
+                let free = order.map(|index: usize| frees(&pages[index]));
+                let asked = match at_once {
+                    true => {
+                        let all: Vec<Change> = [gone].into_iter().chain(free).collect();
+                        g.asks(&all)
+                    }
+                    false => {
+                        let first = g.asks(&[gone]);
+                        assert!(first == 1, "{first} calls to keep them out of reach");
+                        first + g.asks(&free) - 1
+                    }
+                };
+                // Where the host looks after the addresses, they are given back and made ready as well.
+                let most = if looked { 4 } else { most };
+                assert!(asked <= most, "{asked} calls: {looked} {order:?} {at_once}");
+                for index in 19..29 {
+                    assert_eq!(g.read(g.page(index)), None, "page {index}");
+                }
+                g.asks(&pages);
+                for index in 20..28 {
+                    assert_eq!(g.read(g.page(index)), Some([0; 8]), "page {index}");
+                }
+            }
+        }
+    }
+}
+
+/// Of the pages whose addresses go, those that are not free yet keep what is in them, also when a page that is
+/// free is in between.
+#[test]
+fn nfr4_a_page_that_is_kept_among_those_that_go_has_its_bytes() {
+    for looked in [false, true] {
+        for free in [&[0, 1, 2][..], &[1, 2, 5], &[7], &[3, 0]] {
+            let mut g = guest(looked);
+            let pages = apart(&mut g);
+            let gone = Change::Unmap {
+                guest: g.page(20),
+                pages: 8,
+            };
+            let frees = free.iter().map(|&index| frees(&pages[index]));
+            let changes: Vec<Change> = [gone].into_iter().chain(frees).collect();
+            g.asks(&changes);
+            for index in 20..28 {
+                assert_eq!(g.read(g.page(index)), None, "page {index}");
+            }
+            g.asks(&pages);
+            for index in 0..8 {
+                let kept = if free.contains(&index) {
+                    0
+                } else {
+                    index as u8 + 1
+                };
+                let found = g.read(g.page(20 + index as u64));
+                assert_eq!(found, Some([kept; 8]), "page {index}, free {free:?}");
+            }
+        }
+    }
+}
+
+/// A pass that ends with an error leaves nothing for the next one, whatever it had still to ask for.
+#[test]
+fn nfr5_a_pass_that_failed_leaves_nothing_to_the_next() {
+    // It names a page behind the pool's end.
+    let wrong = own(GUEST, 1, POOL, BOTH);
+    for left in 0..4 {
+        let mut g = guest(false);
+        let pages = apart(&mut g);
+        let gone = Change::Unmap {
+            guest: g.page(20),
+            pages: 8,
+        };
+        let Change::MapOwn { at, .. } = pages[0] else {
+            panic!("it maps a page");
+        };
+        let before = match left {
+            // Addresses that go, pages that are free there, and one that is to move.
+            0 => vec![gone],
+            1 => vec![gone, frees(&pages[3]), frees(&pages[4])],
+            2 => vec![gone, own(g.page(40), 1, at, BOTH)],
+            _ => vec![Change::Copy {
+                at: 45 * PAGE,
+                from: at,
+            }],
+        };
+        let all: Vec<Change> = before.iter().copied().chain([wrong]).collect();
+        g.space.apply(&all).unwrap_err();
+        assert_eq!(g.asks(&[]), 0, "after {before:?}");
+    }
+}
+
+/// A program moves many of its pages at once, as a collector of garbage does before it begins. They are moved
+/// together, wherever in the pool they are, and also by less than there are of them.
+#[test]
+fn nfr4_pages_that_lie_apart_in_the_pool_move_together() {
+    for looked in [false, true] {
+        for by in [12, 1, 3, 8] {
+            let mut g = guest(looked);
+            let pages = apart(&mut g);
+            let gone = Change::Unmap {
+                guest: g.page(20),
+                pages: 8,
+            };
+            let moved = pages.map(|page| match page {
+                Change::MapOwn { guest, at, .. } => own(guest + by * PAGE, 1, at, BOTH),
+                other => other,
+            });
+            let changes: Vec<Change> = [gone].into_iter().chain(moved).collect();
+            let asked = g.asks(&changes);
+            if by >= 8 && !looked {
+                // Kept out of reach, moved, nothing left there, and to be written again.
+                assert!(asked <= 4, "{asked} calls to move them by {by}");
+            }
+            for index in 0..8 {
+                let (from, to) = (g.page(20 + index), g.page(20 + index + by));
+                assert_eq!(
+                    g.read(to),
+                    Some([index as u8 + 1; 8]),
+                    "page {index} by {by}"
+                );
+                assert!(g.write(to, [index as u8 + 9; 8]));
+                if index < by {
+                    assert_eq!(g.read(from), None, "page {index} by {by}");
+                }
+            }
+        }
+    }
+}
+
 /// The first write to a page that another process shares finds a copy in its place, and the page itself is
 /// kept for the other one. The process is asked for the places those are kept at, once for many.
 #[test]

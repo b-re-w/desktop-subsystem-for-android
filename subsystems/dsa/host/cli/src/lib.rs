@@ -4998,8 +4998,11 @@ pub fn describe_settings(report: &SettingsReport) -> String {
 /// `host` has each process by itself. Its `working_set_kb` counts what it shares too, so their
 /// sum is no total. `ballooned_kb` is memory added while Android ran that the host has taken back.
 ///
-/// `not_in_ram_kb` is in no total: what the processes have of their own that the host packed, wrote to
-/// its disk or never had to give, which it does not tell apart.
+/// `not_in_ram_kb` is in no total: what the processes have of their own and do not hold. `moved_kb` of it
+/// the host packed or wrote to its disk, `unheld_kb` is in RAM and no process holds it, and the rest was
+/// never touched; both are null when the host does not say. So the three measures are `total_kb` for what
+/// is in RAM, `with_moved_kb` for that and what the host moved, and `private_committed_kb` for what is
+/// committed to the processes alone.
 pub fn memory_json(memory: &MemorySnapshot) -> Value {
     dsa_host_core::memory::snapshot_json(memory)
 }

@@ -2690,6 +2690,14 @@ pub struct HostProcessMemory {
     pub private_working_set_kb: u64,
     #[prost(bool, tag = "7")]
     pub private_working_set_known: bool,
+    /// Of private_kb, in KiB, when elsewhere_known is set: what the host packed or wrote to its disk, and
+    /// what is in RAM and no process holds. The rest that is not in private_working_set_kb was never touched.
+    #[prost(uint64, tag = "9")]
+    pub moved_kb: u64,
+    #[prost(uint64, tag = "10")]
+    pub unheld_kb: u64,
+    #[prost(bool, tag = "11")]
+    pub elsewhere_known: bool,
 }
 /// The kernel's process asks which program the guest's processes known by a name run from
 /// (GuestProgram). It asks as the first of them starts, and again for the next one once it said

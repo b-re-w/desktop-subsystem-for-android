@@ -111,7 +111,8 @@ fetched source, and stops when a file of them is found.
 
 An entry of the table that no file of XNU calls is not implemented: it stops the kernel and says
 its name. NFS with Kerberos needs ciphertext stealing, which neither library has, so the NFS
-server is left out. The licences of the kernel and of both libraries are put beside the kernel
+server is left out. The licences of the kernel, of both libraries and of the headers of minidarwin
+(MIT) are put beside the kernel
 (`out/licences`), and go wherever it goes.
 
 ## A compiler that knows types

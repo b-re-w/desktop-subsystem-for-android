@@ -7,6 +7,7 @@
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/pgsize_migration.h>
 #include <linux/atomic.h>
 #include <linux/cleanup.h>
 #include <linux/cpumask.h>
@@ -17,6 +18,7 @@
 #include <linux/minmax.h>
 #include <linux/mm_types.h>
 #include <linux/pagemap.h>
+#include <linux/pgsize_migration.h>
 #include <linux/pgtable.h>
 #include <linux/rcupdate.h>
 #include <linux/rmap.h>
@@ -119,6 +121,11 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.devices_due = false;
 	mm->context.device_holds = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
+	spin_lock_init(&mm->context.room_lock);
+	mm->context.room = 0;
+	mm->context.room_left = 0;
+	mm->context.room_at = 0;
+	mm->context.room_guest = 0;
 	mm->context.held = NULL;
 	mm->context.walks = NULL;
 	mm->context.passes = NULL;
@@ -326,6 +333,7 @@ static void space_over(struct mm_struct *mm)
 		return;
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
+	hosted_room_ends(mm, true);
 	hosted_pass_end(mm);
 	/* A call to the process that ends only now holds the address space, and tells nothing (mm/state.c). */
 	spin_lock(&mm->context.telling);
@@ -855,6 +863,54 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 #define AROUND	(64UL << 10)
 
 /*
+ * The most that it maps further on, where the program goes through the file. Each block would be a fault of
+ * its own else: a way out of the compartment, the kernel's work, a pass over the process's changes and a way
+ * back.
+ */
+#define FURTHEST	(8 * AROUND)
+
+/* Whether the table at `first`, whose first entry is for `low`, has a page at `address`. */
+static bool has_page(const pte_t *first, unsigned long low, unsigned long address)
+{
+	return !pte_none(ptep_get((pte_t *)first + ((address - low) >> PAGE_SHIFT)));
+}
+
+/*
+ * From where to where the pages of a file are to be mapped with those around `address`, which are mapped
+ * already. When the ones right before them are there, the program comes from there, and as much is mapped behind
+ * as it has without a gap before; and the other way round. So what is mapped and not used is never more than what
+ * was mapped as the program came to it, and a program that touches here and there gets the pages around alone. It
+ * all is in the one table of `pmd`, and ends where the mapping has no more of the file.
+ */
+static void further(struct vm_area_struct *vma, pmd_t *pmd, unsigned long address, unsigned long *from,
+		    unsigned long *to)
+{
+	unsigned long table = ALIGN_DOWN(address, PMD_SIZE), low, high, at;
+	unsigned long block = ALIGN_DOWN(address, AROUND);
+	unsigned long before = 0, after = 0;
+	pte_t *first;
+
+	low = max(table, vma->vm_start);
+	high = min3(table + PMD_SIZE, vma->vm_end, vma->vm_start + (vma_data_pages(vma) << PAGE_SHIFT));
+	*from = max(block, low);
+	*to = min(block + AROUND, high);
+	first = pte_offset_map(pmd, table);
+	if (!first)
+		return;
+	for (at = *from; at > low && before < FURTHEST && has_page(first, table, at - PAGE_SIZE);
+	     at -= min(at - low, AROUND))
+		before += AROUND;
+	for (at = *to; at < high && after < FURTHEST && has_page(first, table, at); at += AROUND)
+		after += AROUND;
+	pte_unmap(first);
+	/* With both there it only fills a gap. */
+	if (before && !after && *to < high)
+		*to = min(high, *to + before);
+	else if (after && !before && *from > low)
+		*from = max(low, *from - min(*from, after));
+}
+
+/*
  * A process made by fork has its maker's pages in its tables, each marked as not used by it, and
  * the kernel marks pages so too when it looks which of them are used. Each would come to the kernel
  * as a fault of its own. One fault costs far more than attaching a page with another, so the pages
@@ -969,29 +1025,10 @@ void hosted_space_alone(struct vm_area_struct *vma, unsigned long address)
 		tell(mm, from, to);
 }
 
-/*
- * The memory manager maps the pages around the one a program touches when a file's pages are in the
- * kernel's cache, and not when they are pages of a device (DAX): there each would be a fault of its
- * own, in every program that maps the file. A page of a file that is only read is the host's own,
- * and it is there whether or not a program maps it, so mapping the ones around it takes no memory.
- * The file system is asked for each that is not mapped yet, as a fault of that page would ask it,
- * without the program's thread leaving for the kernel and coming back.
- */
-bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
+/* Maps the pages of a file system's own (DAX) from `at` to `end` that are not mapped yet, up to one it cannot give. */
+static void show(struct vm_area_struct *vma, pmd_t *pmd, unsigned long at, unsigned long end)
 {
-	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
-	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
-	struct mm_struct *mm = vma->vm_mm;
-	unsigned long at;
-	pmd_t *pmd;
-
-	if (!vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
-		return false;
-	/* The bytes are in one table: they are aligned, and a table holds a multiple of them. */
-	pmd = table_of(mm, address);
-	if (!pmd)
-		return false;
-	for (at = start; at < end; at += PAGE_SIZE) {
+	for (; at < end; at += PAGE_SIZE) {
 		struct vm_fault fault = {
 			.vma		= vma,
 			.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
@@ -1015,8 +1052,85 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 		if ((answer & VM_FAULT_ERROR) || !(answer & VM_FAULT_NOPAGE))
 			break;
 	}
-	sync(mm, start, end, HOSTED_SPENT_FAULT, false);
+}
+
+/*
+ * The memory manager maps the pages around the one a program touches when a file's pages are in the
+ * kernel's cache, and not when they are pages of a device (DAX): there each would be a fault of its
+ * own, in every program that maps the file. A page of a file that is only read is the host's own,
+ * and it is there whether or not a program maps it, so mapping the ones around it takes no memory.
+ * The file system is asked for each that is not mapped yet, as a fault of that page would ask it,
+ * without the program's thread leaving for the kernel and coming back.
+ */
+bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long from, to;
+	pmd_t *pmd;
+
+	if (!vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
+		return false;
+	/* The bytes are in one table: they are aligned, and a table holds a multiple of them. */
+	pmd = table_of(mm, address);
+	if (!pmd)
+		return false;
+	further(vma, pmd, address, &from, &to);
+	/* Those around it first: a page that the file system cannot give ends either. */
+	show(vma, pmd, start, end);
+	if (to > end)
+		show(vma, pmd, end, to);
+	if (from < start)
+		show(vma, pmd, from, start);
+	hosted_spent_further(start - min(from, start) + max(to, end) - end);
+	sync(mm, min(from, start), max(to, end), HOSTED_SPENT_FAULT, false);
 	return true;
+}
+
+/* Has the pages of the file mapped from `start` to `end` that are in the kernel's cache. */
+static void map_cached(struct vm_area_struct *vma, pmd_t *pmd, unsigned long start, unsigned long end)
+{
+	struct vm_fault fault = {
+		.vma		= vma,
+		.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
+		.pgoff		= linear_page_index(vma, start),
+		.address	= start,
+		.real_address	= start,
+		.pmd		= pmd,
+	};
+
+	rcu_read_lock();
+	vma->vm_ops->map_pages(&fault, fault.pgoff, linear_page_index(vma, end - PAGE_SIZE));
+	rcu_read_unlock();
+}
+
+/*
+ * The memory manager mapped the pages around the one at `address`, those of them that are in the cache. This maps
+ * the ones further on (further()), of which it reads none. The caller holds the lock of the address space.
+ */
+void hosted_space_further(struct vm_area_struct *vma, unsigned long address)
+{
+	struct hosted_mapped mapped = { .start = ULONG_MAX };
+	struct hosted_mapped *before = current->thread.mapped;
+	unsigned long start = ALIGN_DOWN(address, AROUND), from, to;
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmd = table_of(mm, address);
+
+	if (!pmd || !vma->vm_file || !vma->vm_ops->map_pages || uffd_disable_fault_around(vma))
+		return;
+	further(vma, pmd, address, &from, &to);
+	if (to <= start + AROUND && from >= max(start, vma->vm_start))
+		return;
+	/* The host is told of them all at once, with the lock of the table free. */
+	current->thread.mapped = &mapped;
+	if (to > start + AROUND)
+		map_cached(vma, pmd, start + AROUND, to);
+	else
+		map_cached(vma, pmd, from, start);
+	current->thread.mapped = before;
+	hosted_spent_further(to > start + AROUND ? to - start - AROUND : start - from);
+	hosted_space_mapped(mm, &mapped);
 }
 
 /*

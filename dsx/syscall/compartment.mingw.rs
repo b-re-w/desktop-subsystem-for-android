@@ -6,6 +6,7 @@
 #![allow(non_upper_case_globals)]
 
 use crate::counter::{host as counter, Unsure};
+use crate::host_calls::{self, Kind};
 use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Ran};
 use crate::steps::Steps;
@@ -165,9 +166,12 @@ impl Partition {
         let now = unsafe { core::arch::x86_64::_rdtsc() };
         let value = Aligned(WHV_REGISTER_VALUE { Reg64: now });
         // SAFETY: one name and one value, as the call is told.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(self.handle, 0, &WHvX64RegisterTsc, 1, &value.0)
-        })?;
+        check(
+            "WHvSetVirtualProcessorRegisters",
+            host_calls::of(Kind::Write, || unsafe {
+                WHvSetVirtualProcessorRegisters(self.handle, 0, &WHvX64RegisterTsc, 1, &value.0)
+            }),
+        )?;
         // SAFETY: the call takes the partition's handle.
         check("WHvResumePartitionTime", unsafe {
             WHvResumePartitionTime(self.handle)
@@ -181,11 +185,11 @@ impl Partition {
         let read = |name: WHV_REGISTER_NAME| {
             let mut value = Aligned(WHV_REGISTER_VALUE::default());
             // SAFETY: one name and one value, as the call is told, and any 16 bytes are both words.
-            unsafe {
+            host_calls::of(Kind::Look, || unsafe {
                 let code =
                     WHvGetVirtualProcessorRegisters(self.handle, index, &name, 1, &mut value.0);
                 (code >= 0).then_some(value.0.Reg128.Anonymous)
-            }
+            })
             .map_or([u64::MAX; 2], |words| [words.Low64, words.High64])
         };
         let [interruption, _] = read(WHvRegisterPendingInterruption);
@@ -208,9 +212,12 @@ impl Partition {
     ) -> Result<(), Error> {
         let value = Aligned(value);
         // SAFETY: one name and one value, as the call is told.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(self.handle, index, &name, 1, &value.0)
-        })
+        check(
+            "WHvSetVirtualProcessorRegisters",
+            host_calls::of(Kind::Write, || unsafe {
+                WHvSetVirtualProcessorRegisters(self.handle, index, &name, 1, &value.0)
+            }),
+        )
     }
 
     /// How many of [`REGISTERS`] make up a thread of this partition.
@@ -222,29 +229,35 @@ impl Partition {
     fn values(&self, index: u32) -> Result<Saved, Error> {
         let mut values = Saved([WHV_REGISTER_VALUE::default(); REGISTERS.len()]);
         // SAFETY: both arrays have as many entries as the call is told.
-        check("WHvGetVirtualProcessorRegisters", unsafe {
-            WHvGetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                REGISTERS.as_ptr(),
-                self.kept(),
-                values.0.as_mut_ptr(),
-            )
-        })?;
+        check(
+            "WHvGetVirtualProcessorRegisters",
+            host_calls::of(Kind::Read, || unsafe {
+                WHvGetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    REGISTERS.as_ptr(),
+                    self.kept(),
+                    values.0.as_mut_ptr(),
+                )
+            }),
+        )?;
         Ok(values)
     }
 
     fn set_values(&self, index: u32, values: &Saved) -> Result<(), Error> {
         // SAFETY: both arrays have as many entries as the call is told.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                REGISTERS.as_ptr(),
-                self.kept(),
-                values.0.as_ptr(),
-            )
-        })
+        check(
+            "WHvSetVirtualProcessorRegisters",
+            host_calls::of(Kind::Write, || unsafe {
+                WHvSetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    REGISTERS.as_ptr(),
+                    self.kept(),
+                    values.0.as_ptr(),
+                )
+            }),
+        )
     }
 
     /// Has `asks` ask the code of a line that processor `index` runs, for what its counter has more than
@@ -367,15 +380,18 @@ impl Partition {
         }
         let names = names.map(|(name, _)| name);
         // SAFETY: both arrays have as many entries as the call is told.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                names.as_ptr(),
-                names.len() as u32,
-                values.0.as_ptr(),
-            )
-        })?;
+        check(
+            "WHvSetVirtualProcessorRegisters",
+            host_calls::of(Kind::Write, || unsafe {
+                WHvSetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    names.as_ptr(),
+                    names.len() as u32,
+                    values.0.as_ptr(),
+                )
+            }),
+        )?;
         loop {
             match partition::Hypervisor::run(self, index)? {
                 Ran::Left(Left::Halted { .. }) => return Ok(None),
@@ -564,17 +580,23 @@ unsafe impl partition::Hypervisor for Partition {
         }
         // SAFETY: the caller keeps the memory valid until it is detached.
         self.steps.time("WHvMapGpaRange", || {
-            check("WHvMapGpaRange", unsafe {
-                WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
-            })
+            check(
+                "WHvMapGpaRange",
+                host_calls::of(Kind::Map, || unsafe {
+                    WHvMapGpaRange(self.handle, memory as *const c_void, at, len, flags)
+                }),
+            )
         })
     }
 
     fn unmap(&self, at: u64, len: u64) -> Result<(), Error> {
         // SAFETY: the call takes plain values.
-        check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.handle, at, len)
-        })
+        check(
+            "WHvUnmapGpaRange",
+            host_calls::of(Kind::Map, || unsafe {
+                WHvUnmapGpaRange(self.handle, at, len)
+            }),
+        )
     }
 
     /// Otherwise the hypervisor takes up each page when the code first touches it, which takes
@@ -613,15 +635,17 @@ unsafe impl partition::Hypervisor for Partition {
         };
         let ask = |ranges: &[WHV_MEMORY_RANGE_ENTRY]| {
             // SAFETY: the ranges and the buffer live across the call, which takes their sizes.
-            self.steps.time("WHvAdviseGpaRange", || unsafe {
-                advise(
-                    self.handle,
-                    ranges.as_ptr(),
-                    ranges.len() as u32,
-                    WHvAdviseGpaRangeCodePopulate,
-                    (&how as *const WHV_ADVISE_GPA_RANGE_POPULATE).cast(),
-                    size_of::<WHV_ADVISE_GPA_RANGE_POPULATE>() as u32,
-                )
+            self.steps.time("WHvAdviseGpaRange", || {
+                host_calls::of(Kind::TakeUp, || unsafe {
+                    advise(
+                        self.handle,
+                        ranges.as_ptr(),
+                        ranges.len() as u32,
+                        WHvAdviseGpaRangeCodePopulate,
+                        (&how as *const WHV_ADVISE_GPA_RANGE_POPULATE).cast(),
+                        size_of::<WHV_ADVISE_GPA_RANGE_POPULATE>() as u32,
+                    )
+                })
             })
         };
         // One page that is on the disk alone fails the call, and the ranges behind it are left.
@@ -640,9 +664,12 @@ unsafe impl partition::Hypervisor for Partition {
     fn make(&self, index: u32) -> Result<(), Error> {
         // SAFETY: the call takes plain values.
         self.steps.time("WHvCreateVirtualProcessor", || {
-            check("WHvCreateVirtualProcessor", unsafe {
-                WHvCreateVirtualProcessor(self.handle, index, 0)
-            })
+            check(
+                "WHvCreateVirtualProcessor",
+                host_calls::of(Kind::Make, || unsafe {
+                    WHvCreateVirtualProcessor(self.handle, index, 0)
+                }),
+            )
         })?;
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
@@ -705,14 +732,17 @@ unsafe impl partition::Hypervisor for Partition {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         self.steps.time("the first run, until the code left", || {
-            check("WHvRunVirtualProcessor", unsafe {
-                WHvRunVirtualProcessor(
-                    self.handle,
-                    index,
-                    (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
-                    size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
-                )
-            })
+            check(
+                "WHvRunVirtualProcessor",
+                host_calls::of(Kind::Run, || unsafe {
+                    WHvRunVirtualProcessor(
+                        self.handle,
+                        index,
+                        (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
+                        size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+                    )
+                }),
+            )
         })?;
         self.steps.say();
         #[cfg(feature = "counts")]
@@ -781,6 +811,48 @@ unsafe impl partition::Hypervisor for Partition {
                 reason => Ran::Left(Left::Broken { reason }),
             }
         })
+    }
+
+    #[cfg(feature = "counts")]
+    fn counted(&self, index: u32) -> Option<[u64; 4]> {
+        let mut time = WHV_PROCESSOR_RUNTIME_COUNTERS::default();
+        let mut ways = WHV_PROCESSOR_INTERCEPT_COUNTERS::default();
+        let sets = [
+            (
+                WHvProcessorCounterSetRuntime,
+                (&raw mut time).cast::<c_void>(),
+                size_of_val(&time),
+            ),
+            (
+                WHvProcessorCounterSetIntercepts,
+                (&raw mut ways).cast(),
+                size_of_val(&ways),
+            ),
+        ];
+        for (set, to, len) in sets {
+            let mut written = 0u32;
+            // SAFETY: each buffer is the structure that its set of counters fills, with its length.
+            let code = host_calls::of(Kind::Look, || unsafe {
+                WHvGetVirtualProcessorCounters(
+                    self.handle,
+                    index,
+                    set,
+                    to,
+                    len as u32,
+                    &mut written,
+                )
+            });
+            if code < 0 {
+                return None;
+            }
+        }
+        let missed = ways.NestedPageFaultIntercepts;
+        Some([
+            time.TotalRuntime100ns * 100,
+            time.HypervisorRuntime100ns * 100,
+            missed.Count,
+            missed.Time100ns * 100,
+        ])
     }
 
     /// Giving a processor its top table is what makes it forget, as on real hardware.
@@ -862,15 +934,18 @@ unsafe impl partition::Hypervisor for Partition {
         }
         let mut values = Values::new();
         // SAFETY: both arrays hold at least `registers.len()` entries.
-        check("WHvGetVirtualProcessorRegisters", unsafe {
-            WHvGetVirtualProcessorRegisters(
-                self.handle,
-                index,
-                names.as_ptr(),
-                registers.len() as u32,
-                values.0.as_mut_ptr(),
-            )
-        })?;
+        check(
+            "WHvGetVirtualProcessorRegisters",
+            host_calls::of(Kind::Read, || unsafe {
+                WHvGetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    names.as_ptr(),
+                    registers.len() as u32,
+                    values.0.as_mut_ptr(),
+                )
+            }),
+        )?;
         // SAFETY: a base is read from the segment register it is part of; the general, control
         // and model specific registers are 64-bit values.
         Ok(values.0[..registers.len()]
@@ -950,15 +1025,18 @@ unsafe impl partition::Hypervisor for Partition {
         });
         // SAFETY: both arrays hold at least `count` entries.
         let done = self.steps.time("registers", || {
-            check("WHvSetVirtualProcessorRegisters", unsafe {
-                WHvSetVirtualProcessorRegisters(
-                    self.handle,
-                    index,
-                    names.as_ptr(),
-                    count as u32,
-                    values.0.as_ptr(),
-                )
-            })
+            check(
+                "WHvSetVirtualProcessorRegisters",
+                host_calls::of(Kind::Write, || unsafe {
+                    WHvSetVirtualProcessorRegisters(
+                        self.handle,
+                        index,
+                        names.as_ptr(),
+                        count as u32,
+                        values.0.as_ptr(),
+                    )
+                }),
+            )
         });
         #[cfg(feature = "counts")]
         if let Some((to, was)) = taken {
@@ -981,7 +1059,7 @@ unsafe impl partition::Hypervisor for Partition {
             let mut area = vec![0u8; len as usize];
             let mut written = 0u32;
             // SAFETY: the buffer is as long as the call is told.
-            let code = unsafe {
+            let code = host_calls::of(Kind::State, || unsafe {
                 call(
                     self.handle,
                     index,
@@ -989,7 +1067,7 @@ unsafe impl partition::Hypervisor for Partition {
                     len,
                     &mut written,
                 )
-            };
+            });
             // It then says how long the area is.
             if code == WHV_E_INSUFFICIENT_BUFFER && written > len {
                 LEN.fetch_max(written, Ordering::Relaxed);
@@ -1006,9 +1084,12 @@ unsafe impl partition::Hypervisor for Partition {
         // SAFETY: this is the signature the platform documents for the call.
         let call: SetArea = unsafe { std::mem::transmute(call) };
         // SAFETY: the buffer is as long as the call is told.
-        check("WHvSetVirtualProcessorXsaveState", unsafe {
-            call(self.handle, index, area.as_ptr().cast(), area.len() as u32)
-        })
+        check(
+            "WHvSetVirtualProcessorXsaveState",
+            host_calls::of(Kind::State, || unsafe {
+                call(self.handle, index, area.as_ptr().cast(), area.len() as u32)
+            }),
+        )
     }
 }
 
@@ -2184,6 +2265,135 @@ mod tests {
             let mut frame = [0; crate::x86_64::FRAME.len()];
             (frame[16], frame[17]) = (0x40_0002, 2);
             thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+        });
+    }
+
+    /// Puts `words` at `at` of the kernel's addresses, in its data.
+    fn puts(data: &Pages, kernel: &Kernel, at: u64, words: &[u64]) -> bool {
+        let from = (at - kernel.base - DATA) as usize;
+        assert!(from + words.len() * 8 <= STACK as usize);
+        for (index, word) in words.iter().enumerate() {
+            let to = data.bytes()[from + index * 8..].as_ptr().cast_mut();
+            // SAFETY: inside the pages, which are the host's to be written, and no code runs.
+            unsafe { to.cast::<u64>().write_volatile(*word) };
+        }
+        true
+    }
+
+    /// The kernel's code touches what is not there in each call, and whoever has its memory finishes the call.
+    /// The program: mov rcx, [rbx]; syscall; mov rdx, [rbx]; ud2
+    const LOOKS_TWICE: &[u8] = &[0x48, 0x8B, 0x0B, 0x0F, 0x05, 0x48, 0x8B, 0x13, 0x0F, 0x0B];
+
+    fn faulting() -> Vec<u8> {
+        // mov rax, imm64 (nowhere); mov [rax], rbx
+        let mut code = vec![0x48, 0xB8];
+        code.extend((0x12_3456_0000u64 - 8).to_le_bytes());
+        code.extend([0x48, 0x89, 0x18]);
+        code
+    }
+
+    /// A thread whose call somebody else finished goes on by itself, with every register it is given, and
+    /// with the memory that its process has by then.
+    #[test]
+    fn nfr4_a_thread_goes_back_from_the_kernels_code_with_what_is_on_its_stack() {
+        with_door(
+            &faulting(),
+            LOOKS_TWICE,
+            |compartment, thread, kernel, data| {
+                let mut pages = [Pages::new(PAGE as usize), Pages::new(PAGE as usize)];
+                for (page, value) in pages.iter_mut().zip([55u64, 66]) {
+                    page.bytes_mut()[..8].copy_from_slice(&value.to_le_bytes());
+                }
+                let mut attach = |which: usize| {
+                    let memory = pages[which].bytes_mut().as_mut_ptr();
+                    // SAFETY: the page is taken away again before it goes.
+                    unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ) }
+                        .unwrap();
+                };
+                let mut start = thread.frame().unwrap();
+                for (index, word) in start.iter_mut().enumerate() {
+                    if ![4, 16, 17, 18, 19].contains(&index) {
+                        *word = 0x1000 + index as u64;
+                    }
+                }
+                (start[3], start[18], start[19]) = (TOUCHED_AT, 0x7000, 0x8000);
+                // As a call that leaves the rest as it was, and with registers that only `iretq` gives.
+                for whole in [false, true] {
+                    attach(0);
+                    thread.set_frame(&start).unwrap();
+                    let fault = thread.run().unwrap();
+                    assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+                    let words = thread.left_words(5, 0b10).unwrap().unwrap();
+                    assert_eq!(words[20..], [0x7000, 0x8000]);
+                    let mut frame = start;
+                    (frame[0], frame[16], frame[17]) = (0x99, start[16] + 5, 0x202);
+                    (frame[1], frame[11]) = match whole {
+                        false => (frame[16], frame[17]),
+                        true => (0x77, 0x88),
+                    };
+                    attach(1);
+                    compartment.settle().unwrap();
+                    // The bases are the one thing that this way does not give it.
+                    let mut based = frame;
+                    based[19] += 8;
+                    assert!(!thread.goes_back(&based, |_, _| panic!("nothing is written")));
+                    assert!(!thread.goes_back(&frame, |_, _| false), "the stack is away");
+                    assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+                    assert_eq!(thread.frame().unwrap(), frame);
+
+                    assert_eq!(thread.run().unwrap(), RETURNED);
+                    let mut after = thread.frame().unwrap();
+                    assert_eq!(after[2], 66, "it has the memory from before");
+                    after[17] &= !crate::x86_64::RESUME_FLAG;
+                    (frame[2], frame[16]) = (66, frame[16] + 3);
+                    assert_eq!(after, frame);
+                    assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+                }
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+            },
+        );
+    }
+
+    /// What is done to a thread that is about to go back by itself is done as to any other.
+    #[test]
+    fn nfr4_a_thread_that_is_to_go_back_is_stopped_and_given_registers_as_any_other() {
+        with_door(&faulting(), CALLS, |compartment, thread, kernel, data| {
+            let start = thread.frame().unwrap();
+            let leaves = |thread: &mut crate::Thread, rax| {
+                thread.set_frame(&start).unwrap();
+                let fault = thread.run().unwrap();
+                assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+                thread.left_words(5, 0b10).unwrap().unwrap();
+                let mut frame = start;
+                (frame[0], frame[16]) = (rax, start[16] + 2);
+                assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+                frame
+            };
+            // One register alone: the others are those it was to go back with.
+            let mut frame = leaves(thread, 5);
+            thread.set(&[(Reg::Rbx, Value::Word(9))]).unwrap();
+            frame[3] = 9;
+            assert_eq!(thread.frame().unwrap(), frame);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!((after[0], after[3], after[16]), (5, 9, frame[16]));
+
+            // Another frame altogether, and nothing of the first is left for the next fault.
+            leaves(thread, 6);
+            thread.set_frame(&start).unwrap();
+            for _ in 0..2 {
+                let fault = thread.run().unwrap();
+                assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+            }
+
+            // A stop is told once it is in its own code, with its registers.
+            let frame = leaves(thread, 7);
+            compartment.stop(thread.place()).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
+            let mut after = thread.frame().unwrap();
+            after[17] = frame[17];
+            assert_eq!(after, frame);
             assert_eq!(thread.run().unwrap(), RETURNED);
         });
     }

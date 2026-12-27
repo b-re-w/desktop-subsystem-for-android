@@ -61,6 +61,14 @@ typedef struct {
 	bool device_holds;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
+	/*
+	 * The piece that new pages of its own come from, one after the other, so that the process has room for
+	 * them before they are touched (hosted_room_page()): its first page, and how many are left of it.
+	 */
+	spinlock_t room_lock;
+	unsigned long room, room_left;
+	/* Under the first lock: a page of such a piece, of which the process was told. Both 0 for none. */
+	unsigned long room_at, room_guest;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
 	struct xarray *held;
 	/* Where the program writes new memory from one end to the other (mm/walks.c), or NULL. */

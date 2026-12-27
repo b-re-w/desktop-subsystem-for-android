@@ -350,6 +350,8 @@ struct hosted_network {
 #define HOSTED_IRQ_PROGRAM	524288UL
 /* Processes are gone whose programs are not over (spaces_gone). Only the first processor gets it. */
 #define HOSTED_IRQ_GONE		1048576UL
+/* A piece of a file came, or did not (file_ready). Only the first processor gets it. */
+#define HOSTED_IRQ_PIECES	2097152UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, one
@@ -505,6 +507,14 @@ void hosted_queue_interrupt(void);
 
 /* Ends the programs whose processes something of the host's ended (HOSTED_IRQ_GONE, mm/space.c). */
 void hosted_gone_interrupt(void);
+#ifdef CONFIG_HOSTED_DISK
+/* In fs/pieces.c. */
+void hosted_pieces_interrupt(void);
+#else
+static inline void hosted_pieces_interrupt(void)
+{
+}
+#endif
 /* The host's process of `task`'s program, whose space is `space`, is gone. */
 void hosted_say_gone(struct task_struct *task, unsigned long space);
 

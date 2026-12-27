@@ -255,6 +255,10 @@ pub fn page_entry(page: u64, access: Access) -> u64 {
     entry
 }
 
+/// The first of the bits that are left to whoever writes the tables. The kernel's code has it too
+/// (`mm/direct_x86_64.S`).
+pub const ROOM: u64 = 1 << 9;
+
 /// The page or the table `entry` leads to.
 pub fn leads_to(entry: u64) -> u64 {
     entry & ADDRESS
@@ -323,6 +327,7 @@ impl crate::tables::Format for X64 {
     const TABLES_END: u64 = TABLES_END;
     const USER_END: u64 = USER_END;
     const FIXED_LEN: u64 = FIXED_LEN;
+    const ROOM: u64 = ROOM;
 
     fn fixed_pages() -> Vec<u8> {
         fixed_pages()

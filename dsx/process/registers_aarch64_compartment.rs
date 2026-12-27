@@ -56,6 +56,16 @@ pub(crate) fn set_frame(thread: &mut Thread, frame: &Frame) -> Result<(), dsx_sy
     thread.set_frame(&registers)
 }
 
+/// The host has the registers of an ARM64 thread at hand, so it is always given them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn goes_back(
+    _thread: &mut Thread,
+    _frame: &Frame,
+    _write: impl FnOnce(u64, &[u64]) -> bool,
+) -> bool {
+    false
+}
+
 /// The parts the thread's extended state has: an ARM64 thread's records say it themselves.
 pub(crate) fn features(_thread: &Thread) -> u64 {
     0

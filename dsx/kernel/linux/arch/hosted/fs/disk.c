@@ -17,6 +17,8 @@
  * itself only read, for a program's read(), it lets go of as it is done with it, since a host may
  * count it as this process's for as long as it does not (dax_copy_to_iter).
  *
+ * What such a file holds may come to the host only once it is read here, a piece at a time (pieces.c).
+ *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
  * What hosted_disk_grows=<name> names of these, once for each, grows while it is used, with its last part, when the
@@ -611,6 +613,9 @@ static int disk_read(struct disk *disk, struct bio *bio)
 {
 	int error;
 
+	error = pieces_ready(&disk->pieces, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size);
+	if (error)
+		return error;
 	if (disk->room)
 		room_use_begin(disk->room);
 	error = disk_transfer(disk, bio, false);
@@ -930,6 +935,16 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 		return error;
 	}
 	pieces_start(&disk->pieces, disk->open, about.size >> PAGE_SHIFT, disk->name);
+	if (!writable) {
+		/* What it holds may come only as it is read. */
+		long come = hosted_host->file_comes(disk->open);
+
+		if (come < 0) {
+			error = come;
+			goto end;
+		}
+		disk->pieces.come = come;
+	}
 	if (writable) {
 		disk->cipher = disk_cipher(name);
 		if (IS_ERR(disk->cipher)) {

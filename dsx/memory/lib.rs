@@ -40,6 +40,9 @@ pub mod calls;
 pub mod changes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod code;
+#[cfg(windows)]
+#[path = "elsewhere.mingw.rs"]
+pub mod elsewhere;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod file;
 #[cfg(target_os = "linux")]
@@ -128,3 +131,7 @@ pub const PAGE: u64 = 4096;
 /// How much of a file one view shows, and one piece of a pool's room for files. The host places
 /// a view only at a multiple of it.
 pub const VIEW: u64 = 64 << 10;
+
+/// The piece of its own memory that a process has room for at once ([`Change::Whole`]): `HOSTED_WHOLE_SHIFT`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) const WHOLE: u64 = 64 << 10;

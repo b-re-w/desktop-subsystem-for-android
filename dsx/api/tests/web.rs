@@ -7,7 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dsx_api::update::download::Fetch;
-use dsx_api::web::{Policy, Web};
+use dsx_api::web::{Policy, Remote, Web};
+use dsx_files::bytes::Bytes;
 
 /// A server's answer: its status with any fields, and its body.
 type Answer = (&'static str, Vec<u8>);
@@ -219,5 +220,165 @@ fn fr14_a_server_that_cannot_go_on_sends_all_of_it_again() {
     let (base, server) = serve(vec![("200 OK", b"012345".to_vec())]);
     let error = web().resume(&base, &to, 4, &mut |_| ()).unwrap_err();
     assert!(error.contains("larger than 4 bytes"), "{error}");
+    let _ = server.join();
+}
+
+/// Answers every request of each connection with the parts of `file` it asks for, and hangs up in the middle
+/// of the answers whose numbers are in `cut`. One that does not take `several` gives the whole file then. Returns how many connections there were, and the parts asked for.
+fn serve_parts(
+    file: Vec<u8>,
+    cut: &'static [usize],
+    connections: usize,
+    several: bool,
+) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut asked = Vec::new();
+        for _ in 0..connections {
+            let (mut stream, _) = listener.accept().unwrap();
+            loop {
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let Some(range) = request.split("Range: bytes=").nth(1) else {
+                    break;
+                };
+                let range = range.lines().next().unwrap().to_owned();
+                let part = |range: &str| {
+                    let (first, last) = range.split_once('-').unwrap();
+                    let (first, last): (usize, usize) =
+                        (first.parse().unwrap(), last.parse().unwrap());
+                    let about = format!("Content-Range: bytes {range}/{}\r\n", file.len());
+                    (about, &file[first..=last])
+                };
+                let (about, body) = if !range.contains(',') {
+                    let (about, body) = part(&range);
+                    (format!("206 Partial Content\r\n{about}"), body.to_vec())
+                } else if several {
+                    let mut body = Vec::new();
+                    for one in range.split(',') {
+                        let (about, bytes) = part(one);
+                        body.extend(format!("\r\n--b0\r\n{about}\r\n").as_bytes());
+                        body.extend(bytes);
+                    }
+                    body.extend(b"\r\n--b0--\r\n");
+                    let kind = "Content-Type: multipart/byteranges; boundary=b0";
+                    (format!("206 Partial Content\r\n{kind}\r\n"), body)
+                } else {
+                    asked.push(range);
+                    // Who hears that it is the whole file goes away.
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&file);
+                    break;
+                };
+                asked.push(range);
+                let head = format!("HTTP/1.1 {about}Content-Length: {}\r\n\r\n", body.len());
+                stream.write_all(head.as_bytes()).unwrap();
+                if cut.contains(&asked.len()) {
+                    stream.write_all(&body[..body.len() / 2]).unwrap();
+                    break;
+                }
+                stream.write_all(&body).unwrap();
+            }
+        }
+        asked
+    });
+    (format!("http://{address}/system"), server)
+}
+
+#[test]
+fn x_fr36_parts_come_over_one_connection_and_each_as_it_comes() {
+    let file: Vec<u8> = (0..300_000u32).map(|at| (at / 7 % 251) as u8).collect();
+    let (url, server) = serve_parts(file.clone(), &[], 1, true);
+    let remote = Remote::new(web(), &url, file.len() as u64);
+    // The first two are one stretch of the file.
+    let wanted = [0..1000, 1000..70_000, 200_000..200_001, 90_000..100_000];
+    let mut got = Vec::new();
+    remote
+        .read_each(&wanted, &mut |index, bytes| {
+            assert_eq!(index, got.len());
+            got.push(bytes);
+            Ok(())
+        })
+        .unwrap();
+    for (part, bytes) in wanted.iter().zip(&got) {
+        assert!(*bytes == file[part.start as usize..part.end as usize]);
+    }
+    // Nobody asks for what is not there.
+    let past = remote.take(file.len() as u64 - 1, 2).unwrap_err();
+    assert_eq!(past.kind(), std::io::ErrorKind::UnexpectedEof);
+    let asked = server.join().unwrap();
+    assert_eq!(asked, ["0-69999,200000-200000,90000-99999"]);
+
+    // A server that does not take several is asked for each.
+    let (url, server) = serve_parts(file.clone(), &[], 2, false);
+    let remote = Remote::new(web(), &url, file.len() as u64);
+    let mut count = 0;
+    remote
+        .read_each(&wanted, &mut |index, bytes| {
+            assert!(bytes == got[index]);
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, wanted.len());
+    let asked = server.join().unwrap();
+    assert_eq!(asked[1..], ["0-69999", "200000-200000", "90000-99999"]);
+}
+
+#[test]
+fn x_fr36_parts_go_on_where_the_connection_ended() {
+    let file: Vec<u8> = (0..50_000u32).map(|at| (at / 3 % 249) as u8).collect();
+    let (url, server) = serve_parts(file.clone(), &[1], 2, true);
+    let remote = Remote::new(web(), &url, file.len() as u64);
+    let wanted = [0..10_000, 20_000..30_000, 40_000..50_000];
+    let mut count = 0;
+    remote
+        .read_each(&wanted, &mut |index, bytes| {
+            assert_eq!(index, count, "none comes twice");
+            count += 1;
+            let part = &wanted[index];
+            assert!(bytes == file[part.start as usize..part.end as usize]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 3);
+    let asked = server.join().unwrap();
+    assert_eq!(
+        asked,
+        ["0-9999,20000-29999,40000-49999", "20000-29999,40000-49999"]
+    );
+
+    // One that never comes is an error, and not asked for without an end.
+    let (url, server) = serve_parts(file.clone(), &[1], 1, true);
+    let remote = Remote::new(web(), &url, file.len() as u64);
+    assert!(remote.take(0, 10_000).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn x_fr37_a_server_that_cannot_be_reached_is_told_from_one_that_refuses() {
+    // Nobody listens there any more.
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    assert_eq!(why.kind(), std::io::ErrorKind::NetworkUnreachable, "{why}");
+    let (url, server) = serve(vec![("404 Not Found", b"no".to_vec())]);
+    let why = Remote::new(web(), &url, 100).take(0, 5).unwrap_err();
+    assert_ne!(why.kind(), std::io::ErrorKind::NetworkUnreachable, "{why}");
+    server.join().unwrap();
+}
+
+#[test]
+fn x_fr36_a_server_that_gives_no_parts_is_told_apart() {
+    let (url, server) = serve(vec![("200 OK", vec![7; 100])]);
+    let why = Remote::new(web(), &url, 100).take(10, 5).unwrap_err();
+    assert!(why.to_string().contains("no parts"), "{why}");
     let _ = server.join();
 }

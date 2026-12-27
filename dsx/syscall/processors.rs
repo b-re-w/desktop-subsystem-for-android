@@ -112,6 +112,12 @@ pub struct Processor {
     pub outdated: AtomicBool,
     /// The [`Hypervisor::clock`] its counter was set for, or [`UNSET`].
     pub clock: AtomicU64,
+    /// How many runs it had, and what the hypervisor had counted for it when that was asked last
+    /// ([`Hypervisor::counted`]).
+    #[cfg(feature = "counts")]
+    pub runs: AtomicU64,
+    #[cfg(feature = "counts")]
+    pub counted: [AtomicU64; 4],
     /// Where processors are bound: the host thread that made it, or [`GONE`].
     owner: AtomicU64,
     /// Whether code ran on it, or is about to.
@@ -710,6 +716,10 @@ impl Processors {
                 forgot: AtomicU64::new(0),
                 outdated: AtomicBool::new(self.forgets_first),
                 clock: AtomicU64::new(UNSET),
+                #[cfg(feature = "counts")]
+                runs: AtomicU64::new(0),
+                #[cfg(feature = "counts")]
+                counted: Default::default(),
                 owner: AtomicU64::new(GONE),
                 ran: AtomicBool::new(false),
                 waits_for: AtomicU64::new(waits_for),

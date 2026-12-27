@@ -7,8 +7,11 @@
  * after the one it touched with it, the more the longer it goes on, and takes back those it never used.
  */
 
+#include <linux/log2.h>
 #include <linux/sizes.h>
 #include <linux/types.h>
+
+#include <asm/page.h>
 
 struct hosted_run;
 struct mm_struct;
@@ -17,7 +20,8 @@ struct vm_area_struct;
 /*
  * A new page of a walk may bring as many bytes with it as a quarter of what the program wrote there
  * without a gap, in one of these steps. So of a whole walk no more than that is there and not used, and
- * no more than the largest step.
+ * no more than the largest step. The first ones are a few pages: most programs take their memory in parts of
+ * some 100 KiB, which are over before a step of 64 KiB would come.
  */
 #define HOSTED_WALK_SHARE	4
 
@@ -29,10 +33,15 @@ static inline unsigned long hosted_walk_step(unsigned long walked)
 		return SZ_2M;
 	if (most >= SZ_256K)
 		return SZ_256K;
-	return most >= SZ_64K ? SZ_64K : 0;
+	if (most >= SZ_64K)
+		return SZ_64K;
+	return most >= 2 * PAGE_SIZE ? rounddown_pow_of_two(most) : 0;
 }
 
-/* How many walks of a process are known at once: those that just began, and those that bring pages. */
+/*
+ * How many walks of a process are known at once: those that began not long ago, and those that bring as much at a
+ * time as the host has in one part (64 KiB) or more.
+ */
 #define HOSTED_WALKS_YOUNG	8
 #define HOSTED_WALKS_GROWN	8
 
@@ -41,6 +50,8 @@ struct hosted_walk {
 	unsigned long next, walked;
 	/* From here to `next` pages came that nobody touched yet, as far as is known. */
 	unsigned long unused;
+	/* It went on since a place for another was last looked for here. */
+	bool lately;
 };
 
 #ifndef CONFIG_HOSTED_WASM

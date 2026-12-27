@@ -28,6 +28,7 @@ use dsx_transport::Closer;
 
 use crate::passing::LONGEST;
 
+use super::coming::{Bringing, Brought, NEWS, WANTS};
 use super::host::{self, For};
 use super::{
     errno, About, Change, Entry, Errno, Opened, Opener, Own, Passing, Shared, Shelf, FILE,
@@ -56,6 +57,10 @@ impl Connect {
             open: Arc::new(connect),
             returns: None,
         }
+    }
+
+    pub(super) fn begin(&self) -> Result<Passing> {
+        (self.open)()
     }
 
     /// To a program that may come later than the kernel's process, and end and come again while
@@ -111,7 +116,7 @@ const READ_ONLY: u8 = 3;
 const READ: u8 = 0x10;
 const CHANGED: u8 = 0x20;
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -294,6 +299,8 @@ struct State {
     shares: Vec<Arc<Share>>,
     /// The folders the kernel's process opens itself, by name, and where each is.
     lent: Vec<(String, PathBuf)>,
+    /// The files of those whose content comes a piece at a time.
+    brought: Brought,
     /// The number of the last one, which no other has afterwards.
     last: u32,
     /// The kernel's processes that are told of them: one, as a rule.
@@ -428,6 +435,7 @@ impl Offered {
         let told = lock(&self.0).tell(&of_share(GONE, &share));
         // No follower refuses this.
         let _ = wait(told);
+        lock(&self.0).brought.remove_all(name);
         true
     }
 
@@ -453,13 +461,27 @@ impl Offered {
         })
     }
 
+    /// Has the content of the file at `path` of the folder `folder`, lent or offered, brought by `by` as the
+    /// kernel's process reads it. `path` begins with a `/`. It is said before the kernel's process has the
+    /// folder, and holds until the folder is taken back or removed: nothing has the file open then.
+    pub fn bring(&self, folder: &str, path: &str, by: Arc<Bringing>) {
+        lock(&self.0).brought.add(folder, path, by);
+    }
+
+    /// Nobody brings the files of the folder `folder` any more, which no kernel's process got.
+    pub fn bring_no_more(&self, folder: &str) {
+        lock(&self.0).brought.remove_all(folder);
+    }
+
     /// Has the kernel's process let go of the folder `name`, one it was lent or was started with.
     /// When this returns it opens no file there any more. While a file of it is open nothing
     /// changes, and the error is [`ErrorKind::ResourceBusy`].
     pub fn take_back(&self, name: &str) -> Result<()> {
         let told = lock(&self.0).tell(&[&[BACK][..], name.as_bytes()].concat());
         wait(told)?;
-        lock(&self.0).lent.retain(|(known, _)| known != name);
+        let mut state = lock(&self.0);
+        state.lent.retain(|(known, _)| known != name);
+        state.brought.remove_all(name);
         Ok(())
     }
 
@@ -483,6 +505,7 @@ impl Offered {
         let mut state = lock(&self.0);
         state.over = true;
         state.followers.clear();
+        state.brought.end();
         for (_, closer) in state.served.drain() {
             closer.close();
         }
@@ -512,6 +535,15 @@ impl Offered {
         while let Some((request, file)) = connection.receive()? {
             if request == FOLLOW {
                 return self.lead(connection);
+            }
+            if request.starts_with(NEWS) || request.starts_with(WANTS) {
+                let found = lock(&self.0).brought.find(&request);
+                // Nobody brings it: the connection ends, and says so.
+                return match found {
+                    None => Ok(()),
+                    Some((by, reader, true)) => by.tell(reader, connection),
+                    Some((by, reader, false)) => by.hear(reader, connection),
+                };
             }
             self.answer(&request, file, |answer| give(connection, answer))?;
         }
@@ -655,6 +687,7 @@ impl Own {
 /// later or again ([`Connect::with_returns`]), there is nothing now when it is not there, and the
 /// thread waits for it.
 pub(super) fn follow(connect: Connect, shelf: Arc<Shelf>) -> Result<()> {
+    let _ = shelf.connect.set(connect.clone());
     let mut heard = match (Following::begin(&connect, &shelf), &connect.returns) {
         (Ok(heard), _) => Some(heard),
         (Err(why), None) => return Err(why),

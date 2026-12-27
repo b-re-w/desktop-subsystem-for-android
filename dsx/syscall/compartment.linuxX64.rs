@@ -31,7 +31,7 @@ pub(crate) const RUN: u64 = 0xAE80;
 pub(crate) const GET_SREGS: u64 = 0x8138_AE83;
 const SET_MSRS: u64 = 0x4008_AE89;
 pub(crate) const SET_CPUID2: u64 = 0x4008_AE90;
-const GET_TSC_KHZ: u64 = 0xAEA3;
+pub(crate) const GET_TSC_KHZ: u64 = 0xAEA3;
 
 const CAP_SYNC_REGS: u64 = 74;
 const CAP_LEAVE_AT_ONCE: u64 = 136;

@@ -646,15 +646,31 @@ fn inside(
 /// for these to say which pages they hold: those that run say it at once.
 const CENSUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// What the kernel says of the guest's memory, and what the guest's processes and this one hold of it.
+/// These are asked first, for the kernel counts what they hold as in the host's memory too.
+fn asked(
+    guests: &'static crate::guests::Guests,
+) -> (
+    dsx_kernel::census::Told,
+    std::io::Result<Option<crate::guests::InMemory>>,
+) {
+    let mut held = guests.in_memory(CENSUS_WAIT).transpose();
+    let pieces = match &mut held {
+        Ok(Some(held)) => std::mem::take(&mut held.pieces),
+        _ => Default::default(),
+    };
+    let told = dsx_kernel::start::census(CENSUS_WAIT, pieces).unwrap_or_default();
+    (told, held)
+}
+
 /// What the guest's memory is now, each page once: what the kernel's memory takes of the host's,
 /// what the kernel uses it for, and what each guest process on this host runs.
 fn kernel_memory(
     guests: &'static crate::guests::Guests,
 ) -> dsx_protocol::host_api::types::KernelMemory {
     use dsx_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
-    let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
+    let (told, held) = asked(guests);
     let hosts = guests.host_ids();
-    let held = guests.in_memory(CENSUS_WAIT).transpose();
     if let Err(why) = &held {
         eprintln!("kernel memory: a guest process did not say which pages it holds: {why}");
     }
@@ -1157,10 +1173,17 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
+    // At a mark of the start only the names are asked for: that every process looks at what it holds takes
+    // up to seconds there, and what the marks measure would be that.
     #[cfg(feature = "settle-dump")]
-    let say_spent = move || {
+    let say_spent = move |with_held: bool| {
         guests.say_spent(|| {
-            let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
+            let told = match with_held {
+                true => asked(guests).0,
+                false => {
+                    dsx_kernel::start::census(CENSUS_WAIT, Default::default()).unwrap_or_default()
+                }
+            };
             (told.processes.into_iter())
                 .map(|process| (process.space, (process.pid, process.name)))
                 .collect()
@@ -1172,13 +1195,13 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         .spawn(move || {
             for mark in spent_at {
                 eprintln!("spent: until {mark}");
-                say_spent();
+                say_spent(false);
             }
         })
         .ok();
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
-        say_spent();
+        say_spent(true);
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \

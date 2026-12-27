@@ -328,6 +328,31 @@ pub struct AddressSpace {
     copied: Option<(u64, u64)>,
     // None of the process's code runs until the pass is over.
     still: bool,
+    // What the last changes of the pass asked for and the host has not been: pages that lie apart in the pool
+    // but side by side in the guest take one call for all of them. Whatever is not of the same kind comes
+    // after them (`AddressSpace::catch_up`), and none is left when a pass is over.
+    closing: Option<Closing>,
+    freed: Option<(u64, u64)>,
+    moving: Option<Moving>,
+}
+
+/// Addresses that a change took away, from `guest` to `end`. The process's own pages there may be free with
+/// the next changes, which say so page after page, and those before `next` are: they go then, and only the
+/// others are kept where they are.
+#[derive(Clone, Copy)]
+struct Closing {
+    guest: u64,
+    end: u64,
+    next: u64,
+}
+
+/// `len` bytes of the process's own pages that are parked at `from` and are to be at `to` with `access`.
+#[derive(Clone, Copy)]
+struct Moving {
+    from: u64,
+    to: u64,
+    len: u64,
+    access: Access,
 }
 
 impl AddressSpace {
@@ -349,6 +374,9 @@ impl AddressSpace {
             zeros: None,
             copied: None,
             still: false,
+            closing: None,
+            freed: None,
+            moving: None,
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
@@ -381,10 +409,12 @@ impl AddressSpace {
             Change::Map { guest, pages, .. }
             | Change::MapFile { guest, pages, .. }
             | Change::MapOwn { guest, pages, .. }
+            | Change::Noted { guest, pages, .. }
             | Change::Unmap { guest, pages }
             | Change::ReadOnly { guest, pages }
             | Change::Bring { guest, pages, .. }
             | Change::Home { guest, pages, .. } => (guest, pages),
+            Change::Whole { guest, .. } => (guest, 1),
             Change::Drop { .. }
             | Change::Copy { .. }
             | Change::Give { .. }
@@ -560,6 +590,20 @@ impl AddressSpace {
         still: impl Fn() -> bool,
     ) -> Result<()> {
         self.still = still();
+        let done = self.each_of(changes, still);
+        self.still = false;
+        if done.is_err() {
+            // Nobody knows what was made, and nothing of this pass is asked for with the next one.
+            (self.closing, self.freed, self.moving, self.copied) = (None, None, None, None);
+        }
+        done
+    }
+
+    fn each_of(
+        &mut self,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+        still: impl Fn() -> bool,
+    ) -> Result<()> {
         let mut changes = (changes.into_iter())
             .map(|change| *change.borrow())
             .peekable();
@@ -568,6 +612,7 @@ impl AddressSpace {
                 return Err(Error::new(ErrorKind::InvalidData, format!("{change:?}")));
             }
             self.check_kept(&change)?;
+            self.catch_up(&change)?;
             let maps = |change: &Change| match *change {
                 Change::MapOwn {
                     guest,
@@ -609,6 +654,13 @@ impl AddressSpace {
                 Change::Unmap { guest, pages } => match changes.peek() {
                     // The next change does it on its own, in one call to the host.
                     Some(next) if self.unmaps(next, guest, pages) => self.apart.cut(guest, pages),
+                    _ if self.parked.within_from(guest, pages, guest).is_none() => {
+                        self.closing = Some(Closing {
+                            guest,
+                            end: guest + pages * PAGE,
+                            next: guest,
+                        });
+                    }
                     _ => self.take(guest, pages)?,
                 },
                 Change::ReadOnly { guest, pages } => self.read_only(guest, pages)?,
@@ -618,16 +670,139 @@ impl AddressSpace {
                 Change::Home {
                     guest, pages, at, ..
                 } => self.home(guest, pages, at)?,
-                Change::Drop { pages, at, .. } => self.drop_own(at, pages)?,
+                Change::Drop { pages, at, .. } => {
+                    if !self.goes_with(at, pages) {
+                        self.close()?;
+                        self.free_own(at, pages)?;
+                    }
+                }
                 Change::Copy { at, from } => self.copy_own(at, from)?,
                 // Every page of the pool is reached through the pool's file: there are no pieces.
                 Change::Give { .. } | Change::Take { .. } => {}
+                // No code of the kernel's runs beside the program here.
+                Change::Noted { .. } | Change::Whole { .. } => {
+                    return Err(ErrorKind::InvalidData.into())
+                }
             }
         }
+        self.close()?;
+        self.empty_freed()?;
+        self.move_parked()?;
         // The kernel's process looks for it on the shelf from here on.
-        self.shelve_copied()?;
-        self.still = false;
+        self.shelve_copied()
+    }
+
+    /// Before `change`: the host is asked for what the changes before it left, unless this one may go with it.
+    fn catch_up(&mut self, change: &Change) -> Result<()> {
+        if !matches!(change, Change::Drop { .. }) {
+            self.close()?;
+            self.empty_freed()?;
+        }
+        if !matches!(change, Change::MapOwn { .. }) {
+            self.move_parked()?;
+        }
         Ok(())
+    }
+
+    /// The first of the process's own pages that are mapped from `from` on, up to `end`: where it is, its place
+    /// in the pool, and how many lie side by side there too.
+    fn own_mapped(&self, from: u64, end: u64) -> Option<(u64, u64, u64)> {
+        let runs = self.runs.attached(from, (end - from) / PAGE);
+        let mut own = runs.filter(|(_, run)| run.from == Source::Own);
+        own.find_map(|(start, run)| {
+            let mut next = run.at;
+            while let Some((at, pages, place)) = self.owned.within_from(run.at, run.pages, next) {
+                next = at + pages * PAGE;
+                let guest = start + (at - run.at);
+                let there = Place::Guest {
+                    guest,
+                    parked: false,
+                };
+                if place == there {
+                    return Some((guest, at, pages));
+                }
+            }
+            None
+        })
+    }
+
+    /// The process's own pages from `at` are free. Whether they are the next of those whose addresses were
+    /// taken away last, so that they go with these.
+    fn goes_with(&mut self, at: u64, pages: u64) -> bool {
+        let Some(closing) = self.closing else {
+            return false;
+        };
+        let Some((guest, first, count)) = self.own_mapped(closing.next, closing.end) else {
+            return false;
+        };
+        if first != at || count < pages {
+            return false;
+        }
+        self.runs.forget_all(guest, pages);
+        self.owned.cut(at, pages);
+        let next = guest + pages * PAGE;
+        self.closing = Some(Closing { next, ..closing });
+        true
+    }
+
+    /// Has the addresses go that were taken away last ([`Closing`]).
+    fn close(&mut self) -> Result<()> {
+        let Some(Closing { guest, end, next }) = self.closing.take() else {
+            return Ok(());
+        };
+        let gone = match self.own_mapped(next, end) {
+            Some(_) => next,
+            None => end,
+        };
+        if guest < gone {
+            let pages = (gone - guest) / PAGE;
+            self.runs.forget_all(guest, pages);
+            self.apart.cut(guest, pages);
+            self.unmap(guest, gone - guest)?;
+        }
+        if gone < end {
+            self.take(gone, (end - gone) / PAGE)?;
+        }
+        Ok(())
+    }
+
+    /// Nothing is at the `len` bytes from `guest` any more, together with those that were said to be so
+    /// before if they lie beside them.
+    fn free(&mut self, guest: u64, len: u64) -> Result<()> {
+        match &mut self.freed {
+            Some((from, bytes)) if *from + *bytes == guest => *bytes += len,
+            Some((from, bytes)) if guest + len == *from => (*from, *bytes) = (guest, *bytes + len),
+            _ => {
+                self.empty_freed()?;
+                self.freed = Some((guest, len));
+            }
+        }
+        Ok(())
+    }
+
+    fn empty_freed(&mut self) -> Result<()> {
+        match self.freed.take() {
+            Some((from, len)) => self.unmap(from, len),
+            None => Ok(()),
+        }
+    }
+
+    /// Has the parked pages be where they go ([`Moving`]).
+    fn move_parked(&mut self) -> Result<()> {
+        let Some(Moving {
+            from,
+            to,
+            len,
+            access,
+        }) = self.moving.take()
+        else {
+            return Ok(());
+        };
+        self.calls.move_pages(from, len, to)?;
+        // The guest had nothing at the parked pages' address: it stays so. The empty mapping of any
+        // address the process lets go takes the place of the pages' old one, with nothing set aside for it.
+        self.unmap(from, len)?;
+        self.calls.protect(to, len, access)
     }
 
     /// Lets go of everything: nothing of the guest is mapped any more, and the process's own
@@ -678,6 +853,12 @@ impl AddressSpace {
 
     /// Maps what of `wanted` is not at `guest` yet.
     fn put(&mut self, guest: u64, wanted: Run, still: &impl Fn() -> bool) -> Result<()> {
+        // Something else comes where pages are still to leave or to arrive.
+        let end = guest + wanted.pages * PAGE;
+        let meets = |at: u64, len: u64| at < end && guest < at + len;
+        if (self.moving).is_some_and(|it| meets(it.from, it.len) || meets(it.to, it.len)) {
+            self.move_parked()?;
+        }
         let mut next = guest;
         while let Some((start, run)) = self.runs.differing_from(guest, wanted, next) {
             next = start + run.pages * PAGE;
@@ -895,6 +1076,7 @@ impl AddressSpace {
     /// Has the process's own pages of `run` be at `start`, where nothing else of its own is.
     fn place_own(&mut self, start: u64, run: Run) -> Result<()> {
         if let Some((at, from)) = (self.copied).take_if(|(at, _)| *at == run.at && run.pages == 1) {
+            self.move_parked()?;
             self.copy_to(from, start, run.access)?;
             let place = Place::Guest {
                 guest: start,
@@ -907,6 +1089,9 @@ impl AddressSpace {
         while let Some((at, pages, place)) = self.owned.part_from(run.at, run.pages, next) {
             next = at + pages * PAGE;
             let (to, len) = (start + (at - run.at), pages * PAGE);
+            if !matches!(place, Some(Place::Guest { guest, parked: true }) if guest != to) {
+                self.move_parked()?;
+            }
             match place {
                 None => {
                     self.look_after(start, run.pages * PAGE, to, len)?;
@@ -922,12 +1107,23 @@ impl AddressSpace {
                     guest,
                     parked: true,
                 }) => {
-                    // The guest had nothing at the parked page's address: it stays so. The empty
-                    // mapping of any address the process lets go takes the place of the pages'
-                    // old one, with nothing set aside for it.
-                    self.calls.move_pages(guest, len, to)?;
-                    self.unmap(guest, len)?;
-                    self.calls.protect(to, len, run.access)?;
+                    match &mut self.moving {
+                        Some(it)
+                            if (it.from + it.len, it.to + it.len, it.access)
+                                == (guest, to, run.access) =>
+                        {
+                            it.len += len;
+                        }
+                        _ => {
+                            self.move_parked()?;
+                            self.moving = Some(Moving {
+                                from: guest,
+                                to,
+                                len,
+                                access: run.access,
+                            });
+                        }
+                    }
                     self.parked.cut(guest, pages);
                 }
                 Some(Place::Guest { guest, .. }) => {
@@ -1003,8 +1199,7 @@ impl AddressSpace {
     }
 
     /// Whether `next` leaves nothing of what is mapped in `pages` pages from `guest`: something else is
-    /// mapped at all of them, or what is mapped there is the process's own pages, all of them, which
-    /// go for good.
+    /// mapped at all of them.
     fn unmaps(&self, next: &Change, guest: u64, pages: u64) -> bool {
         match *next {
             Change::Map {
@@ -1022,28 +1217,6 @@ impl AddressSpace {
                 pages: count,
                 ..
             } => (to, count) == (guest, pages),
-            Change::Drop {
-                pages: count, at, ..
-            } => {
-                let mut runs = self.runs.attached(guest, pages);
-                let whole = matches!(
-                    (runs.next(), runs.next()),
-                    (Some((start, run)), None) if start == guest
-                        && (run.from, run.at, run.pages) == (Source::Own, at, count)
-                );
-                let mut next = at;
-                while let Some((part, len, place)) = self.owned.part_from(at, count, next) {
-                    next = part + len * PAGE;
-                    let there = Place::Guest {
-                        guest: guest + (part - at),
-                        parked: false,
-                    };
-                    if place != Some(there) {
-                        return false;
-                    }
-                }
-                whole && count == pages
-            }
             _ => false,
         }
     }
@@ -1068,6 +1241,8 @@ impl AddressSpace {
             };
             next = start + run.pages * PAGE;
         }
+        // Those side by side that stay, wherever in the pool they are.
+        let mut stay: Option<(u64, u64)> = None;
         let mut next = guest;
         while let Some((start, run)) = self.runs.forget_from(guest, pages, next) {
             next = start + run.pages * PAGE;
@@ -1085,7 +1260,14 @@ impl AddressSpace {
                 });
                 if place == mapped {
                     // The page stays, and the guest's code faults on it as on nothing.
-                    self.calls.protect(here, count * PAGE, NO_ACCESS)?;
+                    match &mut stay {
+                        Some((from, len)) if *from + *len == here => *len += count * PAGE,
+                        last => {
+                            if let Some((from, len)) = last.replace((here, count * PAGE)) {
+                                self.calls.protect(from, len, NO_ACCESS)?;
+                            }
+                        }
+                    }
                     let parked = Place::Guest {
                         guest: here,
                         parked: true,
@@ -1099,7 +1281,10 @@ impl AddressSpace {
                 }
             }
         }
-        Ok(())
+        match stay {
+            Some((from, len)) => self.calls.protect(from, len, NO_ACCESS),
+            None => Ok(()),
+        }
     }
 
     /// Unmaps the parts of the guest's addresses from `from` to `to` that hold no parked page.
@@ -1117,6 +1302,12 @@ impl AddressSpace {
 
     /// The process's own pages from `at` are free: they go, with what is in them.
     fn drop_own(&mut self, at: u64, pages: u64) -> Result<()> {
+        self.free_own(at, pages)?;
+        self.empty_freed()
+    }
+
+    /// As [`AddressSpace::drop_own`], but those at the guest's addresses may go with the next that do.
+    fn free_own(&mut self, at: u64, pages: u64) -> Result<()> {
         let mut next = at;
         while let Some((part, count, place)) = self.owned.cut_from(at, pages, next) {
             next = part + count * PAGE;
@@ -1127,7 +1318,7 @@ impl AddressSpace {
                         self.runs.forget_all(guest, count);
                     }
                     self.parked.cut(guest, count);
-                    self.unmap(guest, len)?;
+                    self.free(guest, len)?;
                 }
                 // The pool's page is the kernel's again, which gives it back with its free memory.
                 Place::Shelf | Place::Pool => self.clear_shelf(part, len)?,

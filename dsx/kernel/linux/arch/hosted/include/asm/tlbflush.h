@@ -70,6 +70,11 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+/*
+ * After a fault that read a page of any other file: where the program goes through the file, maps and attaches
+ * more of its pages that are in the kernel's cache than the memory manager did.
+ */
+void hosted_space_further(struct vm_area_struct *vma, unsigned long address);
 
 /*
  * Whether the tables hold nothing from `start` to `end`. It is what they say at a moment, with nothing

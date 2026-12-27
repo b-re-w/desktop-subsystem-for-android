@@ -417,16 +417,67 @@ const IRQ_CENSUS: u64 = 16384;
 /// What the kernel of this process says of the guest's memory.
 static CENSUS: Census = Census::new();
 
+/// What the guest's processes hold of the kernel's memory, while it is asked ([`census`]).
+static HELD: Mutex<std::collections::BTreeMap<u64, u16>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
 /// Asks the kernel of this process which processes the guest has and what the kernel uses its
 /// memory for, and waits at most `wait` for it. `None` when no kernel runs or it said nothing.
 /// Any thread may call it but one of the kernel's own.
-pub fn census(wait: std::time::Duration) -> Option<census::Told> {
-    CENSUS.ask(wait, || {
+///
+/// `held` is what the guest's processes hold of the kernel's memory, so that a page counts as in the
+/// host's memory whoever has it there: for each piece of [`dsx_memory::VIEW`] bytes its pages, a bit each.
+pub fn census(
+    wait: std::time::Duration,
+    held: std::collections::BTreeMap<u64, u16>,
+) -> Option<census::Told> {
+    *HELD.lock().unwrap_or_else(|held| held.into_inner()) = held;
+    let told = CENSUS.ask(wait, || {
         let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
         time.as_ref()
             .map(|time| time.raise(0, IRQ_CENSUS))
             .is_some()
-    })
+    });
+    // A kernel made to be measured says by name what its memory is after it answered (mm/resident.c).
+    if !cfg!(feature = "counts") {
+        HELD.lock().unwrap_or_else(|held| held.into_inner()).clear();
+    }
+    told
+}
+
+/// Sets each byte of `held` whose page of the kernel's memory, from byte `at` on, is among `others`.
+fn held_by_others(others: &std::collections::BTreeMap<u64, u16>, at: u64, held: &mut [u8]) {
+    let (page, view) = (dsx_memory::PAGE, dsx_memory::VIEW);
+    let end = at + held.len() as u64 * page;
+    for (&piece, &pages) in others.range(at - at % view..end) {
+        for bit in (0..view / page).filter(|bit| pages >> bit & 1 != 0) {
+            let place = (piece + bit * page).checked_sub(at).map(|from| from / page);
+            if let Some(one) = place.and_then(|place| held.get_mut(place as usize)) {
+                *one = 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::held_by_others;
+    use dsx_memory::{PAGE, VIEW};
+
+    #[test]
+    fn nfr1_a_page_that_only_a_guest_process_holds_counts_as_held() {
+        let others = [(0, 0b1), (VIEW, 0b1010), (3 * VIEW, u16::MAX)].into();
+        // From the second page of the first piece to the third page of the second.
+        let mut held = vec![0; (VIEW / PAGE) as usize + 2];
+        held[0] = 1;
+        held_by_others(&others, PAGE, &mut held);
+        let places: Vec<u64> = (1..)
+            .zip(&held)
+            .filter(|one| *one.1 != 0)
+            .map(|one| one.0)
+            .collect();
+        assert_eq!(places, [1, VIEW / PAGE + 1]);
+    }
 }
 
 kernel_abi! {
@@ -2671,6 +2722,25 @@ fn file_hole(open: u64, at: u64, length: u64, past: *mut u64) -> i64 {
 }
 }
 
+/// The interrupt that tells the kernel that a piece of a file came that it asked for, or did not.
+const IRQ_PIECES: u64 = 2097152;
+
+kernel_abi! {
+fn file_comes(open: u64) -> i64 {
+    with_folders(|folders| folders.comes(open).map(u64::from))
+}
+}
+
+kernel_abi! {
+fn file_ready(open: u64, at: u64, length: u64, asked: *mut u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes a word of its own that nothing else uses meanwhile.
+        let ready = folders.ready(open, at, length, unsafe { &mut *asked })?;
+        Ok(ready.map_or(0, |compared| compared + 1))
+    })
+}
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -2806,6 +2876,11 @@ unsafe fn memory_held(at: u64, pages: u64, held: *mut u8) {
         Some(mapped) => mapped.memory.pages_held(at, held),
         None => held.fill(0),
     }
+    held_by_others(
+        &HELD.lock().unwrap_or_else(|held| held.into_inner()),
+        at,
+        held,
+    );
 }
 }
 
@@ -4854,6 +4929,10 @@ fn run_from(
         Ordering::Release,
     );
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
+    folders.on_pieces({
+        let time = time.share();
+        move || time.raise(0, IRQ_PIECES)
+    });
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
     let links = Links::new(&options.links, {
         let time = time.share();

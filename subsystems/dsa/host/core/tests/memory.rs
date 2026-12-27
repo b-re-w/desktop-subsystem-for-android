@@ -12,7 +12,7 @@ use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, HostApiService, PerUser, UserAndroid, UserGuests};
 use dsa_host_core::memory::breakdown::{Measured, Shared};
 use dsa_host_core::memory::{
-    held_line, snapshot_from_wire, snapshot_json, snapshot_to_wire, summary_lines,
+    held_line, snapshot_from_wire, snapshot_json, snapshot_to_wire, summary_lines, Elsewhere,
     GooglePlayMemory, GuestMemory, GuestMemoryReport, HeldMemory, HostMemory, HostProcessMemory,
     HostRole, IdleTrim, MemorySnapshot, ProcessMemory,
 };
@@ -100,6 +100,7 @@ fn host(role: HostRole, pid: u32, mib: u64) -> HostProcessMemory {
         working_set_kb: mib * MIB,
         private_kb: mib * MIB / 2,
         private_working_set_kb: Some(mib * MIB / 4),
+        elsewhere: None,
     }
 }
 
@@ -396,6 +397,41 @@ fn nfr1_the_log_line_says_each_part_of_the_sum_and_where_the_guests_memory_goes(
     );
 }
 
+/// The three measures: what is in RAM, that with what the host moved, and what is committed.
+#[test]
+fn nfr1_what_the_host_moved_is_told_from_what_was_never_asked_for() {
+    let at = |moved_kb, unheld_kb| {
+        Some(Elsewhere {
+            moved_kb,
+            unheld_kb,
+        })
+    };
+    let mut memory = MemorySnapshot {
+        host: vec![
+            HostProcessMemory {
+                elsewhere: at(4 * MIB, MIB),
+                ..host(HostRole::Service, 1, 40)
+            },
+            host(HostRole::Service, 2, 20),
+        ],
+        ..MemorySnapshot::default()
+    };
+    memory.breakdown.total_kb = 15 * MIB;
+    // One process of which the host did not say it: no part is said to be all.
+    assert_eq!(memory.elsewhere(), None);
+    assert_eq!(snapshot_json(&memory)["moved_kb"], serde_json::Value::Null);
+    memory.host[1].elsewhere = at(2 * MIB, 0);
+    assert_eq!(memory.elsewhere(), at(6 * MIB, MIB));
+    assert_eq!(memory.with_moved_kb(), Some(22 * MIB));
+    assert_eq!(snapshot_from_wire(snapshot_to_wire(&memory)), memory);
+    let json = snapshot_json(&memory);
+    assert_eq!(json["with_moved_kb"], 22 * MIB);
+    assert_eq!(json["private_committed_kb"], 30 * MIB);
+    let text = memory.to_string();
+    let said = "6 MiB packed or on its disk, 1 MiB in RAM and held by no process, 8 MiB never";
+    assert!(text.contains(said), "{text}");
+}
+
 /// What a host packs or writes to its disk leaves the total, and is no saving: it is said beside it.
 #[test]
 fn nfr1_memory_that_is_not_in_ram_is_said_beside_the_total() {
@@ -404,6 +440,7 @@ fn nfr1_memory_that_is_not_in_ram_is_said_beside_the_total() {
     assert!(!memory.to_string().contains("Not counted above"));
     let uncounted = HostProcessMemory {
         private_working_set_kb: None,
+        elsewhere: None,
         ..host(HostRole::Service, 3, 80)
     };
     // Of each that was counted, half is committed and a quarter in RAM.

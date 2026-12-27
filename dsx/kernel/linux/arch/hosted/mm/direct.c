@@ -12,6 +12,7 @@
 #include <linux/sched.h>
 #include <linux/sizes.h>
 
+#include <asm/change_queue.h>
 #include <asm/direct.h>
 #include <asm/processor.h>
 
@@ -66,6 +67,17 @@ bool hosted_direct_cmpxchg(unsigned long address, u32 *old, u32 new)
 	unsigned long at = window(address, sizeof(u32));
 
 	return at && hosted_direct_word((u32 *)at, old, new, HOSTED_DIRECT_TOLD);
+}
+
+/* An ARM64 processor's code has every new page go by the queue. */
+bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long offset)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() &&
+	       !hosted_direct_entry(guest, beside, offset, hosted_inside_window + HOSTED_INSIDE_GAP);
+#else
+	return false;
+#endif
 }
 
 unsigned long hosted_user_fixup(unsigned long at)

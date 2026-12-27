@@ -164,6 +164,69 @@ SYM_CODE_START(hosted_ring_not)
 	ret
 SYM_CODE_END(hosted_ring_not)
 
+/* What the host and this know of the program's tables (dsx/syscall/x86_64.rs, tables.rs, inside_x86_64.rs). */
+#define PRESENT		0x1
+#define WRITABLE	0x2
+/* The process has memory for the whole piece that this page is in. */
+#define ROOM_BIT	9
+/* The top table's place in the compartment, and how much further on than their place the others are shown. */
+#define TOP_TABLE	0x1000
+#define TABLES_ON	0x40000000
+
+/* Where the last table's entry for `guest` is, to `entry`. To .Lentry_not where a table is missing. */
+.macro ENTRY_OF guest:req, entry:req
+	leaq	TOP_TABLE(%rcx), %r10
+	.irp	covers, 39, 30, 21
+	movq	\guest, \entry
+	shrq	$\covers, \entry
+	andl	$511, \entry\()d
+	movq	(%r10, \entry, 8), \entry
+	testb	$PRESENT, \entry\()b
+	jz	.Lentry_not
+	andq	%r11, \entry
+	leaq	TABLES_ON(%rcx, \entry), %r10
+	.endr
+	movq	\guest, \entry
+	shrq	$12, \entry
+	andl	$511, \entry\()d
+	leaq	(%r10, \entry, 8), \entry
+.endm
+
+/*
+ * unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
+ *				     unsigned long base)
+ *
+ * The one write is what the function does, and what the register holds after it says whether it did.
+ */
+SYM_FUNC_START(hosted_direct_entry)
+	movabsq	$0x000ffffffffff000, %r11
+.Lentry_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rsi, %r8
+	movq	(%r8), %r9
+	testb	$WRITABLE, %r9b
+	jz	.Lentry_not
+	btrq	$ROOM_BIT, %r9
+	jnc	.Lentry_not
+	addq	%rdx, %r9
+	ENTRY_OF %rdi, %r8
+	xorl	%eax, %eax
+	lock cmpxchgq %r9, (%r8)
+.Lentry_done:
+	ret
+.Lentry_not:
+	movl	$1, %eax
+	ret
+SYM_FUNC_END(hosted_direct_entry)
+	WAY	.Lentry_begin, .Lentry_done, hosted_entry_not
+
+SYM_CODE_START(hosted_entry_not)
+	movl	$1, %eax
+	ret
+SYM_CODE_END(hosted_entry_not)
+
 	.pushsection .rodata.hosted_direct, "a", @progbits
 	.globl	hosted_direct_ways_end
 hosted_direct_ways_end:

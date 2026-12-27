@@ -279,8 +279,40 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::ClockAsked, asked);
         _channel.did(Work::ClockTold, told);
         _channel.did(Work::ClockUnsure, unsure);
+        let [ran, hypervisor, missed, missing] = _thread.hypervisor_counted();
+        for (work, more) in [
+            (Work::ProcessorsRan, ran),
+            (Work::HypervisorRan, hypervisor),
+            (Work::PagesMissed, missed),
+            (Work::PagesMissing, missing),
+            (Work::RunsLooked, _thread.runs_looked()),
+        ] {
+            _channel.did(work, more);
+        }
+        #[cfg(target_arch = "x86_64")]
+        for (kind, [times, cycles]) in dsx_syscall::host_calls::taken().into_iter().enumerate() {
+            let [called, calling] = PLATFORM_CALLS[kind];
+            _channel.did(called, times);
+            _channel.did(calling, cycles);
+        }
     }
 }
+
+/// Where the calls of each kind are counted, in the order of `dsx_syscall::host_calls::Kind`.
+#[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+const PLATFORM_CALLS: [[dsx_syscall::channel::counts::Work; 2]; dsx_syscall::host_calls::KINDS] = {
+    use dsx_syscall::channel::counts::Work;
+    [
+        [Work::CalledRun, Work::CallingRun],
+        [Work::CalledRead, Work::CallingRead],
+        [Work::CalledWrite, Work::CallingWrite],
+        [Work::CalledState, Work::CallingState],
+        [Work::CalledMake, Work::CallingMake],
+        [Work::CalledMap, Work::CallingMap],
+        [Work::CalledTakeUp, Work::CallingTakeUp],
+        [Work::CalledLook, Work::CallingLook],
+    ]
+};
 
 /// What a thread did until now.
 // Attaching pieces is counted where the kernel's code runs in a compartment, and in a build that counts.
@@ -621,6 +653,14 @@ impl Attach for Timed<'_> {
 
     fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
         self.count(2, || Attach::settle_after(self.to, asked))
+    }
+
+    fn noted(&self, guest: u64, len: u64) {
+        self.to.noted(guest, len);
+    }
+
+    fn has_room(&self, guest: u64) {
+        self.to.has_room(guest);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {

@@ -48,6 +48,8 @@ const TOLD: u32 = 1;
 const GOING: u32 = 2;
 /// As before, and the kernel's side sleeps until they went.
 const WAITED: u32 = 3;
+/// The host did not take them: they may be there still, with what was in them.
+const FAILED: u32 = 4;
 /// How long the kernel's side sleeps for that: the thread makes one call in between.
 const GOES_IN: Duration = Duration::from_secs(1);
 
@@ -654,6 +656,14 @@ impl super::Channel {
         }
         match far.load(Ordering::SeqCst) {
             NOTHING => Ok(false),
+            FAILED => {
+                let word = |at| self.shared.long_at(EMPTIES + at).load(Ordering::Relaxed);
+                let why = Error::from_raw_os_error(word(16) as i32);
+                Err(Error::other(format!(
+                    "its thread could not take its pages from {:#x} away: {why}",
+                    word(8)
+                )))
+            }
             _ => Err(Error::other(
                 "its thread does not come to the end of taking its pages away",
             )),
@@ -674,8 +684,13 @@ impl super::Channel {
         let how = libc::MADV_DONTNEED as u64;
         // SAFETY: private pages of the guest's own, which nothing of the host's code uses. Whatever else the
         // guest's code wrote there, it could make the same call.
-        unsafe { own(libc::SYS_madvise, [word(8), word(16), how, 0, 0, 0]) };
-        if far.swap(NOTHING, Ordering::SeqCst) == WAITED {
+        let done = unsafe { own(libc::SYS_madvise, [word(8), word(16), how, 0, 0, 0]) } as i64;
+        if done < 0 {
+            let why = self.shared.long_at(EMPTIES + 16);
+            why.store(done.unsigned_abs(), Ordering::Relaxed);
+        }
+        let is = if done < 0 { FAILED } else { NOTHING };
+        if far.swap(is, Ordering::SeqCst) == WAITED {
             let word = far.as_ptr() as u64;
             // SAFETY: the word is mapped while `self` is used; the call only wakes.
             unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
@@ -733,6 +748,21 @@ impl super::Channel {
 #[cfg(test)]
 mod tests {
     use crate::Channel;
+
+    /// A thread that cannot take its pages away says so: the kernel's side counts on nothing being there.
+    #[test]
+    fn nfr5_pages_that_a_thread_could_not_take_away_are_not_taken_for_gone() {
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // No mapping is there: the host says an error of such a range.
+        assert!(channel.empties(0, 4096));
+        assert!(channel.empty());
+        let said = channel.takes_back().unwrap_err().to_string();
+        assert!(
+            said.contains("could not take its pages from 0x0 away"),
+            "{said}"
+        );
+        assert!(!channel.empties(0, 4096), "it is not asked again");
+    }
 
     /// Pages that a thread was told to take away are gone once its code runs on, and stay when the
     /// kernel's side had something else come there first.

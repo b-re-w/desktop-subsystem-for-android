@@ -130,6 +130,12 @@ int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 
 /* Lets go of the pieces of memory that held pages of `mm` alone, as it ends: see mm/own.c. */
 void hosted_own_pieces_end(struct mm_struct *mm);
+/*
+ * Gives back the pages that no touch of the process of `mm` took of its piece of new ones (mm/own.c), and the
+ * room the process has for them. `ending`: the process goes, and its room with it. May not be called with a
+ * lock that is taken with interrupts off.
+ */
+void hosted_room_ends(struct mm_struct *mm, bool ending);
 
 /* Lets go of the pages of `mm` that were lent and still held, as it ends: see mm/own.c. */
 void hosted_held_end(struct mm_struct *mm);

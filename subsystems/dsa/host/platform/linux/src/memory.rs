@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use dsa_host_core::memory::breakdown::Shared;
-use dsa_host_core::memory::{HostMemory, HostProcessMemory, HostRole};
+use dsa_host_core::memory::{Elsewhere, HostMemory, HostProcessMemory, HostRole};
 use dsa_protocol::host_api::types::GuestProcess;
 
 use crate::users::Account;
@@ -99,6 +99,7 @@ pub fn process(pid: u32, role: HostRole) -> Option<HostProcessMemory> {
         working_set_kb,
         private_kb,
         private_working_set_kb: None,
+        elsewhere: None,
     })
 }
 
@@ -118,6 +119,10 @@ pub fn beside_the_kernels(
         working_set_kb: kb_field(smaps_rollup, "Rss:")?,
         private_kb: own + kb_field(smaps_rollup, "SwapPss:").unwrap_or(0),
         private_working_set_kb: Some(own),
+        elsewhere: Some(Elsewhere {
+            moved_kb: kb_field(smaps_rollup, "SwapPss:").unwrap_or(0),
+            unheld_kb: 0,
+        }),
     })
 }
 

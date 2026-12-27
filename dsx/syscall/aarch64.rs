@@ -417,6 +417,8 @@ impl crate::tables::Format for Arm64 {
         leads_to(entry)
     }
 
+    const ROOM: u64 = ROOM;
+
     fn takes_away(before: u64, now: u64) -> bool {
         takes_away(before, now)
     }
@@ -442,6 +444,9 @@ pub fn page_entry(page: u64, access: Access) -> u64 {
     }
     entry
 }
+
+/// The first of the bits that are left to whoever writes the tables.
+pub const ROOM: u64 = 1 << 55;
 
 /// The page or the table `entry` leads to.
 pub fn leads_to(entry: u64) -> u64 {

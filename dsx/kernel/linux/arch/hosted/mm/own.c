@@ -61,6 +61,7 @@
 #include <linux/xarray.h>
 
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/own.h>
 #include <asm/records.h>
 #include <asm/refused.h>
@@ -664,6 +665,111 @@ static struct page *page_of_run(struct hosted_run *run, const struct vm_area_str
 }
 
 /*
+ * New pages of a process come from a piece of the kernel's memory that is its alone, as large as the least that
+ * its host gives memory for at once. Once the process has the first of them it has room for them all, and the
+ * kernel's code in its compartment has it get the others by itself: nobody leaves the compartment for them
+ * (hosted_queue_at_once()). Room is no memory: a page takes that when it is touched.
+ *
+ * Each page of the piece is given once. One that comes free goes back to the allocator, as any page does, and is
+ * a page like others when it comes here again. A process has one piece at a time, and what is left of that is all
+ * it holds without having asked for it. It gives that back when it is not in front any more, when the host's
+ * memory is short, and when it ends.
+ */
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT) && defined(CONFIG_HOSTED_X86_64)
+#define ROOM_ORDER	(HOSTED_WHOLE_SHIFT - PAGE_SHIFT)
+#define ROOM_PAGES	(1UL << ROOM_ORDER)
+
+static void free_each(unsigned long pfn, unsigned long pages)
+{
+	while (pages--)
+		__free_page(pfn_to_page(pfn++));
+}
+
+/* Whether the kernel's code gives the process of `mm` its new pages by itself. */
+static bool has_rooms(const struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_inside_window && hosted_host->page_owners && mm->context.space && queue &&
+	       READ_ONCE(queue->open) == 1;
+}
+
+/* The next new page of the piece of the running process, or NULL: then it comes from anywhere. */
+static struct page *room_page(void)
+{
+	struct mm_struct *mm = current->mm;
+	struct page *page = NULL, *made;
+	unsigned long spare = 0, left = 0;
+
+	if (!has_rooms(mm))
+		return NULL;
+	if (!READ_ONCE(mm->context.room_left)) {
+		made = alloc_pages(GFP_HIGHUSER_MOVABLE | __GFP_NORETRY | __GFP_NOWARN, ROOM_ORDER);
+		if (!made)
+			return NULL;
+		split_page(made, ROOM_ORDER);
+		spare = page_to_pfn(made);
+	}
+	spin_lock(&mm->context.room_lock);
+	if (spare && !mm->context.room_left) {
+		mm->context.room = spare;
+		mm->context.room_left = ROOM_PAGES;
+		spare = 0;
+	}
+	left = mm->context.room_left;
+	if (left) {
+		page = pfn_to_page(mm->context.room + ROOM_PAGES - left);
+		WRITE_ONCE(mm->context.room_left, left - 1);
+	}
+	spin_unlock(&mm->context.room_lock);
+	/* Another thread of the process had one first. */
+	if (spare)
+		free_each(spare, ROOM_PAGES);
+	return page;
+}
+
+/* As the task is given `page` of its process's piece, or, with NULL, one from elsewhere. */
+static void room_given(const struct page *page)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned long at = page ? page_to_pfn(page) << PAGE_SHIFT : 0;
+
+	if (!page || thread->room_to != at)
+		thread->room_from = at;
+	thread->room_to = page ? at + PAGE_SIZE : 0;
+}
+
+void hosted_room_ends(struct mm_struct *mm, bool ending)
+{
+	unsigned long pfn, left, one;
+	bool told;
+
+	spin_lock(&mm->context.room_lock);
+	left = mm->context.room_left;
+	pfn = mm->context.room + ROOM_PAGES - left;
+	WRITE_ONCE(mm->context.room_left, 0);
+	spin_unlock(&mm->context.room_lock);
+	told = !ending && READ_ONCE(mm->context.room_at) >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
+	for (one = pfn; told && one < pfn + left; one++) {
+		/*
+		 * The process has room for the page and nothing in it. A page that is the process's when it comes
+		 * free has the host take back what the process has of it (arch_free_page()).
+		 */
+		clear_for_one(page_to_virt(pfn_to_page(one)));
+		hosted_owner_goes(one << PAGE_SHIFT, mm->context.space - 1, 0);
+	}
+	free_each(pfn, left);
+}
+#else
+static struct page *room_page(void)
+{
+	return NULL;
+}
+static void room_given(const struct page *page) { }
+void hosted_room_ends(struct mm_struct *mm, bool ending) { }
+#endif
+
+/*
  * A page for a process alone, which reads as zeros. The kernel does not touch it, so nothing is
  * made ready for it: its bytes will be in the process's own memory, and the host would count
  * them twice.
@@ -672,11 +778,20 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigne
 {
 	struct hosted_run *run = vma->vm_mm == current->mm ? current->thread.run : NULL;
 	bool leaves = hosted_host->page_owners;
-	struct page *page;
+	struct page *page = NULL;
 	struct folio *folio;
 
 	current->thread.leaves_page = leaves;
-	page = run ? page_of_run(run, vma, address) : NULL;
+	/* A step of a walk that is larger than the piece is one call of the host's as it is (mm/walks.c). */
+	if (vma->vm_mm == current->mm &&
+	    (!run || (!run->left && run->wanted < 1UL << (HOSTED_WHOLE_SHIFT - PAGE_SHIFT)))) {
+		page = room_page();
+		if (page && run && run->wanted)
+			run->wanted--;
+	}
+	room_given(page);
+	if (!page && run)
+		page = page_of_run(run, vma, address);
 	folio = page ? page_folio(page) :
 		       vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
 	current->thread.leaves_page = false;
@@ -698,6 +813,8 @@ void clear_user_highpage(struct page *page, unsigned long address)
 {
 	struct folio *folio = page_folio(page);
 
+	/* It is no page of the piece, whatever else was at its place. */
+	room_given(NULL);
 	if (hosted_host->page_owners && folio_test_large(folio) && !folio_test_hugetlb(folio) &&
 	    !folio->mapping)
 		clear_for_one(page_address(page));

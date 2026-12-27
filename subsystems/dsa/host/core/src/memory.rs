@@ -289,6 +289,17 @@ pub struct HostProcessMemory {
     /// host's own list of processes shows (Task Manager's "Memory" column). `None` when the
     /// platform could not count it.
     pub private_working_set_kb: Option<u64>,
+    /// Where the rest of `private_kb` is, `None` when the host does not say.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// What a process has of its own and does not hold, in KiB. What is in neither was never touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Elsewhere {
+    /// The host packed it or wrote it to its disk.
+    pub moved_kb: u64,
+    /// It is in RAM, and no process holds it.
+    pub unheld_kb: u64,
 }
 
 impl HostProcessMemory {
@@ -325,13 +336,37 @@ impl MemorySnapshot {
         MemorySnapshot::new(android.guest_memory(), measured, &android.app_names())
     }
 
-    /// What the processes have of their own that is not in RAM as it is: the host packed it, wrote it to its
-    /// disk, or never had to give it, and does not say how much is which. `None` when the platform
+    /// What the processes have of their own and do not hold: the host packed it, wrote it to its disk, has it
+    /// in RAM for whoever asks first, or never had to give it ([`MemorySnapshot::elsewhere`]). `None` when the platform
     /// counted no process.
     pub fn not_in_ram_kb(&self) -> Option<u64> {
         let counted = (self.host.iter())
+            .filter(|it| it.role.on_memory_page())
             .filter_map(|it| Some(it.private_kb.saturating_sub(it.private_working_set_kb?)));
         counted.fold(None, |sum, kb| Some(sum.unwrap_or(0) + kb))
+    }
+
+    /// Where that is, for all processes together: the rest was never touched, though it is committed.
+    /// `None` when the host did not say it of one that was counted.
+    pub fn elsewhere(&self) -> Option<Elsewhere> {
+        let mut counted = (self.host.iter())
+            .filter(|it| it.role.on_memory_page() && it.private_working_set_kb.is_some())
+            .peekable();
+        counted.peek()?;
+        counted.try_fold(Elsewhere::default(), |sum, it| {
+            let one = it.elsewhere?;
+            Some(Elsewhere {
+                moved_kb: sum.moved_kb + one.moved_kb,
+                unheld_kb: sum.unheld_kb + one.unheld_kb,
+            })
+        })
+    }
+
+    /// What the processes have of their own that was ever used, and what they share: the total with what the
+    /// host moved out of the RAM or took from them. A host that packs or writes more of it does not change this.
+    pub fn with_moved_kb(&self) -> Option<u64> {
+        let elsewhere = self.elsewhere()?;
+        Some(self.breakdown.total_kb + elsewhere.moved_kb + elsewhere.unheld_kb)
     }
 
     /// The snapshot of what the platform `measured`, with the names of the installed `apps`.
@@ -719,6 +754,17 @@ impl fmt::Display for MemorySnapshot {
                  its disk or was never asked for",
                 mib(kb)
             )?;
+            if let (Some(it), Some(all)) = (self.elsewhere(), self.with_moved_kb()) {
+                writeln!(
+                    f,
+                    "  {} MiB packed or on its disk, {} MiB in RAM and held by no process, {} MiB never \
+                     asked for. With the first two: {} MiB",
+                    mib(it.moved_kb),
+                    mib(it.unheld_kb),
+                    mib(kb.saturating_sub(it.moved_kb + it.unheld_kb)),
+                    mib(all)
+                )?;
+            }
         }
         let Some(report) = &self.guest else {
             return writeln!(
@@ -942,10 +988,17 @@ pub fn snapshot_json(memory: &MemorySnapshot) -> serde_json::Value {
             "working_set_kb": p.working_set_kb,
             "private_kb": p.private_kb,
             "private_working_set_kb": p.private_working_set_kb,
+            "moved_kb": p.elsewhere.map(|it| it.moved_kb),
+            "unheld_kb": p.elsewhere.map(|it| it.unheld_kb),
             "on_memory_page": p.role.on_memory_page(),
         })).collect::<Vec<_>>(),
         "breakdown": breakdown::json(&memory.breakdown),
         "not_in_ram_kb": memory.not_in_ram_kb(),
+        "moved_kb": memory.elsewhere().map(|it| it.moved_kb),
+        "unheld_kb": memory.elsewhere().map(|it| it.unheld_kb),
+        "with_moved_kb": memory.with_moved_kb(),
+        "private_committed_kb": memory.host.iter()
+            .filter(|p| p.role.on_memory_page()).map(|p| p.private_kb).sum::<u64>(),
     })
 }
 
@@ -1019,6 +1072,9 @@ pub fn snapshot_to_wire(snapshot: &MemorySnapshot) -> types::Memory {
                 private_kb: p.private_kb,
                 private_working_set_kb: p.private_working_set_kb.unwrap_or(0),
                 private_working_set_known: p.private_working_set_kb.is_some(),
+                moved_kb: p.elsewhere.map_or(0, |it| it.moved_kb),
+                unheld_kb: p.elsewhere.map_or(0, |it| it.unheld_kb),
+                elsewhere_known: p.elsewhere.is_some(),
             })
             .collect(),
         breakdown: Some(snapshot.breakdown.clone()),
@@ -1102,6 +1158,10 @@ pub fn snapshot_from_wire(memory: types::Memory) -> MemorySnapshot {
                     private_working_set_kb: p
                         .private_working_set_known
                         .then_some(p.private_working_set_kb.min(p.working_set_kb)),
+                    elsewhere: p.elsewhere_known.then_some(Elsewhere {
+                        moved_kb: p.moved_kb,
+                        unheld_kb: p.unheld_kb,
+                    }),
                 })
             })
             .collect(),

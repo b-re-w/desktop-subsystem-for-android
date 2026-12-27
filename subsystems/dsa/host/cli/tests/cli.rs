@@ -2676,6 +2676,7 @@ fn fr17_dsa_memory_json_carries_the_guest_breakdown_and_the_host_processes() {
             working_set_kb: 900_000,
             private_kb: 880_000,
             private_working_set_kb: Some(700_000),
+            elsewhere: None,
         }],
         ..MemorySnapshot::default()
     });
@@ -2701,6 +2702,7 @@ fn nfr1_dsa_memory_json_has_the_total_its_parts_and_the_balloon() {
         working_set_kb: working_set_mib * MIB,
         private_kb: working_set_mib * MIB,
         private_working_set_kb: Some(alone_mib * MIB),
+        elsewhere: None,
     };
     let guest = GuestMemoryReport {
         memory: GuestMemory {

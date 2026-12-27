@@ -1611,6 +1611,7 @@ struct Reporting {
     asked: std::sync::atomic::AtomicU32,
     /// Rung after each request for a report is counted.
     asked_bell: dsa_host_core::queue::Bell,
+    dozes: std::sync::atomic::AtomicBool,
 }
 
 impl Reporting {
@@ -1624,7 +1625,10 @@ impl UserGuest for Reporting {
     type Subsystem = dsa_host_core::host_api::Dsa;
 
     fn state(&self) -> SessionState {
-        SessionState::Active
+        match self.dozes.load(std::sync::atomic::Ordering::SeqCst) {
+            true => SessionState::Dozing,
+            false => SessionState::Active,
+        }
     }
 
     fn last_reason(&self) -> Option<String> {
@@ -1732,6 +1736,18 @@ fn nfr3_the_memory_watch_tells_each_change_once_and_nothing_while_none_comes() {
         0,
         "a read of the last report asked the guest for a new one"
     );
+}
+
+#[test]
+fn nfr1_a_read_of_the_memory_of_an_android_that_dozes_does_not_wake_it() {
+    use std::sync::atomic::Ordering;
+    let android = Arc::new(Reporting::default());
+    let (mut connector, _service) = reporting_service(&android);
+    let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
+    android.report();
+    android.dozes.store(true, Ordering::SeqCst);
+    assert!(client.memory().unwrap().guest.is_some());
+    assert_eq!(android.asked.load(Ordering::SeqCst), 0, "it was asked");
 }
 
 #[test]

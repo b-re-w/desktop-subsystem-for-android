@@ -281,7 +281,7 @@ pub struct Reached([(AtomicU64, AtomicU64); REACHES.len()]);
 
 /// The kinds of [`Reached`]. A page that is copied onto itself is the kernel's own, which goes
 /// into the process's memory.
-const REACHES: [&str; 8] = [
+const REACHES: [&str; 9] = [
     "read less than a page",
     "wrote less than a page",
     "read a page",
@@ -290,6 +290,7 @@ const REACHES: [&str; 8] = [
     "moved a page in",
     "had pages brought out",
     "emptied the kernel's copy of new pages",
+    "had memory given for a copy",
 ];
 
 /// Counts the time until it is dropped.
@@ -315,6 +316,11 @@ impl Reached {
     /// The kernel's memory is emptied from now on where new pages of a process would be in it.
     pub fn emptied(&self) -> Reaching<'_> {
         self.kind(7)
+    }
+
+    /// The host is asked for memory in a process that a page is copied in, from now on.
+    pub fn given(&self) -> Reaching<'_> {
+        self.kind(8)
     }
 
     fn kind(&self, kind: usize) -> Reaching<'_> {
@@ -367,6 +373,45 @@ const QUIET: Duration = Duration::from_millis(200);
 /// A burst with fewer pages than this is no collection, and is not said.
 const FEW: u64 = 64;
 
+/// What the time of the thread that copies is made of, beside the kernel's: its own code with the kernel's in
+/// the compartment, and the parts of applying the kernel's changes. "taken up" is part of the settling.
+const PARTS: [(&str, Work); 7] = [
+    ("its code ran", Work::Ran),
+    ("for the lock", Work::Locked),
+    ("settling", Work::Settling),
+    ("pages taken up", Work::Filling),
+    ("own pages made", Work::Making),
+    ("dropped", Work::Dropping),
+    ("attaching", Work::Attaching),
+];
+
+/// Who copies a page: a thread of the guest's, by its channel.
+#[derive(Clone, Copy)]
+pub struct Copier {
+    /// Tells it from the other threads of its process.
+    pub number: usize,
+    /// What its process went through of its changes, or this thread alone where only that is counted: how
+    /// often, how many, and in how many nanoseconds.
+    pub passes: [u64; 3],
+    /// Its time by [`PARTS`], in nanoseconds.
+    parts: [u64; PARTS.len()],
+}
+
+impl Copier {
+    /// The thread of `channel`. `process` is what its process counts, zeros where that counts nothing.
+    pub fn of(channel: &dsx_syscall::Channel, process: [u64; 3]) -> Self {
+        let its = || [Work::Passes, Work::Changes, Work::Applied].map(|one| channel.work(one));
+        Self {
+            number: std::ptr::from_ref(channel) as usize,
+            passes: match process {
+                [0, 0, 0] => its(),
+                process => process,
+            },
+            parts: PARTS.map(|(_, one)| channel.work(one)),
+        }
+    }
+}
+
 /// The pages copied for one process, one after another.
 struct Burst {
     host: u32,
@@ -379,8 +424,10 @@ struct Burst {
     took: Duration,
     /// Pages that came out of the process's memory into the kernel's meanwhile.
     brought: u64,
-    /// What the process had gone through of its changes at the first copy, and at the last.
-    passes: [[u64; 3]; 2],
+    /// The thread that began, as it was at its first copy and at its last, and how many pages were copied
+    /// for it.
+    copier: [Copier; 2],
+    its: u64,
 }
 
 /// What each process copies at the moment, by its space. A collection of garbage moves what it keeps
@@ -394,15 +441,15 @@ impl Bursts {
         self.0.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// A page was copied for `space`, `how` and in `took` of the kernel's time. `passes` is what
-    /// its process had gone through of its changes by now, and `who` the host's number of it and
-    /// the guest's of the thread. Returns the lines about the bursts that are over.
+    /// A page was copied for `space`, `how` and in `took` of the kernel's time, for `copier` as it is by
+    /// now. `who` is the host's number of its process and the guest's of the thread. Returns the lines
+    /// about the bursts that are over.
     pub fn copied(
         &self,
         space: u64,
         how: Copied,
         took: Duration,
-        passes: [u64; 3],
+        copier: Copier,
         who: impl FnOnce() -> (u32, u64),
     ) -> String {
         let now = Instant::now();
@@ -428,13 +475,17 @@ impl Bursts {
                 pages: [0; 4],
                 took: Duration::ZERO,
                 brought: 0,
-                passes: [passes; 2],
+                copier: [copier; 2],
+                its: 0,
             }
         });
         burst.last = now;
         burst.pages[how as usize] += 1;
         burst.took += took;
-        burst.passes[1] = passes;
+        if burst.copier[0].number == copier.number {
+            burst.copier[1] = copier;
+            burst.its += 1;
+        }
         said
     }
 
@@ -465,12 +516,19 @@ impl Burst {
             return String::new();
         }
         let [own, other, moved, not] = self.pages;
+        let [first, last] = &self.copier;
         let [passes, changes, applied] =
-            [0, 1, 2].map(|at| self.passes[1][at].wrapping_sub(self.passes[0][at]));
+            [0, 1, 2].map(|at| last.passes[at].wrapping_sub(first.passes[at]));
+        let mut parts = format!("; {} of them for its first thread:", self.its);
+        for (at, (name, _)) in PARTS.iter().enumerate() {
+            let took = last.parts[at].wrapping_sub(first.parts[at]) / 1000;
+            let _ = write!(parts, " {name} {took} us,");
+        }
+        parts.pop();
         format!(
             "spent: pages copied for thread {} (host {}): {own} of its own, {other} of others, \
              {moved} moved in, {not} by the kernel, in {} us, and {} brought out, over {} ms until \
-             {} ms ago; the process applied {changes} changes in {passes} passes in {} us\n",
+             {} ms ago; the process applied {changes} changes in {passes} passes in {} us{parts}\n",
             self.thread,
             self.host,
             self.took.as_micros(),
@@ -670,6 +728,33 @@ impl std::fmt::Display for Told<'_> {
                  {applying} applying changes, {attaching} attaching pieces, {running} in its code"
             )?;
         }
+        if count(Work::ProcessorsRan) != 0 {
+            write!(
+                to,
+                ", its processors ran {} us by the hypervisor's count, {} us of them in the hypervisor \
+                 itself, {} pages taken up at a touch in {} us",
+                us(Work::ProcessorsRan),
+                us(Work::HypervisorRan),
+                count(Work::PagesMissed),
+                us(Work::PagesMissing)
+            )?;
+            write!(to, ", as counted for {} runs", count(Work::RunsLooked))?;
+        }
+        if count(Work::CalledRun) != 0 {
+            to.write_str(", thousand cycles in the platform's calls")?;
+            for (called, calling, what) in [
+                (Work::CalledRun, Work::CallingRun, "runs"),
+                (Work::CalledRead, Work::CallingRead, "registers read"),
+                (Work::CalledWrite, Work::CallingWrite, "registers written"),
+                (Work::CalledState, Work::CallingState, "extended states"),
+                (Work::CalledMake, Work::CallingMake, "processors made"),
+                (Work::CalledMap, Work::CallingMap, "memory attached"),
+                (Work::CalledTakeUp, Work::CallingTakeUp, "memory taken up"),
+                (Work::CalledLook, Work::CallingLook, "looks for this count"),
+            ] {
+                write!(to, " {what} {}x{}", count(called), count(calling) / 1000)?;
+            }
+        }
         if count(Work::LongRuns) != 0 {
             write!(
                 to,
@@ -817,9 +902,15 @@ mod tests {
     #[test]
     fn nfr4_what_one_collection_copied_is_said_once_it_is_over() {
         let bursts = Bursts::default();
+        let channel = channel();
         let copied = |space, how, passes| {
             let took = Duration::from_micros(3);
-            bursts.copied(space, how, took, passes, || (1234, 650))
+            let copier = Copier {
+                number: 1,
+                passes,
+                ..Copier::of(&channel, [1; 3])
+            };
+            bursts.copied(space, how, took, copier, || (1234, 650))
         };
         for page in 0..FEW {
             assert_eq!(copied(5, Copied::Own, [page, 2 * page, page * 1000]), "");
@@ -839,6 +930,8 @@ mod tests {
             said.contains("applied 128 changes in 64 passes in 64 us"),
             "{said}"
         );
+        assert!(said
+            .contains("; 65 of them for its first thread: its code ran 0 us, for the lock 0 us,"));
         assert_eq!(said.lines().count(), 1, "a few pages are no collection");
         assert_eq!(bursts.say(), "");
         assert_eq!(bursts.over(5), "");
@@ -879,6 +972,12 @@ mod tests {
         channel.did(Work::LeftStopped, 1);
         channel.did(Work::ClockAsked, 7);
         channel.did(Work::ClockUnsure, 1);
+        channel.did(Work::ProcessorsRan, 9_000);
+        channel.did(Work::HypervisorRan, 4_000);
+        channel.did(Work::PagesMissed, 2);
+        channel.did(Work::RunsLooked, 16);
+        channel.did(Work::CalledRun, 3);
+        channel.did(Work::CallingRun, 7_000);
         let passes = Passes {
             times: 1,
             changes: 6,
@@ -899,6 +998,17 @@ mod tests {
             "{second}"
         );
         assert!(second.contains(", 3 in its code,"), "{second}");
+        assert!(
+            second.contains(
+                "ran 9 us by the hypervisor's count, 4 us of them in the hypervisor itself, 2 pages"
+            ),
+            "{second}"
+        );
+        assert!(second.contains(", as counted for 16 runs"), "{second}");
+        assert!(
+            second.contains(" in the platform's calls runs 3x7 registers read 0x0"),
+            "{second}"
+        );
         assert!(
             second.contains(": 0 there, 4 asked for (0 of its code and constants, 2 of the rest"),
             "{second}"

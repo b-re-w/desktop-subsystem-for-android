@@ -31,6 +31,11 @@
 //! - The kernel's code leaves the compartment from the middle of its work by one function
 //!   ([`Doorway::out`]), which writes every register into the kernel's memory before the word says
 //!   [`OUTSIDE`]: whoever has that memory can go on from there.
+//! - A thread that the host sees on its way goes on by itself where it can: behind the `hlt` of the way back
+//!   it goes to its own code as its slot says, and behind that of a fault of the kernel's code, whose work
+//!   somebody else finished meanwhile, it takes the way back with what is on the kernel stack by then
+//!   ([`Slot::back`]). To give a processor registers is a call of the hypervisor's. Either way changes the
+//!   page tables before the thread's own code runs, so the processor forgets where the old ones led.
 //! - The way back can begin again from the kernel stack at any of its instructions, since it only
 //!   reads there. So a thread that is stopped on it needs nothing undone.
 
@@ -50,6 +55,21 @@ pub const NUMBER_AT: u64 = 15 * 8;
 /// The kernel has what the host writes of a thread, from [`Door::state`] on, in as many bytes at a multiple
 /// of that, so that it is in one piece of its memory.
 pub const TOGETHER: u64 = 256;
+
+/// The thread's registers as the way back takes them from its kernel stack, up from their beginning: the
+/// kernel's `struct pt_regs`, of a thread that is in no call. `frame` has them in the order of
+/// [`crate::x86_64::FRAME`].
+pub(crate) fn on_stack(
+    frame: &[u64; crate::x86_64::FRAME.len()],
+) -> [u64; REGISTERS_LEN as usize / 8] {
+    let [rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rip, flags, _, _] =
+        *frame;
+    const NO_CALL: u64 = u64::MAX;
+    [
+        r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi, NO_CALL, rip,
+        USER_CS, flags, rsp, USER_SS,
+    ]
+}
 
 /// Where the kernel's code notes how far it is with its work, from [`Door::stack`].
 pub(crate) const NOTE: u64 = note(said(KERNELS_DOOR, "HOSTED_DOOR_STACK"));
@@ -79,7 +99,10 @@ pub(crate) struct Slot {
     /// Not 0 when the thread is to leave its compartment before its own code goes on.
     pub asked: u64,
     /// Always 0: the selector that `verw` is given.
-    pub none: u32,
+    pub none: u16,
+    /// Not 0 when a thread behind [`Doorway::failed`] does not go on in the kernel's code, but takes the way
+    /// back with the registers on its kernel stack.
+    pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
     /// are not there.
     pub hears: u32,
@@ -145,6 +168,7 @@ core::arch::global_asm!(
     ".globl dsx_door_last_whole",
     ".globl dsx_door_parting",
     ".globl dsx_door_left",
+    ".globl dsx_door_parted",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
     ".globl dsx_door_interrupt",
@@ -295,6 +319,7 @@ core::arch::global_asm!(
     "jne 5f",
     "cmp dword ptr gs:[{ip} + 4], 0x7fff",
     "ja 5f",
+    "14:",
     "mov rsp, gs:[{user_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{here}]",
@@ -309,7 +334,10 @@ core::arch::global_asm!(
     "dsx_door_parting:",
     "hlt",
     "dsx_door_left:",
-    "ud2",
+    // The host left the rest to the thread after all. The slot has everything that `iretq` takes.
+    "swapgs",
+    "dsx_door_parted:",
+    "jmp 14b",
     ".balign 16",
     "dsx_door_out:",
     "mov [rdi], rax",
@@ -427,8 +455,16 @@ core::arch::global_asm!(
     "12:",
     "hlt",
     "dsx_door_failed:",
+    "cmp word ptr [rsp + {back}], 0",
+    "jne 15f",
     "add rsp, {ip}",
     "iretq",
+    // GS leads to the slot, as it does for the kernel's code.
+    "15:",
+    "mov word ptr [rsp + {back}], 0",
+    "mov rsp, [rsp + {stack}]",
+    "sub rsp, {registers}",
+    "jmp dsx_door_leave",
     "13:",
     "swapgs",
     // The processor does not go on with the thread's own GS before it knows which one it has.
@@ -454,6 +490,8 @@ core::arch::global_asm!(
     ip = const std::mem::offset_of!(Slot, ip),
     flags = const std::mem::offset_of!(Slot, flags),
     none = const std::mem::offset_of!(Slot, none),
+    back = const std::mem::offset_of!(Slot, back),
+    registers = const REGISTERS_LEN,
     address = const std::mem::offset_of!(Slot, address),
     code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
@@ -479,6 +517,7 @@ extern "C" {
     static dsx_door_last_whole: u8;
     static dsx_door_parting: u8;
     static dsx_door_left: u8;
+    static dsx_door_parted: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
     static dsx_door_interrupt: u8;
@@ -505,8 +544,9 @@ pub struct Doorway {
     /// The `hlt` with which the host takes over the rest of the way back, with the general registers
     /// and GS as the thread has them.
     pub(crate) parting: u64,
-    /// Behind it.
+    /// Behind it, where the thread goes on by itself, and where GS leads to its slot again.
     pub(crate) left: u64,
+    pub(crate) parted: u64,
     /// A function of the kernel's code in a compartment: it leaves the compartment, with every
     /// register written where its argument says, [`OUTSIDE_WORDS`] words of the kernel's memory.
     pub out: u64,
@@ -543,6 +583,7 @@ impl Doorway {
                 last_whole: at(&raw const dsx_door_last_whole),
                 parting: at(&raw const dsx_door_parting),
                 left: at(&raw const dsx_door_left),
+                parted: at(&raw const dsx_door_parted),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
                 interrupt: at(&raw const dsx_door_interrupt),
@@ -558,8 +599,9 @@ impl Doorway {
 
     /// Whether `at` is on the way back, where it can begin again.
     pub(crate) fn is_leaving(&self, at: u64) -> bool {
-        (self.leave..self.left).contains(&at)
-            && ![self.last, self.last_whole, self.parting].contains(&at)
+        at == self.parted
+            || (self.leave..self.left).contains(&at)
+                && ![self.last, self.last_whole, self.parting].contains(&at)
     }
 
     /// Whether `at` is behind a fault that the host was told of, where only the thread's own code is

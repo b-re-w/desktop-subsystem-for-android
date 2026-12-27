@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub const KINDS: usize = 3;
 /// How many calls, by their numbers, a thread counts one by one. Those of any other number are
 /// among its calls only.
-pub const NUMBERS: usize = 85;
+pub const NUMBERS: usize = 83;
 /// The answers of a kind are also counted by how long the kernel worked for each: under one
 /// microsecond, under two, under four and so on, and in the last all that took longer.
 pub const LENGTHS: usize = 16;
@@ -194,8 +194,35 @@ pub enum Work {
     ClockAsked,
     ClockTold,
     ClockUnsure,
+    /// What the hypervisor itself counts for the compartment's processors: how long they ran, how much of
+    /// that was its own code, how often code touched a page that it had yet to take up, and how long that took.
+    ProcessorsRan,
+    HypervisorRan,
+    PagesMissed,
+    PagesMissing,
+    /// The runs that those counts are of: a processor that went took what it ran last with it.
+    RunsLooked,
+    /// The calls of the platform's by kind (`host_calls::Kind`), each with the cycles that the thread was on a
+    /// processor for in them. The ones that take memory up or attach it are in the passes, and the last
+    /// kind is what only this count asks.
+    CalledRun,
+    CallingRun,
+    CalledRead,
+    CallingRead,
+    CalledWrite,
+    CallingWrite,
+    CalledState,
+    CallingState,
+    CalledMake,
+    CallingMake,
+    CalledMap,
+    CallingMap,
+    CalledTakeUp,
+    CallingTakeUp,
+    CalledLook,
+    CallingLook,
 }
-const WORKS: usize = 81;
+const WORKS: usize = 102;
 
 /// What had a thread apply the kernel's changes to the address space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

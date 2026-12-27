@@ -58,6 +58,10 @@ pub(crate) trait Format {
     /// The page or the table `entry` leads to.
     fn leads_to(entry: u64) -> u64;
 
+    /// The bit of a last table's entry, which no processor looks at, that says to the kernel's code that the
+    /// process has room for the whole piece the page is in ([`Tables::has_room`]).
+    const ROOM: u64;
+
     /// Whether code that still goes by `before` reaches what it may not by `now`.
     fn takes_away(before: u64, now: u64) -> bool;
 }
@@ -323,6 +327,28 @@ impl<F: Format> Tables<F> {
             self.live[table.expect("the last table is not the top one") as usize] += new;
         }
         Ok(())
+    }
+
+    /// Counts the entries that the kernel's code wrote for `pages` pages from `guest`, in tables that were
+    /// there and had others.
+    pub fn noted(&mut self, guest: u64, pages: u64) {
+        for guest in (guest..).step_by(PAGE as usize).take(pages as usize) {
+            let last = self.way(guest)[3].flatten().expect("its table is there");
+            let entry = self.entry(Some(last), guest, 12).load(Ordering::Relaxed);
+            debug_assert_ne!(entry, 0, "nothing was written for {guest:#x}");
+            self.live[last as usize] += 1;
+        }
+    }
+
+    /// Says to the kernel's code, in the entry for `guest`, that the process has room for the whole piece the
+    /// page is in. It goes with the entry, and with whatever else comes to be in it.
+    pub fn has_room(&mut self, guest: u64) {
+        if let Some(Some(last)) = self.way(guest)[3] {
+            let entry = self.entry(Some(last), guest, 12);
+            if entry.load(Ordering::Relaxed) != 0 {
+                entry.fetch_or(F::ROOM, Ordering::SeqCst);
+            }
+        }
     }
 
     /// Takes away every entry from `guest` to `end`. `taken` is given each.
@@ -625,6 +651,30 @@ mod tests {
         for kernels in [USER_END, crate::x86_64::RING0_BASE, u64::MAX] {
             assert_eq!(tables.leads(kernels), None);
         }
+    }
+
+    #[test]
+    fn nfr4_entries_that_the_kernels_code_wrote_count_once_they_are_noted() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 1, 0x4000_0000);
+        tables.has_room(GUEST);
+        assert_eq!(at(&tables, GUEST), 0x4000_0001 | X64::ROOM);
+        // A page that is not there says nothing.
+        tables.has_room(GUEST + PAGE);
+        assert_eq!(at(&tables, GUEST + PAGE), 0);
+
+        let last = tables.way(GUEST)[3].unwrap();
+        let entry = tables.entry(last, GUEST + PAGE, 12);
+        entry.store(0x4000_1001, Ordering::SeqCst);
+        tables.noted(GUEST + PAGE, 1);
+        // The table stays for the one that is left, and goes with it.
+        tables.take(GUEST, GUEST + PAGE, |_| ());
+        assert_eq!(at(&tables, GUEST + PAGE), 0x4000_1001);
+        // It is said anew for whatever comes to be there.
+        put(&mut tables, GUEST, 1, 0x4000_0000);
+        assert_eq!(at(&tables, GUEST), 0x4000_0001);
+        tables.take(GUEST, GUEST + 2 * PAGE, |_| ());
+        assert_eq!(used(&tables), 0);
     }
 
     #[test]

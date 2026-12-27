@@ -7,7 +7,7 @@
  *
  *   all		its pages
  *   committed	those in a piece of 64 KiB that the host keeps ready (memory_ready)
- *   in memory	those the host has in memory for this process now (memory_held)
+ *   in memory	those the host has in memory now, for this process or one of the guest's (memory_held)
  *
  * A page that is committed and not in memory was never touched, or the host took it away, or its bytes
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
@@ -298,6 +298,19 @@ static void look(struct resident *it)
 	end_piece(it);
 }
 
+/* How many free pages the processors keep on lists of their own. */
+static unsigned long on_lists(void)
+{
+	unsigned long pages = 0;
+	struct zone *zone;
+	int cpu;
+
+	for_each_populated_zone(zone)
+		for_each_online_cpu(cpu)
+			pages += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
+	return pages;
+}
+
 static void say_uses(const struct resident *it)
 {
 	unsigned long all = 0, committed = 0, in = 0;
@@ -312,6 +325,8 @@ static void say_uses(const struct resident *it)
 		in += it->in[use];
 	}
 	pr_info("resident: %-36s %10lu %10lu %10lu\n", "together", KIB(all), KIB(committed), KIB(in));
+	pr_info("resident: the lists of the CPUs have %lu KiB of the pages of nobody, and the rest are parts of larger blocks in use\n",
+		KIB(on_lists()));
 	pr_info("resident: beside it: records of pages %lu KiB there, table of who has a page %lu KiB; for this table %lu KiB\n",
 		KIB(hosted_records_there()),
 		hosted_owners_there() * (1UL << (hosted_host->page_owners_shift - PAGE_SHIFT)) * 16 >> 10,

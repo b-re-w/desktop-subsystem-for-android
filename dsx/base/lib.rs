@@ -49,6 +49,9 @@
 pub mod allowed;
 pub mod app_bundle;
 pub mod background_process;
+#[cfg(windows)]
+#[path = "blocks_heap.mingw.rs"]
+mod blocks_heap;
 pub mod child_probe;
 pub mod clock_trace;
 pub mod color;

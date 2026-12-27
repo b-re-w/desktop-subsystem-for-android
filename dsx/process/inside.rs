@@ -24,7 +24,7 @@ use dsx_syscall::door::{self, Door, OUTSIDE};
 #[cfg(windows)]
 use dsx_syscall::door::{INSIDE, USER};
 use dsx_syscall::inside::{Kernel, Maps};
-use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, Frame, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[cfg_attr(windows, path = "inside.mingw.rs")]
@@ -39,7 +39,7 @@ const WORDS_AT: u64 = 8;
 const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
 /// Behind that and two words of 32 bits is where a build that counts writes when the program's own code last
 /// went on, and behind it when the thread last left its compartment.
-#[cfg(feature = "settle-dump")]
+#[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
 const RESUMED_AT: u64 = CLOCK_AT + 16;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
@@ -442,6 +442,34 @@ impl Inside {
             (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);
         }
         Ok(Next::Outside)
+    }
+
+    /// The kernel's process is done with what the thread left its compartment for, and `thread` is to go on
+    /// with `frame`. Where it can it does that by itself, with the frame on its kernel stack. Otherwise this
+    /// is `false`, and nothing is done.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn goes_back(&self, process: &Process, thread: &mut Thread, frame: &Frame) -> bool {
+        let Some((base, _)) = self.door else {
+            return false;
+        };
+        // No change takes the stack away meanwhile, and the thread asks for it as for any other piece if one does
+        // before it is there.
+        let _memory = process.still();
+        registers::goes_back(thread, frame, |stack, words| {
+            let at = stack - base;
+            let last = at + (words.len() as u64 - 1) * 8;
+            if !process.pool.has_given(at) || !process.pool.has_given(last) {
+                return false;
+            }
+            for (word, at) in words.iter().zip((at..).step_by(8)) {
+                // SAFETY: the thread's registers are there on its kernel stack whenever it is in the kernel's
+                // code, and it is not. This process has the pieces while the lock is held.
+                unsafe {
+                    (*process.pool.address(at).cast::<AtomicU64>()).store(*word, Ordering::Relaxed)
+                };
+            }
+            true
+        })
     }
 
     /// What the thread's registers in the kernel's memory, which begins at `base` in the kernel's process,

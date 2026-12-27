@@ -19,8 +19,8 @@
 //! rules that pick the processes are plain functions, tested on every platform; reading the
 //! processes is Windows only.
 //!
-//! Of each process Windows is asked for its counters alone, which costs one call and no walk of
-//! its pages. The private working set is what the process has alone. A shared page is in the
+//! Of each process Windows is asked for its counters, which costs one call, and of those that are
+//! reported where the pages are that they do not hold ([`dsx_memory::elsewhere`]). The private working set is what the process has alone. A shared page is in the
 //! working set of every process that has it, and Windows does not say which page it is, so what
 //! the processes share is not counted here: the guest's kernel says it, each page once
 //! (`dsa_host_core::memory::breakdown`).
@@ -121,6 +121,7 @@ pub fn select(processes: &[ProcessInfo], user_sid: &str) -> Vec<HostProcessMemor
                 working_set_kb: p.working_set_kb,
                 private_kb: p.private_kb,
                 private_working_set_kb: p.private_working_set_kb.map(|kb| kb.min(p.working_set_kb)),
+                elsewhere: None,
             })
         })
         .collect();
@@ -143,7 +144,13 @@ impl dsa_host_core::memory::HostMemory for WindowsHostMemory {
         Option<dsa_host_core::memory::breakdown::Shared>,
     ) {
         match system::processes() {
-            Ok(list) => (select(&list, user), None),
+            Ok(list) => {
+                let mut selected = select(&list, user);
+                for process in &mut selected {
+                    process.elsewhere = system::elsewhere(process.pid);
+                }
+                (selected, None)
+            }
             Err(error) => {
                 eprintln!("memory: cannot list the host's processes: {error}");
                 (Vec::new(), None)
@@ -172,8 +179,10 @@ mod system {
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
+
+    use dsa_host_core::memory::Elsewhere;
 
     use super::{file_name, ProcessInfo};
     use crate::pipe::{token_user_sid, OwnedHandle};
@@ -237,6 +246,25 @@ mod system {
             working_set_kb: working_set / 1024,
             private_kb: private / 1024,
             private_working_set_kb: private_working_set.map(|own| own / 1024),
+        })
+    }
+
+    /// Where the memory of the process is that it has of its own and does not hold. `None` when
+    /// Windows does not say, or not to this program.
+    pub fn elsewhere(pid: u32) -> Option<Elsewhere> {
+        // SAFETY: opening a process by ID for queries only; closed by OwnedHandle.
+        let handle: HANDLE =
+            unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let process = OwnedHandle(handle);
+        // SAFETY: the handle is there until the end of this function.
+        let borrowed = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(process.0) };
+        let found = dsx_memory::elsewhere::elsewhere(borrowed)?;
+        Some(Elsewhere {
+            moved_kb: found.moved >> 10,
+            unheld_kb: found.unheld >> 10,
         })
     }
 

@@ -31,6 +31,9 @@ static inline void data_test_way(enum data_way way)
 		data_test_ways(way);
 }
 
+/* Says in the kernel's log how often the host's files were opened, made and closed since the start. */
+void data_test_say(void);
+
 /* How many pages of all files may wait for the rest of what is written there: `most`, or few for a test. */
 long data_test_parts(long most);
 
