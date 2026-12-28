@@ -504,9 +504,9 @@ impl Shared {
 
     /// The kernel's side goes away from the thread, which may be about to say that it waits: it is not left in
     /// the call that says so.
-    pub(crate) fn leaves_near(&self) {
+    pub(crate) fn leaves_near(&self, waits: u32) {
         if let Some(listener) = self.hands.get() {
-            listener.leaves_near();
+            listener.leaves_near(waits);
         }
     }
 
@@ -523,7 +523,7 @@ impl Shared {
         match self.slot().state.load(Ordering::SeqCst) {
             super::CALLED => Stage::Asked,
             super::TAKEN => Stage::Taken,
-            _ => Stage::None,
+            _ => Stage::None(self.slot().waits.load(Ordering::SeqCst)),
         }
     }
 
@@ -810,11 +810,11 @@ impl super::Channel {
         Ok(())
     }
 
-    /// The listener can be read, as `later` was asked to say.
-    pub fn hears_late(&self) {
-        if let Some(listener) = self.shared.hands.get() {
-            listener.hears(true, || self.shared.stage());
-        }
+    /// The listener can be read, as `later` was asked to say. `true` when it is to say so once more, the next
+    /// time.
+    pub fn hears_late(&self) -> bool {
+        (self.shared.hands.get())
+            .is_some_and(|listener| listener.hears(true, || self.shared.stage()))
     }
 
     /// The word of [`Channel::left`] and the bell, for [`crate::own_call::leave`].

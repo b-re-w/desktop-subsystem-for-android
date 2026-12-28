@@ -48,11 +48,14 @@ fn later(channel: Arc<OnceLock<Weak<Channel>>>, times: mpsc::Sender<()>) -> hand
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: the one is this frame's.
-            while unsafe { libc::poll(&mut waits, 1, -1) } < 1 {}
-            let _ = times.send(());
-            if let Some(channel) = channel.get().and_then(Weak::upgrade) {
-                channel.hears_late();
+            loop {
+                // SAFETY: the one is this frame's.
+                while unsafe { libc::poll(&mut waits, 1, -1) } < 1 {}
+                let _ = times.send(());
+                let channel = channel.get().and_then(Weak::upgrade);
+                if !channel.is_some_and(|channel| channel.hears_late()) {
+                    return;
+                }
             }
         });
     })

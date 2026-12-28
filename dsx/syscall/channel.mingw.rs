@@ -147,7 +147,7 @@ impl Shared {
     /// For a channel that does ([`Shared::hands_over`]).
     pub(crate) fn goes_to_hand(&self) {}
     pub(crate) fn hands_nothing(&self) {}
-    pub(crate) fn leaves_near(&self) {}
+    pub(crate) fn leaves_near(&self, _waits: u32) {}
 
     pub(crate) fn create() -> Result<Self> {
         // No names that another program could open, and not inherited: the other process is

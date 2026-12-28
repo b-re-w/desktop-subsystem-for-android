@@ -41,7 +41,8 @@ const SET_FLAGS: u32 = 0x4008_2104;
 /// The other side runs on the processor that told it, both ways.
 const ON_ONE_PROCESSOR: u64 = 1;
 
-/// Has [`crate::Channel::hears_late`] called, once, when the listener can be read. It is given the listener.
+/// Has [`crate::Channel::hears_late`] called when the listener can be read, and again as long as that says so.
+/// It is given the listener.
 pub type Later = Box<dyn Fn(RawFd) + Send + Sync>;
 
 /// The filter: the marked call of the handler's is told of, and every other one is for the filters before it.
@@ -114,8 +115,9 @@ pub(crate) enum Stage {
     /// The thread asked, and nobody took it.
     Asked,
     Taken,
-    /// The thread waits for nothing.
-    None,
+    /// The thread waits for nothing. How often it said that it begins or ends a wait of its own
+    /// ([`crate::Channel::waits_in`]), as a number that the next such word changes.
+    None(u32),
 }
 
 #[derive(Default)]
@@ -124,10 +126,13 @@ struct Told {
     call: u64,
     /// The thread goes on without its answer as soon as its call is heard of.
     out: bool,
-    /// Since the kernel's side last slept near the thread, a call that asked for nothing was heard of.
-    let_on: bool,
+    /// The number of [`Stage::None`] as a call that asked for nothing was heard of last: the thread is out of
+    /// that one.
+    let_on: Option<u32>,
     /// [`Later`] was asked for, and has not come.
     later: bool,
+    /// It was wanted again since. What comes may be about the call before, which somebody else heard of.
+    again: bool,
 }
 
 /// The kernel's side of it.
@@ -193,6 +198,7 @@ impl Listener {
     /// Has the host say when the call comes that the thread is about to make.
     fn wait_for_it(&self, mut told: MutexGuard<'_, Told>) {
         let asked = std::mem::replace(&mut told.later, true);
+        told.again = asked;
         // What it calls may take the lock.
         drop(told);
         if !asked {
@@ -201,16 +207,20 @@ impl Listener {
     }
 
     /// The listener can be read: the thread stays in its call when it waits for an answer, and goes on when not.
-    pub(crate) fn hears(&self, late: bool, stage: impl Fn() -> Stage) {
+    /// `late` says that [`Later`] brought this, and `true` that it is to wait for one more call.
+    pub(crate) fn hears(&self, late: bool, stage: impl Fn() -> Stage) -> bool {
         let mut told = self.told();
         told.later &= !late;
         if self.shared.load(Ordering::SeqCst) && !self.ready() {
             // The other one that looks heard of it.
-            return;
+            let again = late && std::mem::take(&mut told.again);
+            told.later |= again;
+            return again;
         }
+        told.again = false;
         let call = self.hear();
         if call == 0 {
-            return;
+            return false;
         }
         // Whoever answers says so before it takes the lock and looks for the call.
         let out = std::mem::take(&mut told.out);
@@ -220,11 +230,18 @@ impl Listener {
             Stage::Taken => {
                 self.end(call);
             }
-            Stage::None => {
-                told.let_on = true;
+            Stage::None(waits) => {
+                told.let_on = Some(waits);
                 self.end(call);
             }
         }
+        drop(told);
+        if late {
+            // Who sleeps near the thread was woken for this call too, or not yet, and finds nothing to read any
+            // more. It is to look at what the thread said all the same.
+            self.news();
+        }
+        false
     }
 
     /// The thread's answer is there. `hands` says that the thread is in its call or about to be. `false` when it
@@ -267,10 +284,11 @@ impl Listener {
         false
     }
 
-    /// The kernel's side leaves the thread, which found it asleep as it began to wait in a call of the host's.
-    pub(crate) fn leaves_near(&self) {
+    /// The kernel's side leaves the thread, which found it asleep as it began to wait in a call of the host's:
+    /// the wait of number `waits`, as in [`Stage::None`].
+    pub(crate) fn leaves_near(&self, waits: u32) {
         let told = self.told();
-        if !told.let_on {
+        if told.let_on != Some(waits) {
             self.ends_next(told, true);
         }
     }
@@ -293,7 +311,6 @@ impl Listener {
         sleeps: impl Fn() -> bool,
         stage: impl Fn() -> Stage,
     ) -> bool {
-        self.told().let_on = false;
         let Some(news) = own_news() else {
             // Without one it looks again at once, and whoever waits for it does not wait in vain.
             std::thread::yield_now();

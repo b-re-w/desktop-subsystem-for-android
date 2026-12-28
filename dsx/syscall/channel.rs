@@ -1568,10 +1568,11 @@ impl Channel {
     /// news [`Channel::break_off`] brings. It takes nothing and tells the thread nothing.
     pub fn stay(&self, broken: impl Fn() -> bool) -> Stayed {
         let asleep = self.asleep(Side::Kernel);
+        let mut found = false;
+        asleep.store(1, Ordering::SeqCst);
         loop {
             // Whoever has news stores it first and then looks at this word, and this side does it
             // the other way round: one of the two always sees the other.
-            asleep.store(1, Ordering::SeqCst);
             fence(Ordering::SeqCst);
             let news = if self.asked() {
                 Some(Stayed::Asked)
@@ -1584,13 +1585,16 @@ impl Channel {
             };
             if let Some(news) = news {
                 // The thread may have found it asleep as it began to wait, and be about to say so.
-                let found = asleep.swap(0, Ordering::SeqCst) == 0;
-                if found && self.slot().waits.load(Ordering::SeqCst) % 2 == 1 {
-                    self.shared.leaves_near();
+                found |= asleep.swap(0, Ordering::SeqCst) == 0;
+                let waits = self.slot().waits.load(Ordering::SeqCst);
+                if found && waits % 2 == 1 {
+                    self.shared.leaves_near(waits);
                 }
                 return news;
             }
             self.shared.sleep(Side::Kernel, None);
+            // Somebody may have found it asleep before it was, and it did not hear why.
+            found |= asleep.swap(1, Ordering::SeqCst) == 0;
         }
     }
 

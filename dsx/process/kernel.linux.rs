@@ -1029,10 +1029,9 @@ impl Guest {
             let again = unsafe { BorrowedFd::borrow_raw(listener) }.try_clone_to_owned();
             let hearing = again.and_then(|listener| {
                 hear(listener, move |_| {
-                    if let Some(channel) = channel.upgrade() {
-                        channel.hears_late();
-                    }
-                    false
+                    channel
+                        .upgrade()
+                        .is_some_and(|channel| channel.hears_late())
                 })
             });
             match hearing {
