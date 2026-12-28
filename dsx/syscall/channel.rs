@@ -1380,19 +1380,19 @@ impl Channel {
 
     /// Answers the request [`Channel::next`] returned.
     pub fn reply(&self, reply: Reply) {
-        if !self.answers(reply) {
-            // This side may be elsewhere next.
-            self.shared.leaves_near();
-        }
+        self.answers(reply);
     }
 
-    /// Writes the answer and wakes the thread if it sleeps: whether it does.
-    fn answers(&self, reply: Reply) -> bool {
+    /// Writes the answer and wakes the thread if it sleeps.
+    fn answers(&self, reply: Reply) {
         let (asleep, _) = self.say(reply);
-        if asleep {
-            self.shared.wake(Side::Caller);
+        match asleep {
+            true => self.shared.wake(Side::Caller),
+            // It may be in its call that hands over all the same: another thread of its process, which gave an
+            // answer before ([`Channel::answer_later`]), says late that the thread is awake. And this side may
+            // be elsewhere next.
+            false => self.shared.leaves_near(),
         }
-        asleep
     }
 
     /// [`Channel::reply`] and then [`Channel::next`], for a kernel's side that does nothing in between.
@@ -1408,6 +1408,8 @@ impl Channel {
         let awake = !host::HANDS_OVER || close;
         if asleep && awake {
             self.shared.wake(Side::Caller);
+        } else if !asleep {
+            self.shared.leaves_near();
         }
         let owes = asleep && !awake;
         let waits = Waits {
@@ -1622,14 +1624,14 @@ impl Channel {
     /// with its last answer ([`Channel::let_go`]). `false` when it asked already: its request is to
     /// be taken now, and nothing of what it ran is left for [`Channel::ran`].
     pub fn go(&self) -> bool {
-        let asleep = self.asleep(Side::Kernel);
-        asleep.store(AWAY, Ordering::SeqCst);
+        // A processor may still be in [`Channel::stay`], and the thread have found it asleep there.
+        self.says(Side::Kernel, AWAY);
         // The thread stores its request first and then looks for the mark.
         if !self.asked() {
             return true;
         }
         // It may have found the mark, taken it away and counted its time.
-        asleep.store(0, Ordering::SeqCst);
+        self.says(Side::Kernel, 0);
         self.ran();
         false
     }

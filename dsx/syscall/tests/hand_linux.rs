@@ -235,3 +235,32 @@ fn nfr5_a_thread_that_says_it_waits_is_not_left_in_the_call_that_says_so() {
         },
     );
 }
+
+/// The kernel's side goes away and comes back between a request and its answer, which it gives itself or leaves to
+/// a thread that gives several late, as a process that changes its memory map while its threads start does.
+#[test]
+fn nfr5_a_thread_is_not_left_in_its_call_whoever_answers_and_however_late() {
+    both(asks_all, |channel, at| {
+        let (gives, given) = mpsc::channel::<[Order; 2]>();
+        std::thread::spawn(move || {
+            for (number, orders) in given.into_iter().enumerate() {
+                if number % 7 == 0 {
+                    std::thread::sleep(Duration::from_micros(60));
+                }
+                carries_out(orders);
+            }
+        });
+        let near = channel.clone();
+        answers_all(channel, move |number, reply| {
+            if number % 5 == 0 {
+                // Away until the thread asks again, which rings nobody here: near again at once.
+                near.will_ring();
+            }
+            match number % 3 {
+                0 => gives.send(near.answer_later(reply, at)).unwrap(),
+                1 => near.reply(reply),
+                _ => near.reply_near(reply),
+            }
+        });
+    });
+}

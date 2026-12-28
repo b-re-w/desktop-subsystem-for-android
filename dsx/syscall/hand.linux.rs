@@ -125,7 +125,9 @@ pub(crate) enum Stage {
 struct Told {
     /// The call that the thread is in, as the host numbers them, or 0.
     call: u64,
-    /// The thread goes on without its answer as soon as its call is heard of.
+    /// Another thread of the guest's process gives the answer to the request that was taken: until the next
+    /// request is there, the thread is in no call, however many come. It says nothing more about the next
+    /// one than that the thread may wait for its answer by the futex.
     out: bool,
     /// The thread found the kernel's side asleep, and the call that it makes for that was not heard of yet. It
     /// makes one at a time. Also when it may have, as when this side began to hear its calls.
@@ -231,16 +233,15 @@ impl Listener {
         if call == 0 {
             return false;
         }
-        // Whoever answers says so before it takes the lock and looks for the call.
-        let out = std::mem::take(&mut told.out);
         #[cfg(debug_assertions)]
         {
             told.counts[usize::from(late)] += 1;
         }
         let known = std::mem::take(&mut told.owed);
+        // Whoever answers says so before it takes the lock and looks for the call.
         match stage(!known) {
-            Stage::Asked => told.call = call,
-            Stage::Taken if !out => told.call = call,
+            Stage::Asked => (told.call, told.out) = (call, false),
+            Stage::Taken if !told.out => told.call = call,
             Stage::Taken | Stage::None => {
                 self.ends(&mut told, call);
             }
@@ -272,18 +273,25 @@ impl Listener {
     /// The thread is to go on now, though its answer comes later.
     pub(crate) fn lets_out(&self) {
         let mut told = self.told();
+        told.out = true;
         let call = std::mem::take(&mut told.call);
         if call != 0 {
             self.ends(&mut told, call);
             return;
         }
-        told.out = told.owed;
         self.ends_next(told);
     }
 
-    /// The kernel's side leaves the thread: a call that comes is heard of all the same.
-    pub(crate) fn leaves_near(&self) {
-        self.ends_next(self.told());
+    /// The kernel's side leaves the thread, or answered one that said it is awake: a call that comes is heard of
+    /// all the same, and one that the thread is in ends if `stage` says that it waits for nothing there.
+    pub(crate) fn leaves_near(&self, stage: impl Fn() -> Stage) {
+        let mut told = self.told();
+        if told.call != 0 && stage() == Stage::None {
+            let call = std::mem::take(&mut told.call);
+            self.ends(&mut told, call);
+            return;
+        }
+        self.ends_next(told);
     }
 
     /// Ends the call that is owed and that nobody heard of yet, or has it heard of once it comes. Whether it
@@ -297,7 +305,7 @@ impl Listener {
         if self.ready() {
             let call = self.hear();
             if call != 0 {
-                (told.owed, told.out) = (false, false);
+                told.owed = false;
                 #[cfg(debug_assertions)]
                 {
                     told.counts[2] += 1;

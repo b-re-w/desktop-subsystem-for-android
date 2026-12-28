@@ -504,7 +504,7 @@ impl Shared {
     /// The kernel's side goes away from the thread, which is not left in a call that nobody hears of.
     pub(crate) fn leaves_near(&self) {
         if let Some(listener) = self.hands.get() {
-            listener.leaves_near();
+            listener.leaves_near(|| self.stage(false));
         }
     }
 
@@ -966,6 +966,86 @@ mod tests {
                 assert_eq!(channel.next_asked(), Some(Request::Syscall(call(2))));
                 channel.reply_near(Reply::Return(20));
                 // It goes on waiting near the thread, as after every answer.
+                channel.stay(|| false);
+            }
+        });
+        // Long enough for any computer.
+        let came = ends.recv_timeout(Duration::from_secs(60));
+        assert!(came.is_ok(), "{}", channel.at());
+        channel.close();
+    }
+
+    /// The kernel's side leaves the answer to another thread of the guest's process and is near the thread
+    /// again before that one asks for its attention. The thread finds it asleep, and the call that it makes for
+    /// that is heard of while its request is taken and not answered: it is not kept in it, as whoever gives the
+    /// answer cannot let it out.
+    #[test]
+    fn nfr5_a_thread_whose_answer_another_one_gives_is_kept_in_no_call_it_makes_meanwhile() {
+        if let Err(why) = hand::possible() {
+            println!("not on this host: {why}");
+            return;
+        }
+        let call = |number| Call {
+            number,
+            arguments: [0; 6],
+            next: 0,
+        };
+        let channels = Channels::new().unwrap();
+        let channel = Arc::new(channels.channel(Channel::SPIN).unwrap());
+        // SAFETY: a new shared mapping of a file that is longer.
+        let at = unsafe {
+            let both = libc::PROT_READ | libc::PROT_WRITE;
+            let file = channels.file().as_raw_fd();
+            let len = crate::pass::CHANNEL_LEN;
+            libc::mmap(std::ptr::null_mut(), len, both, libc::MAP_SHARED, file, 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        let at = at as u64;
+        let (go_on, goes_on) = mpsc::channel::<()>();
+        let (guests_end, ends) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: plain values, and a mapping that stays.
+            let thread = unsafe {
+                assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                Channel::mapped(at, Channel::SPIN)
+            };
+            thread.offers_to_hand_over();
+            let begun = thread.request(Request::Start { place: 1 });
+            assert_eq!(begun, Some(Reply::Resume));
+            before_it_finds(move || goes_on.recv().unwrap());
+            assert_eq!(thread.call(call(1)), Some(10));
+            let _ = guests_end.send(());
+        });
+        std::thread::spawn({
+            let channel = channel.clone();
+            move || {
+                assert_eq!(channel.next(), Some(Request::Start { place: 1 }));
+                let number = channel.offered().expect("the thread offers");
+                // SAFETY: the thread is of this process, and nobody else has the number.
+                let listener = unsafe { OwnedFd::from_raw_fd(number as i32) };
+                // This side is near when the call comes.
+                channel.hears(listener, Box::new(|_| {})).unwrap();
+                channel.reply_near(Reply::Resume);
+                while !channel.asked() {
+                    std::thread::yield_now();
+                }
+                assert_eq!(channel.next_asked(), Some(Request::Syscall(call(1))));
+                let orders = channel.answer_later(Reply::Return(10), at);
+                let sleeps = channel.clone();
+                std::thread::spawn(move || {
+                    let listener = sleeps.shared.hands.get().unwrap();
+                    while !listener.is_slept_on() {
+                        std::thread::yield_now();
+                    }
+                    go_on.send(()).unwrap();
+                    // Until its call was heard of. The order is what is tested: were this too short, the thread
+                    // would have its answer all the same.
+                    std::thread::sleep(Duration::from_millis(100));
+                    for (number, [a, b, c, d, e, f]) in orders {
+                        // SAFETY: the words are in the channel's mapping, which stays.
+                        assert!(unsafe { libc::syscall(number, a, b, c, d, e, f) } >= 0);
+                    }
+                });
                 channel.stay(|| false);
             }
         });
