@@ -39,10 +39,12 @@ use dsx_api::web::Remote;
 use dsx_files::feature_store::{self, Home, Looks};
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::PIECE;
+use dsx_process::maintenance::Maintenance;
 
 use super::apps::Apps;
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::getting;
+use super::upkeep::Upkeep;
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
 use crate::queue::{Bell, Bells};
@@ -150,6 +152,8 @@ pub struct DirectMappedImages {
     pub(super) remotes: Remotes,
     /// Says when the computer of a user has a connection again.
     pub(super) reconnects: ReconnectsOf,
+    /// Has the host's maintenance come on the day on which something goes.
+    pub(super) upkeep: Arc<Upkeep>,
 }
 
 /// The version of the image in the folder `dir`: its `image.json`'s, else the folder's name.
@@ -199,7 +203,9 @@ impl DirectMappedImages {
         remotes: Remotes,
         reconnects: ReconnectsOf,
     ) -> Arc<DirectMappedImages> {
+        let upkeep = Upkeep::new(store.clone(), Arc::clone(&remotes), Arc::clone(&log));
         let images = Arc::new(DirectMappedImages {
+            upkeep,
             store,
             state: Mutex::default(),
             changed: Condvar::new(),
@@ -261,6 +267,18 @@ impl DirectMappedImages {
         }));
         // What changed since the thread's first look.
         self.kick();
+    }
+
+    /// Has the host run `run` on the next day on which something of an image goes that nobody uses.
+    pub fn keep_up_with(&self, run: Maintenance) {
+        self.upkeep.asks_for(run);
+        // The thread looks for the day.
+        self.wake.ring();
+    }
+
+    /// Has go what nobody used for long of the images, now.
+    pub fn tidy(&self) -> Result<(), String> {
+        self.upkeep.tidy()
     }
 
     /// [`follow`](Self::follow), for a host whose Android runs from the copies alone: a copy is the
@@ -568,8 +586,9 @@ impl DirectMappedImages {
         let told = Arc::clone(&self.told);
         let tell = move || ring(&told);
         let apps = (self.store).apps(version, dir, &self.remotes, Box::new(tell));
-        let apps = Arc::new(apps);
+        let apps = Arc::new(apps.with_upkeep(&self.upkeep));
         let looks = feature_store::look_after(Arc::clone(&apps) as Arc<dyn Home>, by);
+        self.upkeep.has(version, looks.clone());
         by.on_full({
             let (store, remotes) = (self.store.clone(), Arc::clone(&self.remotes));
             let (looks, log) = (looks.clone(), Arc::clone(&self.log));
@@ -1006,6 +1025,7 @@ impl DirectMappedImages {
                 ));
             }
             self.keep_ahead();
+            self.upkeep.catch_up();
             if !self.wake.wait(&mut seen) {
                 return;
             }

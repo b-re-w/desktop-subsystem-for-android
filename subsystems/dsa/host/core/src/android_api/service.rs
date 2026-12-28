@@ -45,6 +45,9 @@ use super::wire::{
 };
 use super::{AndroidParts, AndroidUser, InstallError, LeftImage};
 
+/// Has go what no program used for long of Android's system, and says what went wrong.
+pub type Tidies = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 /// The Android part of the local API's service, which the service hands the requests only
 /// Android answers ([`HostApiService::with_guest`]). The builders of [`AndroidService`] set it
 /// up.
@@ -54,6 +57,8 @@ pub struct AndroidApi {
     /// Says whether the computer's authorization service keeps no record of the approving
     /// administrator at its default settings; reported with the settings.
     root_approver_unrecorded: Option<ApproverRecordSource>,
+    /// Has go what no program used for long of Android's system.
+    pub(super) tidies: Option<Tidies>,
     /// Where Google Play is downloaded from, and where it is made ready.
     gapps: Option<Arc<gapps::Source>>,
     /// Where each user's add-on disk is.
@@ -170,6 +175,7 @@ impl Default for AndroidApi {
         AndroidApi {
             android_parts: AndroidParts::default(),
             root_approver_unrecorded: None,
+            tidies: None,
             gapps: None,
             addon_disks: None,
             addon_change: AddonChanges::default(),
@@ -242,6 +248,10 @@ pub trait AndroidService {
         self,
         versions: Arc<dyn crate::update::versions::AndroidVersions>,
     ) -> HostApiService;
+
+    /// Has `tidies` called when the host's maintenance asks that what no program used for long of Android's system goes
+    /// ([`crate::direct_mapped_disk::upkeep`]).
+    fn with_tidies(self, tidies: Tidies) -> HostApiService;
 
     /// Resets a user's Android data with `reset`, which puts a fresh data disk in place of
     /// theirs once their Android has stopped.
@@ -330,6 +340,10 @@ impl AndroidService for HostApiService {
         versions: Arc<dyn crate::update::versions::AndroidVersions>,
     ) -> HostApiService {
         with_android(self, |android| android.versions = Some(versions))
+    }
+
+    fn with_tidies(self, tidies: Tidies) -> HostApiService {
+        with_android(self, |android| android.tidies = Some(tidies))
     }
 
     fn with_data_reset(self, reset: Arc<dyn UserDataReset>) -> HostApiService {

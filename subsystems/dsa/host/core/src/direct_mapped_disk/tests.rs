@@ -2922,6 +2922,63 @@ fn x_nfr11_on_a_full_disk_the_longest_unused_apps_go_and_android_still_starts() 
     let _ = fs::remove_dir_all(&root);
 }
 
+/// What nobody used for long goes once the host's maintenance asks for it, whether Android has the disk or not, and
+/// the day on which the next goes is known for that.
+#[test]
+fn x_fr38_what_nobody_used_for_long_goes_when_the_hosts_maintenance_comes() {
+    use dsx_files::feature_store::{today, write_uses};
+    use dsx_files::pieces::Pieces;
+    let root = scratch("apps-tidy");
+    let dir = root.join("image");
+    let mut disk = disk_in_pieces();
+    let piece = PIECE as usize;
+    for at in 44..47 {
+        disk[at * piece..(at + 1) * piece].fill(at as u8);
+    }
+    let server = image_of_disk(&dir, &disk, &[48]);
+    list_apps(
+        &dir,
+        &disk,
+        &[("old", 44..45), ("older", 45..46), ("new", 46..47)],
+    );
+    let (images, _) = maker(&root, &server);
+    assert_eq!(images.upkeep.next_day(), None, "nothing is here");
+    let apps = || (images.store).apps("1", &dir, &images.remotes, Box::new(|| {}));
+    let used = |app: u32, day| write_uses(&apps(), &[app].into(), |one| one.on(day)).unwrap();
+    let coming = images.come("1", &dir, "somebody").unwrap();
+    coming.by.get_now(&[44, 45, 46]).unwrap();
+    let there = |coming: &coming::Coming| {
+        let here = coming.by.pieces().here();
+        [44, 45, 46].map(|piece| here.has(piece))
+    };
+    used(0, today());
+    used(1, 1);
+    used(2, today());
+    assert!(images.upkeep.next_day().is_some_and(|day| day <= today()));
+    images.tidy().unwrap();
+    assert_eq!(there(&coming), [true, false, true]);
+    assert!(images.upkeep.next_day().is_some_and(|day| day > today()));
+
+    // Android has it no more.
+    used(0, 1);
+    drop(coming);
+    let is_here = |piece| {
+        let path = images.store.folder().join("pieces/1/system.img");
+        let (here, _) = Pieces::look(&path, disk.len() as u64).unwrap();
+        here.has(piece)
+    };
+    let began = std::time::Instant::now();
+    while is_here(44) {
+        images.tidy().unwrap();
+        // What brought the pieces may still end.
+        assert!(began.elapsed() < Duration::from_secs(60), "it does not go");
+        std::thread::yield_now();
+    }
+    assert!(is_here(46));
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// All of the default apps comes without anybody opening them. What the user chose, used and removed of an image holds
 /// for the one after it, by the names of the apps, wherever their pieces are now.
 #[test]

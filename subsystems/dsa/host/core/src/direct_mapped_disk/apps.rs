@@ -29,6 +29,7 @@ use dsx_files::pieces::{count, Here, Pieces};
 use super::bundles::{Disk, Index, Published};
 use super::coming::{disk_of, hosts_own, index, published, Remotes};
 use super::files::FEATURES_FILE;
+use super::upkeep::Upkeep;
 
 /// The file with the user's choice of what goes by itself, in the folder of the disks: it is for every image.
 const RULE_FILE: &str = "unused-features";
@@ -74,6 +75,8 @@ pub(super) struct Apps {
     remotes: Remotes,
     /// Says that something of them is another now.
     tell: Box<dyn Fn() + Send + Sync>,
+    /// Asks the host for the day on which something goes, for who looks after them.
+    upkeep: Option<Arc<Upkeep>>,
 }
 
 impl Apps {
@@ -92,6 +95,14 @@ impl Apps {
             store: store.to_owned(),
             remotes: Arc::clone(remotes),
             tell,
+            upkeep: None,
+        }
+    }
+
+    pub(super) fn with_upkeep(self, upkeep: &Arc<Upkeep>) -> Self {
+        Self {
+            upkeep: Some(Arc::clone(upkeep)),
+            ..self
         }
     }
 
@@ -390,7 +401,9 @@ impl Home for Apps {
         (self.tell)();
     }
 
-    /// The service runs whether Android does or not, and looks as Android starts and as its programs end. So nobody
-    /// else is asked.
-    fn follow(&self) {}
+    fn follow(&self) {
+        if let Some(upkeep) = &self.upkeep {
+            upkeep.follow();
+        }
+    }
 }

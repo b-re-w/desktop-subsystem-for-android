@@ -556,6 +556,15 @@ impl Looks {
         self.0.look(false);
     }
 
+    /// Has go now what nobody used for long, on the caller's thread. False when nobody has the files any more.
+    pub fn tidy(&self) -> io::Result<bool> {
+        let Some(by) = self.0.by.upgrade() else {
+            return Ok(false);
+        };
+        Store::brought(&*self.0.home, by).tidy()?;
+        Ok(true)
+    }
+
     /// The guest starts: what it uses from now on is what a start needs.
     pub fn starts(&self) {
         self.0.started().1 = true;

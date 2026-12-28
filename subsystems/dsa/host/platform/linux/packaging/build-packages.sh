@@ -545,6 +545,8 @@ if [ -d /run/systemd/system ]; then
         systemctl stop "\$unit" || true
         systemctl disable "\$unit" || true
     done
+    # The run that the service asked for (\`maintenance\` in its service.rs), when there is one.
+    systemctl stop dsa-unused-features.timer 2> /dev/null || true
     for unit in $user_units_text; do
         systemctl --global disable "\$unit" || true
     done

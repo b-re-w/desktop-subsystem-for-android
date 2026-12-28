@@ -1425,6 +1425,18 @@ impl HostApiClient {
         }
     }
 
+    /// Has go what no program used for long of Android's system on this computer, and waits at most `timeout` until it
+    /// went.
+    pub fn tidy_system(&mut self, timeout: Duration) -> Result<(), ClientError> {
+        let body = request::Body::TidySystem(types::TidySystem {});
+        match self.exchange(body, timeout)? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that what nobody uses went".into(),
+            )),
+        }
+    }
+
     /// Restarts the caller's Android now into the Android image that waits for it. Returns the
     /// image it restarts into (`None` when none waits) and what happens next, in words.
     pub fn restart_for_update(&mut self) -> Result<(Option<String>, String), ClientError> {
@@ -2574,6 +2586,14 @@ impl InputStream {
 mod task_event_tests {
     use super::*;
     use dsx_api::tasks::event_to_wire;
+
+    #[test]
+    fn x_fr37_whoever_shows_that_an_app_starts_hears_that_it_waits() {
+        let held = TaskEvent::HeldUp {
+            package_name: "com.example.clock".into(),
+        };
+        assert_eq!(event_from_wire(event_to_wire(held.clone())).unwrap(), held);
+    }
 
     #[test]
     fn fr7_an_app_that_was_opened_reaches_the_window_manager_as_it_was_said() {

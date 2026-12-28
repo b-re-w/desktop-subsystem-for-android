@@ -610,6 +610,9 @@ use dsa_host_core::widgets::{
 use dsa_transport::{Connector, TransportError};
 use serde_json::{json, Value};
 
+/// How long the service may take to let go of what nobody uses.
+const TIDY: Duration = Duration::from_secs(600);
+
 pub const USAGE: &str =
     "usage: dsa <status [--no-start | --watch] | start | stop | freeze | update | \
      launch <package> [--wait-first-frame] | \
@@ -622,7 +625,7 @@ pub const USAGE: &str =
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
      memory [--watch | snapshot -o <file.zip>] | \
-     network | gpus | \
+     network | gpus | features tidy | \
      widgets [list [--by-app] [--if-running] | previews <provider>... [--if-running] | \
      add <provider> | settings <id> | remove <id> | watch] | \
      apps [list [--if-running] | info <package> | uninstall <package> | settings [<package>] | \
@@ -770,6 +773,8 @@ pub enum Command {
     FilesWinFsp,
     /// Install WinFsp from its package beside DSA, as an administrator.
     FilesInstallWinFsp,
+    /// Have go what no program used for long of Android's system, as the host's maintenance has it done.
+    FeaturesTidy,
     /// Erase the user's Android data, once [`Invocation::yes`] confirms it.
     ResetData,
     /// Say where the user's app data backup stands.
@@ -1988,6 +1993,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             spec if command == Some(Command::Logcat) && !spec.starts_with('-') => {
                 tags.push(dsa_host_core::guest_log::LogFilter::parse_spec(spec)?);
             }
+            "features" if command.is_none() => match args.next().map(String::as_str) {
+                Some("tidy") => command = Some(Command::FeaturesTidy),
+                _ => return Err("dsa features needs tidy".into()),
+            },
             "status" | "start" | "stop" | "freeze" | "update" | "launch" | "tap" | "stop-app"
             | "install" | "apk-info" | "open" | "share" | "tasks" | "settings" | "memory"
             | "gpus" | "widgets" | "background" | "network"
@@ -7651,6 +7660,14 @@ pub fn run_with_starter(
                 network_json(report.network.as_ref()).to_string()
             } else {
                 describe_network(&report)
+            });
+        }
+        Command::FeaturesTidy => {
+            client.tidy_system(TIDY).map_err(|e| e.to_string())?;
+            let done = "What no program used for long of Android's system went";
+            return Ok(match invocation.json {
+                true => json!({ "detail": done }).to_string(),
+                false => done.to_string(),
             });
         }
         Command::ResetData => return reset_data(invocation, &mut client),

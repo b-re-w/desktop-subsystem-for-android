@@ -577,6 +577,10 @@ pub fn uninstall(home: &Path, uid: u32) -> Result<(), String> {
             }
         }
     }
+    let disks = crate::host_config::user_folders_in(home).kernel_disks();
+    if let Err(why) = crate::service::maintenance(&disks).and_then(|run| run.clear()) {
+        eprintln!("macOS's maintenance may still run dsa once: {why}");
+    }
     crate::launchd::uninstall(home, uid)
 }
 

@@ -413,6 +413,34 @@ impl Store {
         last.map(|(_, apps)| apps)
     }
 
+    /// Each image whose disk comes in pieces, and its apps.
+    pub(super) fn images(&self, remotes: &Remotes) -> Vec<(String, Apps)> {
+        let folders = fs::read_dir(self.folder().join(FOLDER));
+        let folders = folders.into_iter().flatten().flatten();
+        let image = |folder: fs::DirEntry| {
+            let version = folder.file_name().into_string().ok()?;
+            let folder = folder.path();
+            let note = fs::read_to_string(folder.join(IMAGE_NOTE)).ok()?;
+            let image = same_place(&folder, Path::new(&note));
+            let apps = self.apps(&version, &image, remotes, Box::new(|| {}));
+            Some((version, apps))
+        };
+        folders.filter_map(image).collect()
+    }
+
+    /// Does `what` with the disk of the image `version` while nobody else has it. Nothing when Android has it.
+    pub(super) fn while_unused(
+        &self,
+        version: &str,
+        what: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let _run = RUNS.lock().unwrap_or_else(|held| held.into_inner());
+        match self.used(version) {
+            Some(_) => Ok(()),
+            None => what(),
+        }
+    }
+
     /// Makes `bytes` of room with the apps that nobody uses now of the disks that no start has: an image that Android
     /// may go back to keeps what it starts with. How many bytes that made. None are made while something else is
     /// done with the disks.
@@ -423,26 +451,17 @@ impl Store {
             Err(TryLockError::WouldBlock) => return 0,
         };
         let mut made = 0;
-        for folder in fs::read_dir(self.folder().join(FOLDER))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        for (version, apps) in self.images(remotes) {
             if made >= bytes {
                 break;
             }
-            let (folder, name) = (folder.path(), folder.file_name());
-            let Some(version) = name.to_str().filter(|one| self.used(one).is_none()) else {
+            if self.used(&version).is_some() {
                 continue;
-            };
-            let note = fs::read_to_string(folder.join(IMAGE_NOTE));
-            let Ok(image) = note.map(|note| same_place(&folder, Path::new(&note))) else {
-                continue;
-            };
-            let apps = self.apps(version, &image, remotes, Box::new(|| {}));
+            }
+            let disk = self.pieces_folder(&version).join(DISK_FILE);
             let here = || {
-                let length = fs::metadata(folder.join(DISK_FILE))?.len();
-                Ok::<_, io::Error>(Pieces::look(&folder.join(DISK_FILE), length)?.0.count())
+                let length = fs::metadata(&disk)?.len();
+                Ok::<_, io::Error>(Pieces::look(&disk, length)?.0.count())
             };
             let room = || -> io::Result<u64> {
                 let Some(store) = feature_store::Store::own(&apps)? else {

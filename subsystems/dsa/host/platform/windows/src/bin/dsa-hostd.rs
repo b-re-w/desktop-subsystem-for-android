@@ -7,7 +7,8 @@
 //! dsa-hostd service <config.json>  the same, as a Windows service
 //! dsa-hostd remove-images <folder> removes the downloaded images (the uninstaller runs it)
 //! dsa-hostd remove-updates <folder> removes the downloaded setup files (the same)
-//! dsa-hostd remove-machine-data <folder> removes the settings, logs and tmp folder (the same)
+//! dsa-hostd remove-machine-data <folder> removes the settings, logs, the tmp folder and the
+//!                                  task for what nobody uses (the same)
 //! dsa-hostd remove-user-data       removes every user's shortcuts, files and keys DSA made,
 //!                                  keeping their Android disk (the same)
 //! dsa-hostd stop-programs <folder> ends every DSA program running from the program folder or
@@ -178,7 +179,12 @@ mod windows_host {
             [mode, path] if mode == "remove-machine-data" => {
                 use dsa_host_windows::paths::MachineRoot;
                 use dsa_host_windows::uninstall::{installer_folder, remove_machine_files};
-                for why in remove_machine_files(&MachineRoot::at(installer_folder(path))) {
+                let root = MachineRoot::at(installer_folder(path));
+                let task = dsa_host_windows::hosted_disks::maintenance(&root.kernel_disks());
+                if let Err(why) = task.and_then(|task| task.clear()) {
+                    eprintln!("Windows' task for what nobody uses stays: {why}");
+                }
+                for why in remove_machine_files(&root) {
                     eprintln!("{why}");
                 }
                 Ok(())

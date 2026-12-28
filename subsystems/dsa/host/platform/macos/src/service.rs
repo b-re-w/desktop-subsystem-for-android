@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::data_reset::{TemplateDataDisk, UserDataReset};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
+use dsa_host_core::direct_mapped_disk::{upkeep, DirectMappedImages, Store};
 use dsa_host_core::guest_display::{
     boot_density, display_or_smallest, with_display_density, with_display_size,
 };
@@ -47,6 +48,7 @@ use dsa_host_core::window_manager::{
 };
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
+use dsx_process::maintenance::{Maintenance, Whose};
 
 use crate::host_config::{MacHostConfig, UserFolders};
 use crate::host_memory::MacHostMemory;
@@ -143,6 +145,16 @@ fn window_manager(config: &MacHostConfig) -> Option<ProgramWindowManager> {
     })
 }
 
+/// The run that launchd makes on the day on which something of Android's system goes that nobody
+/// uses, noted with the disks in `folder`.
+pub fn maintenance(folder: &Path) -> Result<Maintenance, String> {
+    upkeep::run_of(
+        "io.github.thisisthepy.dsa.unused-features",
+        Whose::User,
+        folder,
+    )
+}
+
 /// Everything the user's Android needs that outlives one call.
 struct Shared {
     config: MacHostConfig,
@@ -153,9 +165,38 @@ struct Shared {
     settings: Arc<dyn SettingsStore>,
     /// The Mac's power and sleep, handed to the user's Android.
     power: Arc<PowerHub>,
+    /// See [`Shared::images`].
+    images: OnceLock<Arc<DirectMappedImages>>,
 }
 
 impl Shared {
+    /// The uncompressed copy of the image's system disk the kernel boots from, made in the
+    /// background after the image was installed or downloaded, and checked. Its maker starts with
+    /// the first who asks.
+    fn images(&self) -> &Arc<DirectMappedImages> {
+        self.images.get_or_init(|| {
+            let log_build = self.build.clone();
+            let folder = self.user.kernel_disks();
+            let images = DirectMappedImages::start(
+                Store::new(folder.clone()),
+                dsa_host_core::direct_mapped_disk::worker::current_image(
+                    self.updates.as_ref().map(|u| Arc::clone(&u.store)),
+                    self.config.image_dir.clone(),
+                ),
+                Box::new(lower_this_thread),
+                Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
+            );
+            if let Some(updates) = &self.updates {
+                images.keep_only_copies(&updates.store);
+            }
+            match maintenance(&folder) {
+                Ok(run) => images.keep_up_with(run),
+                Err(why) => eprintln!("{}: macOS's maintenance is not asked: {why}", self.build),
+            }
+            images
+        })
+    }
+
     /// The store the next boot's image comes from, if there is one.
     fn store(&self) -> Option<&ImageStore> {
         self.updates.as_ref().map(|updates| updates.store.as_ref())
@@ -269,7 +310,6 @@ fn adb_key_files() -> Vec<PathBuf> {
 /// The user's Android, whose kernel is a program of this Mac (`kernel_process` in the
 /// configuration), with its session and everything the agent serves it.
 fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, String> {
-    use dsa_host_core::direct_mapped_disk::{worker::DirectMappedImages, Store};
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
         links, names, KernelBoot, KernelLauncher, KernelSetup, APP_AUDIO, KERNEL_MEMORY,
@@ -278,24 +318,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
     let build = &shared.build;
-    // The uncompressed copy of the image's system disk the kernel boots from, made in the
-    // background after the image was installed or downloaded, and checked.
-    let images = {
-        let store = shared.updates.as_ref().map(|u| Arc::clone(&u.store));
-        let log_build = build.clone();
-        DirectMappedImages::start(
-            Store::new(user.kernel_disks()),
-            dsa_host_core::direct_mapped_disk::worker::current_image(
-                store,
-                config.image_dir.clone(),
-            ),
-            Box::new(lower_this_thread),
-            Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
-        )
-    };
-    if let Some(updates) = &shared.updates {
-        images.keep_only_copies(&updates.store);
-    }
+    let images = Arc::clone(shared.images());
     let image_restart = Arc::<ImageRestart>::default();
     // Which apps wait for a part of the image, whom the session tells of.
     let waiting = Arc::<dsa_host_core::notices::WaitingApps>::default();
@@ -754,6 +777,7 @@ pub fn serve(
         updates: updates.clone(),
         settings: Arc::clone(&settings),
         power,
+        images: OnceLock::new(),
     });
     let me = local_user();
     let factory = Arc::clone(&shared);
@@ -879,6 +903,10 @@ pub fn serve(
             ))
         })
     });
+    service = service.with_tidies({
+        let shared = Arc::clone(&shared);
+        Arc::new(move || shared.images().tidy())
+    });
     if let Some(updates) = &updates {
         // The agent keeps this user's own images, so the choice is theirs alone.
         service = service.with_android_versions(Arc::new(StoreVersions {
@@ -996,6 +1024,7 @@ mod tests {
             updates: None,
             settings: Arc::new(MemorySettings::default()),
             power: Arc::new(PowerHub::new("Android")),
+            images: OnceLock::new(),
         };
         let administrator = Arc::new(Administrator::default());
         // Without this the session answers every request that nobody can be asked.

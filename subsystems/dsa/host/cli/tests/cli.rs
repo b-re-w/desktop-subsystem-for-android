@@ -5777,6 +5777,13 @@ fn fr14_a_downloaded_image_is_applied_without_the_user_restarting() {
 }
 
 #[test]
+fn x_fr38_the_command_that_the_hosts_maintenance_runs_is_parsed() {
+    let tidy = parse(&args("features tidy")).unwrap();
+    assert_eq!(tidy.command, Cmd::FeaturesTidy);
+    assert!(parse(&args("features")).is_err() && parse(&args("features all")).is_err());
+}
+
+#[test]
 fn fr36_dsa_backup_commands_are_parsed() {
     assert_eq!(parse(&args("backup")).unwrap().command, Cmd::BackupStatus);
     assert_eq!(

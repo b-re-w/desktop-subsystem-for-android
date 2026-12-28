@@ -25,7 +25,7 @@ use dsa_host_core::backup::FileAccess;
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::device_identity::{FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
-use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
+use dsa_host_core::direct_mapped_disk::{upkeep, DirectMappedImages, Store};
 use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserGuests};
 use dsa_host_core::host_config::{service_file_settings, updates_config};
@@ -45,6 +45,7 @@ use dsa_host_core::update::web;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::Stop;
+use dsx_process::maintenance::{Maintenance, Whose};
 
 use crate::config::HostConfig;
 use crate::devices::file_share::UserFolders;
@@ -224,6 +225,17 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
         Err(why) => eprintln!("{build}: {why}"),
     }
     Arc::new(store)
+}
+
+/// The run that systemd makes on the day on which something of Android's system goes that nobody
+/// uses. The package stops it by this name (`packaging/build-packages.sh`). systemd forgets it as
+/// the computer goes off, and so does the folder of the socket, which has the note of it.
+fn maintenance(config: &HostConfig) -> Result<Maintenance, String> {
+    let folder = config
+        .socket
+        .parent()
+        .ok_or("the service's socket is in no folder")?;
+    upkeep::run_of("dsa-unused-features", Whose::Computer, folder)
 }
 
 /// Starts the maker of direct-mapped system disks, which every Android boots from: it keeps the
@@ -528,6 +540,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         eprintln!("{build}: {line}");
     }
     let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
+    match maintenance(&config) {
+        Ok(run) => direct_mapped.keep_up_with(run),
+        Err(why) => eprintln!("{build}: the computer's maintenance is not asked: {why}"),
+    }
     // The direct-mapped system disk of a new image is made as soon as the image is there, in
     // the background, before the next start of Android needs it.
     if let Some(updates) = &updates {
@@ -608,6 +624,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let factory_build = build.to_string();
     let factory_store = Arc::clone(&store);
     let factory_updates = updates.clone();
+    let tidied = Arc::clone(&direct_mapped);
     let androids = Arc::new(PerUser::new(move |user: &str| {
         let android = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::kernel_android::create(
@@ -733,6 +750,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     }
     service = service.with_gapps(gapps);
     // Each user's add-ons, on their add-on disk, which their Android attaches read only.
+    service = service.with_tidies(Arc::new(move || tidied.tidy()));
     service = service.with_addon_disks({
         let config = config.clone();
         Arc::new(move |user: &str| addon_disk(&config, user))

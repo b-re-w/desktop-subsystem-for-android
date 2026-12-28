@@ -1443,6 +1443,12 @@ impl AndroidApi {
                 self.android_versions(service, peer, Some(chosen))
             }
             Some(request::Body::RestartForUpdate(_)) => self.restart_for_update(service, peer),
+            Some(request::Body::TidySystem(_)) => match self.tidies.as_ref().map(|tidies| tidies())
+            {
+                // An Android that is here whole has nothing to let go of.
+                None | Some(Ok(())) => response::Body::Done(types::Done {}),
+                Some(Err(why)) => error(ErrorCode::Unavailable, why),
+            },
             Some(request::Body::GetDeviceIdentity(_)) => self.device_identity(peer, None),
             Some(request::Body::SetDeviceIdentity(set)) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))

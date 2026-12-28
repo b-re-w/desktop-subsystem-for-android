@@ -1203,6 +1203,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     if let Some(updates) = &updates {
         kernel_disks.keep_only_copies(&updates.store);
     }
+    match crate::hosted_disks::maintenance(kernel_disks.store().folder()) {
+        Ok(run) => kernel_disks.keep_up_with(run),
+        Err(why) => eprintln!("{build}: Windows' maintenance is not asked: {why}"),
+    }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
             settings,
@@ -1318,6 +1322,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         )
     };
     let factory_guest_files = Arc::clone(&guest_files);
+    let tidied = Arc::clone(&kernel_disks);
     let androids = Arc::new(PerUser::new(move |sid: &str| {
         let android = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             create_user_android(
@@ -1509,6 +1514,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             Ok(AddonDisk::of_user(user.addon_disk, Format::Vhd))
         })
     });
+    service = service.with_tidies(Arc::new(move || tidied.tidy()));
     if let Some(versions) = version_store {
         service = service.with_android_versions(Arc::new(versions));
     } else if let Some(disabled) = updates_disabled {
