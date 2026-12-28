@@ -1047,8 +1047,12 @@ impl Channel {
         // needs no bell for it.
         let mut waits = NEAR;
         if away {
+            #[cfg(feature = "counts")]
+            slot.counts.tells(counts::Way::Rings);
             self.shared.ring();
         } else {
+            #[cfg(feature = "counts")]
+            slot.counts.tells(counts::Way::Sees);
             match self.finds_asleep(Side::Kernel) {
                 Ok(()) if host::HANDS_OVER => {
                     waits = Waits {
@@ -1057,8 +1061,16 @@ impl Channel {
                         twice: false,
                     }
                 }
-                Ok(()) => self.shared.wake(Side::Kernel),
-                Err(AWAY) if self.unheard() => self.shared.ring(),
+                Ok(()) => {
+                    #[cfg(feature = "counts")]
+                    slot.counts.tells(counts::Way::Wakes);
+                    self.shared.wake(Side::Kernel);
+                }
+                Err(AWAY) if self.unheard() => {
+                    #[cfg(feature = "counts")]
+                    slot.counts.tells(counts::Way::Rings);
+                    self.shared.ring();
+                }
                 // It is awake, and stays so while this is short.
                 Err(_) => waits.awake = !self.pace.is_long(Side::Caller, what),
             }

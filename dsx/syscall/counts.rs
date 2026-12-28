@@ -233,8 +233,28 @@ pub enum Work {
     /// The answers to it that came while another thread of the guest's had the other half of its core, as far
     /// as where each of them asked last says it.
     BesideAnother,
+    /// How the kernel's side was told of the thread's calls and touches: those for which a processor of the
+    /// kernel's slept near the thread and was woken for it alone, with the time until it had them, and those
+    /// for which the process's bell rang, after which the kernel finds a processor for the thread's task. Of
+    /// the rest it had each while it was awake.
+    WokenNear,
+    WakingNear,
+    Rang,
+    Ringing,
 }
-const WORKS: usize = 109;
+const WORKS: usize = 113;
+
+/// How the thread has the kernel's side hear that it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub(super) enum Way {
+    /// It is awake and sees it.
+    Sees = 0,
+    /// It sleeps near this thread, and is woken.
+    Wakes = 1,
+    /// The process's bell rings.
+    Rings = 2,
+}
 
 /// What had a thread apply the kernel's changes to the address space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,6 +336,8 @@ pub(super) struct Kept {
     away_for: AtomicU64,
     /// The kernel's side slept before it took the request.
     taker_slept: AtomicU64,
+    /// How it was told that the thread asks ([`Way`]). The thread writes and reads it.
+    way: AtomicU64,
     /// When the thread first asked, its number on the host, and the guest's number of it, where a
     /// call of its own said it.
     began: AtomicU64,
@@ -409,6 +431,11 @@ impl Kept {
         self.asked_at.store(now, Ordering::Relaxed);
     }
 
+    /// The kernel's side is told of the request in this `way`.
+    pub(super) fn tells(&self, way: Way) {
+        self.way.store(way as u64, Ordering::Relaxed);
+    }
+
     /// The kernel's side has the request, for which it `slept` or not.
     pub(super) fn takes(&self, slept: bool) {
         self.taken_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);
@@ -445,6 +472,17 @@ impl Kept {
         let sum = |which: Sum, more: u64| add(&sums[which as usize], more);
         sum(Sum::Asked, 1);
         let there = taken.saturating_sub(asked);
+        let way = self.way.load(Ordering::Relaxed);
+        let ways = [
+            (Way::Wakes, Work::WokenNear, Work::WakingNear),
+            (Way::Rings, Work::Rang, Work::Ringing),
+        ];
+        let told = ways.into_iter().find(|(one, ..)| *one as u64 == way);
+        // The changes a thread applied and the like are no calls of its program's.
+        if let Some((_, times, took)) = told.filter(|_| asking.kind < 2) {
+            self.did(times, 1);
+            self.did(took, there);
+        }
         if asking.waits {
             sum(Sum::Waits, 1);
             sum(Sum::Waited, there);
