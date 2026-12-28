@@ -563,6 +563,22 @@ impl DirectMappedImages {
         Ok(())
     }
 
+    /// How many bytes are still to come of the image `version` in `dir`, whose disk comes in pieces, before Android
+    /// starts without a connection. None once it does.
+    pub(super) fn left_of(&self, version: &str, dir: &Path) -> Option<u64> {
+        let known = self.lock_left().get(version).map(BTreeSet::len);
+        let left = match known {
+            Some(left) => left,
+            // Nobody changes the disk before a start, which says it anew.
+            None => {
+                let missing = self.store.missing(version, dir)?;
+                let mut all_left = self.lock_left();
+                all_left.entry(version.to_owned()).or_insert(missing).len()
+            }
+        };
+        (left > 0).then_some(left as u64 * PIECE)
+    }
+
     fn lock_left(&self) -> std::sync::MutexGuard<'_, Left> {
         self.left.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1159,20 +1175,9 @@ impl StartCopies for DirectMappedImages {
     }
 
     fn still_to_come(&self, version: &str, dir: &Path) -> Option<u64> {
-        if !is_in_pieces(dir) {
-            return None;
-        }
-        let known = self.lock_left().get(version).map(BTreeSet::len);
-        let left = match known {
-            Some(left) => left,
-            // Nobody changes the disk before a start, which says it anew.
-            None => {
-                let missing = self.store.missing(version, dir)?;
-                let mut all_left = self.lock_left();
-                all_left.entry(version.to_owned()).or_insert(missing).len()
-            }
-        };
-        (left > 0).then_some(left as u64 * PIECE)
+        is_in_pieces(dir)
+            .then(|| self.left_of(version, dir))
+            .flatten()
     }
 
     fn try_again(&self, version: &str) {

@@ -12,7 +12,6 @@ use std::time::Duration;
 use super::erofs_read::{Reader, BLOCK, LAYOUT_FLAT_PLAIN, S_IFDIR, S_IFLNK};
 use super::*;
 use crate::diagnostics::crc32;
-use crate::update::store::StartCopies as _;
 use crate::vhdx::RawDisk;
 
 const MIB: usize = 1 << 20;
@@ -2785,7 +2784,7 @@ fn x_fr37_what_another_start_may_need_comes_while_android_runs() {
         .iter()
         .all(|piece| coming.by.pieces().kept().has(*piece)));
     // It is told once the last of them was written down.
-    while images.still_to_come("1", &dir).is_some() {
+    while images.left_of("1", &dir).is_some() {
         assert!(began.elapsed() < Duration::from_secs(60), "nobody says it");
         std::thread::yield_now();
     }
@@ -2801,7 +2800,7 @@ fn x_fr37_an_image_that_does_not_say_what_a_start_needs_promises_nothing() {
     let (_, server) = image_in_pieces(&dir, &[]);
     let (images, _) = maker(&root, &server);
     let coming = images.come("1", &dir, "somebody").unwrap();
-    assert!(images.still_to_come("1", &dir).is_some());
+    assert!(images.left_of("1", &dir).is_some());
     let asked = server.asked.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
