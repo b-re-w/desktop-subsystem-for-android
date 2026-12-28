@@ -86,11 +86,19 @@ start() {
     echo "$package drew its window $((SECONDS - from)) s after the $1 start"
 }
 
+began=$SECONDS
 start first
 disk="$(ls -d /var/lib/dsa/direct-mapped/pieces/*/system.img)"
 echo "$(awk '{ all += $2 } END { printf "%.0f MiB in %d questions", all / 1048576, NR }' "$logs/asked-of-server.txt")" \
     "came, and the disk takes $(($(sudo stat -c %b "$disk") / 2048)) of its $(($(sudo stat -c %s "$disk") / 1048576)) MiB"
 if [[ "$again" == true ]]; then
+    # What another start may need comes while Android runs. The service says when all of it is there: from then on it
+    # is to start without a connection, and not before.
+    ready="Android starts without a connection"
+    grep -Fq -m1 "$ready" < <(timeout 900 sudo journalctl -u dsa-hostd.service -n all -f --no-pager) \
+        || { echo "::error::not all that a start may need came"; exit 1; }
+    echo "all that a start may need was there $((SECONDS - began)) s after the first start, and the disk takes" \
+        "$(($(sudo stat -c %b "$disk") / 2048)) MiB"
     dsa stop --wait
     kill "$server"
     wait "$server" 2> /dev/null || true
