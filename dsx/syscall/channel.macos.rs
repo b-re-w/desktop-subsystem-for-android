@@ -94,6 +94,16 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Whether this one channel's thread hands over with a call of its own. On this host nothing does.
+    pub(crate) fn hands_over(&self) -> bool {
+        false
+    }
+
+    /// For a channel that does ([`Shared::hands_over`]).
+    pub(crate) fn goes_to_hand(&self) {}
+    pub(crate) fn hands_nothing(&self) {}
+    pub(crate) fn leaves_near(&self) {}
+
     pub(crate) fn create() -> Result<Self> {
         Ok(Self {
             memory: Mapping::create(LEN)?,

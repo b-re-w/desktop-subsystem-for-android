@@ -1054,7 +1054,10 @@ impl Channel {
             #[cfg(feature = "counts")]
             slot.counts.tells(counts::Way::Sees);
             match self.finds_asleep(Side::Kernel) {
-                Ok(()) if host::HANDS_OVER => {
+                Ok(()) if host::HANDS_OVER || self.shared.hands_over() => {
+                    #[cfg(feature = "counts")]
+                    slot.counts.tells(counts::Way::Wakes);
+                    self.shared.goes_to_hand();
                     waits = Waits {
                         awake: false,
                         owes: true,
@@ -1580,7 +1583,11 @@ impl Channel {
                 None
             };
             if let Some(news) = news {
-                asleep.store(0, Ordering::SeqCst);
+                // The thread may have found it asleep as it began to wait, and be about to say so.
+                let found = asleep.swap(0, Ordering::SeqCst) == 0;
+                if found && self.slot().waits.load(Ordering::SeqCst) % 2 == 1 {
+                    self.shared.leaves_near();
+                }
                 return news;
             }
             self.shared.sleep(Side::Kernel, None);
@@ -1814,6 +1821,42 @@ impl Channel {
         self.slot().counts.read()
     }
 
+    /// Gives the wake that `side` owes the other one, which it does not sleep for after all.
+    fn pays(&self, side: Side) {
+        if self.shared.hands_over() {
+            // What it waited for is there, so the other side was awake and is told nothing.
+            self.shared.hands_nothing();
+        } else {
+            self.shared.wake(side.other());
+        }
+    }
+
+    /// Waits awake for a short time until the state is one `ready` accepts. `twice` as in [`Waits`].
+    fn awake(&self, twice: bool, ready: &impl Fn(u32) -> bool) -> Option<u32> {
+        if self.spin.is_zero() {
+            return None;
+        }
+        let state = &self.slot().state;
+        let mut start = self.shared.now();
+        let mut once_more = twice;
+        loop {
+            for _ in 0..32 {
+                let now = state.load(Ordering::SeqCst);
+                if ready(now) {
+                    return Some(now);
+                }
+                std::hint::spin_loop();
+            }
+            if once_more && state.load(Ordering::SeqCst) == TAKEN {
+                once_more = false;
+                start = self.shared.now();
+            }
+            if self.shared.now() - start >= self.spin {
+                return None;
+            }
+        }
+    }
+
     /// Waits as `side` until the state is one `ready` accepts, and returns it, with whether it
     /// slept for it. `late` is what to do once if that takes longer than the time with it. With
     /// `waits.twice` the time awake begins again, once, when the kernel's side is seen to have taken
@@ -1837,28 +1880,13 @@ impl Channel {
         let now = state.load(Ordering::SeqCst);
         if ready(now) {
             if owes {
-                self.shared.wake(side.other());
+                self.pays(side);
             }
             return (now, false);
         }
-        if waits.awake && !self.spin.is_zero() {
-            let mut start = self.shared.now();
-            let mut once_more = waits.twice;
-            loop {
-                for _ in 0..32 {
-                    let now = state.load(Ordering::SeqCst);
-                    if ready(now) {
-                        return (now, false);
-                    }
-                    std::hint::spin_loop();
-                }
-                if once_more && state.load(Ordering::SeqCst) == TAKEN {
-                    once_more = false;
-                    start = self.shared.now();
-                }
-                if self.shared.now() - start >= self.spin {
-                    break;
-                }
+        if waits.awake {
+            if let Some(now) = self.awake(waits.twice, &ready) {
+                return (now, false);
             }
         }
         let asleep = self.asleep(side);
@@ -1871,14 +1899,23 @@ impl Channel {
             if ready(now) {
                 asleep.store(0, Ordering::SeqCst);
                 if owes {
-                    self.shared.wake(side.other());
+                    self.pays(side);
                 }
                 return (now, slept);
             }
             slept = true;
             let most = late.map(|(long, _)| long);
             let woken = if std::mem::take(&mut owes) {
-                self.shared.hand_over(side, most)
+                let woken = self.shared.hand_over(side, most);
+                // The kernel's side may have this one go on before the answer is there: another thread of
+                // this process gives it, in a moment.
+                if self.shared.hands_over() {
+                    if let Some(now) = self.awake(false, &ready) {
+                        asleep.store(0, Ordering::SeqCst);
+                        return (now, true);
+                    }
+                }
+                woken
             } else {
                 self.shared.sleep(side, most)
             };

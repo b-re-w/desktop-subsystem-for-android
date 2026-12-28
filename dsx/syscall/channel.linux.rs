@@ -9,11 +9,12 @@
 //! ([`crate::pass`]): the thread's side runs under one.
 
 use super::{Side, Slot};
+use crate::hand::{self, Listener, Stage};
 use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const LEN: usize = crate::pass::CHANNEL_LEN;
@@ -31,7 +32,7 @@ const CHANNELS_MOST: u64 = 1 << 16;
 /// it is, and the text.
 const LAST: usize = LEN - 216;
 const LAST_MOST: usize = 216 - 8;
-const _: () = assert!(std::mem::size_of::<Slot>() <= EMPTIES);
+const _: () = assert!(std::mem::size_of::<Slot>() <= LISTENER);
 
 /// The word before it is 1 once the thread that has the channel uses its pages no more
 /// ([`super::Channel::left`]).
@@ -40,6 +41,10 @@ const LEFT: usize = LAST - 8;
 /// Before that one: how far the thread is with pages that it is to take away ([`super::Channel::empties`]),
 /// where they begin, and how many bytes they have, each in a word of 8 bytes.
 const EMPTIES: usize = LEFT - 24;
+/// Before those: whether the thread's calls can be handed over ([`crate::hand`]), and whether it is in one
+/// that hands over, or about to be.
+const LISTENER: usize = EMPTIES - 8;
+const HANDS: usize = EMPTIES - 4;
 /// None are to go, or they went.
 const NOTHING: u32 = 0;
 /// They go before the thread's code runs on.
@@ -75,6 +80,7 @@ impl super::Channel {
         let word = |offset: usize| at + offset as u64;
         let state = word(std::mem::offset_of!(Slot, state));
         let asleep = word(std::mem::offset_of!(Slot, caller_asleep));
+        self.shared.lets_out();
         [
             store_and_wake(state, super::ANSWERED),
             store_and_wake(asleep, 0),
@@ -302,6 +308,8 @@ pub(crate) struct Shared {
     leader: AtomicU64,
     /// Whether the next request is one for that thread ([`super::Channel::descriptor_goes`]).
     descriptor_goes: AtomicBool,
+    /// In the kernel's process: what it hears of the calls that hand over by, once it has that.
+    hands: OnceLock<Listener>,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -343,6 +351,7 @@ impl Shared {
             left_asleep: AtomicBool::new(false),
             leader: AtomicU64::new(0),
             descriptor_goes: AtomicBool::new(false),
+            hands: OnceLock::new(),
         }
     }
 
@@ -472,6 +481,52 @@ impl Shared {
         unsafe { &*self.view }
     }
 
+    /// Whether the thread of this channel hands over with a call that the kernel's process hears of
+    /// ([`crate::hand`]). Either side asks for itself.
+    pub(crate) fn hands_over(&self) -> bool {
+        match self.page {
+            _ if self.hands.get().is_some() => true,
+            Page::Theirs => self.word_at(LISTENER).load(Ordering::Relaxed) == hand::TAKEN,
+            Page::Own(_) | Page::Part(..) => false,
+        }
+    }
+
+    /// The thread is about to hand over. It is said before the thread says that it sleeps: who finds it asleep
+    /// finds this too.
+    pub(crate) fn goes_to_hand(&self) {
+        self.word_at(HANDS).store(1, Ordering::SeqCst);
+    }
+
+    /// It does not after all, or did.
+    pub(crate) fn hands_nothing(&self) {
+        self.word_at(HANDS).store(0, Ordering::SeqCst);
+    }
+
+    /// The kernel's side goes away from the thread, which may be about to say that it waits: it is not left in
+    /// the call that says so.
+    pub(crate) fn leaves_near(&self) {
+        if let Some(listener) = self.hands.get() {
+            listener.leaves_near();
+        }
+    }
+
+    /// The thread is to go on before its answer is there, which another thread of its process gives it.
+    fn lets_out(&self) {
+        if let Some(listener) = self.hands.get() {
+            let hands = self.word_at(HANDS).load(Ordering::SeqCst) != 0;
+            listener.lets_out(hands);
+        }
+    }
+
+    /// What the listener asks: how far the thread's request is.
+    fn stage(&self) -> Stage {
+        match self.slot().state.load(Ordering::SeqCst) {
+            super::CALLED => Stage::Asked,
+            super::TAKEN => Stage::Taken,
+            _ => Stage::None,
+        }
+    }
+
     fn word(&self, side: Side) -> &AtomicU32 {
         let slot = self.slot();
         match side {
@@ -484,6 +539,20 @@ impl Shared {
         // The word is cleared already ([`super::Channel::wake`]): a side that was about to
         // sleep finds it so and does not. The futex is the shared kind, since the word is in
         // a file two processes map.
+        if self.hands_over() {
+            match (self.hands.get(), side) {
+                // The thread says that it waits: the kernel's side hears of the call and has it go on.
+                (None, Side::Kernel) => return hand::over(),
+                (None, Side::Caller) => {}
+                (Some(listener), Side::Kernel) => return listener.news(),
+                (Some(listener), Side::Caller) => {
+                    let hands = self.word_at(HANDS).load(Ordering::SeqCst) != 0;
+                    if listener.answers(hands) {
+                        return;
+                    }
+                }
+            }
+        }
         // SAFETY: the word is mapped for as long as `self` lives; the call only wakes.
         unsafe {
             let word = self.word(side).as_ptr() as u64;
@@ -493,6 +562,11 @@ impl Shared {
 
     /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
     pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        if matches!(side, Side::Caller) && self.hands_over() {
+            hand::over();
+            self.hands_nothing();
+            return true;
+        }
         self.wake(side.other());
         self.sleep(side, most)
     }
@@ -500,6 +574,10 @@ impl Shared {
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
+        if let (Side::Kernel, Some(listener)) = (side, self.hands.get()) {
+            let sleeps = || self.word(Side::Kernel).load(Ordering::SeqCst) == 1;
+            return listener.sleep(most, sleeps, || self.stage());
+        }
         let time = most.map(|most| libc::timespec {
             tv_sec: most.as_secs() as libc::time_t,
             tv_nsec: most.subsec_nanos() as libc::c_long,
@@ -701,6 +779,42 @@ impl super::Channel {
             unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
         }
         true
+    }
+
+    /// The calling guest thread has the host tell of its calls that hand over, and says so here for the kernel's
+    /// process to hear them ([`Channel::hears`]). Where the host does not, nothing changes. It is under its
+    /// filters already, and has asked for nothing yet.
+    pub fn offers_to_hand_over(&self) {
+        if let Some(number) = hand::listen() {
+            (self.shared.word_at(LISTENER)).store(number + hand::OFFERED, Ordering::SeqCst);
+        }
+    }
+
+    /// What the thread offered: the number of the listener in its process. Asked once, as its first request is
+    /// taken.
+    pub fn offered(&self) -> Option<u32> {
+        let word = self.shared.word_at(LISTENER).load(Ordering::SeqCst);
+        (self.shared.hands.get().is_none() && word != hand::TAKEN)
+            .then(|| word.checked_sub(hand::OFFERED))
+            .flatten()
+    }
+
+    /// This process hears the thread's calls that hand over at `listener` from here on. The thread waits for an
+    /// answer now. `later` has [`Channel::hears_late`] called once `listener` can be read, for a call that comes
+    /// when nobody waits near the thread.
+    pub fn hears(&self, listener: OwnedFd, later: hand::Later) -> Result<()> {
+        let listener = Listener::new(listener, later)?;
+        if self.shared.hands.set(listener).is_ok() {
+            (self.shared.word_at(LISTENER)).store(hand::TAKEN, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// The listener can be read, as `later` was asked to say.
+    pub fn hears_late(&self) {
+        if let Some(listener) = self.shared.hands.get() {
+            listener.hears(true, || self.shared.stage());
+        }
     }
 
     /// The word of [`Channel::left`] and the bell, for [`crate::own_call::leave`].

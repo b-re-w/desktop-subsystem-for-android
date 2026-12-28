@@ -139,6 +139,16 @@ unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
 impl Shared {
+    /// Whether this one channel's thread hands over with a call of its own. On this host it always does, as [`HANDS_OVER`] says.
+    pub(crate) fn hands_over(&self) -> bool {
+        false
+    }
+
+    /// For a channel that does ([`Shared::hands_over`]).
+    pub(crate) fn goes_to_hand(&self) {}
+    pub(crate) fn hands_nothing(&self) {}
+    pub(crate) fn leaves_near(&self) {}
+
     pub(crate) fn create() -> Result<Self> {
         // No names that another program could open, and not inherited: the other process is
         // given handles of its own.

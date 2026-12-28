@@ -40,6 +40,10 @@
 //! tracer (`ptrace`): a tracer stops the thread twice for each call and holds a thread of its
 //! own for each process.
 //!
+//! What a supervisor is good at is to be told on the thread's own processor, and the handler uses it for
+//! that alone where the host has it: it hands a call over to the guest's kernel with one marked call that the
+//! kernel's process is told of (`hand.linux.rs`), and has the answer over the channel as ever.
+//!
 //! When the guest's kernel wants a thread while its code runs (a signal, a stop), it sends the
 //! thread a host signal of its own, the kick, whose handler hands the thread over. A call that may
 //! wait is made by the handler of SIGSYS, which lets the kick in for that one call. The kick breaks
@@ -144,7 +148,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[path = "pass.linux.rs"]
 mod host;
 #[cfg(target_os = "linux")]
-pub(crate) use host::{add, refused_request};
+pub(crate) use host::{add, add_as, argument_word, refused_request, CALL_NUMBER};
 #[cfg(target_os = "linux")]
 pub use host::{
     filter, filters, install, install_now, marked, may_be_given, narrowing, opened_within, Filters,

@@ -120,6 +120,7 @@ fn trap_worked_out(processor: Processor) -> impl Iterator<Item = Instruction> {
 
 /// What `seccomp_data` holds, by its place.
 const NR: u32 = 0;
+pub(crate) const CALL_NUMBER: u32 = NR;
 const ARCH: u32 = 4;
 
 /// What a call of the handler's has in the upper half of an argument that the host's kernel takes
@@ -186,14 +187,16 @@ type Limits = &'static [(usize, &'static [u32])];
 /// - rt_sigprocmask(), rt_sigreturn() and sigaltstack(): it begins and ends.
 /// - arch_prctl() on x86-64: FS and GS, where the processor has no instruction for them.
 /// - exit() and exit_group().
-/// - seccomp(): one more filter for this thread alone. It can only take away.
+/// - seccomp(): one more filter for this thread alone. It can only take away. With a listener the kernel's
+///   process hears of the thread's calls that hand over ([`crate::hand`]); one the guest's code makes for itself
+///   lets no call run that the filters before it refuse.
 /// - futex_waitv(), futex_wake(), futex_wait() and futex_requeue(): the guest's kernel has the
 ///   thread make the program's own call on a futex that is private to the process.
 /// - prctl() on ARM64: whether the host's kernel takes this thread's tagged addresses.
 /// - getrusage() of this thread alone: how the host shares out what it ran ([`crate::channel`]).
 /// - gettid(): a process that cannot go on says which of its threads it was.
 fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
-    const FILTER: Limits = &[(0, &[1]), (1, &[0])];
+    const FILTER: Limits = &[(0, &[1]), (1, &[0, 8])];
     const OF_THREAD: Limits = &[(0, &[libc::RUSAGE_THREAD as u32])];
     const X86_64: [(u32, Limits); 13] = [
         (14, &[]),
@@ -240,6 +243,10 @@ const FUTEX_MARKED: &[u32] = &[
 
 fn argument_low(argument: usize) -> u32 {
     16 + 8 * argument as u32
+}
+
+pub(crate) fn argument_word(argument: usize) -> u32 {
+    argument_high(argument)
 }
 
 fn argument_high(argument: usize) -> u32 {
@@ -1126,12 +1133,17 @@ pub fn install_now(program: &[Instruction], all_threads: bool) -> std::result::R
 /// first one ([`filter`]): marked, and with nothing of the C library's or the allocator's. The thread
 /// may gain no privileges already, or it would have no filter. 0, or the error's number negated.
 pub(crate) fn add(program: &[Instruction]) -> u64 {
+    add_as(program, 0)
+}
+
+/// [`add`] with seccomp()'s `flags`.
+pub(crate) fn add_as(program: &[Instruction], flags: u64) -> u64 {
     let Ok(program) = Program::new(program) else {
         return (-i64::from(libc::EINVAL)) as u64;
     };
     let arguments = [
         u64::from(libc::SECCOMP_SET_MODE_FILTER),
-        0,
+        flags,
         std::ptr::from_ref(&program) as u64,
         0,
         0,

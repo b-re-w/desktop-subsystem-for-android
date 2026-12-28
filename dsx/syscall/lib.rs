@@ -79,6 +79,9 @@ pub mod host_calls;
 mod kernel_memory;
 // The kernel's code runs in a compartment of an x86-64 processor's so far. What it finds there is built
 // for both kinds of processor, and tested, everywhere.
+#[cfg(target_os = "linux")]
+#[path = "hand.linux.rs"]
+pub mod hand;
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 pub mod inside;
 #[cfg(target_os = "linux")]
