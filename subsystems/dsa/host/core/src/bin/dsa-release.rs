@@ -29,6 +29,10 @@
 //!                                              writes which pieces of that disk have what the
 //!                                              listed ones of the disk a host makes today
 //!                                              have, for pack-pieces.py --first
+//! dsa-release whose-pieces <image-dir> <disk.img> <first list> <needed list> <features> <table>
+//!                                              writes which pieces some start may wait for where
+//!                                              the recorded ones read those in the first list,
+//!                                              which app each is of, and a table of the files
 //! dsa-release disk-from-pieces <image-dir> <index> <bundles> <out.img>
 //!                                              makes that disk again from what
 //!                                              pack-pieces.py wrote, and checks every piece
@@ -52,10 +56,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use dsa_host_core::direct_mapped_disk::bundles::{self, Index, Published};
-use dsa_host_core::direct_mapped_disk::{disk, files, ReadAt};
+use dsa_host_core::direct_mapped_disk::{disk, files, reserve, ReadAt};
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry};
 use dsa_host_core::update::program::{self, ProgramManifest, SetupFile, Version};
-use dsx_files::file_pieces;
 use dsx_files::folder::Sparse;
 use dsx_files::pieces::{Sums, PIECE};
 use ed25519_dalek::{Signer, SigningKey};
@@ -69,7 +72,7 @@ const USAGE: &str = "usage: dsa-release keygen <secret.key> | public-key <secret
                      record-pieces <image-dir> <disk.img> | \
                      first-pieces <image-dir> <list> <out> | \
                      files-of-pieces <image-dir> <list> | \
-                     whose-pieces <image-dir> <disk.img> <first list> <needed list> <features> | \
+                     whose-pieces <image-dir> <disk.img> <first list> <needed list> <features> <table> | \
                      disk-from-pieces <image-dir> <index> <bundles> <out.img> | \
                      changed-pieces <older image-dir> <its index> <newer image-dir> <its index> | \
                      program <version> <setup-url> <setup-file> | \
@@ -358,13 +361,13 @@ fn files_of_pieces(dir: &str, list: &str) -> Result<String, String> {
     Ok(said.join("\n"))
 }
 
-/// Writes which pieces some start may need, where the recorded ones read those in `first`, to `needed`, and which app
-/// each piece is of to `features`: for the disk in pieces `disk` of the image in `dir`. Says how much of the disk that
-/// is, and how much other rules would have.
+/// Writes which pieces some start may wait for, where the recorded ones read those in `first`, to `needed`, which app
+/// each piece is of to `features`, and what is known of each file to `table`: for the disk in pieces `disk` of the image
+/// in `dir`. Says how much of the disk that is.
 fn whose_pieces(
     [dir, disk]: [&str; 2],
     first: &str,
-    [needed, features]: [&str; 2],
+    [needed, features, table]: [&str; 3],
 ) -> Result<String, String> {
     let plan = planned(Path::new(dir), true)?.1;
     let opened = std::fs::File::open(disk).map_err(|e| format!("opening {disk}: {e}"))?;
@@ -381,31 +384,27 @@ fn whose_pieces(
         false => format!("\nnot in the image: {}", missing.join(", ")),
     };
     let read = listed(first)?;
-    let all = files::needed(&plan, &read);
+    let parts = reserve::parts(&plan, &mut opened);
+    let all = reserve::reserve(&parts, &read);
     let text: String = all.iter().map(|piece| format!("{piece}\n")).collect();
     write(needed, text.as_bytes())?;
-    let named = files::named(&plan, &mut opened).map_err(|e| format!("reading {disk}: {e}"))?;
-    let both = |other: &BTreeSet<u64>| all.union(other).copied().collect();
-    let mut of_no_app = plan.files();
-    of_no_app.retain(|file| {
-        let inside = file.path.find('/').map_or("", |at| &file.path[at..]);
-        files::app_of(inside).is_none()
-    });
-    let of_no_app = file_pieces::pieces_of(&of_no_app);
-    let own = file_pieces::pieces_of(&plan.own());
+    write(table, reserve::table(&parts, &read, &all).as_bytes())?;
     let mib = files::mib;
+    let of_kinds: Vec<String> = (reserve::sums(&parts, &read, &all).into_iter())
+        .map(|(kind, [added, left_out])| {
+            format!(
+                "{kind}: {} MiB more, {} MiB left out",
+                added >> 20,
+                left_out >> 20
+            )
+        })
+        .collect();
     Ok(format!(
-        "recorded starts read: {} MiB\nwith the rest of their files and the file systems' own: {} MiB\nthe file \
-         systems' own alone: {} MiB\nthe programs of init's services, their libraries and the settings: {} MiB, {} \
-         MiB with the first\nevery file of no app: {} MiB, {} MiB with the first\nthe \
-         default apps: {} MiB, {} MiB of them with the first{missing}\nthe disk: {} MiB",
+        "recorded starts read: {} MiB\nwith what another start may wait for: {} MiB\n{}\nthe default apps: {} MiB, {} \
+         MiB of them with the first{missing}\nthe disk: {} MiB",
         mib(&read),
         mib(&all),
-        mib(&own),
-        mib(&named),
-        mib(&both(&named)),
-        mib(&of_no_app),
-        mib(&both(&of_no_app)),
+        of_kinds.join("\n"),
         mib(&default_apps),
         mib(&default_apps.intersection(&all).copied().collect()),
         plan.disk_bytes >> 20
@@ -571,8 +570,8 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, dir, disk] if command == "record-pieces" => record_pieces(dir, disk),
         [command, dir, list, out] if command == "first-pieces" => first_pieces(dir, list, out),
         [command, dir, list] if command == "files-of-pieces" => files_of_pieces(dir, list),
-        [command, dir, disk, first, needed, features] if command == "whose-pieces" => {
-            whose_pieces([dir, disk], first, [needed, features])
+        [command, dir, disk, first, needed, features, table] if command == "whose-pieces" => {
+            whose_pieces([dir, disk], first, [needed, features, table])
         }
         [command, dir, index, bundles, out] if command == "disk-from-pieces" => {
             disk_from_pieces(dir, index, bundles, out)

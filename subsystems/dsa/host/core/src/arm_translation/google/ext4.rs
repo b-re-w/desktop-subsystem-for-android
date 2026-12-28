@@ -209,6 +209,24 @@ impl<R: Read + Seek> Ext4<R> {
         Ok(())
     }
 
+    /// Where the content of `inode` is in the image, in bytes: whole blocks. Empty for one that is kept in its inode.
+    pub fn places(&mut self, inode: &Inode) -> Result<Vec<std::ops::Range<u64>>, String> {
+        if inode.flags & FLAG_EXTENTS == 0 {
+            return Ok(Vec::new());
+        }
+        let mut extents = Vec::new();
+        self.extents(&inode.block, MAX_DEPTH, &mut extents)?;
+        let written = extents
+            .into_iter()
+            .filter(|(_, _, _, unwritten)| !unwritten);
+        let place = |(_, length, start, _): (u64, u64, u64, bool)| {
+            let start = start.checked_mul(self.block_size)?;
+            Some(start..start.checked_add(length.checked_mul(self.block_size)?)?)
+        };
+        let places: Option<Vec<_>> = written.map(place).collect();
+        places.ok_or_else(|| damaged("extent tree"))
+    }
+
     /// The whole content of `inode`: a file's bytes, a link's target, a folder's entries.
     pub fn read(&mut self, inode: &Inode) -> Result<Vec<u8>, String> {
         if inode.size > MAX_FILE {

@@ -35,6 +35,9 @@ pub(crate) mod attr {
     pub const LABEL: u32 = 0x0101_0001;
     pub const ICON: u32 = 0x0101_0002;
     pub const NAME: u32 = 0x0101_0003;
+    pub const HAS_CODE: u32 = 0x0101_000c;
+    pub const PERSISTENT: u32 = 0x0101_000d;
+    pub const PROCESS: u32 = 0x0101_0011;
     pub const MIN_SDK_VERSION: u32 = 0x0101_020c;
     pub const VERSION_CODE: u32 = 0x0101_021b;
     pub const VERSION_NAME: u32 = 0x0101_021c;
@@ -283,6 +286,25 @@ pub fn manifest_facts<R: Read + Seek>(reader: R) -> Result<ManifestFacts, String
         permissions,
         package_verifiers,
     })
+}
+
+/// Whether other parts of Android wait for this app, so that all of them stand still while it does: it runs from the
+/// start on, runs in the system's own process, or has no code and is there for what others show.
+pub fn holds_others_up<R: Read + Seek>(reader: R) -> Result<bool, String> {
+    let mut archive = Archive::open(reader)?;
+    let entry = (archive.entry("AndroidManifest.xml").cloned())
+        .ok_or("the file has no AndroidManifest.xml, so it is not an APK")?;
+    let manifest = archive.read(&entry, MAX_MANIFEST)?;
+    let manifest = axml::parse(&manifest).map_err(|why| format!("AndroidManifest.xml: {why}"))?;
+    let mut elements = manifest.elements.iter();
+    let Some(app) = elements.find(|one| one.depth == 1 && one.name == "application") else {
+        return Ok(true);
+    };
+    let is = |id, name| app.integer(id, name).map(|value| value != 0);
+    let process = app.string(attr::PROCESS, "process", &manifest.pool);
+    Ok(is(attr::PERSISTENT, "persistent") == Some(true)
+        || is(attr::HAS_CODE, "hasCode") == Some(false)
+        || process.as_deref() == Some("system"))
 }
 
 /// The elements inside the one at `at`, in document order.
@@ -808,6 +830,36 @@ mod tests {
                 transform: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0],
             }]
         );
+    }
+
+    #[test]
+    fn x_fr37_an_app_that_others_wait_for_is_known_by_its_manifest() {
+        use crate::apk_info::fixture::{document, Attr, El};
+        const BOOLEAN: u8 = 0x12;
+        let of = |attributes: Vec<Attr<'_>>| {
+            let manifest = document(&[
+                El("manifest", vec![Attr::Str("package", 0, "com.a")], false),
+                El("application", attributes, true),
+            ]);
+            holds_others_up(Cursor::new(archive(
+                &[("AndroidManifest.xml", &manifest)],
+                b"",
+            )))
+        };
+        let process = |name| Attr::Str("process", attr::PROCESS, name);
+        assert_eq!(of(vec![]), Ok(false));
+        assert_eq!(of(vec![process("com.a.other")]), Ok(false));
+        assert_eq!(of(vec![process("system")]), Ok(true));
+        for (name, id, value, wanted) in [
+            ("persistent", attr::PERSISTENT, u32::MAX, true),
+            ("persistent", attr::PERSISTENT, 0, false),
+            ("hasCode", attr::HAS_CODE, 0, true),
+            ("hasCode", attr::HAS_CODE, u32::MAX, false),
+        ] {
+            let one = Attr::Typed(name, id, BOOLEAN, value);
+            assert_eq!(of(vec![one]), Ok(wanted), "{name} {value}");
+        }
+        assert!(holds_others_up(Cursor::new(b"no APK")).is_err());
     }
 
     #[test]

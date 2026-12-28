@@ -31,6 +31,7 @@ pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
 mod only;
 mod pieces;
+pub mod reserve;
 pub mod worker;
 
 pub use only::{is_elsewhere, PLACE_FILE};

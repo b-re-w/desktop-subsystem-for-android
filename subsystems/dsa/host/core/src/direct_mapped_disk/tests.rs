@@ -2743,7 +2743,8 @@ fn x_nfr11_the_plan_says_where_each_file_is_on_the_disk() {
     find("system_a/d/f4");
     // A start that read one of them may need all of it, and the file systems themselves.
     let read = BTreeSet::from([find("system_a/f3").start / PIECE]);
-    let needed = files::needed(&plan, &read);
+    let parts = reserve::parts(&plan, &mut Cursor::new(&disk));
+    let needed = reserve::reserve(&parts, &read);
     assert!(find("system_a/f3")
         .pieces()
         .all(|piece| needed.contains(&piece)));
