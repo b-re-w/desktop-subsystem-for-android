@@ -60,10 +60,10 @@ def numbered(sums, first):
     return published, places
 
 
-def index_bytes(length, published, count, lengths, sums):
+def index_bytes(length, published, count, starts, lengths, sums):
     return b"".join([
         b"dsabndl1",
-        struct.pack("<QII", length, IN_EACH, count),
+        struct.pack("<QIII", length, IN_EACH, count, starts),
         struct.pack(f"<{len(published)}I", *published),
         struct.pack(f"<{len(lengths)}I", *lengths),
         # The list of the pieces' sums, as dsx/files/pieces.rs reads it.
@@ -98,9 +98,10 @@ def pack(disk, bundles, index, first, level):
             for bundle in workers.map(compressed, some):
                 out.write(bundle)
                 lengths.append(len(bundle))
-    with open(index, "xb") as out:
-        out.write(index_bytes(length, published, len(places), lengths, sums))
+    # They are the first that are published, so the index says only how many.
     starts = len({published[piece] for piece in first} - {ZEROS})
+    with open(index, "xb") as out:
+        out.write(index_bytes(length, published, len(places), starts, lengths, sums))
     return {
         "disk": length,
         "bundles": sum(lengths),

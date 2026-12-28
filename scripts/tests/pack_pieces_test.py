@@ -42,10 +42,10 @@ class PackPiecesTests(unittest.TestCase):
     def disk_from(self, bundles, index):
         """The disk, as the index says it."""
         self.assertEqual(index[:8], b"dsabndl1")
-        length, in_each, count = struct.unpack_from("<QII", index, 8)
+        length, in_each, count, _ = struct.unpack_from("<QIII", index, 8)
         pieces = length // PIECE
-        published = struct.unpack_from(f"<{pieces}I", index, 24)
-        lengths = struct.unpack_from(f"<{-(-count // in_each)}I", index, 24 + 4 * pieces)
+        published = struct.unpack_from(f"<{pieces}I", index, 28)
+        lengths = struct.unpack_from(f"<{-(-count // in_each)}I", index, 28 + 4 * pieces)
         self.assertEqual(sum(lengths), len(bundles))
         at, unpacked = 0, b""
         for size in lengths:
@@ -54,7 +54,7 @@ class PackPiecesTests(unittest.TestCase):
         self.assertEqual(len(unpacked), count * PIECE)
         disk = [bytes(PIECE) if one == pack_pieces.ZEROS else unpacked[one * PIECE:(one + 1) * PIECE]
                 for one in published]
-        sums = index[24 + 4 * (pieces + len(lengths)):]
+        sums = index[28 + 4 * (pieces + len(lengths)):]
         self.assertEqual(sums[:16], b"dsxsums1" + struct.pack("<Q", length))
         self.assertEqual(sums[16:], b"".join(hashlib.sha256(one).digest() for one in disk))
         return disk, published
@@ -71,6 +71,9 @@ class PackPiecesTests(unittest.TestCase):
     def test_x_nfr11_what_a_start_reads_is_published_first(self):
         _, published = self.disk_from(*self.pack([7, 3])[:2])
         self.assertEqual((published[7], published[3], published[0]), (0, 1, 2))
+        # How many those are, one of zeros and one that is there twice counted as nothing more.
+        for first, count in (([7, 3], 2), ([], 0), ([0, 4, 1], 1)):
+            self.assertEqual(struct.unpack_from("<I", self.pack(first)[1], 24)[0], count)
         self.assertGreater(self.pack([7, 3])[2]["of a start, compressed"], 0)
         with self.assertRaises(ValueError):
             self.pack([9])

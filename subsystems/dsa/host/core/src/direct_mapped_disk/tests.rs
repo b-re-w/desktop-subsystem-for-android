@@ -1888,6 +1888,10 @@ fn packed(disk: &[u8], first: &[usize]) -> (Vec<u8>, Vec<u8>) {
     index.extend_from_slice(&(disk.len() as u64).to_le_bytes());
     index.extend_from_slice(&(IN_EACH as u32).to_le_bytes());
     index.extend_from_slice(&(order.len() as u32).to_le_bytes());
+    let is_first =
+        |at: &&usize| first.contains(at) || first.iter().any(|it| pieces[*it] == pieces[**at]);
+    let starts = order.iter().filter(is_first).count() as u32;
+    index.extend_from_slice(&starts.to_le_bytes());
     for number in published.iter().chain(&ends) {
         index.extend_from_slice(&number.to_le_bytes());
     }
@@ -1970,7 +1974,7 @@ fn x_nfr11_a_broken_bundle_or_index_makes_no_disk() {
     assert!(index_of(&others, &disk).is_err());
     // One that has two pieces at each other's place brings neither.
     let mut swapped = index.clone();
-    let place = |piece: usize| 24 + 4 * piece;
+    let place = |piece: usize| 28 + 4 * piece;
     let count = disk.len() / PIECE as usize;
     let known: Vec<usize> = (0..count)
         .filter(|piece| read.bundle_of(*piece as u64).is_some())
@@ -2153,7 +2157,7 @@ fn x_nfr11_an_index_from_a_stranger_neither_crashes_nor_takes_much_memory() {
     let (disk, bundles, index) = small_disk();
     let dir = scratch("stranger");
     // Each number of its head, its places and its lengths as the least, the most and what is just wrong.
-    let numbers = 24 + 4 * 4 + 4;
+    let numbers = 28 + 4 * 4 + 4;
     for at in (8..numbers).step_by(4) {
         for number in [0, 1, 3, 4, 5, 64, 1 << 20, u32::MAX - 1, u32::MAX] {
             let mut other = index.clone();
@@ -2266,7 +2270,7 @@ fn x_nfr11_a_wrong_piece_is_not_put_into_the_disk() {
     let dir = scratch("wrong-piece");
     let (disk, bundles, mut index) = small_disk();
     // The first piece is said to be where the second is.
-    index.copy_within(28..32, 24);
+    index.copy_within(32..36, 28);
     let from = bundles::Disk::new(index_of(&index, &disk).unwrap(), Arc::new(bundles));
     let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
     let path = dir.join("disk");

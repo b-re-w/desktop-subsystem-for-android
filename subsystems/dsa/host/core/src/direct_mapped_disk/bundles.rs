@@ -19,6 +19,7 @@
 //! u64        the disk's length: a whole number of pieces
 //! u32        how many pieces a bundle holds; the last one may hold fewer
 //! u32        how many pieces are published
+//! u32        how many of those a start reads, which are the first; none when that is not known
 //! u32 ..     for each piece of the disk, which of the published ones it is; all ones for one of zeros,
 //!            which is not published
 //! u32 ..     for each bundle, how long it is in the file; the bundles follow each other
@@ -40,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"dsabndl1";
-const HEAD: usize = 24;
+const HEAD: usize = 28;
 /// A piece that holds zeros only.
 const ZEROS: u32 = u32::MAX;
 /// The most pieces a bundle may hold, so that a broken index asks for no more memory than that.
@@ -160,6 +161,8 @@ pub struct Index {
     /// How many are published, and how many of them a bundle holds.
     count: u32,
     in_each: u32,
+    /// How many of the first of those a start reads.
+    first: u32,
     /// Where each bundle is in the file.
     places: Vec<Range<u64>>,
     sums: Sums,
@@ -188,7 +191,7 @@ impl Index {
         let (head, rest) = bytes.split_at_checked(HEAD)?;
         let length = u64::from_le_bytes(head.strip_prefix(MAGIC)?.first_chunk().copied()?);
         let number = |at: usize| Some(u32::from_le_bytes(*head.get(at..)?.first_chunk()?));
-        let (in_each, count) = (number(16)?, number(20)?);
+        let (in_each, count, first) = (number(16)?, number(20)?, number(24)?);
         if !(1..=MOST).contains(&in_each) || length != of || length % PIECE != 0 {
             return None;
         }
@@ -199,7 +202,7 @@ impl Index {
         };
         let pieces = usize::try_from(length / PIECE).ok()?;
         // Each is published once, so there are no more than the disk has.
-        if count as usize > pieces {
+        if count as usize > pieces || first > count {
             return None;
         }
         let (published, rest) = rest.split_at_checked(pieces.checked_mul(4)?)?;
@@ -226,6 +229,7 @@ impl Index {
             published,
             count,
             in_each,
+            first,
             places,
             sums,
         })
@@ -238,6 +242,18 @@ impl Index {
 
     pub fn sums(&self) -> &Sums {
         &self.sums
+    }
+
+    /// The pieces of the disk that a start reads, in the order in which they are published. Nothing vouches for
+    /// this.
+    pub fn first(&self) -> Vec<u64> {
+        let each = (0..).zip(&self.published);
+        let mut first: Vec<(u32, u64)> = each
+            .filter(|(_, one)| **one < self.first)
+            .map(|(piece, one)| (*one, piece))
+            .collect();
+        first.sort_unstable();
+        first.into_iter().map(|(_, piece)| piece).collect()
     }
 
     /// Which bundle holds the piece `piece` of the disk. `None` for one of zeros, which is made without
@@ -312,8 +328,9 @@ pub struct Disk {
     bundles: Arc<dyn Bytes>,
 }
 
-/// The most bytes of the disk that are made in one go, as they are in memory meanwhile.
-const AT_ONCE: u64 = 16 << 20;
+/// The most bytes of the disk that are asked for in one go. Those that come before others which are given first
+/// are in memory meanwhile, and in the order that the pieces are published in that is none.
+const AT_ONCE: u64 = 256 << 20;
 
 /// Some bytes of a wanted part that a bundle has.
 struct Share {
@@ -334,7 +351,10 @@ impl Disk {
 
     /// Gives `got` the parts `wanted`, the first of which has the number `before`.
     fn some(&self, wanted: &[Range<u64>], before: usize, got: Taker<'_>) -> io::Result<()> {
-        let mut parts = Vec::with_capacity(wanted.len());
+        let lengths: io::Result<Vec<usize>> = wanted.iter().map(length_of).collect();
+        let lengths = lengths?;
+        // Each has its memory from when some of it came until it is given.
+        let mut parts: Vec<Vec<u8>> = vec![Vec::new(); wanted.len()];
         // The bundles in the order in which they are needed first, so that what somebody waits for comes first.
         let mut order: Vec<usize> = Vec::new();
         let mut shares: HashMap<usize, Vec<Share>> = HashMap::new();
@@ -343,7 +363,6 @@ impl Disk {
             if one.end > self.index.length() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            parts.push(vec![0; length_of(one)?]);
             for piece in one.start / PIECE..one.end.div_ceil(PIECE) {
                 // One of zeros is there as it is.
                 let Some(bundle) = self.index.bundle_of(piece) else {
@@ -368,8 +387,10 @@ impl Disk {
         let mut given = 0;
         let mut give = |parts: &mut Vec<Vec<u8>>, left: &[usize]| {
             while given < parts.len() && left[given] == 0 {
+                let mut part = std::mem::take(&mut parts[given]);
+                part.resize(lengths[given], 0);
                 given += 1;
-                got(before + given - 1, std::mem::take(&mut parts[given - 1]))?;
+                got(before + given - 1, part)?;
             }
             io::Result::Ok(())
         };
@@ -388,6 +409,7 @@ impl Disk {
                 let own = unpacked.get(share.from..share.from + share.length);
                 let own =
                     own.ok_or_else(|| wrong("a bundle has fewer pieces than the index says"))?;
+                parts[share.part].resize(lengths[share.part], 0);
                 parts[share.part][share.at..][..share.length].copy_from_slice(own);
                 left[share.part] -= 1;
             }
