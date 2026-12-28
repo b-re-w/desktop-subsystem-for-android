@@ -286,27 +286,52 @@ fn ended_program(by_touch: bool) -> Vec<u8> {
     it.end()
 }
 
-/// The program has a page of "second" as its memory, says [`WAITS`], and for some seconds finds in it, as in what
-/// it reads of the file, what is there, whatever the host does with the piece.
-fn going_program() -> Vec<u8> {
+/// The program has a page of "second" as its memory, and says [`WAITS`].
+fn has_second() -> (Begun, u64) {
     let mut it = begun();
     let text = format!("{WAITS}\n");
     let text_at = put(&mut it.data, text.as_bytes());
-    let (second, to, tenth) = (page(16), page(1), it.tenth);
+    let second = page(16);
     it.map(SECOND, second, 25);
-    let steps = &mut it.steps;
+    it.steps.read(second);
+    it.steps.expect(FILLED.into(), 41);
+    it.steps
+        .call(number::WRITE, &[1, text_at, text.len() as u64]);
+    (it, second)
+}
+
+/// Finds in the page of "second" at `second`, and in what is read of the file, what is there, whatever the host does
+/// with the piece. The numbers of a round's steps have a hundred more for each round: 1242 is step 42 of the twelfth.
+fn finds_second(steps: &mut Steps, second: u64, round: u64) {
+    let to = page(1);
     steps.read(second);
-    steps.expect(FILLED.into(), 41);
-    steps.call(number::WRITE, &[1, text_at, text.len() as u64]);
+    steps.expect(FILLED.into(), round * 100 + 42);
+    steps.write(to, 0);
+    reads(steps, SECOND, to, 8, round * 100 + 43);
+    steps.read(to);
+    steps.expect(FILLED.into(), round * 100 + 44);
+}
+
+/// Looks at "second" fifty times, and sleeps for a tenth of a second before each.
+fn going_program() -> Vec<u8> {
+    let (mut it, second) = has_second();
+    for round in 1..=50 {
+        it.steps.call(number::NANOSLEEP, &[it.tenth, 0]);
+        finds_second(&mut it.steps, second, round);
+    }
+    it.end()
+}
+
+/// Looks at "second" without a rest until the host has "broken" be there, for which it looks after every hundred
+/// rounds.
+fn going_program_without_rest() -> Vec<u8> {
+    let (mut it, second) = has_second();
     let mut again = Steps::default();
-    again.call(number::NANOSLEEP, &[tenth, 0]);
-    again.read(second);
-    again.expect(FILLED.into(), 42);
-    again.write(to, 0);
-    reads(&mut again, SECOND, to, 8, 43);
-    again.read(to);
-    again.expect(FILLED.into(), 44);
-    steps.times(50, &again);
+    for round in 1..=100 {
+        finds_second(&mut again, second, round);
+    }
+    again.call(number::PREAD64, &[3 + BROKEN, page(1), 8, IN_THE_MIDDLE]);
+    it.steps.until(8, &again);
     it.end()
 }
 
@@ -416,7 +441,16 @@ fn run_in(
     let _ = run.wait();
     offered.end();
     if let Some((_, step)) = said.lines().find_map(|line| line.split_once(WRONG)) {
-        panic!("{WRONG}{step}: its status is the number of the error the step had");
+        // The program ends with what it found taken from 0 (`Steps::fail`), as the kernel says in turn.
+        let ended = said.split_once("exitcode=0x").map(|(_, rest)| rest);
+        let ended = ended.and_then(|rest| u32::from_str_radix(rest.get(..8)?, 16).ok());
+        match ended.map(|status| (status >> 8) as u8) {
+            Some(status) => panic!(
+                "{WRONG}{step}: it found {:#04x}, or it was error {status}",
+                status.wrapping_neg()
+            ),
+            None => panic!("{WRONG}{step}, and the kernel did not say what it ended with"),
+        }
     }
     let end = format!(
         "Attempted to kill init! exitcode=0x{:08x}",
@@ -648,6 +682,33 @@ fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
         pieces.has(piece_of(SECOND)),
         "the program read it after that"
     );
+}
+
+/// As above, where nobody rests in between: the piece is to go at any moment of its coming again. The program goes on
+/// until it went often enough to say something.
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+fn x_fr38_a_piece_that_is_to_go_just_as_it_comes_is_never_found_empty() {
+    const OFTEN: usize = 200;
+    let (tell, told) = channel();
+    let program = going_program_without_rest();
+    run("goes-at-once", &program, move |_, by| {
+        let mut went = 0;
+        while went < OFTEN {
+            match by.leave(&[piece_of(SECOND)], false) {
+                Ok(gone) if gone.is_empty() => std::thread::yield_now(),
+                Ok(gone) => went += gone.len(),
+                // The kernel's process ended before the program was to.
+                Err(_) => break,
+            }
+        }
+        // It is there from now on, which the program hears the next time that it reads it.
+        let from = (piece_of(BROKEN) * PIECE) as usize;
+        let bytes = &system_disk()[from..from + PIECE as usize];
+        let ends = by.pieces().put(piece_of(BROKEN), bytes);
+        let _ = tell.send((went, ends.is_ok()));
+    });
+    assert_eq!(told.recv().unwrap(), (OFTEN, true));
 }
 
 /// A volume of this computer that is soon full, for as long as this is there.
