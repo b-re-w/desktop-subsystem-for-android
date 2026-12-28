@@ -280,6 +280,7 @@ pub struct AppWindowWait {
     package: String,
     tasks: Vec<i32>,
     shown: bool,
+    held_up: bool,
 }
 
 impl AppWindowWait {
@@ -294,6 +295,7 @@ impl AppWindowWait {
             package: package.to_string(),
             tasks: Vec::new(),
             shown: false,
+            held_up: false,
         };
         for task in tasks {
             wait.see(&crate::tasks::TaskEvent::Updated(task.clone()));
@@ -320,9 +322,18 @@ impl AppWindowWait {
             TaskEvent::Frames { task_id, .. } if self.tasks.contains(task_id) => {
                 self.shown = true;
             }
+            TaskEvent::HeldUp { package_name } if *package_name == self.package => {
+                self.held_up = true;
+            }
             _ => {}
         }
         self.shown
+    }
+
+    /// Whether the starting window has nothing to wait for any more: the app's window shows a frame, or the user is
+    /// told that the app waits for the internet, which the starting window would only be beside.
+    pub fn is_over(&self) -> bool {
+        self.shown || self.held_up
     }
 
     /// Whether the app's window shows a frame.
@@ -331,9 +342,80 @@ impl AppWindowWait {
     }
 }
 
+/// How the wait of a starting window ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowWaitEnd {
+    /// The app's window shows a frame.
+    Shown,
+    /// The user is told that the app waits for the internet.
+    HeldUp,
+    /// The app's window did not show in time.
+    Late,
+    /// The service went away.
+    Gone,
+}
+
+/// The tasks, watched for the window of an app that the user opened, for a program that shows the starting window.
+pub struct WindowWatch {
+    stream: crate::host_api::TaskStream,
+    wait: AppWindowWait,
+}
+
+impl WindowWatch {
+    /// Watches from now on, which is before the app is asked for, so nothing of it is missed.
+    pub fn of(
+        api: &mut dyn dsa_transport::Connector,
+        build: &str,
+        package: &str,
+    ) -> Result<WindowWatch, crate::host_api::ClientError> {
+        /// How long the service may take to take the connection.
+        const CONNECT: Duration = Duration::from_secs(10);
+        let client = crate::host_api::HostApiClient::connect(api, build, CONNECT)?;
+        let stream = client.watch_tasks()?;
+        let current = stream.current();
+        let wait = AppWindowWait::new(package, &current.tasks, &current.frames);
+        Ok(WindowWatch { stream, wait })
+    }
+
+    /// Returns once the starting window has nothing to wait for any more, or after [`APP_WINDOW_WAIT`].
+    pub fn until_over(mut self) -> WindowWaitEnd {
+        let deadline = std::time::Instant::now() + APP_WINDOW_WAIT;
+        while !self.wait.is_over() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return WindowWaitEnd::Late;
+            }
+            match self.stream.next(left) {
+                Ok(Some(event)) => {
+                    self.wait.see(&event);
+                }
+                Ok(None) => {}
+                Err(_) => return WindowWaitEnd::Gone,
+            }
+        }
+        match self.wait.shown() {
+            true => WindowWaitEnd::Shown,
+            false => WindowWaitEnd::HeldUp,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x_fr37_a_starting_window_is_over_once_the_user_is_told_that_the_app_waits() {
+        use crate::tasks::TaskEvent;
+        let held = |package: &str| TaskEvent::HeldUp {
+            package_name: package.into(),
+        };
+        let mut wait = AppWindowWait::new("com.example.notes", &[], &[]);
+        wait.see(&held("other.app"));
+        assert!(!wait.is_over());
+        assert!(!wait.see(&held("com.example.notes")), "no window shows");
+        assert!(wait.is_over());
+    }
 
     fn task(task_id: i32, package: &str) -> crate::tasks::Task {
         crate::tasks::Task {

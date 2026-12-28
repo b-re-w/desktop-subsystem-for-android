@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::compositor::boot_splash::{WindowWaitEnd, WindowWatch};
 use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall, StallNotice};
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
 use dsa_host_core::compositor::task_watch::{follow_tasks, next_batch, send_request, TaskFeed};
@@ -1543,46 +1544,22 @@ pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     launched
 }
 
-type WindowWatch = (
-    dsa_host_core::host_api::TaskStream,
-    dsa_host_core::compositor::boot_splash::AppWindowWait,
-);
-
 /// Watches the tasks, before the app is asked for, so the app's first frame is not missed.
 fn watch_for_window(package: &str) -> Option<WindowWatch> {
-    let stream = connect().ok()?.watch_tasks().ok()?;
-    let current = stream.current();
-    let wait = dsa_host_core::compositor::boot_splash::AppWindowWait::new(
-        package,
-        &current.tasks,
-        &current.frames,
-    );
-    Some((stream, wait))
+    WindowWatch::of(&mut connector(), BUILD, package).ok()
 }
 
 /// Keeps the starting window until the app's window shows its first frame (or the wait
-/// gives up, or the launch failed), so the logo fades into the app rather than into nothing.
+/// gives up, the user is told that the app waits for the internet, or the launch failed), so
+/// the logo fades into the app rather than into nothing.
 fn fade_into_app(
     starting: Option<super::starting_splash::StartingWindow>,
     watch: Option<WindowWatch>,
     launched: bool,
 ) {
-    use dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT;
-    if let (true, Some((mut stream, mut wait)), true) = (starting.is_some(), watch, launched) {
-        let deadline = std::time::Instant::now() + APP_WINDOW_WAIT;
-        while !wait.shown() {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                log("the app's window did not show in time; the starting window goes");
-                break;
-            }
-            match stream.next(left) {
-                Ok(Some(event)) => {
-                    wait.see(&event);
-                }
-                Ok(None) => {}
-                Err(_) => break,
-            }
+    if let (true, Some(watch), true) = (starting.is_some(), watch, launched) {
+        if watch.until_over() == WindowWaitEnd::Late {
+            log("the app's window did not show in time; the starting window goes");
         }
     }
     // The boot animation fades out over the app's first frame.

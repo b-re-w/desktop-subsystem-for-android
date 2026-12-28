@@ -2473,10 +2473,16 @@ fn x_fr37_an_app_that_is_not_here_opens_once_there_is_a_connection() {
     let bell = dsa_host_core::queue::Bell::new();
     session.notices().ring_on_change(&bell);
     let mut seen = 0;
+    let watch = session.watch_tasks();
     open("com.example.clock");
     open("com.example.clock");
     assert!(bell.wait(&mut seen));
     let now = session.notices().now();
+    // Whoever shows meanwhile that it starts hears that it does not.
+    let held = TaskEvent::HeldUp {
+        package_name: "com.example.clock".into(),
+    };
+    assert_eq!(watch.events.recv_timeout(WAIT).unwrap(), held);
     let about = About::Absent {
         name: "com.example.clock".into(),
         bytes: 5 << 20,

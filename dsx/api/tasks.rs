@@ -245,6 +245,9 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
         GuestTaskEvent::Launched { package_name } => {
             Event::AppLaunched(types::AppLaunched { package_name })
         }
+        GuestTaskEvent::HeldUp { package_name } => {
+            Event::AppHeldUp(types::AppHeldUp { package_name })
+        }
         GuestTaskEvent::CaptureFrame {
             task_id,
             capture_id,
@@ -303,6 +306,9 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
         Event::AppLaunched(launched) => GuestTaskEvent::Launched {
             package_name: launched.package_name,
         },
+        Event::AppHeldUp(held) => GuestTaskEvent::HeldUp {
+            package_name: held.package_name,
+        },
         Event::CaptureFrame(capture) => GuestTaskEvent::CaptureFrame {
             task_id: capture.task_id,
             capture_id: capture.capture_id,
@@ -340,6 +346,7 @@ pub fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
             | GuestTaskEvent::PointerCapture { .. }
             | GuestTaskEvent::WindowKeys(_)
             | GuestTaskEvent::Launched { .. }
+            | GuestTaskEvent::HeldUp { .. }
             | GuestTaskEvent::CaptureFrame { .. } => {}
         }
     }

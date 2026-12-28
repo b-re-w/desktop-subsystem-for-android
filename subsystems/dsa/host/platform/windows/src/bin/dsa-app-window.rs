@@ -26,6 +26,7 @@ fn main() -> std::process::ExitCode {
     dsa_host_windows::compositor::log::use_log_names(
         &dsa_host_windows::compositor::log::DSA_LOG_NAMES,
     );
+    use dsa_host_core::compositor::boot_splash::{WindowWaitEnd, WindowWatch};
     use dsa_host_windows::app_window::launch::{
         ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_in_background,
         run_program, tell_user, window_manager_path, Waiting, START_WINDOW_MANAGER,
@@ -470,6 +471,27 @@ fn main() -> std::process::ExitCode {
     let first_window = starting.take().map(|window| {
         let control = window.detach();
         control.close_after(dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT);
+        // It goes as well once the user is told that the app waits for the internet. Watched before
+        // the app is asked for.
+        let mut api = NamedPipeConnector {
+            name: api_pipe.into(),
+        };
+        match WindowWatch::of(&mut api, "dsa-app-window", &package) {
+            Ok(watch) => {
+                let control = std::sync::Arc::clone(&control);
+                let begun = std::thread::Builder::new()
+                    .name("dsa-app-window-held-up".into())
+                    .spawn(move || {
+                        if watch.until_over() == WindowWaitEnd::HeldUp {
+                            control.close();
+                        }
+                    });
+                if let Err(why) = begun {
+                    note(logger.as_deref(), &format!("{package}: {why}"));
+                }
+            }
+            Err(why) => note(logger.as_deref(), &format!("{package}: {why}")),
+        }
         Box::new(move || control.close()) as dsa_host_windows::app_window::window::FirstWindow
     });
 

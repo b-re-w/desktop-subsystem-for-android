@@ -926,6 +926,12 @@ message SharedFolderState {
 // user chose, on this connection. A client that connects again is told of those there still are.
 message WatchNotices {}
 
+// Has go what no program used for long of Android's system on this computer, which is brought again
+// when one does. The host's own maintenance asks for it, on the day on which something goes
+// (`dsa features tidy`). Nothing is started for it, and what the user chose stays. The service
+// answers Done once it went.
+message TidySystem {}
+
 // Something the user is told, with two answers to choose from, on a connection that watches the
 // notices (WatchNotices). The client has the words, in the user's language.
 message HostNotice {
@@ -2390,6 +2396,9 @@ message TaskEvent {
     // Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
     // comes and is not part of the tasks a late watcher starts from.
     CaptureFrame capture_frame = 12;
+    // The user is told that an app they opened waits for the internet, so its window may not come
+    // for long. It is passed on as it comes and is not part of the tasks a late watcher starts from.
+    AppHeldUp app_held_up = 13;
   }
 }
 
@@ -4509,6 +4518,11 @@ message AppLaunched {
   string package_name = 1;
 }
 
+// The user is told that the app with this package name, which they opened, waits for the internet.
+message AppHeldUp {
+  string package_name = 1;
+}
+
 // How a window took the keys of a press.
 enum WindowKeysOutcome {
   WINDOW_KEYS_OUTCOME_UNSPECIFIED = 0;
@@ -4797,6 +4811,7 @@ message Request {
     TakeScreenshot take_screenshot = 895;
     AnswerCaptureFrame answer_capture_frame = 896;
     WatchNotices watch_notices = 897;
+    TidySystem tidy_system = 898;
   }
 }
 

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::GuestRole;
+use dsa_host_core::compositor::boot_splash::{WindowWaitEnd, WindowWatch};
 use dsa_host_core::compositor::starting_note::{self, Choice};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::drag::{DragOffer, DragOut};
@@ -244,12 +245,39 @@ fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
         super::starting_splash::wait_for_event();
     };
     let _ = worker.join();
-    if outcome.is_err() {
-        super::starting_splash::dismiss();
+    match &outcome {
+        Err(_) => super::starting_splash::dismiss(),
+        Ok(()) if shown => dismiss_when_held_up(setup),
+        Ok(()) => {}
     }
     match gives_up.is_given() && outcome.is_err() {
         true => Ok(false),
         false => outcome.map(|()| true),
+    }
+}
+
+/// Has the starting window go once the user is told that the app waits for the internet. Watched
+/// from now on, which is before the app is asked for.
+fn dismiss_when_held_up(setup: &HostSetup) {
+    let mut api = UnixLocalConnector {
+        path: setup.host_api.clone(),
+    };
+    let watched = WindowWatch::of(&mut api, BUILD, &setup.package).map_err(|why| why.to_string());
+    let begun = watched.and_then(|watch| {
+        std::thread::Builder::new()
+            .name("dsa-app-window-held-up".into())
+            .spawn(move || {
+                if watch.until_over() == WindowWaitEnd::HeldUp {
+                    crate::objc::on_main(super::starting_splash::dismiss);
+                }
+            })
+            .map_err(|why| why.to_string())
+    });
+    if let Err(why) = begun {
+        eprintln!(
+            "dsa-app-window: the starting window of {} stays until its window opens: {why}",
+            setup.package
+        );
     }
 }
 

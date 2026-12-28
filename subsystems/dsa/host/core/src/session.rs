@@ -1352,6 +1352,12 @@ impl Shared {
     /// for the user, and the window's task or 0. None for one that is no app's, may be of two, or woke by itself: the
     /// user waits for nothing of that one.
     fn app_of(&self, name: &str) -> Option<(String, u64)> {
+        let (package, number) = self.package_of(name)?;
+        Some((self.label_of(&package), number))
+    }
+
+    /// The same, as the app's package.
+    fn package_of(&self, name: &str) -> Option<(String, u64)> {
         use crate::notices::is_of_app;
         let (tasks, opened) = {
             let hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -1362,11 +1368,11 @@ impl Shared {
             .find(|task| is_of_app(name, &task.package_name));
         if let Some(task) = with_window {
             let number = u64::try_from(task.task_id).unwrap_or(0);
-            return Some((self.label_of(&task.package_name), number));
+            return Some((task.package_name.clone(), number));
         }
         let mut of = opened.iter().filter(|package| is_of_app(name, package));
         let package = of.next().filter(|_| of.next().is_none())?;
-        Some((self.label_of(package), 0))
+        Some((package.clone(), 0))
     }
 
     /// What the guest is told of the shared folders, once the host serves them.
@@ -2677,7 +2683,16 @@ impl Session {
     /// Has the user told of their apps that wait for a part of the image, which the starts say to `waiting`.
     pub fn tells_of(&self, waiting: &Arc<crate::notices::WaitingApps>) {
         let shared = Arc::downgrade(&self.shared);
-        waiting.tell_on(self.notices(), move |name| shared.upgrade()?.app_of(name));
+        waiting.tell_on(self.notices(), move |name| {
+            let shared = shared.upgrade()?;
+            let (package_name, number) = shared.package_of(name)?;
+            let label = shared.label_of(&package_name);
+            if number == 0 {
+                // What shows that it starts has nothing to wait for now.
+                shared.publish_task(TaskEvent::HeldUp { package_name });
+            }
+            Some((label, number))
+        });
         let _ = self.shared.waiting.set(Arc::downgrade(waiting));
     }
 
@@ -2705,6 +2720,9 @@ impl Session {
         }
         drop(opening);
         let name = self.shared.label_of(package);
+        self.shared.publish_task(TaskEvent::HeldUp {
+            package_name: package.to_owned(),
+        });
         let (board, shared) = (self.notices(), Arc::clone(&self.shared));
         let (session, package) = (Arc::downgrade(self), package.to_owned());
         let begun = std::thread::Builder::new()

@@ -733,6 +733,10 @@ pub enum TaskEvent<A, P> {
     /// the cursor it is passed on as it comes and is not part of the tasks a late watcher
     /// starts from.
     Launched { package_name: String },
+    /// The user is told that the app, which they opened, waits for the internet: its window may not come for long, and
+    /// nothing else is to wait for it on the screen. Passed on as it comes, and not part of the tasks a late watcher
+    /// starts from.
+    HeldUp { package_name: String },
     /// Read the frame the window of the task shows, for a picture of the app, and
     /// answer naming `capture_id`. Passed on as it comes, for a task the guest has, and not part
     /// of the tasks a late watcher starts from. `ask` says when only the scale is wanted, or
@@ -759,7 +763,8 @@ impl<A, P> TaskEvent<A, P> {
             TaskEvent::App(_)
             | TaskEvent::Installed(_)
             | TaskEvent::PinShortcut(_)
-            | TaskEvent::Launched { .. } => None,
+            | TaskEvent::Launched { .. }
+            | TaskEvent::HeldUp { .. } => None,
         }
     }
 }
@@ -1138,7 +1143,9 @@ impl<A: TableApp> TaskTable<A> {
                 self.tasks.contains_key(&keys.task_id) && !keys.key_codes.is_empty()
             }
             // Passed on as it comes; nothing of it is kept.
-            TaskEvent::Launched { package_name } => !package_name.is_empty(),
+            TaskEvent::Launched { package_name } | TaskEvent::HeldUp { package_name } => {
+                !package_name.is_empty()
+            }
         }
     }
 
