@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::adb_links::AdbLinks;
 use dsa_host_core::backup::FileAccess;
@@ -299,11 +299,11 @@ pub(crate) fn create(
     });
     let launcher = match config.window_manager.clone().filter(|c| !c.is_empty()) {
         Some(command) => {
-            let mut keeper = WindowManagerKeeper::new(
+            let keeper = WindowManagerKeeper::new(
                 crate::window_manager::CommandWindowManager::new(account.clone(), command),
                 dsa_host_core::IDENTITY,
             );
-            launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
+            launcher.with_prerequisite(Box::new(keeper))
         }
         None => launcher,
     };

@@ -83,6 +83,7 @@ struct Guest {
     missing: Option<String>,
     /// How many times the session looked for what is missing.
     prerequisite_looks: usize,
+    prerequisite_notice: Option<PrerequisiteChange>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
     /// Whether the guest's agent makes each print document's memory on a link of its own.
@@ -191,6 +192,20 @@ impl FakeLauncher {
     }
 }
 
+impl FakeLauncher {
+    /// What the guest cannot run without is missing from now on, or no more, and the session is told.
+    fn needs(&self, missing: Option<&str>) {
+        let notice = {
+            let mut guest = self.0.lock().unwrap();
+            guest.missing = missing.map(str::to_owned);
+            guest.prerequisite_notice.clone()
+        };
+        if let Some(notice) = notice {
+            notice.changed();
+        }
+    }
+}
+
 impl TestGuest for FakeLauncher {
     fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
         let mut guest = self.0.lock().unwrap();
@@ -200,6 +215,10 @@ impl TestGuest for FakeLauncher {
         let (fetch, gets) = Fetch::new(change);
         guest.gets = Some(gets);
         Some(fetch)
+    }
+
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) {
+        self.0.lock().unwrap().prerequisite_notice = Some(change);
     }
 
     fn can_power_off(&self) -> bool {
@@ -649,7 +668,7 @@ fn fr2_an_agent_that_dies_and_does_not_come_back_stalls_a_running_session() {
 #[test]
 fn fr2_a_guest_is_not_started_while_what_it_cannot_run_without_is_missing() {
     let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().missing = Some("the window manager cannot start".into());
+    launcher.needs(Some("the window manager cannot start"));
     let (session, mut connector) = timed_session(
         launcher.clone(),
         SessionConfig {
@@ -671,7 +690,7 @@ fn fr2_a_guest_is_not_started_while_what_it_cannot_run_without_is_missing() {
         ))
     );
 
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(session.problem(), None);
@@ -768,7 +787,7 @@ fn x_fr37_a_start_that_waits_for_its_image_can_be_stopped() {
 #[test]
 fn fr2_a_waiting_start_can_be_stopped() {
     let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().missing = Some("the window manager cannot start".into());
+    launcher.needs(Some("the window manager cannot start"));
     let (session, _connector) = timed_session(launcher.clone(), SessionConfig::default());
     session.start();
     assert!(session.wait_for(SessionState::Starting, WAIT));
@@ -793,7 +812,7 @@ fn nfr5_a_running_guest_is_stopped_when_what_it_cannot_run_without_stays_gone() 
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    launcher.0.lock().unwrap().missing = Some("no one is signed in".into());
+    launcher.needs(Some("no one is signed in"));
     assert!(session.wait_for(SessionState::Stalled, WAIT));
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(
@@ -817,9 +836,9 @@ fn nfr5_a_window_manager_that_comes_back_returns_the_session_to_active() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
+    launcher.needs(Some("the window manager has gone"));
     assert!(session.wait_for(SessionState::Stalled, WAIT));
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(launcher.processes(), 3);
 }
@@ -4835,9 +4854,9 @@ fn dozing_session_that_can_stall(
 fn fr10_a_stall_during_doze_returns_to_dozing() {
     let (session, _agent, launcher) = dozing_session_that_can_stall(None);
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
+    launcher.needs(Some("the window manager has gone"));
     assert!(session.wait_for(SessionState::Stalled, WAIT));
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
 
     // The agent says nothing new: it has been idle throughout.
     assert!(session.wait_for(SessionState::Dozing, WAIT));
@@ -4849,7 +4868,7 @@ fn fr10_time_stalled_during_doze_does_not_count_towards_the_freeze() {
     let freeze_after = Duration::from_secs(3);
     let (session, _agent, launcher) = dozing_session_that_can_stall(Some(freeze_after));
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
+    launcher.needs(Some("the window manager has gone"));
     assert!(session.wait_for(SessionState::Stalled, WAIT));
     thread::sleep(freeze_after + Duration::from_millis(200));
     assert_eq!(
@@ -4857,7 +4876,7 @@ fn fr10_time_stalled_during_doze_does_not_count_towards_the_freeze() {
         0,
         "a stalled guest stays"
     );
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
 
     assert!(session.wait_for(SessionState::Dozing, WAIT));
     assert_eq!(session.state(), SessionState::Dozing, "not frozen at once");
@@ -4870,11 +4889,11 @@ fn fr10_time_stalled_during_doze_does_not_count_towards_the_freeze() {
 fn fr10_a_window_shown_during_a_stall_ends_the_doze_it_interrupted() {
     let (session, mut agent, launcher) = dozing_session_that_can_stall(None);
 
-    launcher.0.lock().unwrap().missing = Some("the window manager has gone".into());
+    launcher.needs(Some("the window manager has gone"));
     assert!(session.wait_for(SessionState::Stalled, WAIT));
     session.windows_shown(true).unwrap();
     assert_eq!(next_body(&mut agent), screen(true));
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
 
     assert!(session.wait_for(SessionState::Active, WAIT));
 }
@@ -4922,13 +4941,10 @@ fn fr10_a_freeze_does_not_age_the_wait_for_a_missing_prerequisite() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    let looks = {
-        let mut guest = launcher.0.lock().unwrap();
-        guest.missing = Some("the window manager has gone".into());
-        guest.prerequisite_looks
-    };
-    // The session, which looks once a second, has seen it once it looked again. It takes the
-    // freeze after the look, on the same thread.
+    let looks = { launcher.0.lock().unwrap().prerequisite_looks };
+    launcher.needs(Some("the window manager has gone"));
+    // The session has seen it once it looked again. It takes the freeze after the look, on the
+    // same thread.
     wait_until("the session to look for what is missing", || {
         launcher.0.lock().unwrap().prerequisite_looks > looks
     });
@@ -4940,7 +4956,7 @@ fn fr10_a_freeze_does_not_age_the_wait_for_a_missing_prerequisite() {
     assert_eq!(session.state(), SessionState::Active, "it has time left");
     assert_eq!(launcher.processes(), 3);
 
-    launcher.0.lock().unwrap().missing = None;
+    launcher.needs(None);
 }
 
 #[test]

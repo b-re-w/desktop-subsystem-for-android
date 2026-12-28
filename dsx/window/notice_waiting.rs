@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use dsx_files::folder::{Bringing, Waiter, Waits};
 
 use crate::notice::{About, Answer, Notice};
+use crate::notice_board::Board;
 
 /// Has the user told, and calls the other with the answer.
 type Shows = Box<dyn Fn(&About, Answered) -> Result<Told, String> + Send + Sync>;
@@ -28,8 +29,11 @@ struct One {
     is_closed: bool,
 }
 
+/// What the user is told of a program that waits.
+type Describes = Box<dyn Fn(&Waiter) -> About + Send + Sync>;
+
 struct Waiting {
-    guest: String,
+    describes: Describes,
     by: Weak<Bringing>,
     shows: Shows,
     all: Mutex<BTreeMap<u64, One>>,
@@ -42,8 +46,32 @@ pub fn tell(guest: &str, by: &Arc<Bringing>, program: PathBuf) {
         let notice = Notice::show(&program, about, answered)?;
         Ok(Box::new(notice))
     });
+    let guest = guest.to_owned();
+    let describes: Describes = Box::new(move |waiter| About::Waits {
+        name: waiter.name.clone(),
+        guest: guest.clone(),
+        number: waiter.seen,
+        at_terminal: waiter.at_terminal,
+    });
+    follow(by, describes, shows);
+}
+
+/// The same on `board`, for a service that runs in no session of the user's. `describes` says what they are told of
+/// each program.
+pub fn tell_on(
+    board: &Arc<Board>,
+    by: &Arc<Bringing>,
+    describes: impl Fn(&Waiter) -> About + Send + Sync + 'static,
+) {
+    let board = Arc::clone(board);
+    let shows: Shows =
+        Box::new(move |about, answered| Ok(Box::new(board.post(about.clone(), answered))));
+    follow(by, Box::new(describes), shows);
+}
+
+fn follow(by: &Arc<Bringing>, describes: Describes, shows: Shows) {
     let waiting = Arc::new(Waiting {
-        guest: guest.to_owned(),
+        describes,
         by: Arc::downgrade(by),
         shows,
         all: Mutex::default(),
@@ -78,12 +106,7 @@ impl Waiting {
 
     fn show(self: &Arc<Self>, one: &mut One) {
         one.turn += 1;
-        let about = About::Waits {
-            name: one.waiter.name.clone(),
-            guest: self.guest.clone(),
-            number: one.waiter.seen,
-            at_terminal: one.waiter.at_terminal,
-        };
+        let about = (self.describes)(&one.waiter);
         let (of, number, turn) = (Arc::clone(self), one.waiter.number, one.turn);
         let answered = Box::new(move |answer| of.answered(number, turn, answer));
         match (self.shows)(&about, answered) {
@@ -142,7 +165,12 @@ mod tests {
             Ok(Box::new(Fake(say.clone())))
         });
         let waiting = Arc::new(Waiting {
-            guest: "ubuntu-24.04".into(),
+            describes: Box::new(|waiter| About::Waits {
+                name: waiter.name.clone(),
+                guest: "ubuntu-24.04".into(),
+                number: waiter.seen,
+                at_terminal: waiter.at_terminal,
+            }),
             by: Weak::new(),
             shows,
             all: Mutex::default(),

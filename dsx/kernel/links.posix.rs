@@ -361,8 +361,15 @@ type Hears = Arc<Mutex<Box<dyn FnMut(RawFd) -> bool + Send>>>;
 /// Has `heard` run on the loop's thread with `fd` each time the host says it is ready to be read,
 /// until `heard` says `false` or the result is dropped: an eventfd that a process rings, or a
 /// process's pidfd, which is ready once when the process ends. No thread waits for it alone.
+///
+/// A queue of macOS's events (`kqueue`) is heard too. It cannot be made not to wait, which macOS says with
+/// `ENOTTY`, and need not be: whoever reads it says in each call how long.
 pub fn hear(fd: OwnedFd, heard: impl FnMut(RawFd) -> bool + Send + 'static) -> io::Result<Hearing> {
-    let busy = Busy::new(fd)?;
+    match waits_in_no_call(&fd) {
+        Err(why) if why.raw_os_error() != Some(libc::ENOTTY) => return Err(why),
+        _ => {}
+    }
+    let busy = Busy::looped(fd)?;
     let heard: Hears = Arc::new(Mutex::new(Box::new(heard)));
     listen(busy.watch(), heard)?;
     Ok(Hearing(busy))

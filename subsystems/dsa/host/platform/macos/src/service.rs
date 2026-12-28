@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
@@ -42,7 +42,9 @@ use dsa_host_core::update::service::{
 };
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::update::web;
-use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
+use dsa_host_core::window_manager::{
+    Changed, Followed, NotStarted, WindowManagerHost, WindowManagerKeeper,
+};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
 
@@ -68,6 +70,8 @@ struct ProgramWindowManager {
     /// The socket the window hosts dial, which the window manager answers on.
     socket: PathBuf,
     child: Option<Child>,
+    /// Says when the one that runs ends.
+    followed: Followed,
 }
 
 impl WindowManagerHost for ProgramWindowManager {
@@ -78,21 +82,36 @@ impl WindowManagerHost for ProgramWindowManager {
             }
             self.child = None;
         }
-        dsa_transport::socket_path::connect(&self.socket).is_ok()
+        let Ok(answers) = dsa_transport::socket_path::connect(&self.socket) else {
+            return false;
+        };
+        match dsx_process::link_listener::peer_process(&answers) {
+            Ok(process) => self.followed.follow(process),
+            Err(why) => eprintln!("window manager: which program it is cannot be told: {why}"),
+        }
+        true
     }
 
-    fn start(&mut self) -> Result<(), String> {
+    fn tell(&mut self, changed: Changed) {
+        self.followed.tell(changed);
+    }
+
+    fn start(&mut self) -> Result<(), NotStarted> {
         if let Some(target) = &self.launchd {
             // The menu bar item's [Stop all] disables the agent to keep it down; Android
             // starting again by any way (an app opened, [Start]) brings it back.
             let _ = crate::launchd::launchctl(&["enable".to_string(), target.clone()]);
-            let kickstart = ["kickstart".to_string(), target.clone()];
-            return crate::launchd::launchctl(&kickstart);
+            let process = crate::launchd::kickstart(target).map_err(NotStarted::Failed)?;
+            if let Some(process) = process {
+                self.followed.follow(process);
+            }
+            return Ok(());
         }
         let child = Command::new(&self.program).spawn().map_err(|e| {
             let program = self.program.display();
-            format!("the window manager {program} could not start: {e}")
+            NotStarted::Failed(format!("the window manager {program} could not start: {e}"))
         })?;
+        self.followed.follow(child.id());
         self.child = Some(child);
         Ok(())
     }
@@ -120,6 +139,7 @@ fn window_manager(config: &MacHostConfig) -> Option<ProgramWindowManager> {
         launchd,
         socket: crate::compositor::window_host::window_manager_socket(&support),
         child: None,
+        followed: Followed::default(),
     })
 }
 
@@ -396,8 +416,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     }));
     let launcher = match window_manager(config) {
         Some(window_manager) => {
-            let mut keeper = WindowManagerKeeper::new(window_manager, dsa_host_core::IDENTITY);
-            launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
+            let keeper = WindowManagerKeeper::new(window_manager, dsa_host_core::IDENTITY);
+            launcher.with_prerequisite(Box::new(keeper))
         }
         None => launcher,
     };

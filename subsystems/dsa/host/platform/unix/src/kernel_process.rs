@@ -26,7 +26,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
@@ -209,7 +209,7 @@ pub type KernelBootSource = Box<dyn FnMut() -> Result<KernelBoot, String> + Send
 pub type DataDiskKey = Box<dyn FnMut() -> Result<Secret, String> + Send>;
 
 /// What Android cannot run without, which the session asks for: the user's window manager.
-pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
+pub type Prerequisite = Box<dyn dsa_host_core::window_manager::Kept>;
 
 /// Gets what the image of the next start does not have here yet ([`GuestLauncher::get_ready`]).
 pub type GetReady = Box<dyn FnMut(PrerequisiteChange) -> Option<Fetch> + Send>;
@@ -838,22 +838,22 @@ impl GuestLauncher for KernelLauncher {
         true
     }
 
-    /// The user's window manager is the only prerequisite, and the session hears its comings
-    /// and goings from the window manager itself.
-    fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
-        true
-    }
-
     fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
         self.get_ready.as_mut().and_then(|get| get(change))
     }
 
-    fn keeps_window_manager(&self) -> bool {
-        self.prerequisite.is_some()
+    fn notify_prerequisite(&mut self, change: dsa_host_core::session::PrerequisiteChange) {
+        if let Some(kept) = &mut self.prerequisite {
+            kept.tell(Arc::new(move || change.changed()));
+        }
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.prerequisite.as_mut().and_then(|check| check())
+        self.prerequisite.as_mut().and_then(|kept| kept.missing())
+    }
+
+    fn prerequisite_again(&self) -> Option<Instant> {
+        self.prerequisite.as_ref().and_then(|kept| kept.again())
     }
 
     fn can_power_off(&self) -> bool {

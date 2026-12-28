@@ -12,9 +12,10 @@
 //! [`WindowsServiceStarter`] starts a Windows service through the SCM if it is stopped,
 //! waiting until it enters the running state.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dsa_transport::Stop;
@@ -31,9 +32,10 @@ use windows_sys::Win32::System::Services::{
     QueryServiceConfigW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SetServiceStatus,
     StartServiceCtrlDispatcherW, StartServiceW, QUERY_SERVICE_CONFIGW, SC_HANDLE,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_ACCEPT_PRESHUTDOWN,
-    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ACCEPT_TIMECHANGE, SERVICE_AUTO_START,
-    SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTINUE_PENDING,
-    SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_SHUTDOWN,
+    SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
+    SERVICE_ACCEPT_TIMECHANGE, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_INTERROGATE,
+    SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN,
     SERVICE_CONTROL_STOP, SERVICE_CONTROL_TIMECHANGE, SERVICE_DISABLED, SERVICE_ERROR_NORMAL,
     SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CONTINUE_PENDING, SERVICE_NOTIFY_PAUSED,
     SERVICE_NOTIFY_PAUSE_PENDING, SERVICE_NOTIFY_RUNNING, SERVICE_NOTIFY_START_PENDING,
@@ -43,6 +45,9 @@ use windows_sys::Win32::System::Services::{
     SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOPPED,
     SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_TIMECHANGE_INFO, SERVICE_WIN32_OWN_PROCESS,
 };
+
+/// Somebody signed in, which windows-sys has in a module this crate needs for nothing else (`WTS_SESSION_LOGON`).
+const WTS_SESSION_LOGON: u32 = 5;
 
 /// The name DSA's service is installed under.
 pub const SERVICE_NAME: &str = "DsaHost";
@@ -102,6 +107,7 @@ fn accepted_controls(state: u32) -> u32 {
             | SERVICE_ACCEPT_PRESHUTDOWN
             | SERVICE_ACCEPT_SHUTDOWN
             | SERVICE_ACCEPT_TIMECHANGE
+            | SERVICE_ACCEPT_SESSIONCHANGE
     } else {
         0
     }
@@ -119,6 +125,40 @@ static CLOCK_SET: Mutex<Option<ClockSetHook>> = Mutex::new(None);
 /// not start never calls it.
 pub fn on_clock_set(hook: impl Fn(SystemTime, SystemTime) + Send + Sync + 'static) {
     *CLOCK_SET.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
+}
+
+type SignInHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Who is told that somebody signed in, by the number each has.
+static SIGN_INS: Mutex<BTreeMap<u64, SignInHook>> = Mutex::new(BTreeMap::new());
+
+/// Has a hook of [`on_sign_in`] called for as long as this is there.
+pub struct SignIns(u64);
+
+impl Drop for SignIns {
+    fn drop(&mut self) {
+        let hook = (SIGN_INS.lock().unwrap_or_else(|e| e.into_inner())).remove(&self.0);
+        drop(hook);
+    }
+}
+
+/// Calls `hook` each time somebody signs in to this computer while the service runs, whoever it is. Windows says so
+/// itself, through the SCM. A process the SCM did not start never calls it.
+pub fn on_sign_in(hook: impl Fn() + Send + Sync + 'static) -> SignIns {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut hooks = SIGN_INS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.insert(number, Arc::new(hook));
+    SignIns(number)
+}
+
+fn signed_in() {
+    let hooks = SIGN_INS.lock().unwrap_or_else(|e| e.into_inner());
+    // Without the lock: a hook may lead to one that is dropped.
+    let hooks: Vec<SignInHook> = hooks.values().map(Arc::clone).collect();
+    for hook in hooks {
+        hook();
+    }
 }
 
 static BEFORE_STOPPED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -261,7 +301,7 @@ fn keep_reporting_stop_pending() {
 
 unsafe extern "system" fn control_handler(
     control: u32,
-    _event_type: u32,
+    event_type: u32,
     event_data: *mut c_void,
     _context: *mut c_void,
 ) -> u32 {
@@ -274,6 +314,13 @@ unsafe extern "system" fn control_handler(
                     unsafe { std::ptr::read_unaligned(event_data.cast()) };
                 // A panic must not cross into Windows.
                 let _ = std::panic::catch_unwind(|| clock_set(&info));
+            }
+            NO_ERROR
+        }
+        SERVICE_CONTROL_SESSIONCHANGE => {
+            if event_type == WTS_SESSION_LOGON {
+                // A panic must not cross into Windows.
+                let _ = std::panic::catch_unwind(signed_in);
             }
             NO_ERROR
         }
@@ -1102,6 +1149,25 @@ mod tests {
             assert!(stops(control));
         }
         assert!(!stops(SERVICE_CONTROL_INTERROGATE));
+    }
+
+    #[test]
+    fn fr3_the_service_hears_when_somebody_signs_in_for_as_long_as_it_waits_for_that() {
+        assert_ne!(
+            accepted_controls(SERVICE_RUNNING) & SERVICE_ACCEPT_SESSIONCHANGE,
+            0
+        );
+        assert!(!stops(SERVICE_CONTROL_SESSIONCHANGE));
+        let heard = Arc::new(AtomicU32::new(0));
+        let its = Arc::clone(&heard);
+        let waits = on_sign_in(move || {
+            its.fetch_add(1, Ordering::Relaxed);
+        });
+        signed_in();
+        assert_eq!(heard.load(Ordering::Relaxed), 1);
+        drop(waits);
+        signed_in();
+        assert_eq!(heard.load(Ordering::Relaxed), 1);
     }
 
     #[test]

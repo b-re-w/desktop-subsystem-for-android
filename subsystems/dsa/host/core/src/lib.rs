@@ -35,6 +35,8 @@
 //!   provider give its apps.
 //! - [`geocode`]: address lookups of the guest's apps, answered by the host from the
 //!   administrative boundaries it keeps ([`boundaries`]).
+//! - [`notices`]: what the user is told while something of Android waits for the internet, shown by their window
+//!   manager.
 //! - [`share`]: what the guest's apps share with the host's share UI ("Share on PC").
 //! - [`links`]: web links apps in the guest open, which the host opens in its browser.
 //! - [`image_apps`]: the apps an Android image comes with, as a list beside its disks says them
@@ -336,6 +338,7 @@ pub use dsx_base::log_file;
 pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
+pub mod notices;
 pub mod notifications;
 pub mod owner_proof;
 pub mod passkeys;

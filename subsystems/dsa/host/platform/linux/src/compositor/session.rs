@@ -1422,6 +1422,12 @@ pub fn run() -> Result<(), String> {
     }
     let pins = folders.clone().map(ask_pins);
     tell_crashes(folders.as_ref().map(|folders| folders.icons.clone()));
+    dsa_host_core::notices::follow_in_background(
+        Box::new(connector()),
+        Box::new(SocketStarts::new(socket_path())),
+        format!("dsa-compositor {BUILD} notices"),
+        Arc::new(|line: &str| log(line)),
+    );
     follow_gamepads(pad_waits, gamepads.as_ref().map(Gamepads::motors));
     let images = desktop
         .state

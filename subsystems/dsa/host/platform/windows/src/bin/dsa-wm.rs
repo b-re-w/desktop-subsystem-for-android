@@ -21,7 +21,19 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(windows)]
-fn main() {
+fn main() -> std::process::ExitCode {
+    use dsa_host_windows::compositor::{notifications::user_language, window_marks};
+
+    let window_of = |_: &str, task: u64| window_marks::seen_at(i32::try_from(task).ok()?);
+    if let Some(answered) = dsa_host_core::notices::shown(user_language, window_of) {
+        return answered;
+    }
+    manage_windows();
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(windows)]
+fn manage_windows() {
     use std::sync::Arc;
 
     dsa_host_windows::compositor::log::use_log_names(
@@ -273,6 +285,22 @@ fn main() {
             log(&format!("a crash of Android will not be told: {why}"));
         }
     }
+    let pipe = config.pipe_name.clone();
+    dsa_host_core::notices::follow_in_background(
+        Box::new(NamedPipeConnector { name: pipe }),
+        Box::new(dsa_host_windows::scm::ServiceStartWatch::new(
+            dsa_host_windows::scm::SERVICE_NAME,
+        )),
+        format!("dsa-wm {} notices", dsa_host_windows::VERSION),
+        {
+            let logger = logger.clone();
+            Arc::new(move |line: &str| {
+                if let Some(log) = &logger {
+                    log.log(line);
+                }
+            })
+        },
+    );
     let mut compositor = Compositor::new(config, Arc::new(ServedByRenderer))
         .without_graphics_streams()
         .with_dsa_news(news)

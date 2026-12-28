@@ -265,12 +265,28 @@ pub fn start_command(uid: u32) -> Vec<String> {
 /// Runs `launchctl` with `arguments`. An error says what launchctl said.
 #[cfg(target_os = "macos")]
 pub fn launchctl(arguments: &[String]) -> Result<(), String> {
+    launchctl_says(arguments).map(drop)
+}
+
+/// Has launchd start the service `target`, and gives its process as launchctl prints it.
+#[cfg(target_os = "macos")]
+pub fn kickstart(target: &str) -> Result<Option<u32>, String> {
+    launchctl_says(&["kickstart".into(), "-p".into(), target.into()]).map(|said| process_in(&said))
+}
+
+/// The process in what `launchctl kickstart -p` prints, such as `service spawned with pid: 812`.
+pub fn process_in(said: &str) -> Option<u32> {
+    said.split_whitespace().last()?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn launchctl_says(arguments: &[String]) -> Result<String, String> {
     let output = std::process::Command::new("/bin/launchctl")
         .args(arguments)
         .output()
         .map_err(|e| format!("running launchctl: {e}"))?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(format!(
             "launchctl {} failed: {}",
@@ -407,4 +423,17 @@ pub fn uninstall(home: &Path, uid: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_in;
+
+    #[test]
+    fn fr3_the_process_launchd_started_is_read_from_what_launchctl_prints() {
+        assert_eq!(process_in("service spawned with pid: 812\n"), Some(812));
+        assert_eq!(process_in("812"), Some(812));
+        assert_eq!(process_in(""), None);
+        assert_eq!(process_in("already running"), None);
+    }
 }

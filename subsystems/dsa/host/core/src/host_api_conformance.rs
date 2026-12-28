@@ -137,6 +137,7 @@ pub struct FakeGuest<P> {
     /// many times it was told that they changed.
     pub held_folders: Mutex<Option<Arc<crate::held_folders::HeldFolders>>>,
     pub held_folders_changes: Waited<usize>,
+    pub notices: Arc<dsx_window::notice_board::Board>,
     /// The drags the host ended, and whether each was dropped.
     pub ended_drags: Mutex<Vec<(u32, bool)>>,
     link_watchers: Mutex<Vec<Sender<String>>>,
@@ -520,6 +521,7 @@ impl<P: Default> FakeGuest<P> {
             shared_folders: Mutex::new(Vec::new()),
             held_folders: Mutex::new(None),
             held_folders_changes: Waited::default(),
+            notices: Arc::default(),
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
@@ -747,6 +749,10 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             held.want(if on { folders.clone() } else { Vec::new() });
         }
         self.shared_folders.lock().unwrap().push((on, folders));
+    }
+
+    fn notices(&self) -> Option<Arc<dsx_window::notice_board::Board>> {
+        Some(Arc::clone(&self.notices))
     }
 
     fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
@@ -1749,6 +1755,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr29_what_became_of_a_shared_folder_reaches_the_settings() {
             $crate::host_api_conformance::held_folders_reach_the_settings(&mut || $make);
+        }
+        #[test]
+        fn x_fr37_notices_are_shown_in_the_users_session() {
+            $crate::host_api_conformance::notices_are_shown_in_the_users_session(&mut || $make);
         }
         #[test]
         fn fr29_a_file_dragged_out_of_a_window_reaches_the_caller() {
@@ -4243,6 +4253,123 @@ pub fn held_folders_reach_the_settings(make: MakeLocal<'_>) {
     let gone = changes.wait_for(WAIT, |now| (*now > before).then_some(()));
     assert!(gone.is_some(), "the service did not see its client go");
     assert_eq!(states(&mut client), waiting);
+}
+
+/// What the service has the user told is shown by a program in their session, each until it is
+/// answered or taken back, and what is still so is shown again by one that connects anew.
+pub fn notices_are_shown_in_the_users_session(make: MakeLocal<'_>) {
+    use crate::follower::NoStarts;
+    use dsx_api::client::Client;
+    use dsx_window::notice::{About, Answer};
+    use std::sync::mpsc::{channel, Receiver};
+
+    /// What there is to tell, and how it is answered.
+    type Told = (About, Box<dyn FnOnce(Answer) + Send>);
+    type Checks<'a> = &'a mut dyn FnMut(&Receiver<Told>, &Receiver<String>);
+
+    struct Shown(String, std::sync::mpsc::Sender<String>);
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            let _ = self.1.send(format!("{} gone", self.0));
+        }
+    }
+
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    // The user's first client has their Android made, stopped as it is: a start that still waits
+    // for a part of its system has something to tell then too.
+    let state = connect(&mut *connector).status().unwrap().state;
+    assert_eq!(state, SessionState::Stopped);
+    let android = androids.of(&user).expect("the caller's Android");
+    let waits = |name: &str| About::Waits {
+        name: name.into(),
+        guest: String::new(),
+        number: 7,
+        at_terminal: false,
+    };
+    let (say, answers) = channel();
+    let post = |name: &'static str| {
+        let say = say.clone();
+        (android.notices).post(waits(name), move |answer| say.send((name, answer)).unwrap())
+    };
+    // One is there before anybody shows any.
+    let maps = post("Maps");
+
+    let mut follows = |then: Checks<'_>| {
+        let stop = Stop::new();
+        let (tell, told) = channel();
+        let (leave, left) = channel();
+        thread::scope(|scope| {
+            let stops = stop.clone();
+            let connector = &mut *connector;
+            scope.spawn(move || {
+                let show = |about: &About, answered| {
+                    let About::Waits { name, .. } = about else {
+                        return Err("not of a program".into());
+                    };
+                    let shown = Shown(name.clone(), leave.clone());
+                    tell.send((about.clone(), answered)).unwrap();
+                    Ok(shown)
+                };
+                dsx_api::notices::follow::<crate::host_api::Dsa, _>(
+                    &stops,
+                    &mut NoStarts,
+                    || Client::connect(&mut *connector, "test", WAIT),
+                    &show,
+                    &|_| {},
+                );
+            });
+            // Also when a check fails, as the scope waits for the thread.
+            let _ends = StopAtEnd(&stop);
+            then(&told, &left);
+        });
+    };
+    follows(&mut |told, left| {
+        let (about, _) = told.recv_timeout(WAIT).unwrap();
+        assert_eq!(about, waits("Maps"));
+        let clock = post("Clock");
+        let (about, answered) = told.recv_timeout(WAIT).unwrap();
+        assert_eq!(about, waits("Clock"));
+        answered(Answer::First);
+        let heard = answers.recv_timeout(WAIT).unwrap();
+        assert_eq!(heard, ("Clock", Answer::First));
+        assert_eq!(left.recv_timeout(WAIT).unwrap(), "Clock gone");
+        drop(clock);
+        // It goes on by itself, and the late answer counts for nobody.
+        let music = post("Music");
+        let (_, late) = told.recv_timeout(WAIT).unwrap();
+        drop(music);
+        assert_eq!(left.recv_timeout(WAIT).unwrap(), "Music gone");
+        late(Answer::Second);
+        // Nobody can show this one, which whoever posted it hears.
+        let say = say.clone();
+        let mail = About::Absent {
+            name: "Mail".into(),
+            bytes: 1,
+        };
+        let _mail = (android.notices).post(mail, move |answer| say.send(("Mail", answer)).unwrap());
+        let heard = answers.recv_timeout(WAIT).unwrap();
+        assert_eq!(heard, ("Mail", Answer::Unseen));
+    });
+    // The next one in the session shows what is still so.
+    follows(&mut |told, _| {
+        let (about, answered) = told.recv_timeout(WAIT).unwrap();
+        assert_eq!(about, waits("Maps"));
+        answered(Answer::Closed);
+        let heard = answers.recv_timeout(WAIT).unwrap();
+        assert_eq!(heard, ("Maps", Answer::Closed));
+    });
+    drop(maps);
+    assert!(answers.try_recv().is_err());
+}
+
+struct StopAtEnd<'a>(&'a Stop);
+
+impl Drop for StopAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 /// The task [`PlainGuest`] has an app dragging out of.

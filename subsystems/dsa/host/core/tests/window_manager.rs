@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
+use dsa_host_core::window_manager::{
+    Changed, Kept, NotStarted, WindowManagerHost, WindowManagerKeeper,
+};
 use dsa_host_core::IDENTITY;
 
 #[derive(Default)]
@@ -11,7 +13,9 @@ struct Fake {
     running: bool,
     starts: u32,
     cannot_start: Option<String>,
+    nobody_signed_in: bool,
     comes_up: bool,
+    changed: Option<Changed>,
 }
 
 #[derive(Clone, Default)]
@@ -21,10 +25,16 @@ impl WindowManagerHost for Host {
     fn running(&mut self) -> bool {
         self.0.lock().unwrap().running
     }
-    fn start(&mut self) -> Result<(), String> {
+    fn tell(&mut self, changed: Changed) {
+        self.0.lock().unwrap().changed = Some(changed);
+    }
+    fn start(&mut self) -> Result<(), NotStarted> {
         let mut fake = self.0.lock().unwrap();
+        if fake.nobody_signed_in {
+            return Err(NotStarted::NobodySignedIn("nobody is signed in".into()));
+        }
         if let Some(why) = fake.cannot_start.clone() {
-            return Err(why);
+            return Err(NotStarted::Failed(why));
         }
         fake.starts += 1;
         fake.running = fake.comes_up;
@@ -140,4 +150,48 @@ fn nfr12_what_the_keeper_says_names_dsa_and_android_word_for_word() {
              boot without its renderer: no one is signed in"
         )
     );
+}
+
+#[test]
+fn nfr3_the_window_manager_is_looked_at_again_only_when_it_may_have_changed() {
+    let host = Host::default();
+    host.0.lock().unwrap().comes_up = true;
+    let mut keeper = WindowManagerKeeper::new(host.clone(), IDENTITY);
+    keeper.tell(Arc::new(|| {}));
+    assert!(host.0.lock().unwrap().changed.is_some());
+
+    // One that was started has until one time to come up.
+    let now = Instant::now();
+    assert!(keeper.check(now).is_some());
+    assert_eq!(keeper.again(), Some(now + seconds(10)));
+    // One that runs is left alone until the platform says that it ended.
+    assert_eq!(keeper.check(now + seconds(1)), None);
+    assert_eq!(keeper.again(), None);
+
+    // Nobody can say when to try again but whoever hears the user sign in.
+    let mut fake = host.0.lock().unwrap();
+    (fake.running, fake.nobody_signed_in) = (false, true);
+    drop(fake);
+    let said = keeper.check(now + seconds(2)).unwrap();
+    assert!(said.contains("nobody is signed in"), "{said}");
+    assert_eq!(keeper.again(), None);
+    host.0.lock().unwrap().nobody_signed_in = false;
+    assert!(keeper.check(now + seconds(3)).is_some());
+    assert_eq!(keeper.check(now + seconds(4)), None);
+}
+
+#[test]
+fn fr3_a_window_manager_that_served_long_and_ended_is_no_one_that_keeps_exiting() {
+    let host = Host::default();
+    host.0.lock().unwrap().comes_up = true;
+    let mut keeper = WindowManagerKeeper::new(host.clone(), IDENTITY);
+    let mut now = Instant::now();
+    for _ in 0..6 {
+        let said = keeper.check(now).unwrap();
+        assert!(said.contains("is starting"), "{said}");
+        // Nobody looks at it while it serves: only its end is told.
+        assert_eq!(keeper.check(now + seconds(1)), None);
+        now += seconds(90);
+        host.0.lock().unwrap().running = false;
+    }
 }

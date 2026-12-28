@@ -32,6 +32,11 @@ fn main() -> std::process::ExitCode {
     use dsa_host_macos::wm::run::{run, Places};
     use dsa_transport::Stop;
 
+    // An alert of macOS's own is over no window.
+    let answered = dsa_host_core::notices::shown(dsa_host_macos::ui_language::current, |_, _| None);
+    if let Some(answered) = answered {
+        return answered;
+    }
     dsx_window::program_names::set(dsa_host_macos::program_names::WM_NAMES);
     dsa_host_macos::app_service::log_to_agent_file();
 

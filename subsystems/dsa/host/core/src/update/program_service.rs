@@ -1285,6 +1285,10 @@ impl UserGuest for WithProgramStatus {
         self.android.watch_links()
     }
 
+    fn notices(&self) -> Option<Arc<dsx_window::notice_board::Board>> {
+        self.android.notices()
+    }
+
     fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
         self.android.held_folders()
     }

@@ -80,9 +80,6 @@ pub struct StatusChange {
     /// Where an update of DSA itself stands, as Status.program_update says it.
     #[prost(message, optional, tag = "6")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
-    /// What of its system is still to come, as Status.coming says it.
-    #[prost(message, optional, tag = "7")]
-    pub coming: ::core::option::Option<SystemComing>,
 }
 /// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
 /// ones it uses again (GetSettings, ListAppWindowSettings).
@@ -929,6 +926,76 @@ pub struct SharedFolderState {
     /// subsystem into the folder).
     #[prost(string, tag = "2")]
     pub state: ::prost::alloc::string::String,
+}
+/// Turns the connection into a watch of what the service has the user told: it runs in no session
+/// of the user's, so a program that does shows it. After the answer (Done), the service sends a
+/// HostNotice for each there is and for each that comes, and a HostNoticeGone once one is not so
+/// any more or was answered. The client shows each, and sends a HostNoticeAnswer with what the
+/// user chose, on this connection. A client that connects again is told of those there still are.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchNotices {}
+/// Something the user is told, with two answers to choose from, on a connection that watches the
+/// notices (WatchNotices). The client has the words, in the user's language.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostNotice {
+    /// Names it in HostNoticeGone and HostNoticeAnswer.
+    #[prost(uint64, tag = "1")]
+    pub notice_id: u64,
+    #[prost(oneof = "host_notice::About", tags = "2, 3")]
+    pub about: ::core::option::Option<host_notice::About>,
+}
+/// Nested message and enum types in `HostNotice`.
+pub mod host_notice {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum About {
+        #[prost(message, tag = "2")]
+        Waits(super::ProgramWaits),
+        #[prost(message, tag = "3")]
+        Absent(super::AppAbsent),
+    }
+}
+/// A program of the guest waits for a part of itself or of what it needs, which cannot come now.
+/// The first answer tries again, and the second closes the program.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProgramWaits {
+    /// The program's name for the user.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Which of the user's guests it runs in. Empty where there is one alone.
+    #[prost(string, tag = "2")]
+    pub guest: ::prost::alloc::string::String,
+    /// What the program's window is found by: the task it is of in an Android, and the program's
+    /// number in the guest elsewhere. 0 for a program without a window.
+    #[prost(uint64, tag = "3")]
+    pub number: u64,
+    /// It was begun at a terminal, which a dialog would be in the way of.
+    #[prost(bool, tag = "4")]
+    pub at_terminal: bool,
+}
+/// An app the user opens is not on this computer yet. The first answer opens it once there is a
+/// connection, and the second cancels.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AppAbsent {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// How much is to come.
+    #[prost(uint64, tag = "2")]
+    pub bytes: u64,
+}
+/// A notice is to be shown no more, on a connection that watches the notices (WatchNotices).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostNoticeGone {
+    #[prost(uint64, tag = "1")]
+    pub notice_id: u64,
+}
+/// What the user chose, from a client that watches the notices (WatchNotices). One for a notice
+/// that is gone changes nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostNoticeAnswer {
+    #[prost(uint64, tag = "1")]
+    pub notice_id: u64,
+    #[prost(enumeration = "HostNoticeChoice", tag = "2")]
+    pub choice: i32,
 }
 /// Asks whether the process with this number is the one the caller's guest's kernel runs in, so
 /// a program of the user's answers no other. While a start is under way the answer waits for it.
@@ -3025,23 +3092,6 @@ pub struct Status {
     /// from a service older than this field.
     #[prost(message, optional, tag = "5")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
-    /// What of Android's system is still on its way to this computer, while its start waits for
-    /// that. Absent when nothing is.
-    #[prost(message, optional, tag = "6")]
-    pub coming: ::core::option::Option<SystemComing>,
-}
-/// What of Android's system is still on its way to this computer. A start that waits for it is
-/// ended with StopSession; what came stays.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SystemComing {
-    /// How many bytes of the disk. 0 while that is not known.
-    #[prost(uint64, tag = "1")]
-    pub bytes_left: u64,
-    /// How long that takes at the pace so far. 0 while no pace is known.
-    #[prost(uint32, tag = "2")]
-    pub seconds_left: u32,
-    #[prost(enumeration = "SystemComingWait", tag = "3")]
-    pub waits_for: i32,
 }
 /// The answer to UpdateProgram.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -5098,7 +5148,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5388,6 +5438,8 @@ pub mod request {
         TakeScreenshot(super::TakeScreenshot),
         #[prost(message, tag = "896")]
         AnswerCaptureFrame(super::AnswerCaptureFrame),
+        #[prost(message, tag = "897")]
+        WatchNotices(super::WatchNotices),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5501,7 +5553,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894, 897, 898, 899"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5655,6 +5707,12 @@ pub mod envelope {
         SharedFoldersWanted(super::SharedFoldersWanted),
         #[prost(message, tag = "894")]
         SharedFolderStates(super::SharedFolderStates),
+        #[prost(message, tag = "897")]
+        HostNotice(super::HostNotice),
+        #[prost(message, tag = "898")]
+        HostNoticeGone(super::HostNoticeGone),
+        #[prost(message, tag = "899")]
+        HostNoticeAnswer(super::HostNoticeAnswer),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -5988,6 +6046,45 @@ impl LocationAccess {
             "LOCATION_ACCESS_ALLOWED" => Some(Self::Allowed),
             "LOCATION_ACCESS_DENIED" => Some(Self::Denied),
             "LOCATION_ACCESS_UNAVAILABLE" => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+/// How the user answered a notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HostNoticeChoice {
+    Unspecified = 0,
+    /// The first of its two answers, and the second.
+    First = 1,
+    Second = 2,
+    /// It was closed without one.
+    Closed = 3,
+    /// It could not be shown.
+    Unseen = 4,
+}
+impl HostNoticeChoice {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HOST_NOTICE_CHOICE_UNSPECIFIED",
+            Self::First => "HOST_NOTICE_CHOICE_FIRST",
+            Self::Second => "HOST_NOTICE_CHOICE_SECOND",
+            Self::Closed => "HOST_NOTICE_CHOICE_CLOSED",
+            Self::Unseen => "HOST_NOTICE_CHOICE_UNSEEN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HOST_NOTICE_CHOICE_UNSPECIFIED" => Some(Self::Unspecified),
+            "HOST_NOTICE_CHOICE_FIRST" => Some(Self::First),
+            "HOST_NOTICE_CHOICE_SECOND" => Some(Self::Second),
+            "HOST_NOTICE_CHOICE_CLOSED" => Some(Self::Closed),
+            "HOST_NOTICE_CHOICE_UNSEEN" => Some(Self::Unseen),
             _ => None,
         }
     }
@@ -6911,43 +7008,6 @@ impl ProgramUpdatePhase {
             "PROGRAM_UPDATE_PHASE_RESTARTING" => Some(Self::Restarting),
             "PROGRAM_UPDATE_PHASE_APPLIED" => Some(Self::Applied),
             "PROGRAM_UPDATE_PHASE_FAILED" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-/// Why nothing comes of Android's system now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum SystemComingWait {
-    /// It comes.
-    Unspecified = 0,
-    /// The computer has no connection. It goes on by itself with the next one.
-    Connection = 1,
-    /// The server does not answer. StartSession has it asked once more.
-    Server = 2,
-    /// The host's disk has no room for it. StartSession has it tried once more.
-    Room = 3,
-}
-impl SystemComingWait {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "SYSTEM_COMING_WAIT_UNSPECIFIED",
-            Self::Connection => "SYSTEM_COMING_WAIT_CONNECTION",
-            Self::Server => "SYSTEM_COMING_WAIT_SERVER",
-            Self::Room => "SYSTEM_COMING_WAIT_ROOM",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "SYSTEM_COMING_WAIT_UNSPECIFIED" => Some(Self::Unspecified),
-            "SYSTEM_COMING_WAIT_CONNECTION" => Some(Self::Connection),
-            "SYSTEM_COMING_WAIT_SERVER" => Some(Self::Server),
-            "SYSTEM_COMING_WAIT_ROOM" => Some(Self::Room),
             _ => None,
         }
     }

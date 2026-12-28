@@ -4,7 +4,7 @@
 //! A real launcher never is one ([`GuestLauncher`] says why), so this is built for the tests
 //! alone.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dsa_protocol::auth::BootSecret;
 
@@ -75,9 +75,8 @@ pub trait TestGuest: Send + 'static {
         None
     }
 
-    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
-        let _ = change;
-        false
+    fn prerequisite_again(&self) -> Option<Instant> {
+        None
     }
 
     fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
@@ -85,8 +84,8 @@ pub trait TestGuest: Send + 'static {
         None
     }
 
-    fn keeps_window_manager(&self) -> bool {
-        false
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) {
+        let _ = change;
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {
@@ -188,16 +187,16 @@ impl<T: TestGuest> GuestLauncher for T {
         TestGuest::prerequisite(self)
     }
 
-    fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
-        TestGuest::notify_prerequisite(self, change)
+    fn prerequisite_again(&self) -> Option<Instant> {
+        TestGuest::prerequisite_again(self)
     }
 
     fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
         TestGuest::get_ready(self, change)
     }
 
-    fn keeps_window_manager(&self) -> bool {
-        TestGuest::keeps_window_manager(self)
+    fn notify_prerequisite(&mut self, change: PrerequisiteChange) {
+        TestGuest::notify_prerequisite(self, change)
     }
 
     fn explain_stall(&mut self, stall: GuestStall) -> Option<String> {

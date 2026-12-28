@@ -1408,6 +1408,10 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::watch_links(&*self.session)
     }
 
+    fn notices(&self) -> Option<Arc<dsx_window::notice_board::Board>> {
+        UserGuest::notices(&*self.session)
+    }
+
     fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
         UserGuest::held_folders(&*self.session)
     }

@@ -4,10 +4,11 @@
 //! The service starts it as the user, with what it needs to reach their session: their runtime
 //! folder, the Wayland display that is open there, or the X display when there is none.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use dsa_host_core::window_manager::WindowManagerHost;
+use dsa_host_core::window_manager::{Changed, Followed, NotStarted, WindowManagerHost};
+use dsx_files::folder_watch::FolderWatch;
 
 use crate::users::Account;
 
@@ -28,6 +29,10 @@ pub struct CommandWindowManager {
     account: Account,
     command: Vec<String>,
     child: Option<Child>,
+    /// Says when the child ends.
+    followed: Followed,
+    /// Says when the user signs in, while they have not.
+    signs_in: Option<FolderWatch>,
 }
 
 impl CommandWindowManager {
@@ -37,6 +42,8 @@ impl CommandWindowManager {
             account,
             command,
             child: None,
+            followed: Followed::default(),
+            signs_in: None,
         }
     }
 }
@@ -44,7 +51,10 @@ impl CommandWindowManager {
 impl WindowManagerHost for CommandWindowManager {
     fn running(&mut self) -> bool {
         match self.child.as_mut().map(|child| child.try_wait()) {
-            Some(Ok(None)) => true,
+            Some(Ok(None)) => {
+                self.signs_in = None;
+                true
+            }
             Some(_) => {
                 self.child = None;
                 false
@@ -53,17 +63,29 @@ impl WindowManagerHost for CommandWindowManager {
         }
     }
 
-    fn start(&mut self) -> Result<(), String> {
-        let (program, args) = self
-            .command
-            .split_first()
-            .ok_or("the window manager's command is empty")?;
+    fn tell(&mut self, changed: Changed) {
+        self.followed.tell(changed);
+    }
+
+    fn start(&mut self) -> Result<(), NotStarted> {
+        let empty = || NotStarted::Failed("the window manager's command is empty".into());
+        let (program, args) = self.command.split_first().ok_or_else(empty)?;
         let runtime = format!("/run/user/{}", self.account.uid);
         if !Path::new(&runtime).exists() {
-            return Err(format!(
+            // The host makes this folder as the user signs in.
+            if self.signs_in.is_none() {
+                match FolderWatch::new(vec![PathBuf::from(&runtime)], self.followed.changed()) {
+                    Ok(watch) => self.signs_in = Some(watch),
+                    Err(why) => eprintln!(
+                        "window manager: nobody says when {} signs in: {why}",
+                        self.account.name
+                    ),
+                }
+            }
+            return Err(NotStarted::NobodySignedIn(format!(
                 "{} is not signed in to a desktop session, where Android's windows are shown",
                 self.account.name
-            ));
+            )));
         }
         let mut command = Command::new(program);
         command
@@ -84,9 +106,10 @@ impl WindowManagerHost for CommandWindowManager {
                 command.env("DISPLAY", ":0");
             }
         }
-        let child = command
-            .spawn()
-            .map_err(|e| format!("starting the window manager {program}: {e}"))?;
+        let child = command.spawn().map_err(|e| {
+            NotStarted::Failed(format!("starting the window manager {program}: {e}"))
+        })?;
+        self.followed.follow(child.id());
         self.child = Some(child);
         Ok(())
     }
