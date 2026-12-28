@@ -20,6 +20,11 @@
  * where a thread is <pid>|<pid of its process>|<name>|<name of its process>, the step is 0 for the
  * threads above, and a line without a call says "-". The end is on the clock of the log's own times.
  *
+ * The log has the last of these alone, so what all of them come to is said before, for each named process and
+ * by what ended the waits, the longest first:
+ *
+ *   hosted_waits: sum: <name of the process>|<call>|<how>|<by's name>|<name of its process>|<by's call>|<times>|<us>
+ *
  * A record is there once its wait is over. So a request that is not over after LONG is told of while it
  * lasts, once: of any thread that has a processor or sleeps where no signal reaches it, and of every
  * thread when nobody in the guest began a request for as long.
@@ -45,6 +50,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
 #include <linux/stacktrace.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/timer.h>
 #include <linux/vmalloc.h>
@@ -325,6 +331,85 @@ static void say(const struct record *record)
  */
 #define SAID	64
 
+/* How many causes of waits are told apart in one answer, and how many of them are said. */
+#define CAUSES	256
+#define CAUSES_SAID	40
+
+struct cause {
+	/* One of the waits. */
+	const struct record *like;
+	u64 took;
+	unsigned int times;
+	bool said;
+};
+
+static bool same_cause(const struct record *one, const struct record *other)
+{
+	return one->who.process == other->who.process && one->who.asks == other->who.asks &&
+	       one->how == other->how && one->host == other->host &&
+	       (one->how == HOSTED_WOKEN_HOST ||
+		(one->by.process == other->by.process && one->by.asks == other->by.asks &&
+		 !strcmp(one->by.name, other->by.name)));
+}
+
+static void say_cause(const struct cause *cause)
+{
+	const struct record *like = cause->like;
+	char name[3][TASK_COMM_LEN], call[2][12];
+
+	pr_info("hosted_waits: sum: %s|%s|%s%s%s|%s|%s|%s|%u|%llu\n",
+		plain(name[0], like->who.process_name),
+		call_name(call[0], sizeof(call[0]), like->who.asks), how_names[like->how],
+		like->host ? " " : "", like->host ?: "", plain(name[1], like->by.name),
+		plain(name[2], like->by.process_name),
+		call_name(call[1], sizeof(call[1]), like->by.asks), cause->times,
+		div_u64(cause->took, NSEC_PER_USEC));
+}
+
+/* What the named threads waited for in the records from `first` to `end`, and for how long in all. */
+static void say_causes(unsigned int first, unsigned int end)
+{
+	struct cause *causes = kvcalloc(CAUSES, sizeof(*causes), GFP_KERNEL);
+	unsigned int at, here, many = 0, said;
+	u64 rest = 0;
+
+	if (!causes)
+		return;
+	for (at = first; at < end; at++) {
+		const struct record *record = &records[at];
+		u64 ended = smp_load_acquire(&record->ended);
+
+		if (at % 1024 == 0)
+			cond_resched();
+		if (!ended || !is_named(&record->who))
+			continue;
+		for (here = 0; here < many && !same_cause(causes[here].like, record); here++)
+			;
+		if (here == CAUSES) {
+			rest += ended - record->began;
+			continue;
+		}
+		if (here == many)
+			causes[many++].like = record;
+		causes[here].took += ended - record->began;
+		causes[here].times++;
+	}
+	for (said = 0; said < CAUSES_SAID && said < many; said++) {
+		struct cause *most = NULL;
+
+		for (here = 0; here < many; here++)
+			if (!causes[here].said && (!most || causes[here].took > most->took))
+				most = &causes[here];
+		most->said = true;
+		say_cause(most);
+	}
+	for (here = 0; here < many; here++)
+		rest += causes[here].said ? 0 : causes[here].took;
+	pr_info("hosted_waits: sum: %u causes, and %llu us in those that are not said\n", many,
+		div_u64(rest, NSEC_PER_USEC));
+	kvfree(causes);
+}
+
 /* The records from `first` on, up to the ones that are there now. Returns where those end. */
 static unsigned int say_from(unsigned int first)
 {
@@ -336,6 +421,7 @@ static unsigned int say_from(unsigned int first)
 		records[at].step = 1;
 		look_into(at, 1);
 	}
+	say_causes(first, end);
 	/* What was said before is said again where a wait of now goes back to it. */
 	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++)
 		many += !!records[at].step;
