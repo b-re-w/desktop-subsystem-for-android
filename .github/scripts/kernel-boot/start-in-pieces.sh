@@ -55,6 +55,10 @@ end() {
     kill "$server" 2> /dev/null || true
     sudo journalctl -u dsa-hostd.service --no-pager > "$logs/dsa-hostd.log" || true
     cp ~/.local/share/dsa/logs/*.log* "$logs/" 2> /dev/null || true
+    # What was waited for and did not come, for whoever wants to know which files those are.
+    sed -n 's/.*pieces of the system disk came; .* the first of them piece \([0-9][0-9]*\).*/\1/p' "$logs/dsa-hostd.log" \
+        | sort -nu > "$logs/did-not-come.txt" || true
+    grep -F "waits for a part of the system disk" "$logs/dsa-hostd.log" || true
     # The image's files are the image job's artifact already.
     rm -r "$taken"
 }

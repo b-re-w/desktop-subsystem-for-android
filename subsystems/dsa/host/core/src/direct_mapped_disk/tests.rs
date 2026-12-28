@@ -2670,13 +2670,18 @@ fn x_fr37_a_first_start_waits_for_a_connection_and_goes_on_by_itself() {
     };
     let (fetch, news) = get();
     let fetch = fetch.expect("nothing of it is there");
-    let is_away = || fetch.now().is_some_and(|now| now.is_away);
+    let is_away = || fetch.now().is_some_and(|now| now.away.is_some());
     heard(&news, is_away);
-    // The host says that there is a connection, once it follows that.
-    server.answers.store(usize::MAX, Ordering::SeqCst);
+    let away = || fetch.now().and_then(|now| now.away);
+    assert_eq!(away(), Some(getting::Away::Connection));
     while tells.lock().unwrap().is_empty() {
         std::thread::yield_now();
     }
+    // There is a connection, and the server does not answer: that is for the user to try again.
+    tells.lock().unwrap()[0](true);
+    heard(&news, || away() == Some(getting::Away::Server));
+    // The host says that there is another one.
+    server.answers.store(usize::MAX, Ordering::SeqCst);
     tells.lock().unwrap()[0](true);
     heard(&news, || fetch.now().is_none());
     assert!(get().0.is_none(), "all is there");
@@ -2696,7 +2701,7 @@ fn x_fr37_a_first_start_that_the_user_stops_asks_for_nothing_more() {
         let _ = tell.send(());
     });
     let fetch = images.get_ready("1", &dir, "somebody", changed).unwrap();
-    heard(&news, || fetch.now().is_some_and(|now| now.is_away));
+    heard(&news, || fetch.now().is_some_and(|now| now.away.is_some()));
     while news.try_recv().is_ok() {}
     drop(fetch);
     // Its thread says so as it ends.
@@ -2708,4 +2713,22 @@ fn x_fr37_a_first_start_that_the_user_stops_asks_for_nothing_more() {
     assert_eq!(server.asked.load(Ordering::SeqCst), 0);
     images.stop();
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Which file a piece is of is told by where the plan has each.
+#[test]
+fn x_nfr11_the_plan_says_where_each_file_is_on_the_disk() {
+    let mut dev = RawDisk::new(Cursor::new(system_disk())).unwrap();
+    let plan = disk::plan_in_pieces(&mut dev, &keep()).unwrap();
+    let disk = disk_in_pieces();
+    let files = plan.files();
+    let of = |path: &str| {
+        let found = files.iter().find(|(name, ..)| name == path);
+        let (_, start, size) = found.unwrap_or_else(|| panic!("{path} is not in {files:?}"));
+        disk[*start as usize..][..*size as usize].to_vec()
+    };
+    let f3: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+    assert_eq!(of("system_a/f3"), f3);
+    assert_eq!(of("system_a/f2"), repeat(PATTERN_C, 3000));
+    assert!(files.iter().any(|(name, ..)| name == "system_a/d/f4"));
 }

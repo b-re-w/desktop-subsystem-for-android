@@ -11,7 +11,7 @@ use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
-use dsa_host_core::direct_mapped_disk::getting::{Fetch, Gets, Getting};
+use dsa_host_core::direct_mapped_disk::getting::{Away, Fetch, Gets, Getting};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_volume::VolumeChanged;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
@@ -686,7 +686,7 @@ fn x_fr37_a_start_waits_for_its_image_says_how_far_it_is_and_goes_on() {
     wait_until("the problem is reported", || session.problem().is_some());
     let away = Getting {
         left: Some(3 << 20),
-        is_away: true,
+        away: Some(Away::Connection),
     };
     let gets = launcher.0.lock().unwrap().gets.take().unwrap();
     gets.say(Some(away));

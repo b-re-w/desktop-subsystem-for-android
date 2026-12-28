@@ -653,6 +653,19 @@ impl DiskPlan {
         Some(to.super_offset + there.offset + moved)
     }
 
+    /// Each file of the uncompressed file systems: its partition and path, its first byte on the disk, and how long
+    /// it is.
+    pub fn files(&self) -> Vec<(String, u64, u64)> {
+        let copied = (self.partitions.iter()).filter_map(|p| Some((p, p.copy.as_ref()?)));
+        let files = copied.flat_map(|(partition, copy)| {
+            let at = self.super_offset + partition.offset;
+            let name = &partition.name;
+            let of = move |(path, start, size)| (format!("{name}{path}"), at + start, size);
+            copy.files().into_iter().map(of).collect::<Vec<_>>()
+        });
+        files.collect()
+    }
+
     /// The partitions (indexes into [`partitions`](Self::partitions)) the copy holds an
     /// uncompressed file system for.
     pub fn copied(&self) -> Vec<usize> {

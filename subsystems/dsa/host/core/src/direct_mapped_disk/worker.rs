@@ -36,7 +36,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
-use dsx_files::folder::Reconnects;
+use dsx_files::folder::{Bringing, Reconnects, Waits};
 
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
@@ -502,8 +502,39 @@ impl DirectMappedImages {
             coming.ready.path.display(),
             started.elapsed().as_secs_f64()
         ));
+        self.say_what_waits(&coming.by);
         self.tell();
         Ok(coming)
+    }
+
+    /// Writes down what Android waits for while a piece does not come: a start that stands still for that looks like
+    /// one that stands still for anything else.
+    fn say_what_waits(&self, by: &Bringing) {
+        let log = Arc::clone(&self.log);
+        by.on_waits(move |what| match what {
+            Waits::Begins(waiter) => log(&format!(
+                "direct-mapped: Android's {} (process {}) waits for a part of the system disk that cannot come now",
+                waiter.name, waiter.seen
+            )),
+            Waits::Ends(number) => log(&format!(
+                "direct-mapped: the kernel's process {number} waits for the system disk no more"
+            )),
+            Waits::StillAway => {
+                log("direct-mapped: a part of the system disk was asked for again, and cannot come yet")
+            }
+        });
+        let log = Arc::clone(&self.log);
+        by.on_stream(move |went| {
+            if went.came < went.pieces {
+                log(&format!(
+                    "direct-mapped: {} of {} pieces of the system disk came; {} were waited for, the first of them piece {}",
+                    went.came,
+                    went.pieces,
+                    went.waited,
+                    went.first_waited.map_or("-".into(), |piece| piece.to_string())
+                ));
+            }
+        });
     }
 
     /// Whether all that a start needs of the image `version` in `dir`, which comes in pieces, is there.

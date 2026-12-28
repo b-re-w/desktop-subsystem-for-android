@@ -100,6 +100,38 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// Each file with data: a path that leads to it, its first byte in the copy, and how long it is.
+    pub(super) fn files(&self) -> Vec<(String, u64, u64)> {
+        let numbers: HashMap<u64, usize> = (self.nodes.iter().enumerate())
+            .map(|(index, node)| (node.nid, index))
+            .collect();
+        let mut files = Vec::new();
+        let mut seen = vec![false; self.nodes.len()];
+        let mut walk: Vec<(usize, String)> = numbers
+            .get(&self.root)
+            .map(|root| (*root, String::new()))
+            .into_iter()
+            .collect();
+        while let Some((index, path)) = walk.pop() {
+            // Another name of a file, or a folder that is in itself (`.` and `..`).
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let node = &self.nodes[index];
+            for (name, nid, _) in node.entries.iter().flatten() {
+                if let Some(next) = numbers.get(nid) {
+                    walk.push((*next, format!("{path}/{}", String::from_utf8_lossy(name))));
+                }
+            }
+            if node.entries.is_none() && node.size > 0 {
+                files.push((path, u64::from(node.block) * BLOCK, node.size));
+            }
+        }
+        files
+    }
+}
+
 fn xattr_body(xattrs: &[Xattr]) -> Vec<u8> {
     if xattrs.is_empty() {
         return Vec::new();

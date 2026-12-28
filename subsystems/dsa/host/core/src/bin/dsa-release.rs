@@ -66,6 +66,7 @@ const USAGE: &str = "usage: dsa-release keygen <secret.key> | public-key <secret
                      disk-in-pieces <image-dir> <out.img> | \
                      record-pieces <image-dir> <disk.img> | \
                      first-pieces <image-dir> <list> <out> | \
+                     files-of-pieces <image-dir> <list> | \
                      disk-from-pieces <image-dir> <index> <bundles> <out.img> | \
                      changed-pieces <older image-dir> <its index> <newer image-dir> <its index> | \
                      program <version> <setup-url> <setup-file> | \
@@ -331,6 +332,63 @@ fn first_pieces(dir: &str, list: &str, out: &str) -> Result<String, String> {
     ))
 }
 
+/// How many bytes of the disk have `files`, in whole pieces.
+fn in_pieces_of<'a>(files: impl Iterator<Item = &'a (String, u64, u64)>) -> u64 {
+    let pieces: std::collections::BTreeSet<u64> = files
+        .flat_map(|(_, start, size)| start / PIECE..(start + size).div_ceil(PIECE))
+        .collect();
+    pieces.len() as u64 * PIECE
+}
+
+/// Says which files the pieces in `list` are of, on the disk in pieces of the image in `dir`, and how much the
+/// disk would have with all of those files, and with every file that is of no app.
+fn files_of_pieces(dir: &str, list: &str) -> Result<String, String> {
+    let plan = planned(Path::new(dir), true)?.1;
+    let text = std::fs::read_to_string(list).map_err(|e| format!("reading {list}: {e}"))?;
+    let pieces: Result<std::collections::BTreeSet<u64>, _> =
+        text.split_whitespace().map(str::parse).collect();
+    let pieces = pieces.map_err(|e| format!("{list} is not a list of pieces: {e}"))?;
+    let files = plan.files();
+    let is_read = |(_, start, size): &&(String, u64, u64)| {
+        let its = start / PIECE..(start + size).div_ceil(PIECE);
+        pieces.range(its).next().is_some()
+    };
+    let is_apps = |path: &str| {
+        let of_apps = ["/app/", "/priv-app/", "/overlay/"];
+        of_apps.iter().any(|folder| path.contains(folder))
+    };
+    let read: Vec<_> = files.iter().filter(is_read).collect();
+    let mut said = String::new();
+    // Many small files are in one piece: each may be the one that was read.
+    if pieces.len() <= 64 {
+        for piece in &pieces {
+            let its = files.iter().filter(|(_, start, size)| {
+                (start / PIECE..(start + size).div_ceil(PIECE)).contains(piece)
+            });
+            let names: Vec<&str> = its.map(|(path, ..)| path.as_str()).take(12).collect();
+            said += &format!("piece {piece}: {}\n", names.join(", "));
+        }
+    }
+    let mib = |bytes: u64| bytes >> 20;
+    let of_no_app = || files.iter().filter(|(path, ..)| !is_apps(path));
+    let whole = read
+        .iter()
+        .copied()
+        .filter(|(path, ..)| !path.ends_with(".apk"));
+    let both = whole.clone().chain(of_no_app());
+    said += &format!(
+        "these {} pieces are {} MiB of {}; the files they are of, but for APKs, are {} MiB; every file that is of no app \
+         is {} MiB, and both are {} MiB",
+        pieces.len(),
+        mib(pieces.len() as u64 * PIECE),
+        mib(plan.disk_bytes),
+        mib(in_pieces_of(whole)),
+        mib(in_pieces_of(of_no_app())),
+        mib(in_pieces_of(both)),
+    );
+    Ok(said)
+}
+
 /// The index that pack-pieces.py wrote at `path` for the image in `dir`.
 fn index_at(dir: &str, path: &str) -> Result<Index, String> {
     let of = Published::read(&manifest_of(Path::new(dir))?)
@@ -489,6 +547,7 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, dir, out] if command == "disk-in-pieces" => disk_in_pieces(dir, out),
         [command, dir, disk] if command == "record-pieces" => record_pieces(dir, disk),
         [command, dir, list, out] if command == "first-pieces" => first_pieces(dir, list, out),
+        [command, dir, list] if command == "files-of-pieces" => files_of_pieces(dir, list),
         [command, dir, index, bundles, out] if command == "disk-from-pieces" => {
             disk_from_pieces(dir, index, bundles, out)
         }

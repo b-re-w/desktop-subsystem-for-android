@@ -18,7 +18,17 @@ pub struct Getting {
     /// How many bytes of the disk are still to come. None while that is not known.
     pub left: Option<u64>,
     /// Nobody can be asked for them now.
-    pub is_away: bool,
+    pub away: Option<Away>,
+}
+
+/// Why nobody can be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Away {
+    /// The computer has no connection. It goes on by itself with the next one.
+    Connection,
+    /// The computer has one, and the server does not answer. Nobody says when it does again, so the user has it
+    /// tried once more.
+    Server,
 }
 
 impl std::fmt::Display for Getting {
@@ -27,12 +37,15 @@ impl std::fmt::Display for Getting {
         if let Some(left) = self.left {
             write!(f, ", {} MiB are still to come", left.div_ceil(1 << 20))?;
         }
-        if self.is_away {
-            f.write_str(
-                ". Its server cannot be reached now; it goes on by itself once this computer has a connection",
-            )?;
+        match self.away {
+            None => Ok(()),
+            Some(Away::Connection) => {
+                f.write_str(". It goes on by itself once this computer has a connection")
+            }
+            Some(Away::Server) => f.write_str(
+                ". Its server does not answer now; start Android again to try once more",
+            ),
         }
-        Ok(())
     }
 }
 
@@ -42,6 +55,8 @@ struct State {
     now: Option<Getting>,
     /// How often something said that asking again may help.
     turns: u64,
+    /// Whether the computer has a connection, as the host said last.
+    is_connected: bool,
     is_given_up: bool,
 }
 
@@ -71,14 +86,14 @@ impl Shared {
         let left = progress.total.saturating_sub(progress.done);
         let is_news = {
             let state = self.lock();
-            let before = state.now.filter(|now| !now.is_away);
+            let before = state.now.filter(|now| now.away.is_none());
             let before = before.and_then(|now| now.left);
             before.is_none_or(|before| before.abs_diff(left) >= progress.total / 100)
         };
         if is_news {
             self.say(Some(Getting {
                 left: Some(left),
-                is_away: false,
+                away: None,
             }));
         }
     }
@@ -177,9 +192,15 @@ impl DirectMappedImages {
                 // Whatever else keeps it away, the start finds that too and says it.
                 return;
             };
-            let left = shared.lock().now.and_then(|now| now.left);
-            let is_away = true;
-            shared.say(Some(Getting { left, is_away }));
+            let (left, is_connected) = {
+                let state = shared.lock();
+                (state.now.and_then(|now| now.left), state.is_connected)
+            };
+            let away = Some(match is_connected {
+                true => Away::Server,
+                false => Away::Connection,
+            });
+            shared.say(Some(Getting { left, away }));
             if follows.is_none() {
                 self.say(&format!(
                     "direct-mapped: the system disk of {version} waits for a connection: {why}"
@@ -188,6 +209,7 @@ impl DirectMappedImages {
                 // again at once.
                 let its = Arc::clone(shared);
                 let told = (self.reconnects)(user)(Box::new(move |is_so| {
+                    its.lock().is_connected = is_so;
                     if is_so {
                         its.again();
                     }
