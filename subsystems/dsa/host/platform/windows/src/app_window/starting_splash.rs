@@ -41,6 +41,10 @@
 //! frames, its frame timer, its theme, its band's robot head and its taskbar button are the
 //! waiting window's.
 //!
+//! While Android's system is still on its way to this computer, what is left of it and a button to give up stand over
+//! the lower part of the animation (core's `starting_note`), drawn by core like the band. The client window's name says
+//! it to a screen reader, and Esc and Enter choose.
+//!
 //! Other threads reach the window only through its [`SplashControl`]: asking it to close, or
 //! to close after a while if nothing closes it sooner, posts one message to the window's
 //! thread, and nothing else wakes that thread but Windows' own messages for the window.
@@ -56,6 +60,8 @@ use dsa_host_core::compositor::caption::{
     CaptionState, TitleBarContent, TitleBarHit, TitleBarMode,
 };
 use dsa_host_core::compositor::robot_head;
+use dsa_host_core::compositor::starting_note::{self, Choice, DrawnNote};
+use dsx_process::getting::{Away, Getting};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -66,27 +72,32 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, EndPaint, InvalidateRect, ScreenToClient, HDC, PAINTSTRUCT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetThreadDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_ESCAPE,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW, MoveWindow, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HTCAPTION,
-    HTCLIENT, HTCLOSE, HTMINBUTTON, HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING, LWA_ALPHA, MSG,
-    NCCALCSIZE_PARAMS, SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED, SPI_GETCLIENTAREAANIMATION,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, TITLEBARINFOEX,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETTITLEBARINFOEX,
-    WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, CHILDID_SELF,
+    CW_USEDEFAULT, EVENT_OBJECT_NAMECHANGE, GWL_EXSTYLE, HTCAPTION, HTCLIENT, HTCLOSE, HTMINBUTTON,
+    HTSYSMENU, HTTRANSPARENT, IDC_APPSTARTING, LWA_ALPHA, MSG, NCCALCSIZE_PARAMS, OBJID_CLIENT,
+    SC_CLOSE, SC_MINIMIZE, SIZE_MINIMIZED, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, TITLEBARINFOEX, WINDOW_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETTITLEBARINFOEX,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_VISIBLE,
 };
 
 use super::caption::{palette, standard_frame, title_bar_height, title_bar_rects, title_mask};
@@ -135,9 +146,48 @@ struct Control {
     /// The window while it is open; 0 before it opens and after it is gone.
     window: isize,
     asked: Asked,
+    /// What of Android's system is still to come.
+    getting: Option<Getting>,
+    chooses: Chooses,
+}
+
+/// Does what the user chooses. It is called on the window's thread and must not take long.
+#[derive(Clone, Default)]
+struct Chooses(Option<Arc<dyn Fn(Choice) + Send + Sync>>);
+
+impl std::fmt::Debug for Chooses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Chooses").field(&self.0.is_some()).finish()
+    }
 }
 
 impl SplashControl {
+    /// A control whose window has `choose` do what the user chooses while Android's system comes.
+    pub fn choosing(choose: impl Fn(Choice) + Send + Sync + 'static) -> SplashControl {
+        let control = SplashControl::default();
+        control.lock().chooses = Chooses(Some(Arc::new(choose)));
+        control
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Control> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Says what of Android's system is still to come, or that nothing is.
+    pub fn tell(&self, getting: Option<Getting>) {
+        let mut control = self.lock();
+        if std::mem::replace(&mut control.getting, getting) != getting && control.window != 0 {
+            post_asked(control.window);
+        }
+    }
+
+    fn choose(&self, choice: Choice) {
+        let chooses = self.lock().chooses.clone();
+        if let Some(choose) = chooses.0 {
+            choose(choice);
+        }
+    }
+
     /// Asks the window to close: it fades out over the app's window that has just opened.
     pub fn close(&self) {
         self.ask(|asked| asked.close = true, post_asked);
@@ -158,7 +208,7 @@ impl SplashControl {
     /// that changed anything and the window is open. The lock is held while waking it, so the
     /// window cannot be gone (and its handle given to another window) in between.
     fn ask(&self, change: impl FnOnce(&mut Asked), wake: impl FnOnce(isize)) {
-        let mut control = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut control = self.lock();
         let before = control.asked;
         change(&mut control.asked);
         if control.asked != before && control.window != 0 {
@@ -168,19 +218,19 @@ impl SplashControl {
 
     /// The window is open: from now on asks wake its thread. Returns what was asked before.
     fn opened(&self, window: isize) -> Asked {
-        let mut control = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut control = self.lock();
         control.window = window;
         control.asked
     }
 
     /// What is asked now.
     fn asked(&self) -> Asked {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).asked
+        self.lock().asked
     }
 
     /// The window is being destroyed: no ask reaches it any more.
     fn gone(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).window = 0;
+        self.lock().window = 0;
     }
 }
 
@@ -250,6 +300,12 @@ struct State {
     control: Arc<SplashControl>,
     /// What of the control's asks the window has done.
     done: Asked,
+    /// What is said while Android's system comes.
+    note: DrawnNote,
+    /// The kind of thing a screen reader was last told: not each step of it.
+    note_told: Option<(Option<Away>, bool)>,
+    /// Whether Windows will say when the pointer leaves the client area.
+    note_tracking: bool,
 }
 
 impl State {
@@ -531,6 +587,9 @@ fn open(
                 band: None,
                 control: Arc::clone(control),
                 done: Asked::default(),
+                note: DrawnNote::default(),
+                note_told: None,
+                note_tracking: false,
             })
         });
         let window = CreateWindowExW(
@@ -615,6 +674,7 @@ fn open(
         // What was asked while the window opened is done now; what is asked later comes as a
         // message.
         do_asked(window, control.opened(window as isize));
+        say_note(window);
         Some(window)
     }
 }
@@ -940,6 +1000,73 @@ unsafe extern "system" fn window_proc(
             if let Some(asked) = with_state(|state| state.control.asked()) {
                 do_asked(hwnd, asked);
             }
+            say_note(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let point = point_of(lparam);
+            let (is_news, track) = with_state(|state| {
+                let track = state.note.note().is_some() && !state.note_tracking;
+                state.note_tracking |= track;
+                (state.note.hover(Some(point)), track)
+            })
+            .unwrap_or_default();
+            if track {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: a structure that says its size, for this thread's window.
+                unsafe { TrackMouseEvent(&mut track) };
+            }
+            if is_news {
+                invalidate(hwnd);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            let is_news = with_state(|state| {
+                state.note_tracking = false;
+                state.note.hover(None)
+            });
+            if is_news == Some(true) {
+                invalidate(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let point = point_of(lparam);
+            if with_state(|state| state.note.press(point)) == Some(true) {
+                // SAFETY: this thread's window, until the button is let go.
+                unsafe { SetCapture(hwnd) };
+                invalidate(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let point = point_of(lparam);
+            let held =
+                with_state(|state| (state.note.is_pressed(), state.note.release(Some(point))));
+            if let Some((true, choice)) = held {
+                // SAFETY: this thread took it as the button was pressed.
+                unsafe { ReleaseCapture() };
+                invalidate(hwnd);
+                choice.into_iter().for_each(|choice| choose(hwnd, choice));
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            // Something else took the pointer: the press is of no button any more.
+            with_state(|state| state.note.release(None));
+            invalidate(hwnd);
+            0
+        }
+        WM_KEYDOWN if chosen_by_key(wparam).is_some() => {
+            chosen_by_key(wparam)
+                .into_iter()
+                .for_each(|choice| choose(hwnd, choice));
             0
         }
         WM_KEYDOWN
@@ -1003,6 +1130,69 @@ unsafe extern "system" fn window_proc(
         // SAFETY: the default handling of every other message.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// The point of a mouse message, in the client area's pixels.
+fn point_of(lparam: LPARAM) -> (i32, i32) {
+    let low = |word: LPARAM| i32::from((word & 0xffff) as i16);
+    (low(lparam), low(lparam >> 16))
+}
+
+/// What the key `key` chooses while Android's system comes: Esc gives up, and Enter tries again.
+fn chosen_by_key(key: WPARAM) -> Option<Choice> {
+    let choice = match key as u16 {
+        VK_ESCAPE => Choice::Cancel,
+        VK_RETURN => Choice::Retry,
+        _ => return None,
+    };
+    with_state(|state| state.note.note()?.by_key(choice)).flatten()
+}
+
+/// The user chose. Whoever gives up is done with the window.
+fn choose(hwnd: HWND, choice: Choice) {
+    let Some(control) = with_state(|state| Arc::clone(&state.control)) else {
+        return;
+    };
+    control.choose(choice);
+    if choice == Choice::Cancel {
+        // SAFETY: this thread's window.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+}
+
+/// Shows what is still to come of Android's system, as the control was told, and names the client window with it.
+fn say_note(hwnd: HWND) {
+    let language = crate::ui_language::user_language();
+    let said = with_state(|state| {
+        let getting = state.control.lock().getting;
+        if !state.note.say(starting_note::note(getting, language)) {
+            return None;
+        }
+        let name = match state.note.note() {
+            Some(note) => note.accessible_name(),
+            None => state.purpose.accessible_name(language).to_owned(),
+        };
+        let kind = getting.map(|getting| (getting.away, state.note.note().is_some()));
+        let is_other = std::mem::replace(&mut state.note_told, kind) != kind;
+        Some((state.child, name, is_other))
+    });
+    let Some((child, name, is_other)) = said.flatten() else {
+        return;
+    };
+    let name = wide(&name);
+    // SAFETY: the child of this thread's window; the text lives through the call.
+    unsafe {
+        SetWindowTextW(child, name.as_ptr());
+        if is_other {
+            NotifyWinEvent(
+                EVENT_OBJECT_NAMECHANGE,
+                child,
+                OBJID_CLIENT,
+                CHILDID_SELF as i32,
+            );
+        }
+    }
+    invalidate(hwnd);
 }
 
 /// Does what the window's control asks that the window has not done yet: closes it, or sets
@@ -1148,11 +1338,29 @@ unsafe fn draw_frame(dc: HDC, state: &mut State) {
         size: (band.key.0.width, band.key.0.height),
         generation: band.generation,
     });
+    let (window, dpi) = (state.view, state.dpi);
+    if state.note.note().is_some() {
+        let behind = boot_splash::background(state.dark);
+        // SAFETY: reads the system's high contrast setting.
+        let palette = unsafe { palette(boot_splash::title_bar_tone(behind)) };
+        // SAFETY: on the window's thread.
+        let mut mask = |text: &str, size: (u32, u32)| unsafe { title_mask(text, size, dpi) };
+        state.note.refresh(window, dpi, behind, &palette, &mut mask);
+    }
+    let note = state.note.drawn().map(|(pixels, place, generation)| {
+        let image = BandImage {
+            pixels,
+            size: (place.width, place.height),
+            generation,
+        };
+        (image, (place.x, place.y))
+    });
     let Some(painter) = state.painter.as_ref() else {
         return;
     };
+    let images = [band.map(|band| (band, (0, 0))), note];
     // SAFETY: `dc` is valid for this paint, as the caller promises.
-    let drew = unsafe { painter.draw(dc, &frame, band) };
+    let drew = unsafe { painter.draw(dc, &frame, images) };
     if drew.is_err() {
         // A lost target is made again for the next frame.
         state.painter = None;
@@ -1175,8 +1383,8 @@ struct BandImage<'a> {
 struct Painter {
     factory: windows::Win32::Graphics::Direct2D::ID2D1Factory,
     target: windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
-    /// The band's pixels as a bitmap of the target, with the generation they were made from.
-    band: RefCell<Option<(u64, windows::Win32::Graphics::Direct2D::ID2D1Bitmap)>>,
+    /// The pixels of the band and of the note as bitmaps of the target, with the generation they were made from.
+    images: RefCell<[Option<(u64, windows::Win32::Graphics::Direct2D::ID2D1Bitmap)>; 2]>,
 }
 
 impl Painter {
@@ -1213,13 +1421,13 @@ impl Painter {
             Ok(Painter {
                 factory,
                 target,
-                band: RefCell::new(None),
+                images: RefCell::default(),
             })
         }
     }
 
-    /// Draws `frame`'s commands, back to front, over its background, and `band` over them at
-    /// the frame's top left corner.
+    /// Draws `frame`'s commands, back to front, over its background, and over them the band and the note, each at its
+    /// place in the frame.
     ///
     /// # Safety
     /// `dc` is a valid DC of this thread for the whole call.
@@ -1227,7 +1435,7 @@ impl Painter {
         &self,
         dc: HDC,
         frame: &Frame,
-        band: Option<BandImage>,
+        images: [Option<(BandImage, (u32, u32))>; 2],
     ) -> windows::core::Result<()> {
         use boot_animation::{Paint, Shape};
         use windows::Win32::Foundation::RECT as WinRect;
@@ -1371,12 +1579,16 @@ impl Painter {
                 }
             }
             target.SetTransform(&identity);
-            if let Some(band) = band.filter(|band| {
-                band.size.0 > 0
-                    && band.size.1 > 0
-                    && band.pixels.len() >= (band.size.0 * band.size.1 * 4) as usize
-            }) {
-                let mut kept = self.band.borrow_mut();
+            for (image, kept) in images.iter().zip(self.images.borrow_mut().iter_mut()) {
+                let Some((band, (left, top))) = image.filter(|(band, _)| {
+                    band.size.0 > 0
+                        && band.size.1 > 0
+                        && band.pixels.len() >= (band.size.0 * band.size.1 * 4) as usize
+                }) else {
+                    // What is not shown takes no memory.
+                    *kept = None;
+                    continue;
+                };
                 if kept.as_ref().map(|(generation, _)| *generation) != Some(band.generation) {
                     // The band is drawn over the animation with its own transparency.
                     let properties = D2D1_BITMAP_PROPERTIES {
@@ -1400,10 +1612,10 @@ impl Painter {
                 }
                 if let Some((_, bitmap)) = kept.as_ref() {
                     let place = D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: band.size.0 as f32,
-                        bottom: band.size.1 as f32,
+                        left: left as f32,
+                        top: top as f32,
+                        right: (left + band.size.0) as f32,
+                        bottom: (top + band.size.1) as f32,
                     };
                     target.DrawBitmap(
                         bitmap,

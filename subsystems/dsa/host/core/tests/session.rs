@@ -686,6 +686,7 @@ fn x_fr37_a_start_waits_for_its_image_says_how_far_it_is_and_goes_on() {
     wait_until("the problem is reported", || session.problem().is_some());
     let away = Getting {
         left: Some(3 << 20),
+        seconds: None,
         away: Some(Away::Connection),
     };
     let gets = launcher.0.lock().unwrap().gets.take().unwrap();
@@ -702,6 +703,46 @@ fn x_fr37_a_start_waits_for_its_image_says_how_far_it_is_and_goes_on() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(session.problem(), None);
+}
+
+/// Android runs while the rest of its image comes, and is up once that is there: from then on it starts without a
+/// connection.
+#[test]
+fn x_fr37_a_first_start_is_over_once_its_image_is_whole() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().has_to_get = true;
+    let (session, mut connector) = timed_session(
+        launcher.clone(),
+        SessionConfig {
+            ready_timeout: Duration::from_millis(20),
+            ..SessionConfig::default()
+        },
+    );
+    session.start();
+    wait_until("the problem is reported", || session.problem().is_some());
+    let gets = launcher.0.lock().unwrap().gets.take().unwrap();
+    gets.may_begin();
+    let _agent = connect_agent(&mut connector, &launcher);
+    // It is up in itself, and late by its own clock. Neither counts before all is there.
+    thread::sleep(Duration::from_millis(60));
+    for left in [2 << 20, 1 << 20] {
+        let getting = Getting {
+            left: Some(left),
+            seconds: Some(1),
+            away: None,
+        };
+        gets.say(Some(getting));
+        wait_until("it says how far it is", || {
+            session.getting() == Some(getting)
+        });
+        assert_eq!(session.state(), SessionState::Starting);
+    }
+    session.start();
+    wait_until("it is asked again", || gets.turns() == 1);
+    gets.say(None);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(session.problem(), None);
+    assert_eq!(launcher.0.lock().unwrap().starts, 1);
 }
 
 #[test]

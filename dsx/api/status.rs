@@ -14,6 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
+use dsx_process::getting::{Away, Getting};
 use dsx_process::session::SessionState;
 use dsx_protocol::host_api::decode;
 use dsx_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, ErrorCode};
@@ -21,6 +22,7 @@ use dsx_transport::{Closer, Connection, Connector, TransportError};
 
 use crate::client::{
     stream_closer, stream_sender, wait_limit, Client, ClientError, StreamSender, Subsystem,
+    UNTIL_CLOSED,
 };
 
 /// How far an update of the subsystem itself has got.
@@ -190,6 +192,35 @@ pub fn state_from_wire(state: i32) -> Option<SessionState> {
     }
 }
 
+/// `getting` as the local API carries it.
+pub fn getting_to_wire(getting: Getting) -> types::SystemComing {
+    let waits_for = match getting.away {
+        None => types::SystemComingWait::Unspecified,
+        Some(Away::Connection) => types::SystemComingWait::Connection,
+        Some(Away::Server) => types::SystemComingWait::Server,
+        Some(Away::Room) => types::SystemComingWait::Room,
+    };
+    types::SystemComing {
+        bytes_left: getting.left.unwrap_or_default(),
+        seconds_left: getting.seconds.unwrap_or_default(),
+        waits_for: waits_for as i32,
+    }
+}
+
+fn getting_from_wire(coming: types::SystemComing) -> Getting {
+    let away = match types::SystemComingWait::try_from(coming.waits_for) {
+        Ok(types::SystemComingWait::Connection) => Some(Away::Connection),
+        Ok(types::SystemComingWait::Server) => Some(Away::Server),
+        Ok(types::SystemComingWait::Room) => Some(Away::Room),
+        Ok(types::SystemComingWait::Unspecified) | Err(_) => None,
+    };
+    Getting {
+        left: Some(coming.bytes_left).filter(|bytes| *bytes > 0),
+        seconds: Some(coming.seconds_left).filter(|seconds| *seconds > 0),
+        away,
+    }
+}
+
 /// The caller's guest as the service reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status<S> {
@@ -199,6 +230,8 @@ pub struct Status<S> {
     pub update_notice: Option<String>,
     /// What keeps it from being ready, and what to do, while something does.
     pub problem: Option<String>,
+    /// What of its system is still on its way to this computer, while its start waits for that.
+    pub getting: Option<Getting>,
     /// Where an update of the subsystem itself stands, when one is under way or has just ended.
     pub program_update: Option<ProgramProgress<S>>,
 }
@@ -215,6 +248,8 @@ pub struct StatusNow<S> {
     pub update_notice: Option<String>,
     /// What keeps it from being ready, as [`Status::problem`].
     pub problem: Option<String>,
+    /// What of its system is still on its way, as [`Status::getting`].
+    pub getting: Option<Getting>,
     /// Where an update of the subsystem stands, as [`Status::program_update`].
     pub program_update: Option<ProgramProgress<S>>,
 }
@@ -227,6 +262,7 @@ impl<S> StatusNow<S> {
             last_reason: self.last_reason.clone(),
             update_notice: self.update_notice.clone(),
             problem: self.problem.clone(),
+            getting: self.getting,
             program_update: self.program_update.clone(),
         }
     }
@@ -238,6 +274,7 @@ impl<S> StatusNow<S> {
             vm_id: self.vm_id.clone().unwrap_or_default(),
             update_notice: self.update_notice.clone().unwrap_or_default(),
             problem: self.problem.clone().unwrap_or_default(),
+            coming: self.getting.map(getting_to_wire),
             program_update: self.program_update.as_ref().map(ProgramProgress::to_wire),
         }
     }
@@ -251,6 +288,7 @@ impl<S> StatusNow<S> {
             vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
             update_notice: Some(change.update_notice).filter(|notice| !notice.is_empty()),
             problem: Some(change.problem).filter(|problem| !problem.is_empty()),
+            getting: change.coming.map(getting_from_wire),
             program_update: change
                 .program_update
                 .as_ref()
@@ -322,6 +360,7 @@ impl<S> Client<S> {
                 last_reason: Some(status.last_reason).filter(|reason| !reason.is_empty()),
                 update_notice: Some(status.update_notice).filter(|notice| !notice.is_empty()),
                 problem: Some(status.problem).filter(|problem| !problem.is_empty()),
+                getting: status.coming.map(getting_from_wire),
                 program_update: status
                     .program_update
                     .as_ref()
@@ -335,21 +374,23 @@ impl<S> Client<S> {
 impl<S: Subsystem> Client<S> {
     /// Makes sure the caller's guest is ready: starts it when it is stopped, and waits at
     /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
-    /// called once whenever the state it waits through changes, so the caller can show
-    /// progress. A start that fails, or a guest that has stalled, is an error carrying the
+    /// called once whenever the state it waits through changes, and what is still to come of the
+    /// guest's system, so the caller can show progress. A start that fails, or a guest that has stalled, is an error carrying the
     /// reason the service gives.
     ///
     /// It waits on a watch of the status ([`Client::watch_status`]) that `watch` opens on a
     /// connection of its own the first time it has to wait, which tells each change as it
-    /// happens; the time limit bounds that one wait, and nothing asks on a timer.
+    /// happens; the time limit bounds that one wait, and nothing asks on a timer. While the start
+    /// waits for the guest's system to come to this computer there is no limit, and it counts from
+    /// when that is there.
     pub fn ensure_running(
         &mut self,
         timeout: Duration,
         watch: impl FnOnce() -> Result<StatusStream<S>, ClientError<S>>,
-        mut waiting: impl FnMut(SessionState),
+        mut waiting: impl FnMut(&Status<S>),
     ) -> Result<(), ClientError<S>> {
         let guest = S::IDENTITY.guest;
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         let mut status = self.status()?;
         let mut started = false;
         let mut last = None;
@@ -381,12 +422,20 @@ impl<S: Subsystem> Client<S> {
                 }
                 SessionState::Starting | SessionState::Stopping => {}
             }
-            if last != Some(status.state) {
-                last = Some(status.state);
-                waiting(status.state);
+            let now = (status.state, status.getting);
+            if last != Some(now) {
+                last = Some(now);
+                waiting(&status);
             }
             // A start asked for while it was stopping goes in once it has stopped.
-            status = next_status(&mut stream, &mut watch, deadline)?;
+            let is_getting = status.getting.is_some();
+            // One that ends while its system comes was given up, whoever asked for it.
+            started |= is_getting;
+            let until = (!is_getting).then_some(deadline);
+            status = next_status(&mut stream, &mut watch, until)?;
+            if is_getting {
+                deadline = Instant::now() + timeout;
+            }
         }
     }
 }
@@ -394,26 +443,27 @@ impl<S: Subsystem> Client<S> {
 /// Makes sure the caller's guest runs before one of its apps opens. An app opened from its
 /// shortcut or bundle is the user asking for the guest, so a stopped guest (never started,
 /// stopped by a crash, or left stopped by a restart of the service) is started and waited
-/// for. `api` reaches the service, `build` names the caller, and `waiting` is called once when
-/// it has to wait, so the caller can show that something is happening. Every host's window
+/// for. `api` reaches the service, `build` names the caller, and `waiting` is called when it has to
+/// wait, so the caller can show that something is happening, and again each time that what is
+/// still to come of the guest's system is another. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once the guest is
 /// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_guest_for_app<S: Subsystem>(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    mut waiting: impl FnMut(),
+    mut waiting: impl FnMut(Option<Getting>),
 ) -> Result<(), String> {
     let guest = S::IDENTITY.guest;
     let mut client = Client::<S>::connect(&mut *api, build, Duration::from_secs(5))
         .map_err(|e| format!("{guest} cannot be started: {e}"))?;
-    let mut told = false;
+    let mut told = None;
     let watch = || Client::<S>::connect(api, build, Duration::from_secs(5))?.watch_status();
     client
-        .ensure_running(timeout, watch, |_| {
-            if !told {
-                told = true;
-                waiting();
+        .ensure_running(timeout, watch, |status| {
+            if told != Some(status.getting) {
+                told = Some(status.getting);
+                waiting(status.getting);
             }
         })
         .map_err(|e| format!("{guest} did not start: {e}"))
@@ -485,7 +535,7 @@ impl<S> StatusStream<S> {
 fn next_status<S>(
     stream: &mut Option<StatusStream<S>>,
     open: &mut Option<impl FnOnce() -> Result<StatusStream<S>, ClientError<S>>>,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<Status<S>, ClientError<S>> {
     if stream.is_none() {
         let open = open
@@ -494,7 +544,14 @@ fn next_status<S>(
         *stream = Some(open()?);
     }
     match stream.as_mut() {
-        Some(stream) => stream.next_status(deadline),
+        Some(stream) => match deadline {
+            Some(deadline) => stream.next_status(deadline),
+            None => loop {
+                if let Some(StatusNews::Status(now)) = stream.next(UNTIL_CLOSED)? {
+                    return Ok(now.status());
+                }
+            },
+        },
         None => Err(ClientError::Malformed(
             "the watch of the status ended".into(),
         )),

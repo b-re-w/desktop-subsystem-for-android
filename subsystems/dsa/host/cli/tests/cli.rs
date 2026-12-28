@@ -294,6 +294,7 @@ fn fr14_dsa_status_says_a_start_the_host_refused_is_a_host_problem() {
         last_reason: Some(reason.clone()),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert!(
@@ -311,6 +312,7 @@ fn fr14_dsa_shows_news_about_an_update_on_its_own_line() {
         last_reason: None,
         update_notice: Some("Android was updated to 16.0.3".into()),
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert_eq!(
@@ -329,6 +331,7 @@ fn fr2_dsa_shows_the_guest_console_of_a_failed_start_below_the_status_line() {
         ),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert_eq!(
@@ -349,6 +352,7 @@ fn nfr5_dsa_status_says_android_crashed_with_its_reason() {
         ),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert_eq!(
@@ -370,6 +374,7 @@ fn fr17_dsa_status_says_an_error_code_in_a_sentence_and_keeps_the_raw_line() {
         last_reason: Some(raw.into()),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert_eq!(
@@ -396,6 +401,7 @@ fn fr17_dsa_status_gives_each_mapped_code_its_sentence() {
             last_reason: Some(format!("HcsStartComputeSystem failed (HRESULT {code})")),
             update_notice: None,
             problem: None,
+            getting: None,
             program_update: None,
         });
         let first = line.lines().next().unwrap();
@@ -420,6 +426,7 @@ fn fr14_dsa_status_says_virtualization_is_off_and_how_to_turn_it_on() {
             last_reason: Some(format!("{}\nconsole tail", host_problem(why))),
             update_notice: None,
             problem: None,
+            getting: None,
             program_update: None,
         });
         let first = line.lines().next().unwrap();
@@ -469,6 +476,7 @@ fn fr14_dsa_status_names_only_the_causes_of_virtualization_being_off_the_host_fo
         last_reason: Some(format!("{}\nconsole tail", host_problem(&why))),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     };
     let line = dsa_cli::describe(&status);
@@ -527,6 +535,7 @@ fn fr1_dsa_status_offers_the_fix_only_for_a_cause_read_as_off() {
         }),
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: None,
     };
     // #1065: the boot configuration only.
@@ -649,6 +658,7 @@ fn fr2_dsa_says_what_keeps_a_stalled_android_from_being_ready() {
         last_reason: None,
         update_notice: None,
         problem: Some("Android has not finished booting after 300 s\nthe log is there".into()),
+        getting: None,
         program_update: None,
     };
     assert_eq!(
@@ -908,6 +918,7 @@ fn fr15_dsa_shows_news_about_the_image_and_the_program_on_their_own_lines() {
                 .into(),
         ),
         problem: None,
+        getting: None,
         program_update: None,
     });
     assert_eq!(
@@ -2462,6 +2473,7 @@ fn fr15_dsa_status_says_how_far_an_update_of_dsa_has_got() {
         last_reason: None,
         update_notice: None,
         problem: None,
+        getting: None,
         program_update: Some(ProgramProgress::new(phase, "0.1.11")),
     };
     for (phase, name, said) in [

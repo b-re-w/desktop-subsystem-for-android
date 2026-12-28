@@ -28,7 +28,7 @@ fn main() -> std::process::ExitCode {
     );
     use dsa_host_windows::app_window::launch::{
         ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_in_background,
-        run_program, tell_user, window_manager_path, StartingWindow, START_WINDOW_MANAGER,
+        run_program, tell_user, window_manager_path, Waiting, START_WINDOW_MANAGER,
     };
     use dsa_host_windows::app_window::{
         argument, package_of, run, use_app_user_model_id, HostSetup, PACKAGE_ARGUMENT,
@@ -116,7 +116,7 @@ fn main() -> std::process::ExitCode {
             .unwrap_or_else(|| path.display().to_string());
         let window_manager_pipe = pipe_name(current_session());
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
-        let mut starting = None;
+        let mut starting = Waiting::new(api_pipe, logger.clone());
         let installed = apk_install::open(&path).and_then(|mut apk| {
             prepare_app(
                 || {
@@ -135,7 +135,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(logger.clone())),
+                        |getting| starting.show(getting),
                     )
                 },
             )?;
@@ -148,6 +148,9 @@ fn main() -> std::process::ExitCode {
             drop(starting.take());
             outcome
         });
+        if starting.is_cancelled() {
+            return std::process::ExitCode::SUCCESS;
+        }
         drop(starting);
         return match installed {
             Ok(outcome) => {
@@ -193,7 +196,7 @@ fn main() -> std::process::ExitCode {
         const TITLE: &str = "Desktop Subsystem for Android";
         let window_manager_pipe = pipe_name(current_session());
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
-        let mut starting = None;
+        let mut starting = Waiting::new(api_pipe, logger.clone());
         let sent = host_file::read(&path, action).and_then(|file| {
             prepare_app(
                 || {
@@ -212,7 +215,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
-                        || starting = Some(StartingWindow::show(logger.clone())),
+                        |getting| starting.show(getting),
                     )
                 },
             )?;
@@ -228,6 +231,9 @@ fn main() -> std::process::ExitCode {
             drop(starting.take());
             sent
         });
+        if starting.is_cancelled() {
+            return std::process::ExitCode::SUCCESS;
+        }
         drop(starting);
         return match sent {
             Ok(()) => {
@@ -263,12 +269,12 @@ fn main() -> std::process::ExitCode {
         use dsa_host_windows::android_files;
         const TITLE: &str = "Desktop Subsystem for Android";
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
-        let mut starting = None;
+        let mut starting = Waiting::new(api_pipe, logger.clone());
         let opened = ensure_android(
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
-            || starting = Some(StartingWindow::show(logger.clone())),
+            |getting| starting.show(getting),
         )
         .and_then(|()| {
             // The path the navigation pane keeps, which the service answers once Android has
@@ -287,6 +293,9 @@ fn main() -> std::process::ExitCode {
             android_files::reachable(&path, WAIT).map(|()| path)
         })
         .and_then(|path| android_files::open_in_explorer(&path).map(|()| path));
+        if starting.is_cancelled() {
+            return std::process::ExitCode::SUCCESS;
+        }
         drop(starting);
         return match opened {
             Ok(path) => {
@@ -406,7 +415,7 @@ fn main() -> std::process::ExitCode {
 
     // Opened by the user (from the Start menu, a pinned button or Windows search): the window
     // manager and Android are started first when they are not running.
-    let mut starting = None;
+    let mut starting = Waiting::new(api_pipe, logger.clone());
     if launch {
         let prepared = prepare_app(
             || {
@@ -425,10 +434,15 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
-                    || starting = Some(StartingWindow::show(logger.clone())),
+                    |getting| starting.show(getting),
                 )
             },
         );
+        if starting.is_cancelled() {
+            // The window goes first, as the user saw it close.
+            drop(starting);
+            return std::process::ExitCode::SUCCESS;
+        }
         if let Err(why) = prepared {
             note(logger.as_deref(), &format!("{package}: {why}"));
             drop(starting);
@@ -445,7 +459,7 @@ fn main() -> std::process::ExitCode {
     // closes it as that window opens, and the app's own button appears beside the waiting
     // window's. An app that never opens a window does not leave it on the screen for longer
     // than core's wait.
-    let first_window = starting.map(|window| {
+    let first_window = starting.take().map(|window| {
         let control = window.detach();
         control.close_after(dsa_host_core::compositor::boot_splash::APP_WINDOW_WAIT);
         Box::new(move || control.close()) as dsa_host_windows::app_window::window::FirstWindow

@@ -180,6 +180,9 @@ pub struct Lifecycle {
     /// Since when something the guest cannot run without is missing, and what the subsystem
     /// said of it.
     prerequisite_missing: Option<(Instant, String)>,
+    /// The guest runs while some of its system is still on its way to this computer. It is not up before that is
+    /// there: a guest that was up once starts without a connection too.
+    awaits_files: bool,
     /// What follows from what the lifecycle was told, until it is taken.
     acts: Vec<Act>,
 }
@@ -208,6 +211,7 @@ impl Lifecycle {
             agent_connected: false,
             agent_lost_at: None,
             prerequisite_missing: None,
+            awaits_files: false,
             acts: Vec::new(),
         }
     }
@@ -302,9 +306,19 @@ impl Lifecycle {
         self.agent_connected = false;
         self.agent_lost_at = None;
         self.prerequisite_missing = None;
+        self.awaits_files = false;
         self.deep_idle = false;
         self.stall_doze = None;
         self.frozen_at = None;
+    }
+
+    /// Whether some of the guest's system is still on its way to this computer, at `now`. Meanwhile the guest is not
+    /// late, whatever it waits for, and its boot timers count from when all is there.
+    pub fn awaits_files(&mut self, is_so: bool, now: Instant) {
+        if std::mem::replace(&mut self.awaits_files, is_so) && !is_so {
+            self.started_at = now;
+            self.boot_completed_at = self.boot_completed_at.map(|_| now);
+        }
     }
 
     /// Before the guest is launched, what it cannot run without is there: a start that had
@@ -505,6 +519,9 @@ impl Lifecycle {
                 return Some(Overdue::Prerequisite(why.clone()));
             }
         }
+        if self.awaits_files {
+            return None;
+        }
         let (stall, waited, limit) = match self.boot_completed_at {
             None => (
                 GuestStall::BootUnfinished,
@@ -545,7 +562,8 @@ impl Lifecycle {
         }
         let ready = self.boot_completed_at.is_some()
             && self.agent_connected
-            && self.prerequisite_missing.is_none();
+            && self.prerequisite_missing.is_none()
+            && !self.awaits_files;
         match self.state {
             SessionState::Starting | SessionState::Stalled if ready => {
                 // The doze delay counts from here when no window is shown.
@@ -633,6 +651,7 @@ impl Lifecycle {
                 at(fresh(later(*since, timing.prerequisite_stop_after)));
             }
             match self.boot_completed_at {
+                _ if self.awaits_files => {}
                 None => at(fresh(later(self.started_at, timing.ready_timeout))),
                 Some(booted) if !self.agent_connected => {
                     let since = self.agent_lost_at.map_or(booted, |lost| lost.max(booted));

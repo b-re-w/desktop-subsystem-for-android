@@ -1193,6 +1193,10 @@ impl UserGuest for WithProgramStatus {
         self.android.problem()
     }
 
+    fn getting(&self) -> Option<dsx_process::getting::Getting> {
+        self.android.getting()
+    }
+
     fn start_because(&self, reason: &str) {
         if self.status.installing().is_none() {
             self.android.start_because(reason);

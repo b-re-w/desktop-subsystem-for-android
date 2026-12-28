@@ -164,7 +164,7 @@ use crate::background::{
 use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
-use crate::direct_mapped_disk::getting::{Fetch, Getting};
+use crate::direct_mapped_disk::getting::{self, Fetch, Getting};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::Sharing;
 use crate::files::{self, FileAction, FileTransfer};
@@ -394,7 +394,7 @@ impl fmt::Display for BootProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BootProblem::Prerequisite(why) => f.write_str(why),
-            BootProblem::Getting(now) => now.fmt(f),
+            BootProblem::Getting(now) => f.write_str(&getting::said(now)),
             BootProblem::BootUnfinished { waited, detail } => {
                 write!(
                     f,
@@ -1490,6 +1490,13 @@ impl Shared {
         }
     }
 
+    fn getting(&self) -> Option<Getting> {
+        match self.problem()? {
+            BootProblem::Getting(getting) => Some(getting),
+            _ => None,
+        }
+    }
+
     fn set_problem(&self, problem: Option<BootProblem>) {
         let now = Instant::now();
         *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem.map(|problem| {
@@ -2279,6 +2286,7 @@ impl Session {
             system_settings: None,
             gamepads: GamepadTable::new(),
             system_pending: false,
+            fetch: None,
             next_prerequisite_check: Instant::now(),
             prerequisite_notified: false,
             prerequisite_told: false,
@@ -2810,6 +2818,11 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .1
             .clone()
+    }
+
+    /// What of its image is still on its way to this computer, while the start waits for that.
+    pub fn getting(&self) -> Option<Getting> {
+        self.shared.getting()
     }
 
     /// What keeps the guest from being ready, while something does.
@@ -6436,6 +6449,8 @@ struct Worker {
     /// Set when the system settings or a controller changed while the guest was frozen, so
     /// it is given them all after the thaw.
     system_pending: bool,
+    /// What gets the rest of the image that the guest runs from already. The start is over once that is there.
+    fetch: Option<Fetch>,
     /// When the launcher is next asked on the clock, which it is only while
     /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
@@ -6720,7 +6735,13 @@ impl Worker {
     /// has left the running states.
     fn handle_running(&mut self, command: Command) -> bool {
         match command {
-            Command::Start(_) => true,
+            // What the start still waits for is asked for once more.
+            Command::Start(_) => {
+                if let Some(fetch) = &self.fetch {
+                    fetch.again();
+                }
+                true
+            }
             Command::Stop => {
                 self.stop(StopReason::Requested);
                 false
@@ -8762,6 +8783,7 @@ impl Worker {
             }
         }
         self.check_prerequisite(now);
+        self.follow_fetch(now);
         let timing = self.config.timing();
         match self.lifecycle.check_boot(now, &timing) {
             BootCheck::Lost(why) => {
@@ -8823,6 +8845,12 @@ impl Worker {
         };
         while let Some(now) = fetch.now() {
             self.report_problem(BootProblem::Getting(now));
+            if fetch.may_begin() {
+                // The rest comes while Android starts, which is up once all of it is there.
+                self.lifecycle.awaits_files(true, Instant::now());
+                self.fetch = Some(fetch);
+                return true;
+            }
             match self.next_command(None) {
                 Ok(command) => {
                     // The user asked for Android once more: so its server is asked once more too.
@@ -8844,7 +8872,27 @@ impl Worker {
         true
     }
 
+    /// Says how far the rest of the image is that the guest runs from, and goes on with the start once it is there.
+    fn follow_fetch(&mut self, now: Instant) {
+        let Some(fetch) = &self.fetch else {
+            return;
+        };
+        let getting = fetch.now();
+        if getting == self.shared.getting() {
+            return;
+        }
+        match getting {
+            Some(getting) => self.report_problem(BootProblem::Getting(getting)),
+            None => {
+                self.fetch = None;
+                self.lifecycle.awaits_files(false, now);
+                self.shared.set_problem(None);
+            }
+        }
+    }
+
     fn start(&mut self, reason: &str) {
+        self.fetch = None;
         eprintln!("session: starting Android, asked by: {reason}");
         self.lifecycle.starting();
         self.apply_acts();
@@ -10301,6 +10349,8 @@ impl Worker {
         // From here on nothing of the guest's may hold the stop up, so a send that it does not
         // take is ended before long.
         let limit = self.channel_send_limit();
+        // What came of the image stays.
+        self.fetch = None;
         self.shared.set_problem(None);
         self.lifecycle.stopping();
         self.apply_acts();

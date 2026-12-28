@@ -240,6 +240,33 @@ impl Store {
         there().unwrap_or(false)
     }
 
+    /// Whether Android was up once from the disk of the image `version`, for which all came that a start may need.
+    pub(super) fn was_up(&self, version: &str) -> bool {
+        let nobody: Remotes = Arc::new(|_| Arc::new(Vec::new()));
+        self.apps(version, Path::new(""), &nobody, Box::new(|| {}))
+            .was_up()
+    }
+
+    /// Whether the disk has room for `bytes` more. One that does not say has.
+    pub(super) fn has_room(&self, bytes: u64) -> bool {
+        (self.free)(self.folder()).is_ok_and(|free| free >= bytes)
+    }
+
+    /// How many bytes are missing of what the image `version` in `dir` says that a start may need. None are where it
+    /// says nothing.
+    pub(super) fn needed_left(&self, version: &str, dir: &Path) -> u64 {
+        let left = || {
+            let published = published(dir)?;
+            let index = index(dir, &published).ok()?;
+            let path = self.pieces_folder(version).join(DISK_FILE);
+            let here = Pieces::look(&path, published.bytes).ok();
+            let is_here = |piece: &u64| here.as_ref().is_some_and(|(here, _)| here.has(*piece));
+            let needed = index.needed().into_iter();
+            Some(needed.filter(|piece| !is_here(piece)).count() as u64 * PIECE)
+        };
+        left().unwrap_or(0)
+    }
+
     /// The pieces that are still to come of the image `version` in `dir` before Android starts without a connection
     /// whatever that start reads: all that are missing where nobody says what a start may need.
     pub fn missing(&self, version: &str, dir: &Path) -> Option<BTreeSet<u64>> {
@@ -278,23 +305,34 @@ impl Store {
         Ok(coming)
     }
 
-    /// The same before a start needs it. One that has the disk already goes on having it alone.
+    /// The same before a start needs it, and with `all` also what some other start may need. One that has the disk
+    /// already goes on having it alone.
     pub fn come_ahead(
         &self,
         version: &str,
         dir: &Path,
         remotes: &Remotes,
+        all: bool,
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-        if self.used(version).is_some() || self.has_come(version, dir) {
+        let has_all = || !all || self.needed_left(version, dir) == 0;
+        if self.used(version).is_some() || (self.has_come(version, dir) && has_all()) {
             return Ok(());
         }
         // Nobody waits for a piece of it yet.
         let nobody: Reconnects = Box::new(|_| Ok(Box::new(())));
-        self.come_now(version, dir, remotes, nobody, progress, stop)
-            .map(drop)
+        let (coming, known) = self.come_now(version, dir, remotes, nobody, progress, stop)?;
+        if all {
+            let pieces = coming.by.pieces();
+            self.bring_first(pieces, &known, &coming.needed, progress, stop)?;
+            pieces
+                .keep(&coming.needed, true)
+                .and_then(|()| pieces.sync())
+                .map_err(failed(format!("writing {}", coming.ready.path.display())))?;
+        }
+        Ok(())
     }
 
     fn lock_used(&self) -> MutexGuard<'_, UsedDisks> {

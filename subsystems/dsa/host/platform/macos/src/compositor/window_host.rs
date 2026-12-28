@@ -8,11 +8,13 @@
 //! windows' input goes straight to the service's local API.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::GuestRole;
+use dsa_host_core::compositor::starting_note::{self, Choice};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
@@ -189,8 +191,8 @@ impl Drop for WakeMainOnDrop {
 /// Before a launch the user made reaches the window manager: Android cannot finish booting
 /// without the window manager's renderer, so the window manager must be listening first; then
 /// a stopped Android is started and waited for, so the launch reaches a running Android and
-/// the app's window opens once it is ready.
-fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
+/// the app's window opens once it is ready. False when the user gave it up meanwhile.
+fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
     dsa_transport::socket_path::connect(&setup.window_manager)
         .map_err(|e| format!("the window manager is not running: {e}"))?;
     let mut api = UnixLocalConnector {
@@ -200,7 +202,7 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
     // (the boot animation) responsive while Android starts. The main thread sleeps until an
     // event comes; the waiting thread wakes it when it has to show the window and when it has
     // finished, panicked or not.
-    let (waiting_tx, waiting_rx) = channel::<()>();
+    let (waiting_tx, waiting_rx) = channel::<Option<dsx_process::getting::Getting>>();
     let (done_tx, done_rx) = channel::<Result<(), String>>();
     let worker = std::thread::Builder::new()
         .name("dsa-app-window-starting".into())
@@ -213,8 +215,8 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
                 &mut api,
                 BUILD,
                 dsa_host_core::host_api::APP_START_ANDROID,
-                || {
-                    let _ = waiting_tx.send(());
+                |getting| {
+                    let _ = waiting_tx.send(getting);
                     super::starting_splash::wake();
                 },
             );
@@ -222,11 +224,14 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
         })
         .map_err(|e| format!("could not wait for Android: {e}"))?;
     let mut shown = false;
+    let is_cancelled = Arc::new(AtomicBool::new(false));
     let outcome = loop {
-        if !shown && waiting_rx.try_recv().is_ok() {
-            shown = true;
-            eprintln!("dsa-app-window: starting Android for {}", setup.package);
-            super::starting_splash::show();
+        while let Ok(getting) = waiting_rx.try_recv() {
+            if !std::mem::replace(&mut shown, true) {
+                eprintln!("dsa-app-window: starting Android for {}", setup.package);
+                super::starting_splash::show(chooses(&setup.host_api, &is_cancelled));
+            }
+            super::starting_splash::tell(getting);
         }
         match done_rx.try_recv() {
             Ok(outcome) => break outcome,
@@ -241,7 +246,34 @@ fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
     if outcome.is_err() {
         super::starting_splash::dismiss();
     }
-    outcome
+    match is_cancelled.load(Ordering::Acquire) && outcome.is_err() {
+        true => Ok(false),
+        false => outcome.map(|()| true),
+    }
+}
+
+/// Tells the service what the user chose in the starting window, on a thread of its own, as the window waits for
+/// nobody's answer.
+fn chooses(host_api: &Path, is_cancelled: &Arc<AtomicBool>) -> impl Fn(Choice) + 'static {
+    let (path, is_cancelled) = (host_api.to_path_buf(), Arc::clone(is_cancelled));
+    move |choice| {
+        if choice == Choice::Cancel {
+            is_cancelled.store(true, Ordering::Release);
+        }
+        let mut api = UnixLocalConnector { path: path.clone() };
+        let asked = std::thread::Builder::new()
+            .name("dsa-app-window-choice".into())
+            .spawn(move || {
+                if let Err(why) = starting_note::answer(&mut api, BUILD, choice) {
+                    eprintln!(
+                        "dsa-app-window: the service was not told what the user chose: {why}"
+                    );
+                }
+            });
+        if let Err(why) = asked {
+            eprintln!("dsa-app-window: the service is not told what the user chose: {why}");
+        }
+    }
 }
 
 /// Runs the window host until the window manager lets it go. Must be called on the main
@@ -250,8 +282,8 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
     if !crate::objc::is_main_thread() {
         return Err("the window host must run on the main thread".into());
     }
-    if setup.launch {
-        prepare_launch(&setup)?;
+    if setup.launch && !prepare_launch(&setup)? {
+        return Ok(());
     }
     // The windows' input goes to the service's local API.
     let input_api = setup.host_api.clone();

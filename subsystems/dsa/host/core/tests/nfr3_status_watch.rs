@@ -74,6 +74,7 @@ fn nfr3_a_watch_tells_the_state_at_once_and_each_change_and_nothing_in_between()
             vm_id: None,
             update_notice: None,
             problem: None,
+            getting: None,
             program_update: None,
         }
     );

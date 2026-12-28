@@ -37,6 +37,10 @@
 //! Esc), goes at once without the fade, and the program ends with it. Its size, its frames, its
 //! frame timer and its appearance are the waiting window's.
 //!
+//! While Android's system is still on its way to this computer, what is left of it stands under the middle of the
+//! animation, with a button that gives up (core's `starting_note` says what, and where): a label and buttons of
+//! AppKit's, which VoiceOver reads as such, and which Esc and Return press.
+//!
 //! While a launch waits for Android on another thread, the main thread sleeps in
 //! [`wait_for_event`] until an event comes: the user's, AppKit's, a frame timer's, or the
 //! [`wake`] the waiting thread sends when it has news. Nothing wakes it on a schedule.
@@ -49,6 +53,8 @@ use dsa_host_core::compositor::boot_animation::{self, BootAnimation, Frame, Fram
 use dsa_host_core::compositor::boot_splash::{self, SplashPurpose};
 use dsa_host_core::compositor::robot_head;
 use dsa_host_core::compositor::splash;
+use dsa_host_core::compositor::starting_note::{self, Choice, Note, Place};
+use dsx_process::getting::Getting;
 use objc2::encode::{Encoding, RefEncode};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
@@ -119,10 +125,22 @@ struct Shown {
     stats: FrameStats,
     size: (u32, u32),
     dpi: u32,
+    note: Option<NoteViews>,
 }
+
+/// What is said while Android's system comes.
+struct NoteViews {
+    note: Note,
+    line: Retained<AnyObject>,
+    buttons: Vec<Retained<AnyObject>>,
+}
+
+/// Does what the user chooses while Android's system comes.
+type Chooses = Box<dyn Fn(Choice)>;
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    static CHOOSES: RefCell<Option<Chooses>> = const { RefCell::new(None) };
 }
 
 /// Whether the user turned on "Reduce motion".
@@ -179,6 +197,14 @@ fn view_class() -> Result<&'static AnyClass, String> {
                 key_down as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
+                sel!(bootAnimationCancel:),
+                cancel as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(bootAnimationRetry:),
+                retry as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
                 sel!(bootAnimationWindowWillClose:),
                 window_will_close as unsafe extern "C-unwind" fn(_, _, _),
             );
@@ -225,6 +251,136 @@ unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyOb
     let window: *mut AnyObject = msg_send![this, window];
     if !window.is_null() {
         let _: () = msg_send![window, performClose: std::ptr::null::<AnyObject>()];
+    }
+}
+
+fn choose(choice: Choice) {
+    CHOOSES.with(|cell| {
+        if let Some(choose) = &*cell.borrow() {
+            choose(choice);
+        }
+    });
+}
+
+unsafe extern "C-unwind" fn cancel(_this: &AnyObject, _: Sel, _sender: *mut AnyObject) {
+    choose(Choice::Cancel);
+}
+
+unsafe extern "C-unwind" fn retry(_this: &AnyObject, _: Sel, _sender: *mut AnyObject) {
+    choose(Choice::Retry);
+}
+
+/// Says what of Android's system is still to come in the window, or that nothing is. Does nothing when it is not
+/// shown. On the main thread.
+pub fn tell(getting: Option<Getting>) {
+    let note = starting_note::note(getting, crate::ui_language::current());
+    SHOWN.with(|cell| {
+        let mut shown = cell.borrow_mut();
+        let Some(shown) = shown.as_mut() else {
+            return;
+        };
+        let before = shown.note.as_ref().map(|views| &views.note);
+        if before == note.as_ref() {
+            return;
+        }
+        // SAFETY: AppKit calls on the main thread, on the window's own views.
+        unsafe {
+            if let (Some(views), Some(note)) = (&mut shown.note, &note) {
+                if views.note.choices == note.choices {
+                    let _: () = msg_send![&*views.line, setStringValue: &*ns_string(&note.line)];
+                    views.note = note.clone();
+                    return;
+                }
+            }
+            if let Some(views) = shown.note.take() {
+                for view in views.buttons.iter().chain([&views.line]) {
+                    let _: () = msg_send![&**view, removeFromSuperview];
+                }
+            }
+            let Some(note) = note else {
+                return;
+            };
+            match add_note(&shown._view, note, boot_splash::background(shown.dark)) {
+                Ok(views) => shown.note = Some(views),
+                Err(why) => eprintln!(
+                    "dsa-app-window: the starting window does not say what is still to come: {why}"
+                ),
+            }
+        }
+    });
+}
+
+/// Puts the text and the buttons of `note` over the animation in `view`, whose background is `behind`.
+///
+/// # Safety
+/// AppKit calls on the main thread, on the live view of the window.
+unsafe fn add_note(view: &AnyObject, note: Note, behind: [u8; 3]) -> Result<NoteViews, String> {
+    // The view's units are points, as core's are at 96 dots per inch, and run down.
+    let layout = starting_note::layout(boot_splash::WINDOW_DIP, 96, &note);
+    let frame = |place: Place| CGRect {
+        origin: CGPoint {
+            x: f64::from(place.x),
+            y: f64::from(place.y),
+        },
+        size: CGSize {
+            width: f64::from(place.width),
+            height: f64::from(place.height),
+        },
+    };
+    // SAFETY: as the caller promises; every object is checked before it is messaged.
+    unsafe {
+        let line: *mut AnyObject = msg_send![
+            class(c"NSTextField")?,
+            labelWithString: &*ns_string(&note.line)
+        ];
+        let line = Retained::retain(line).ok_or("AppKit could not make the text")?;
+        // `NSTextAlignmentCenter`, and the end of a text too long for the window gives way.
+        let _: () = msg_send![&*line, setAlignment: 1isize];
+        let _: () = msg_send![&*line, setLineBreakMode: 4usize];
+        // It can be read over any part of the animation.
+        let [red, green, blue] = behind.map(|channel| f64::from(channel) / 255.0);
+        let color: *mut AnyObject = msg_send![
+            class(c"NSColor")?,
+            colorWithSRGBRed: red,
+            green: green,
+            blue: blue,
+            alpha: 0.88f64
+        ];
+        if !color.is_null() {
+            let _: () = msg_send![&*line, setBackgroundColor: color];
+            let _: () = msg_send![&*line, setDrawsBackground: true];
+        }
+        // As high as its one line, in the middle of its place.
+        let natural: CGSize = msg_send![&*line, fittingSize];
+        let mut place = frame(layout.line);
+        place.origin.y += ((place.size.height - natural.height) / 2.0).max(0.0);
+        place.size.height = natural.height.min(place.size.height);
+        let _: () = msg_send![&*line, setFrame: place];
+        let mut buttons = Vec::new();
+        for ((choice, name), (_, place)) in note.choices.iter().zip(&layout.buttons) {
+            let (action, key) = match choice {
+                Choice::Cancel => (sel!(bootAnimationCancel:), "\u{1b}"),
+                Choice::Retry => (sel!(bootAnimationRetry:), "\r"),
+            };
+            let button: *mut AnyObject = msg_send![
+                class(c"NSButton")?,
+                buttonWithTitle: &*ns_string(name),
+                target: view,
+                action: action
+            ];
+            let button = Retained::retain(button).ok_or("AppKit could not make a button")?;
+            let _: () = msg_send![&*button, setKeyEquivalent: &*ns_string(key)];
+            let _: () = msg_send![&*button, setFrame: frame(*place)];
+            buttons.push(button);
+        }
+        for one in buttons.iter().chain([&line]) {
+            let _: () = msg_send![view, addSubview: &**one];
+        }
+        Ok(NoteViews {
+            note,
+            line,
+            buttons,
+        })
     }
 }
 
@@ -518,8 +674,9 @@ unsafe fn paint(c: CGContextRef, scale: f64, frame: &Frame) {
 }
 
 /// Shows the window on the main thread, titled that Android is starting. It stays until
-/// [`dismiss`].
-pub fn show() {
+/// [`dismiss`]. `choose` does what the user chooses in it while Android's system comes, on the main thread.
+pub fn show(choose: impl Fn(Choice) + 'static) {
+    CHOOSES.with(|cell| *cell.borrow_mut() = Some(Box::new(choose)));
     let purpose = SplashPurpose::Launch;
     let title = purpose.title(crate::ui_language::current());
     // SAFETY: AppKit calls on the main thread, on objects this keeps alive.
@@ -663,6 +820,7 @@ unsafe fn open(title: &str, purpose: SplashPurpose) -> Result<(), String> {
             stats: FrameStats::default(),
             size,
             dpi,
+            note: None,
         })
     });
 

@@ -96,6 +96,11 @@ impl Apps {
         })
     }
 
+    /// Whether Android was up from this disk once.
+    pub(super) fn was_up(&self) -> bool {
+        self.beside(STARTED).exists()
+    }
+
     /// The pieces that starts on this computer read.
     fn started(&self, pieces: u64) -> Here {
         let mut started = Here::none(pieces);
@@ -121,7 +126,8 @@ impl Apps {
         let mut started = self.started(pieces.count());
         let new = used.iter().filter(|piece| started.set(**piece, true));
         let new = new.count() as u64;
-        if new > 0 {
+        // Also when nothing is new: that it is there says that Android was up.
+        if new > 0 || !self.beside(STARTED).exists() {
             replace(&self.beside(STARTED), started.bytes(), "started-new")?;
         }
         Ok(new)

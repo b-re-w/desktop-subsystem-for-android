@@ -824,7 +824,11 @@ fn fr7_opening_an_app_starts_a_stopped_android_and_waits_until_it_runs() {
     let (mut client, mut connector, _service) = booting_client(Arc::clone(&android));
     let mut seen = Vec::new();
     client
-        .ensure_running(WAIT, || watch(&mut connector), |state| seen.push(state))
+        .ensure_running(
+            WAIT,
+            || watch(&mut connector),
+            |status| seen.push(status.state),
+        )
         .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
@@ -868,7 +872,7 @@ fn fr7_opening_an_app_from_its_window_program_starts_a_stopped_android_once() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || told += 1)
+    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| told += 1)
         .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
@@ -880,7 +884,7 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
     let android = Arc::new(Booting::new(SessionState::Active, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || told += 1)
+    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| told += 1)
         .expect("Android runs");
     assert_eq!(android.starts(), 0);
     assert_eq!(told, 0);
@@ -890,7 +894,7 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
 fn fr7_opening_an_app_from_its_window_program_says_why_android_did_not_start() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, true));
     let (mut connector, _service) = booting_service(android);
-    let why = dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, || {})
+    let why = dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| {})
         .expect_err("Android does not start");
     assert!(why.starts_with("Android did not start"), "{why}");
     assert!(why.contains("no disk"), "{why}");

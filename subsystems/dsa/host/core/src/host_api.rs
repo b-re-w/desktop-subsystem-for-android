@@ -414,6 +414,10 @@ impl UserGuest for Session {
         Session::problem(self).map(|problem| problem.to_string())
     }
 
+    fn getting(&self) -> Option<dsx_process::getting::Getting> {
+        Session::getting(self)
+    }
+
     /// On a stopped session, returns once it has moved on, so that what the caller reads
     /// next is the start's progress or its failure, never the state from before it.
     fn start(&self) {
@@ -1168,15 +1172,16 @@ pub const APP_START_ANDROID: Duration = Duration::from_secs(360);
 /// Makes sure the caller's Android runs before one of its apps opens. An app opened from its
 /// shortcut or bundle is the user asking for Android, so a stopped Android (never started,
 /// stopped by a crash, or left stopped by a restart of the service) is started and waited
-/// for. `api` reaches the service, `build` names the caller, and `waiting` is called once when
-/// it has to wait, so the caller can show that something is happening. Every host's window
+/// for. `api` reaches the service, `build` names the caller, and `waiting` is called when it
+/// has to wait, so the caller can show that something is happening, and each time that what is
+/// still to come of Android's system is another. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once Android is
 /// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    waiting: impl FnMut(),
+    waiting: impl FnMut(Option<dsx_process::getting::Getting>),
 ) -> Result<(), String> {
     dsx_api::status::ensure_guest_for_app::<Dsa>(api, build, timeout, waiting)
 }

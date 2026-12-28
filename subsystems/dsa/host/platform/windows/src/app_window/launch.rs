@@ -16,8 +16,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
+use dsa_host_core::compositor::starting_note::{self, Choice};
 use dsa_host_core::follower::{reach_until, ServiceStarts};
 use dsa_transport::Connector;
+use dsx_process::getting::Getting;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::starting_splash::SplashControl;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
@@ -40,9 +43,13 @@ pub const RUN_VALUE: &str = "DsaWindowManager";
 pub const WINDOW_MANAGER_NAME: &str = "dsa-wm.exe";
 
 /// Makes sure the caller's Android runs: asks the service at `api` to start it when it is
-/// stopped and waits until it runs. `waiting` is called once when it has to wait, to show
-/// that something is happening.
-pub fn ensure_android(api: &mut dyn Connector, waiting: impl FnMut()) -> Result<(), String> {
+/// stopped and waits until it runs. `waiting` is called when it has to wait, to show
+/// that something is happening, and each time that what is still to come of Android's system is
+/// another.
+pub fn ensure_android(
+    api: &mut dyn Connector,
+    waiting: impl FnMut(Option<Getting>),
+) -> Result<(), String> {
     // The service sizes Android's display from this when it starts it. It can still start
     // without: the last record, or the image's size, serves.
     if let Err(why) = crate::monitors::record_current() {
@@ -60,7 +67,7 @@ pub fn preview_boot_animation(
     logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
 ) -> Result<(), String> {
     let mut logger = Some(logger);
-    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, || {
+    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, |_| {
         if let Some(logger) = logger.take() {
             super::starting_splash::run_preview(logger);
         }
@@ -266,9 +273,13 @@ pub struct StartingWindow {
 
 impl StartingWindow {
     /// Shows the window on a thread of its own. What it showed, and how long
-    /// its frames took, goes to `logger`.
-    pub fn show(logger: Option<Arc<crate::compositor::log::CompositorLogger>>) -> StartingWindow {
-        let control = Arc::new(SplashControl::default());
+    /// its frames took, goes to `logger`. `choose` does what the user chooses in it while
+    /// Android's system comes.
+    fn show(
+        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+        choose: impl Fn(Choice) + Send + Sync + 'static,
+    ) -> StartingWindow {
+        let control = Arc::new(SplashControl::choosing(choose));
         let shared = Arc::clone(&control);
         let thread = thread::Builder::new()
             .name("dsa-app-window-starting".into())
@@ -296,6 +307,67 @@ impl StartingWindow {
         // Closed as soon as it is open, if it is not yet; the thread ends once it has gone.
         self.control.close();
         let _ = thread.join();
+    }
+}
+
+/// The starting window of something the user opened, once it has to wait for Android, and whether they gave it up there.
+pub struct Waiting {
+    window: Option<StartingWindow>,
+    is_cancelled: Arc<AtomicBool>,
+    /// The service's pipe.
+    api: String,
+    logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+}
+
+impl Waiting {
+    pub fn new(
+        api: &str,
+        logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
+    ) -> Waiting {
+        Waiting {
+            window: None,
+            is_cancelled: Arc::default(),
+            api: api.to_owned(),
+            logger,
+        }
+    }
+
+    /// Shows the window when it is not there yet, with what is still to come of Android's system.
+    pub fn show(&mut self, getting: Option<Getting>) {
+        let window = self.window.get_or_insert_with(|| {
+            let (is_cancelled, api) = (Arc::clone(&self.is_cancelled), self.api.clone());
+            StartingWindow::show(self.logger.clone(), move |choice| {
+                if choice == Choice::Cancel {
+                    is_cancelled.store(true, Ordering::Release);
+                }
+                let api = api.clone();
+                // The window waits for nobody's answer.
+                let asked = thread::Builder::new()
+                    .name("dsa-app-window-choice".into())
+                    .spawn(move || {
+                        let mut api = crate::pipe::NamedPipeConnector { name: api };
+                        if let Err(why) = starting_note::answer(&mut api, BUILD, choice) {
+                            eprintln!(
+                                "{BUILD}: the service was not told what the user chose: {why}"
+                            );
+                        }
+                    });
+                if let Err(why) = asked {
+                    eprintln!("{BUILD}: the service is not told what the user chose: {why}");
+                }
+            })
+        });
+        window.control.tell(getting);
+    }
+
+    /// The window, which goes with whoever has it.
+    pub fn take(&mut self) -> Option<StartingWindow> {
+        self.window.take()
+    }
+
+    /// Whether the user gave it up, so that nothing went wrong when it did not open.
+    pub fn is_cancelled(&self) -> bool {
+        self.is_cancelled.load(Ordering::Acquire)
     }
 }
 

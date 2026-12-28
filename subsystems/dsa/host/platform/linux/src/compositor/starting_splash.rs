@@ -39,16 +39,18 @@
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::boot_animation::{self, raster::Rasterizer, Frame, FrameStats};
 use dsa_host_core::compositor::boot_splash::{self, SplashPurpose};
 use dsa_host_core::compositor::caption::{
-    scaled, title_bar_hit, CaptionButton, CaptionHit, CaptionLayout, CaptionState, CaptionTone,
-    TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
+    scaled, title_bar_hit, CaptionButton, CaptionHit, CaptionLayout, CaptionPalette, CaptionState,
+    CaptionTone, TitleBarHit, TitleBarMode, TITLE_TEXT_AT_100,
 };
+use dsa_host_core::compositor::starting_note::{self, Choice, DrawnNote};
+use dsx_process::getting::Getting;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -101,12 +103,25 @@ enum BandAction {
 pub struct StartingWindow {
     stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
+    is_cancelled: Arc<AtomicBool>,
 }
+
+/// Does what the user chooses while Android's system comes.
+type Chooses = Box<dyn Fn(Choice) + Send>;
 
 impl StartingWindow {
     /// Shows the window on a thread of its own. When the desktop has no Wayland display,
-    /// nothing is shown and the launch goes on.
-    pub fn show() -> StartingWindow {
+    /// nothing is shown and the launch goes on. `choose` does what the user chooses in it while
+    /// Android's system comes, and must not take long.
+    pub fn show(choose: impl Fn(Choice) + Send + 'static) -> StartingWindow {
+        let is_cancelled = Arc::new(AtomicBool::new(false));
+        let cancels = Arc::clone(&is_cancelled);
+        let choose: Chooses = Box::new(move |choice| {
+            if choice == Choice::Cancel {
+                cancels.store(true, Ordering::Release);
+            }
+            choose(choice);
+        });
         let stop = match Stop::new() {
             Ok(stop) => Arc::new(stop),
             Err(why) => {
@@ -115,6 +130,7 @@ impl StartingWindow {
                 return StartingWindow {
                     stop: Arc::new(Stop::never()),
                     thread: None,
+                    is_cancelled,
                 };
             }
         };
@@ -122,12 +138,29 @@ impl StartingWindow {
         let thread = std::thread::Builder::new()
             .name("dsa-starting-window".into())
             .spawn(move || {
-                if let Err(why) = run(SplashPurpose::Launch, &shared) {
+                if let Err(why) = run(SplashPurpose::Launch, &shared, &choose) {
                     super::session::log(&format!("the starting window is not shown: {why}"));
                 }
             })
             .ok();
-        StartingWindow { stop, thread }
+        StartingWindow {
+            stop,
+            thread,
+            is_cancelled,
+        }
+    }
+
+    /// Says what of Android's system is still to come, or that nothing is.
+    pub fn tell(&self, getting: Option<Getting>) {
+        let mut now = (self.stop.getting.lock()).unwrap_or_else(PoisonError::into_inner);
+        if std::mem::replace(&mut *now, getting) != getting {
+            self.stop.wake();
+        }
+    }
+
+    /// Whether the user gave the start up in it.
+    pub fn is_cancelled(&self) -> bool {
+        self.is_cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -135,7 +168,7 @@ impl StartingWindow {
 /// it, for the settings app's About page. Android is not started and the service is not asked
 /// anything.
 pub fn run_preview() -> Result<(), String> {
-    run(SplashPurpose::Preview, &Stop::never())
+    run(SplashPurpose::Preview, &Stop::never(), &|_| {})
 }
 
 /// How the launch tells the window's loop to fade out and close: a flag, and an eventfd the
@@ -144,6 +177,8 @@ struct Stop {
     asked: AtomicBool,
     /// The eventfd; `None` for a window nothing outside stops (the preview).
     wake: Option<OwnedFd>,
+    /// What of Android's system is still to come, as the launch said last.
+    getting: Mutex<Option<Getting>>,
 }
 
 impl Stop {
@@ -161,6 +196,7 @@ impl Stop {
             asked: AtomicBool::new(false),
             // SAFETY: the eventfd just made, which nothing else owns.
             wake: Some(unsafe { OwnedFd::from_raw_fd(raw) }),
+            getting: Mutex::default(),
         })
     }
 
@@ -169,12 +205,18 @@ impl Stop {
         Stop {
             asked: AtomicBool::new(false),
             wake: None,
+            getting: Mutex::default(),
         }
     }
 
     /// Asks the loop to stop and wakes it.
     fn ask(&self) {
         self.asked.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Wakes the loop, which looks at what is said.
+    fn wake(&self) {
         if let Some(wake) = &self.wake {
             let one = 1u64.to_ne_bytes();
             // SAFETY: writes 8 bytes to the eventfd this owns. It can only fail when the
@@ -255,6 +297,8 @@ fn wake_after(
 
 /// `KEY_ESC` of `linux/input-event-codes.h`, as `wl_keyboard` reports it.
 const KEY_ESC: u32 = 1;
+/// `KEY_ENTER` and `KEY_KPENTER`.
+const KEY_ENTER: [u32; 2] = [28, 96];
 
 impl Drop for StartingWindow {
     fn drop(&mut self) {
@@ -294,9 +338,20 @@ struct State {
     /// Whether Esc closes the window; only then is the keyboard taken.
     escape_closes: bool,
     keyboard: Option<WlKeyboard>,
+    /// Whether the seat has one to take.
+    has_keyboard: bool,
+    /// What is said while Android's system comes, and what the user chose of it.
+    note: DrawnNote,
+    chosen: Vec<Choice>,
 }
 
 impl State {
+    /// The logical point (`x`, `y`) in the buffer's pixels, which what is said is drawn in.
+    fn pixel(&self, (x, y): (f64, f64)) -> (i32, i32) {
+        let scale = f64::from(self.scale.max(1));
+        ((x * scale) as i32, (y * scale) as i32)
+    }
+
     /// What the logical point (`x`, `y`) of the window is on: the band's icon, its drag area,
     /// a caption button, or the animation.
     fn hit(&self, (x, y): (f64, f64)) -> Option<TitleBarHit> {
@@ -326,12 +381,18 @@ impl State {
             self.hovered = button;
             self.dirty = true;
         }
+        let at = at.map(|at| self.pixel(at));
+        self.dirty |= self.note.hover(at);
     }
 
     /// A press at `at` (logical units), with `serial`: the left button or a touch (`menu`
     /// false), or the right button.
     fn press(&mut self, serial: u32, at: (f64, f64), menu: bool) {
         let point = (at.0 as i32, at.1 as i32);
+        if !menu && self.note.press(self.pixel(at)) {
+            self.dirty = true;
+            return;
+        }
         match self.hit(at) {
             Some(TitleBarHit::SystemMenu) => self
                 .actions
@@ -352,6 +413,12 @@ impl State {
 
     /// The press ends at `at`: a button pressed and let go over itself does its work.
     fn release(&mut self, at: Option<(f64, f64)>) {
+        if self.note.is_pressed() {
+            let at = at.map(|at| self.pixel(at));
+            self.chosen.extend(self.note.release(at));
+            self.dirty = true;
+            return;
+        }
         let Some(pressed) = self.pressed.take() else {
             return;
         };
@@ -523,7 +590,7 @@ fn announce(
     shared
 }
 
-fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
+fn run(purpose: SplashPurpose, stop: &Stop, choose: &dyn Fn(Choice)) -> Result<(), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<State>(&connection)
@@ -595,7 +662,12 @@ fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
         touch: None,
         escape_closes: purpose.closes_on_escape(),
         keyboard: None,
+        has_keyboard: false,
+        note: DrawnNote::default(),
+        chosen: Vec::new(),
     };
+    // What a screen reader was told: the kind of thing, and not each step of it.
+    let mut note_told = None;
     let mut band_pixels: Option<(BandKey, Vec<u8>)> = None;
     let mut title_text: Option<((u32, u32), Vec<u8>)> = None;
     let animation = match boot_animation::embedded() {
@@ -621,6 +693,23 @@ fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
         .checked_sub(every)
         .unwrap_or_else(Instant::now);
     loop {
+        let getting = *stop.getting.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.note.say(starting_note::note(getting, language)) {
+            state.dirty = true;
+            let kind = getting.map(|getting| (getting.away, state.note.note().is_some()));
+            if std::mem::replace(&mut note_told, kind) != kind {
+                let mut facts =
+                    crate::accessibility::objects::splash_window_facts(purpose, language);
+                if let Some(note) = state.note.note() {
+                    facts.title = note.accessible_name();
+                }
+                access.sync(ACCESS_KEY, facts);
+            }
+            // Esc and Enter choose, so the keyboard is taken as there is something to choose.
+            if let (Some(seat), true, None) = (&seat, state.has_keyboard, &state.keyboard) {
+                state.keyboard = Some(seat.get_keyboard(&qh, ()));
+            }
+        }
         if fade.is_none() && (stop.asked() || state.closed) {
             // The preview has no app's window to fade into: it goes at once.
             if reduce_motion || !state.configured || !purpose.fades_on_close() {
@@ -729,6 +818,22 @@ fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
             if let Some((_, band)) = &band_pixels {
                 draw_band_over(&mut pixels, band);
             }
+            let palette = CaptionPalette::of(tone);
+            let mut mask = |line: &str, (width, height): (u32, u32)| {
+                let px = f64::from(scaled(TITLE_TEXT_AT_100, dpi));
+                let line = text.as_ref()?.line(line, px, Some(width))?;
+                Some(place_text(&line, width, height))
+            };
+            state.note.refresh(view, dpi, eyes, &palette, &mut mask);
+            if let Some((note, place, _)) = state.note.drawn() {
+                let row = place.width as usize * 4;
+                for (at, note) in note.chunks_exact(row.max(4)).enumerate() {
+                    let from = ((place.y as usize + at) * view.0 as usize + place.x as usize) * 4;
+                    if let Some(under) = pixels.get_mut(from..from + row) {
+                        draw_band_over(under, note);
+                    }
+                }
+            }
             target.write(&pixels, fade_left.unwrap_or(1.0));
             stats.add(build, drawn.elapsed());
             surface.set_buffer_scale(scale as i32);
@@ -765,6 +870,11 @@ fn run(purpose: SplashPurpose, stop: &Stop) -> Result<(), String> {
         queue
             .dispatch_pending(&mut state)
             .map_err(|error| format!("a Wayland event could not be handled: {error}"))?;
+        for choice in std::mem::take(&mut state.chosen) {
+            choose(choice);
+            // Whoever gives up is done with the window.
+            state.closed |= choice == Choice::Cancel;
+        }
         for action in std::mem::take(&mut state.actions) {
             match (action, seat.as_ref()) {
                 (BandAction::Move(serial), Some(seat)) => toplevel._move(seat, serial),
@@ -853,8 +963,9 @@ impl Dispatch<WlSeat, ()> for State {
         if capabilities.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
             state.touch = Some(seat.get_touch(qh, ()));
         }
-        if state.escape_closes
-            && capabilities.contains(wl_seat::Capability::Keyboard)
+        state.has_keyboard = capabilities.contains(wl_seat::Capability::Keyboard);
+        if (state.escape_closes || state.note.note().is_some())
+            && state.has_keyboard
             && state.keyboard.is_none()
         {
             state.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -871,16 +982,27 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &Connection,
         _: &QueueHandle<State>,
     ) {
-        // Esc closes the preview; the keymap's file is let go as it comes, as no other key
-        // is read.
-        if let wl_keyboard::Event::Key {
-            key: KEY_ESC,
+        // Esc closes the preview, and gives up while Android's system comes, when Enter tries
+        // again. The keymap's file is let go as it comes, as no other key is read.
+        let wl_keyboard::Event::Key {
+            key,
             state: WEnum::Value(wl_keyboard::KeyState::Pressed),
             ..
         } = event
-        {
-            state.closed = true;
-        }
+        else {
+            return;
+        };
+        let choice = match key {
+            KEY_ESC if state.escape_closes => {
+                state.closed = true;
+                return;
+            }
+            KEY_ESC => Choice::Cancel,
+            key if KEY_ENTER.contains(&key) => Choice::Retry,
+            _ => return,
+        };
+        let chosen = state.note.note().and_then(|note| note.by_key(choice));
+        state.chosen.extend(chosen);
     }
 }
 
@@ -917,6 +1039,7 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::Leave { .. } => {
                 state.pointer_at = None;
                 state.hover(None);
+                state.note.release(None);
                 if state.pressed.take().is_some() {
                     state.dirty = true;
                 }
@@ -978,6 +1101,7 @@ impl Dispatch<WlTouch, ()> for State {
             }
             wl_touch::Event::Cancel => {
                 state.touch_at = None;
+                state.note.release(None);
                 if state.pressed.take().is_some() {
                     state.dirty = true;
                 }

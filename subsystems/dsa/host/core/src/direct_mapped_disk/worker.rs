@@ -42,6 +42,7 @@ use dsx_files::pieces::PIECE;
 
 use super::apps::Apps;
 use super::coming::{is_in_pieces, Coming, Remotes};
+use super::getting;
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
 use crate::queue::{Bell, Bells};
@@ -139,6 +140,8 @@ pub struct DirectMappedImages {
     only: OnceLock<Weak<ImageStore>>,
     /// What is still to come of each image that came here since the service started.
     left: Arc<Mutex<Left>>,
+    /// Who waits for the rest of an image that Android starts from, by its version.
+    fetches: Mutex<HashMap<String, Weak<getting::Shared>>>,
     /// The images whose disk Android has now and whose start is not over, by their versions.
     pub(super) looked: Mutex<HashMap<String, Looked>>,
     /// Reads where an image's pieces are.
@@ -204,6 +207,7 @@ impl DirectMappedImages {
             only: OnceLock::new(),
             left: Arc::default(),
             looked: Mutex::default(),
+            fetches: Mutex::default(),
             remotes,
             reconnects,
         });
@@ -584,17 +588,40 @@ impl DirectMappedImages {
         let pieces = coming.by.pieces();
         let kept = pieces.keep(&coming.needed, true);
         kept.map_err(|why| Failure::Failed(format!("noting what stays of the disk: {why}")))?;
-        let Some(left) = self.store.missing(version, dir) else {
-            return Ok(());
+        let left = match coming.needed.is_empty() {
+            true => self.store.missing(version, dir).unwrap_or_default(),
+            // Known without another look at the index: each of these has something in it.
+            false => {
+                let here = pieces.here();
+                let missing = coming.needed.iter().filter(|piece| !here.has(**piece));
+                missing.copied().collect()
+            }
         };
         let is_all = left.is_empty();
         self.lock_left().insert(version.to_owned(), left.clone());
+        let waits = self.fetch_of(version);
+        let waits = move || waits.as_ref().and_then(Weak::upgrade);
         if is_all {
+            if let Some(waits) = waits() {
+                waits.is_over();
+            }
             return Ok(());
+        }
+        if let Some(waits) = waits() {
+            let (all_left, by) = (Arc::clone(&self.left), Arc::downgrade(&coming.by));
+            let version = version.to_owned();
+            waits.retry_with(Box::new(move || {
+                let left = all_left.lock().unwrap_or_else(|e| e.into_inner());
+                let left = left.get(&version).cloned().unwrap_or_default();
+                if let Some(by) = by.upgrade() {
+                    by.try_again();
+                    by.have(left.into_iter());
+                }
+            }));
         }
         let (all_left, by) = (Arc::clone(&self.left), Arc::downgrade(&coming.by));
         let (log, told) = (Arc::clone(&self.log), Arc::clone(&self.told));
-        let version = version.to_owned();
+        let (version, store) = (version.to_owned(), self.store.clone());
         coming.by.on_came(move || {
             let Some(by) = by.upgrade() else {
                 return;
@@ -605,7 +632,12 @@ impl DirectMappedImages {
                     return;
                 };
                 left.retain(|piece| !by.pieces().has(*piece));
-                if !left.is_empty() {
+                let left = left.len();
+                drop(all_left);
+                if left > 0 {
+                    if let Some(waits) = waits() {
+                        waits.rest(getting::bytes_of(left), &by, |bytes| store.has_room(bytes));
+                    }
                     return;
                 }
             }
@@ -615,9 +647,10 @@ impl DirectMappedImages {
             log(&format!(
                 "direct-mapped: all that a start of {version} may need is here; Android starts without a connection"
             ));
-            if let Some(told) = &*told.lock().unwrap_or_else(|e| e.into_inner()) {
-                told.ring();
+            if let Some(waits) = waits() {
+                waits.is_over();
             }
+            ring(&told);
         });
         // Where nobody says which those are, all of the disk would come for it.
         if !coming.needed.is_empty() {
@@ -640,6 +673,12 @@ impl DirectMappedImages {
             }
         };
         (left > 0).then_some(left as u64 * PIECE)
+    }
+
+    pub(super) fn fetches(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, Weak<getting::Shared>>> {
+        self.fetches.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_left(&self) -> std::sync::MutexGuard<'_, Left> {
@@ -693,12 +732,23 @@ impl DirectMappedImages {
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
+        self.come_before(version, dir, false, progress, stop)
+    }
+
+    fn come_before(
+        &self,
+        version: &str,
+        dir: &Path,
+        all: bool,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
         let mut log = self.progress_log(version);
         let mut both = |so_far: &Progress| {
             log(so_far);
             progress(so_far);
         };
-        let came = (self.store).come_ahead(version, dir, &self.remotes, &mut both, stop);
+        let came = (self.store).come_ahead(version, dir, &self.remotes, all, &mut both, stop);
         if came.is_ok() {
             self.tell();
         }
@@ -710,7 +760,8 @@ impl DirectMappedImages {
     fn come_ahead(&self, version: &str, dir: &Path) -> Option<bool> {
         // A start that waits for it goes on with it itself.
         let stops = || self.stopping() || self.boot_waits();
-        match self.come_for(version, dir, &mut |_| {}, &stops) {
+        // With all that a start may need, so that the first one waits for nothing.
+        match self.come_before(version, dir, true, &mut |_| {}, &stops) {
             Ok(()) => Some(true),
             Err(Failure::Stopped) => None,
             Err(why) => {

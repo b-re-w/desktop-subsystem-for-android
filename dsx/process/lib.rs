@@ -59,6 +59,7 @@
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
 //! - `stand_in`: the process beside an app on Linux that finishes the kernel's work in its compartment
 //!   when the app has ended or stands still.
+//! - [`getting`]: how far it is with what a guest's start still gets of its system.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
@@ -150,6 +151,7 @@ pub mod follower;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "follows.mingw.rs"]
 pub mod follows;
+pub mod getting;
 #[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
 #[path = "group.linux.rs"]
 pub mod group;

@@ -22,6 +22,7 @@ use dsx_hal::location::{Fix, LocationEvent, Wanted};
 use dsx_hal::print::{
     self, Duplex, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
 };
+use dsx_process::getting::Getting;
 use dsx_process::session::SessionState;
 use dsx_protocol::control;
 use dsx_protocol::host_api::types::{
@@ -73,6 +74,10 @@ pub trait UserGuest: Send + Sync {
     fn last_reason(&self) -> Option<String>;
     /// What keeps it from being ready, and what to do, while something does.
     fn problem(&self) -> Option<String> {
+        None
+    }
+    /// What of its system is still on its way to this computer, while its start waits for that.
+    fn getting(&self) -> Option<Getting> {
         None
     }
     fn start(&self);
@@ -4024,6 +4029,7 @@ fn status<U: ?Sized + UserGuest>(android: &U) -> response::Body {
         last_reason: android.last_reason().unwrap_or_default(),
         update_notice: android.update_notice().unwrap_or_default(),
         problem: android.problem().unwrap_or_default(),
+        coming: android.getting().map(crate::status::getting_to_wire),
         program_update: android.program_update().map(|progress| progress.to_wire()),
     })
 }
@@ -4036,6 +4042,7 @@ fn status_now<U: ?Sized + UserGuest>(android: &U) -> crate::status::StatusNow<U:
         vm_id: android.vm_id(),
         update_notice: android.update_notice(),
         problem: android.problem(),
+        getting: android.getting(),
         program_update: android.program_update(),
     }
 }

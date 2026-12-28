@@ -1526,11 +1526,12 @@ pub fn run() -> Result<(), String> {
 pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut client = connect()?;
     let mut starting = None;
-    client
-        .ensure_running(Duration::from_secs(120), watch_status, |_| {
-            show_starting(&mut starting)
-        })
-        .map_err(|error| error.to_string())?;
+    let running = client.ensure_running(Duration::from_secs(120), watch_status, |status| {
+        show_starting(&mut starting, status.getting)
+    });
+    if let Err(why) = running {
+        return ended(&starting, &why);
+    }
     let watch = starting.as_ref().and_then(|_| watch_for_window(package));
     let launched = client
         .launch_shortcut(package, id)
@@ -1586,9 +1587,45 @@ fn fade_into_app(
 }
 
 /// Shows the window with the boot animation the first time a launch has to wait for Android.
-fn show_starting(starting: &mut Option<super::starting_splash::StartingWindow>) {
-    if starting.is_none() {
-        *starting = Some(super::starting_splash::StartingWindow::show());
+/// It says what is still to come of Android's system, and there the user may give the start up.
+fn show_starting(
+    starting: &mut Option<super::starting_splash::StartingWindow>,
+    getting: Option<dsx_process::getting::Getting>,
+) {
+    use dsa_host_core::compositor::starting_note;
+    let window = starting.get_or_insert_with(|| {
+        super::starting_splash::StartingWindow::show(|choice| {
+            // The window waits for nobody's answer.
+            let asked = std::thread::Builder::new()
+                .name("dsa-starting-choice".into())
+                .spawn(move || {
+                    if let Err(why) = starting_note::answer(&mut connector(), BUILD, choice) {
+                        log(&format!(
+                            "the service was not told what the user chose: {why}"
+                        ));
+                    }
+                });
+            if let Err(why) = asked {
+                log(&format!(
+                    "the service is not told what the user chose: {why}"
+                ));
+            }
+        })
+    });
+    window.tell(getting);
+}
+
+/// How a launch ends whose Android does not run. When the user gave it up, nothing went wrong.
+fn ended(
+    starting: &Option<super::starting_splash::StartingWindow>,
+    why: &dsa_host_core::host_api::ClientError,
+) -> Result<(), String> {
+    let is_cancelled = starting
+        .as_ref()
+        .is_some_and(|window| window.is_cancelled());
+    match is_cancelled {
+        true => Ok(()),
+        false => Err(why.to_string()),
     }
 }
 
@@ -1598,11 +1635,12 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
     match action {
         "--launch" => {
             let mut starting = None;
-            client
-                .ensure_running(Duration::from_secs(120), watch_status, |_| {
-                    show_starting(&mut starting)
-                })
-                .map_err(|error| error.to_string())?;
+            let running = client.ensure_running(Duration::from_secs(120), watch_status, |status| {
+                show_starting(&mut starting, status.getting)
+            });
+            if let Err(why) = running {
+                return ended(&starting, &why);
+            }
             let watch = starting.as_ref().and_then(|_| watch_for_window(package));
             let launched = client
                 .launch_app(package)

@@ -15,6 +15,7 @@ pub mod caption;
 pub use dsx_base::ui_text::pin_shortcut;
 pub use dsx_window::ui_text::{key_map, key_map_kinds, key_map_theme};
 pub mod stack_tray;
+pub mod starting_note;
 /// The words of the items DSA adds to a task window's menu (the shared core's), under the
 /// names DSA's hosts use.
 pub mod window_menu {

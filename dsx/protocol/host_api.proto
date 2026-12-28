@@ -133,6 +133,8 @@ message StatusChange {
   string problem = 5;
   // Where an update of DSA itself stands, as Status.program_update says it.
   ProgramUpdateProgress program_update = 6;
+  // What of its system is still to come, as Status.coming says it.
+  SystemComing coming = 7;
 }
 
 // Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
@@ -2747,6 +2749,31 @@ message Status {
   // Where an update of DSA itself stands. Absent when this service does not update DSA, and
   // from a service older than this field.
   ProgramUpdateProgress program_update = 5;
+  // What of Android's system is still on its way to this computer, while its start waits for
+  // that. Absent when nothing is.
+  SystemComing coming = 6;
+}
+
+// Why nothing comes of Android's system now.
+enum SystemComingWait {
+  // It comes.
+  SYSTEM_COMING_WAIT_UNSPECIFIED = 0;
+  // The computer has no connection. It goes on by itself with the next one.
+  SYSTEM_COMING_WAIT_CONNECTION = 1;
+  // The server does not answer. StartSession has it asked once more.
+  SYSTEM_COMING_WAIT_SERVER = 2;
+  // The host's disk has no room for it. StartSession has it tried once more.
+  SYSTEM_COMING_WAIT_ROOM = 3;
+}
+
+// What of Android's system is still on its way to this computer. A start that waits for it is
+// ended with StopSession; what came stays.
+message SystemComing {
+  // How many bytes of the disk. 0 while that is not known.
+  uint64 bytes_left = 1;
+  // How long that takes at the pace so far. 0 while no pace is known.
+  uint32 seconds_left = 2;
+  SystemComingWait waits_for = 3;
 }
 
 // The answer to UpdateProgram.

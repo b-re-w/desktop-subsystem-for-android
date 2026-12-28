@@ -1342,6 +1342,13 @@ impl Bringing {
         lock(&self.state).away.len()
     }
 
+    /// Whether nothing is on its way, nor waits for that.
+    pub fn is_idle(&self) -> bool {
+        let state = lock(&self.state);
+        let is_quiet = state.getting == 0 && !state.is_queued && !state.is_wanted();
+        is_quiet && state.later.is_empty() && state.away.is_empty()
+    }
+
     /// Asks again for the pieces that wait for a connection, and has those come that were on their way as it
     /// went.
     pub fn try_again(self: &Arc<Self>) {

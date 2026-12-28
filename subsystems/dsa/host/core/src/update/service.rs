@@ -1311,6 +1311,10 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::last_reason(&*self.session)
     }
 
+    fn getting(&self) -> Option<dsx_process::getting::Getting> {
+        UserGuest::getting(&*self.session)
+    }
+
     fn problem(&self) -> Option<String> {
         if self.rollback.running() {
             return Some(ROLLING_BACK.into());

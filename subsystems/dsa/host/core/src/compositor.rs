@@ -32,6 +32,7 @@ pub mod gpu_reset;
 pub mod overlay_windows;
 pub mod own_windows;
 pub mod robot_head;
+pub mod starting_note;
 pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;

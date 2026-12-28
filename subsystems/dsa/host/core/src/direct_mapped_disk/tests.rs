@@ -2792,6 +2792,63 @@ fn x_fr37_what_another_start_may_need_comes_while_android_runs() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The first start of an image has Android run with what a start reads, and tells of the rest until it is there. One
+/// that was up already waits for nothing and asks nobody.
+#[test]
+fn x_fr37_a_first_start_waits_for_the_rest_and_a_later_one_for_nothing() {
+    let root = scratch("comes-rest");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &[48]);
+    // The index says that a start may need every piece that is published.
+    let path = dir.join(coming::INDEX_FILE);
+    let mut index = fs::read(&path).unwrap();
+    index.copy_within(20..24, 28);
+    fs::write(&path, index).unwrap();
+    let (images, tells) = maker(&root, &server);
+    let get = || {
+        let (tell, news) = std::sync::mpsc::channel();
+        let changed = crate::session::PrerequisiteChange::new(move || {
+            let _ = tell.send(());
+        });
+        (images.get_ready("1", &dir, "somebody", changed), news)
+    };
+    let (fetch, news) = get();
+    let fetch = fetch.unwrap();
+    heard(&news, || fetch.may_begin());
+    let left = |fetch: &getting::Fetch| fetch.now().and_then(|now| now.left);
+    assert!(left(&fetch).is_some_and(|left| left > 0));
+    assert!(images.store.needed_left("1", &dir) > 0);
+    // Nobody can be asked for the rest at first, and the user has it asked for again.
+    server.answers.store(0, Ordering::SeqCst);
+    let coming = images.come("1", &dir, "somebody").unwrap();
+    let away = || fetch.now().and_then(|now| now.away);
+    heard(&news, || away().is_some());
+    server.answers.store(usize::MAX, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    while fetch.now().is_some() {
+        // What fails meanwhile hears of the connection the next time.
+        for tell in tells.lock().unwrap().iter() {
+            tell(true);
+        }
+        fetch.again();
+        assert!(began.elapsed() < Duration::from_secs(60), "it stays away");
+        std::thread::yield_now();
+    }
+    assert_eq!(images.store.needed_left("1", &dir), 0);
+    drop(coming);
+    assert!(get().0.is_none(), "all is there");
+
+    // It was up, which counts whatever the index says now.
+    let disk = images.store.folder().join("pieces/1/system.img.started");
+    fs::write(disk, []).unwrap();
+    fs::remove_file(&path).unwrap();
+    let asked = server.asked.load(Ordering::SeqCst);
+    assert!(get().0.is_none());
+    assert_eq!(server.asked.load(Ordering::SeqCst), asked);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// On a full disk the apps go that were not used for longest, and what a start needs stays: what the image says of it,
 /// and what a start on this computer read besides.
 #[test]
