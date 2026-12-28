@@ -24,7 +24,7 @@ use dsx_syscall::pass::{self, arch_word, bpf, Instruction, Processor, VERDICT_AL
 use std::ffi::c_long;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -50,6 +50,10 @@ pub enum Question {
     /// The way for a request to a proxy.
     Proxy = 2,
 }
+
+/// In the place of a question: what came with it is where the program asks for its sockets
+/// ([`crate::contain::host::asks`]).
+const SOCKETS: u8 = u8::MAX;
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
@@ -145,6 +149,10 @@ impl Running {
         let (socket, theirs) = names::pair()?;
         // Nothing happens between the fork and the program, so the host makes no copy of this
         // process's map for it.
+        if let Some(place) = crate::contain::host::asks::place() {
+            // It is the first that the program is told.
+            crate::handover::send(&socket, &[SOCKETS], Some(place))?;
+        }
         let mut child = Command::new(program)
             .arg(ANSWERS)
             .stdin(Stdio::from(theirs))
@@ -319,6 +327,15 @@ pub(crate) fn run() -> i32 {
         // SAFETY: the socket is this process's own, and only this thread reads it.
         let came = unsafe { crate::handover::receive(questions, 3, false) };
         let Some((kind, pipe)) = came else { break };
+        if kind[0] == SOCKETS {
+            if let Some(place) = pipe {
+                // It stays open for as long as the program runs.
+                if let Err(error) = crate::contain::host::asks::over(place.into_raw_fd()) {
+                    eprintln!("no server is asked for a guest process: {error}");
+                }
+            }
+            continue;
+        }
         *locked(&open.count) += 1;
         let one = One(open.clone(), questions);
         let Some(pipe) = pipe else { continue };

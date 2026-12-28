@@ -180,6 +180,13 @@ impl Container {
         self.0.admit_connecting(place)
     }
 
+    /// Has the program make its sockets on the host's network by asking for each itself, where its calls would be
+    /// stopped for them: the kernel's program does so. No thread inside is below a listener then.
+    #[cfg(target_os = "linux")]
+    pub fn asks_for_sockets(&self) {
+        self.0.asks_for_sockets();
+    }
+
     /// Takes back what [`Container::admit`], [`Container::admit_kernel`] or
     /// [`Container::admit_writing`] gave for `folder`.
     pub fn dismiss(&self, folder: &Path) -> Result<()> {

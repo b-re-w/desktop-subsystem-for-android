@@ -114,6 +114,9 @@ use crate::keys::can_be_off as keys_off;
 /// keeps the signal that asks for the memory from every thread: it is read from a descriptor
 /// ([`tell_memory_when_asked`]), and each thread made after this keeps it blocked too.
 pub fn prepare() {
+    if let Err(why) = crate::contain::host::asks::begin() {
+        eprintln!("the guest has no sockets on the host's network: {why}");
+    }
     // SAFETY: a plain question.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let maps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
@@ -250,6 +253,11 @@ pub fn while_inside(
 
 /// Lets the container's programs connect to the host's programs at `places`.
 pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()> {
+    // The first process of a container on the host's network hears of the sockets made inside by a listener
+    // otherwise, below which no guest thread may have one.
+    if dsx_syscall::hand::possible().is_ok() {
+        container.asks_for_sockets();
+    }
     (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
 }
 

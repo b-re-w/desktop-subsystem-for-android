@@ -93,7 +93,13 @@ pub(super) fn allowed(family: i32, protocol: i32) -> bool {
 pub(super) unsafe fn serve(handoff: i32, program: libc::pid_t) {
     // SAFETY: the caller's contract; plain calls on this frame's own.
     unsafe {
-        let listener = receive(handoff);
+        let mut first = [0i32; 3];
+        let (length, came) = receive(handoff, &mut first);
+        if length == std::mem::size_of_val(&first) {
+            // The program asks for each socket itself.
+            return serve_asked(handoff, first, came);
+        }
+        let listener = came;
         libc::close(handoff);
         if listener < 0 {
             // The program ended before it had its filter.
@@ -140,6 +146,61 @@ pub(super) unsafe fn serve(handoff: i32, program: libc::pid_t) {
     }
 }
 
+/// Makes the sockets that the program asks for over `handoff` ([`super::asks`]), from the one it asked `first`,
+/// whose answer goes over `answers`, until no process has the other end.
+///
+/// # Safety
+///
+/// As [`serve`].
+unsafe fn serve_asked(handoff: i32, mut asked: [i32; 3], mut answers: i32) {
+    // SAFETY: the caller's contract; plain calls on this frame's own.
+    unsafe {
+        loop {
+            if answers >= 0 {
+                let made = make_one(asked);
+                let (fd, error) = made.map_or_else(|error| (-1, error), |fd| (fd, 0));
+                say(answers, &[error], fd);
+                if fd >= 0 {
+                    libc::close(fd);
+                }
+                libc::close(answers);
+            }
+            let (length, came) = receive(handoff, &mut asked);
+            if length == 0 {
+                break;
+            }
+            answers = came;
+            if length != std::mem::size_of_val(&asked) && answers >= 0 {
+                libc::close(answers);
+                answers = -1;
+            }
+        }
+        libc::close(handoff);
+    }
+}
+
+/// The socket of this family, kind and protocol, or the error's number.
+fn make_one([family, kind, protocol]: [i32; 3]) -> Result<i32, i32> {
+    if !allowed(family, protocol) {
+        return Err(if matches!(family, libc::AF_INET | libc::AF_INET6) {
+            libc::EPROTONOSUPPORT
+        } else {
+            libc::ENOSYS
+        });
+    }
+    // SAFETY: plain values.
+    let made = unsafe { libc::socket(family, kind, protocol) };
+    if made < 0 {
+        // SAFETY: the calling thread's own.
+        return Err(unsafe { *libc::__errno_location() });
+    }
+    if family != libc::AF_NETLINK {
+        // SAFETY: made just now, of that family.
+        unsafe { quiet(made, family) };
+    }
+    Ok(made)
+}
+
 /// Answers one call that stopped.
 ///
 /// # Safety
@@ -160,23 +221,13 @@ unsafe fn make(listener: i32, in_one_step: &mut bool) {
             answer(listener, id, 0, libc::ENOSYS);
             return;
         }
-        if !allowed(family, protocol) {
-            let refused = if matches!(family, libc::AF_INET | libc::AF_INET6) {
-                libc::EPROTONOSUPPORT
-            } else {
-                libc::ENOSYS
-            };
-            answer(listener, id, 0, refused);
-            return;
-        }
-        let made = libc::socket(family, kind, protocol);
-        if made < 0 {
-            answer(listener, id, 0, *libc::__errno_location());
-            return;
-        }
-        if family != libc::AF_NETLINK {
-            quiet(made, family);
-        }
+        let made = match make_one([family, kind, protocol]) {
+            Ok(made) => made,
+            Err(why) => {
+                answer(listener, id, 0, why);
+                return;
+            }
+        };
         let mut added = Added {
             id,
             flags: if *in_one_step { ADD_AND_ANSWER } else { 0 },
@@ -259,10 +310,19 @@ unsafe fn answer(listener: i32, id: u64, value: i64, errno: i32) {
 ///
 /// Both are open. Only plain calls on this frame's own: it runs in a child of fork.
 pub(super) unsafe fn send(to: i32, fd: i32) -> bool {
-    let mut byte = 0u8;
+    // SAFETY: the caller's contract. A listener comes with one byte, which no question is as long as.
+    unsafe { say(to, &[0u8], fd) }
+}
+
+/// Sends `words` over the socket `to`, with the descriptor `fd` where it is one.
+///
+/// # Safety
+///
+/// As [`send`].
+pub(super) unsafe fn say<T: Copy>(to: i32, words: &[T], fd: i32) -> bool {
     let mut part = libc::iovec {
-        iov_base: std::ptr::from_mut(&mut byte).cast(),
-        iov_len: 1,
+        iov_base: words.as_ptr().cast_mut().cast(),
+        iov_len: std::mem::size_of_val(words),
     };
     let mut control = [0u64; 4];
     // SAFETY: the caller's contract; every pointer is to this frame's own.
@@ -270,27 +330,34 @@ pub(super) unsafe fn send(to: i32, fd: i32) -> bool {
         let mut message: libc::msghdr = std::mem::zeroed();
         message.msg_iov = &mut part;
         message.msg_iovlen = 1;
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) as _;
-        let header = libc::CMSG_FIRSTHDR(&message);
-        (*header).cmsg_level = libc::SOL_SOCKET;
-        (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as _;
-        std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<i32>(), fd);
-        libc::sendmsg(to, &message, libc::MSG_NOSIGNAL) == 1
+        if fd >= 0 {
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) as _;
+            let header = libc::CMSG_FIRSTHDR(&message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<i32>(), fd);
+        }
+        loop {
+            let sent = libc::sendmsg(to, &message, libc::MSG_NOSIGNAL);
+            if sent >= 0 || *libc::__errno_location() != libc::EINTR {
+                return sent == part.iov_len as isize;
+            }
+        }
     }
 }
 
-/// The descriptor that comes over `from`, or -1 where none came.
+/// What comes over `from` next: how many bytes of `into` it is, none at the end, and the descriptor that came with
+/// it, or -1. The descriptor closes as another program runs.
 ///
 /// # Safety
 ///
 /// `from` is open. Only plain calls on this frame's own: it runs in a child of fork.
-unsafe fn receive(from: i32) -> i32 {
-    let mut byte = 0u8;
+pub(super) unsafe fn receive<T: Copy>(from: i32, into: &mut [T]) -> (usize, i32) {
     let mut part = libc::iovec {
-        iov_base: std::ptr::from_mut(&mut byte).cast(),
-        iov_len: 1,
+        iov_base: into.as_mut_ptr().cast(),
+        iov_len: std::mem::size_of_val(into),
     };
     let mut control = [0u64; 4];
     // SAFETY: the caller's contract; every pointer is to this frame's own.
@@ -300,24 +367,25 @@ unsafe fn receive(from: i32) -> i32 {
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
         message.msg_controllen = std::mem::size_of_val(&control) as _;
-        loop {
+        let length = loop {
             let got = libc::recvmsg(from, &mut message, libc::MSG_CMSG_CLOEXEC);
             if got < 0 && *libc::__errno_location() == libc::EINTR {
                 continue;
             }
             if got <= 0 {
-                return -1;
+                return (0, -1);
             }
-            break;
-        }
+            break got as usize;
+        };
         let header = libc::CMSG_FIRSTHDR(&message);
         if header.is_null()
             || (*header).cmsg_level != libc::SOL_SOCKET
             || (*header).cmsg_type != libc::SCM_RIGHTS
         {
-            return -1;
+            return (length, -1);
         }
-        std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<i32>())
+        let came = std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<i32>());
+        (length, came)
     }
 }
 

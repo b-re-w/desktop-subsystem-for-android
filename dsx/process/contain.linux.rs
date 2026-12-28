@@ -76,6 +76,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 // The container's own control group.
@@ -94,6 +95,9 @@ mod keeper;
 #[path = "contain/sockets.linux.rs"]
 mod sockets;
 // The session of the user a container runs as, where another user started it.
+#[path = "contain/asks.linux.rs"]
+pub(crate) mod asks;
+
 #[path = "contain/session.linux.rs"]
 mod session;
 // The folders shown and taken away while the container runs.
@@ -180,6 +184,8 @@ pub(crate) struct Container {
     folders: Mutex<Vec<(PathBuf, Right)>>,
     /// The program of its guest processes, once it is told of.
     guests_run: Mutex<Option<PathBuf>>,
+    /// The program asks for its sockets on the host's network itself ([`asks`]).
+    asks: AtomicBool,
     /// The folders that come and go, and the containers that run which hold what they are in.
     later: later::Later,
 }
@@ -191,6 +197,7 @@ impl Container {
             user: User::this(),
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
+            asks: AtomicBool::new(false),
             later: later::Later::default(),
         })
     }
@@ -206,6 +213,7 @@ impl Container {
             user,
             folders: Mutex::new(Vec::new()),
             guests_run: Mutex::new(None),
+            asks: AtomicBool::new(false),
             later: later::Later::default(),
         })
     }
@@ -219,6 +227,13 @@ impl Container {
     /// and outside.
     pub(crate) fn identity(_name: &str) -> Result<String> {
         Ok(User::this().uid.to_string())
+    }
+
+    /// Has the program ask for its sockets on the host's network by itself ([`asks`]) rather than have its calls
+    /// stopped for them. It must do so ([`asks::begin`]), and so must what it starts that makes any. No filter of
+    /// the container's has a listener then, so a thread inside may have one.
+    pub(crate) fn asks_for_sockets(&self) {
+        self.asks.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
@@ -315,6 +330,7 @@ impl Container {
             proxy.as_ref(),
             session.as_ref(),
             self.later.plan(Path::new(ROOT))?,
+            self.asks.load(Ordering::Relaxed),
         )?;
         let shown = plan.session.as_ref().map(|planned| planned.shown.clone());
         let session = match (session, changes, shown) {
@@ -553,6 +569,8 @@ struct Plan {
     /// The seccomp filter of a container with a network of its own, and of one on the host's.
     filter: Vec<libc::sock_filter>,
     host_filter: Vec<libc::sock_filter>,
+    /// The latter has the program ask for its sockets, and no listener.
+    asks: bool,
     io: Option<(i32, i32)>,
     /// The container's `/dev`, a folder of its own, while the root is built.
     devices_at: CString,
@@ -789,6 +807,7 @@ impl Plan {
         proxy: Option<&dsx_proxy::host::Published>,
         session: Option<&session::Session>,
         later: Option<later::Planned>,
+        asks: bool,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
         let abi = landlock_abi()?;
@@ -920,6 +939,7 @@ impl Plan {
                 name != dsx_kernel::pressure::OPENER
                     && name != dsx_proxy::host::PUBLISHED
                     && name != INSIDE
+                    && name != asks::SOCKETS
             })
             .map(|(name, value)| {
                 let mut pair = name;
@@ -929,6 +949,13 @@ impl Plan {
             })
             .collect::<Result<Vec<_>>>()?;
         environment.push(c_text(OsStr::new(&format!("{INSIDE}=1")))?);
+        if asks {
+            environment.push(c_text(OsStr::new(&format!(
+                "{}={}",
+                asks::SOCKETS,
+                asks::PLACE
+            )))?);
+        }
         if let Some(opener) = opener {
             environment.push(c_text(OsStr::new(&format!(
                 "{}={opener}",
@@ -978,7 +1005,12 @@ impl Plan {
             groups,
             abi,
             filter: allowlist(false),
-            host_filter: allowlist(true),
+            host_filter: if asks {
+                allowlist_with(Some(asks::RET_TRAP))
+            } else {
+                allowlist(true)
+            },
+            asks,
             io: io.map(|(input, output)| (input.as_raw_fd(), output.as_raw_fd())),
             devices_at: c_path(&root.join("dev"))?,
             host_devices_at: c_path(
@@ -1982,7 +2014,8 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
             len: filter.len() as u16,
             filter: filter.as_ptr().cast_mut(),
         };
-        let flags = if network { sockets::NEW_LISTENER } else { 0 };
+        let listens = network && !plan.asks;
+        let flags = if listens { sockets::NEW_LISTENER } else { 0 };
         let listener = libc::syscall(
             libc::SYS_seccomp,
             libc::SECCOMP_SET_MODE_FILTER,
@@ -1992,7 +2025,7 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
         if listener < 0 {
             fail(report, Step::Filter);
         }
-        if network {
+        if listens {
             // The listener is the other process's alone: this one and the program let it go.
             if !sockets::send(handoff, listener as i32) {
                 fail(report, Step::Filter);
@@ -2013,6 +2046,10 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
             u32::MAX,
             libc::CLOSE_RANGE_CLOEXEC,
         );
+        // But the one it asks for its sockets over.
+        if network && plan.asks && libc::dup2(handoff, asks::PLACE) < 0 {
+            fail(report, Step::Io);
+        }
         if let Some(opener) = plan.opener {
             if libc::fcntl(opener, libc::F_SETFD, 0) != 0 {
                 fail(report, Step::Io);
@@ -2169,6 +2206,11 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
 /// routing socket of another protocol the same way. A multicast datagram is never looped back
 /// to the host's sockets ([`sockets::serve`] turns that off), so the option is refused.
 fn allowlist(host_network: bool) -> Vec<libc::sock_filter> {
+    allowlist_with(host_network.then_some(sockets::RET_USER_NOTIF))
+}
+
+/// [`allowlist`], with the filter's word for a socket of the host's network where the container is on it.
+fn allowlist_with(host_socket: Option<u32>) -> Vec<libc::sock_filter> {
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
@@ -2265,7 +2307,7 @@ fn allowlist(host_network: bool) -> Vec<libc::sock_filter> {
     ]);
     // socket on the host's network: a local one here, an IPv4, IPv6 or routing one made
     // outside.
-    if host_network {
+    if let Some(verdict) = host_socket {
         filter.extend([
             jump(libc::BPF_JEQ, libc::SYS_socket as u32, 0, 8),
             ld(ARG0),
@@ -2275,7 +2317,7 @@ fn allowlist(host_network: bool) -> Vec<libc::sock_filter> {
             jump(libc::BPF_JEQ, libc::AF_NETLINK as u32, 2, 0),
             ret(RET_ENOSYS),
             ret(RET_ALLOW),
-            ret(sockets::RET_USER_NOTIF),
+            ret(verdict),
         ]);
     }
     // socket (with a network of its own) and socketpair, of the local, IPv4 and IPv6 families.
