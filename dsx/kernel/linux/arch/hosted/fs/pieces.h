@@ -14,7 +14,7 @@ struct pieces {
 	/* The host's number for the open file, and how many whole pages of it there are to show. */
 	unsigned long open;
 	unsigned long pages;
-	/* The place of each piece that is shown, by the piece's number in the file. */
+	/* The place of each piece that is shown and whether it is to go, by the piece's number in the file. */
 	struct xarray shown;
 	struct mutex showing;
 	/* What the kernel's log calls the file. */
@@ -58,5 +58,11 @@ void pieces_use_end(struct pieces *pieces);
 
 /* Shows nothing of the file any more. Nobody has a page of it by then. */
 void pieces_end(struct pieces *pieces);
+
+/*
+ * For the test (pieces_test.c), in a kernel with CONFIG_HOSTED_TEST_MEMORY: called by who looked whether a piece is
+ * shown, before it does anything with that.
+ */
+extern void (*hosted_pieces_looked)(struct pieces *pieces, unsigned long number);
 
 #endif

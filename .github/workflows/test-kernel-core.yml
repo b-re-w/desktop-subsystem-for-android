@@ -2833,6 +2833,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Who looks for a piece of a file as it goes has it shown again, and does not read where it was.
+          if ! grep -a "hosted_pieces: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a piece of a file was read where it is not shown any more" >&2
+            grep -a "hosted_pieces" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The processors of one group of the host share a cache, which worker threads are kept by.
           if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the processors do not share caches as the host groups them" >&2

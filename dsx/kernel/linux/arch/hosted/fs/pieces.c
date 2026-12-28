@@ -71,9 +71,42 @@ void hosted_pieces_interrupt(void)
 	wake_up_all(&pieces_wait);
 }
 
-/* On the word of a piece in `shown`: it is to go, and a program used it today. */
-#define GOES	XA_MARK_1
+/* On the word of a piece in `shown`: a program used it today. */
 #define USED	XA_MARK_2
+
+/*
+ * The word of a piece in `shown` is its place, and whether it is to go. Both are in one word, as whoever looks for
+ * the piece has no lock: a mark beside the word is gone too once the piece is, and who read the word before that and
+ * the mark after it would take the piece for one that stays, in a place where nothing is shown any more.
+ */
+#define GOES	1UL
+
+static void *shown_entry(unsigned long place, bool goes)
+{
+	return xa_mk_value(place << 1 | (goes ? GOES : 0));
+}
+
+static unsigned long entry_place(const void *entry)
+{
+	return xa_to_value(entry) >> 1;
+}
+
+static bool entry_goes(const void *entry)
+{
+	return entry && xa_to_value(entry) & GOES;
+}
+
+/*
+ * Says of a piece that is shown whether it is to go. The caller is the work that takes pieces away, or has the lock
+ * of showing: the piece is not taken away meanwhile. No memory is needed for a word that is there.
+ */
+static void piece_mark(struct pieces *pieces, unsigned long number, bool goes)
+{
+	void *entry = xa_load(&pieces->shown, number);
+
+	if (entry && entry_goes(entry) != goes)
+		xa_store(&pieces->shown, number, shown_entry(entry_place(entry), goes), 0);
+}
 
 /* The files that come, by their numbers. */
 static DEFINE_XARRAY_ALLOC(coming);
@@ -148,7 +181,7 @@ static void uses_keep(struct pieces *pieces, long count)
 				if (number < first || number > last)
 					continue;
 				going_used[at] = true;
-				xa_clear_mark(&pieces->shown, number, GOES);
+				piece_mark(pieces, number, false);
 			}
 		}
 	}
@@ -335,7 +368,7 @@ static long piece_show(struct pieces *pieces, unsigned long number)
 		pr_err_ratelimited("%s: the host shows %ld bytes from byte %lu of its file, fewer than it had there\n",
 				   pieces->name, shown, number << PIECE_SHIFT);
 	if (!error)
-		error = xa_err(xa_store(&pieces->shown, number, xa_mk_value(place), GFP_NOFS));
+		error = xa_err(xa_store(&pieces->shown, number, shown_entry(place, false), GFP_NOFS));
 	if (error) {
 		if (pieces->come)
 			xa_erase(&placed, place);
@@ -346,19 +379,36 @@ static long piece_show(struct pieces *pieces, unsigned long number)
 	return place;
 }
 
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+void (*hosted_pieces_looked)(struct pieces *pieces, unsigned long number);
+
+static void piece_looked(struct pieces *pieces, unsigned long number)
+{
+	void (*looked)(struct pieces *pieces, unsigned long number) = READ_ONCE(hosted_pieces_looked);
+
+	if (looked)
+		looked(pieces, number);
+}
+#else
+static void piece_looked(struct pieces *pieces, unsigned long number)
+{
+}
+#endif
+
 /* Where the piece is shown, or -ENOENT. One that is to go stays, as somebody uses it. */
 static long piece_known(struct pieces *pieces, unsigned long number)
 {
+	/* Once: it may go from here on when it was to go already, and not otherwise (use_begin()). */
 	void *entry = xa_load(&pieces->shown, number);
 
-	if (entry && pieces->come && xa_get_mark(&pieces->shown, number, GOES)) {
+	piece_looked(pieces, number);
+	if (entry_goes(entry)) {
 		mutex_lock(&pieces->showing);
+		piece_mark(pieces, number, false);
 		entry = xa_load(&pieces->shown, number);
-		if (entry)
-			xa_clear_mark(&pieces->shown, number, GOES);
 		mutex_unlock(&pieces->showing);
 	}
-	return entry ? xa_to_value(entry) : -ENOENT;
+	return entry ? entry_place(entry) : -ENOENT;
 }
 
 /* Has a piece of a file that comes be there, or says that a fault is to wait for it (-EAGAIN). */
@@ -452,9 +502,9 @@ void pieces_end(struct pieces *pieces)
 	}
 	xa_for_each(&pieces->shown, number, entry) {
 		if (pieces->come)
-			xa_erase(&placed, xa_to_value(entry));
-		hosted_host->file_hide(place_at(xa_to_value(entry)));
-		place_give(xa_to_value(entry));
+			xa_erase(&placed, entry_place(entry));
+		hosted_host->file_hide(place_at(entry_place(entry)));
+		place_give(entry_place(entry));
 	}
 	xa_destroy(&pieces->shown);
 }
@@ -617,7 +667,7 @@ static bool piece_goes(unsigned long pfn)
 	unsigned long number;
 	struct pieces *pieces = piece_of(pfn, &number);
 
-	return pieces && xa_get_mark(&pieces->shown, number, GOES);
+	return pieces && entry_goes(xa_load(&pieces->shown, number));
 }
 
 /*
@@ -749,12 +799,12 @@ static void piece_go(struct pieces *pieces, unsigned long number, bool used)
 
 	if (mutex_trylock(&pieces->showing)) {
 		entry = xa_load(&pieces->shown, number);
-		gone = entry ? xa_get_mark(&pieces->shown, number, GOES) && place_rests(xa_to_value(entry)) : !used;
+		gone = entry ? entry_goes(entry) && place_rests(entry_place(entry)) : !used;
 		if (entry && gone) {
 			xa_erase(&pieces->shown, number);
-			xa_erase(&placed, xa_to_value(entry));
-			hosted_host->file_hide(place_at(xa_to_value(entry)));
-			place_give(xa_to_value(entry));
+			xa_erase(&placed, entry_place(entry));
+			hosted_host->file_hide(place_at(entry_place(entry)));
+			place_give(entry_place(entry));
 		}
 		/* With the lock held: whoever wants the piece next asks the host after this. */
 		if (gone)
@@ -762,7 +812,7 @@ static void piece_go(struct pieces *pieces, unsigned long number, bool used)
 		mutex_unlock(&pieces->showing);
 	}
 	if (!gone) {
-		xa_clear_mark(&pieces->shown, number, GOES);
+		piece_mark(pieces, number, false);
 		hosted_host->file_left(pieces->open, number, false);
 	}
 }
@@ -771,6 +821,7 @@ static void piece_go(struct pieces *pieces, unsigned long number, bool used)
 static void pieces_go(struct pieces *pieces)
 {
 	long count, at;
+	bool any;
 
 	while ((count = hosted_host->file_goes(pieces->open, going, GO_TOGETHER)) > 0) {
 		for (at = 0; at < count; at++) {
@@ -778,11 +829,14 @@ static void pieces_go(struct pieces *pieces)
 			void *entry = xa_load(&pieces->shown, number);
 
 			/* Only this work takes one away: what is shown in the place stays while it is looked at. */
-			if (entry && !(going[at] & HOSTED_PIECE_UNUSED && place_mapped(xa_to_value(entry))))
-				xa_set_mark(&pieces->shown, number, GOES);
+			if (entry && !(going[at] & HOSTED_PIECE_UNUSED && place_mapped(entry_place(entry))))
+				piece_mark(pieces, number, true);
 		}
 		uses_keep(pieces, count);
-		if (xa_marked(&pieces->shown, GOES))
+		any = false;
+		for (at = 0; at < count && !any; at++)
+			any = entry_goes(xa_load(&pieces->shown, going[at] & ~HOSTED_PIECE_UNUSED));
+		if (any)
 			files_leave();
 		for (at = 0; at < count; at++)
 			piece_go(pieces, going[at] & ~HOSTED_PIECE_UNUSED, going_used[at]);
