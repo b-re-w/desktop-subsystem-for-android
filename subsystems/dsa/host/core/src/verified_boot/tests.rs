@@ -701,7 +701,11 @@ fn fr14_a_users_disk_that_cannot_be_read_as_a_disk_is_the_hosts_and_never_made_a
 /// A disk in pieces is started from only as the signed `image.json` says it: nothing else vouches for its pieces.
 #[test]
 fn x_fr36_a_disk_in_pieces_boots_only_as_the_signed_image_says() {
-    let good = fixture();
+    let mut good = fixture().clone();
+    // Such a disk is a whole number of pieces long, as every real one is.
+    let length = good.disk.len();
+    let piece = dsx_files::pieces::PIECE as usize;
+    good.disk.resize(length.next_multiple_of(piece), 0);
     let sums = dsx_files::pieces::Sums::of(&mut &good.disk[..]).unwrap();
     let published = Published::of(&sums, 4 << 20);
     let mut signed = good.clone();
