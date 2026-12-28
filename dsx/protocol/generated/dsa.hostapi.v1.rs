@@ -35,7 +35,12 @@ pub struct HelloRejected {
 pub struct GetStatus {}
 /// Starts the caller's Android. Returns at once; the state moves on its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct StartSession {}
+pub struct StartSession {
+    /// It is for an app that the caller opens, and waits for the start with WatchStatus.awaits_start:
+    /// the start may end when nobody waits any more (StartGivenUp).
+    #[prost(bool, tag = "1")]
+    pub for_an_app: bool,
+}
 /// Stops the caller's Android. Returns at once; the state moves on its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StopSession {}
@@ -59,7 +64,17 @@ pub struct GetVmId {}
 /// answer on, the connection carries only these frames from the service; a client that sends
 /// anything more on it is disconnected.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchStatus {}
+pub struct WatchStatus {
+    /// The client waits for its Android to start, for an app that the user opened. It may say
+    /// StartGivenUp on this connection, and nothing else.
+    #[prost(bool, tag = "1")]
+    pub awaits_start: bool,
+}
+/// The user gave the app up that a client waits for (WatchStatus.awaits_start), while Android's
+/// system is still on its way to this computer. The service ends the connection. It stops Android
+/// when no other client waits for the start, and nobody asked for Android itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StartGivenUp {}
 /// The caller's Android as it is now, on a WatchStatus connection.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StatusChange {
@@ -80,6 +95,9 @@ pub struct StatusChange {
     /// Where an update of DSA itself stands, as Status.program_update says it.
     #[prost(message, optional, tag = "6")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
+    /// What of its system is still to come, as Status.coming says it.
+    #[prost(message, optional, tag = "7")]
+    pub coming: ::core::option::Option<SystemComing>,
 }
 /// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
 /// ones it uses again (GetSettings, ListAppWindowSettings).
@@ -3092,6 +3110,23 @@ pub struct Status {
     /// from a service older than this field.
     #[prost(message, optional, tag = "5")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
+    /// What of Android's system is still on its way to this computer, while its start waits for
+    /// that. Absent when nothing is.
+    #[prost(message, optional, tag = "6")]
+    pub coming: ::core::option::Option<SystemComing>,
+}
+/// What of Android's system is still on its way to this computer. A start that waits for it is
+/// ended with StopSession; what came stays.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SystemComing {
+    /// How many bytes are still to be downloaded. 0 while that is not known.
+    #[prost(uint64, tag = "1")]
+    pub bytes_left: u64,
+    /// How long that takes at the pace so far. 0 while no pace is known.
+    #[prost(uint32, tag = "2")]
+    pub seconds_left: u32,
+    #[prost(enumeration = "SystemComingWait", tag = "3")]
+    pub waits_for: i32,
 }
 /// The answer to UpdateProgram.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -5553,7 +5588,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894, 897, 898, 899"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894, 897, 898, 899, 900"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5713,6 +5748,8 @@ pub mod envelope {
         HostNoticeGone(super::HostNoticeGone),
         #[prost(message, tag = "899")]
         HostNoticeAnswer(super::HostNoticeAnswer),
+        #[prost(message, tag = "900")]
+        StartGivenUp(super::StartGivenUp),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -7008,6 +7045,43 @@ impl ProgramUpdatePhase {
             "PROGRAM_UPDATE_PHASE_RESTARTING" => Some(Self::Restarting),
             "PROGRAM_UPDATE_PHASE_APPLIED" => Some(Self::Applied),
             "PROGRAM_UPDATE_PHASE_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// Why nothing comes of Android's system now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SystemComingWait {
+    /// It comes.
+    Unspecified = 0,
+    /// The computer has no connection. It goes on by itself with the next one.
+    Connection = 1,
+    /// The server does not answer. StartSession has it asked once more.
+    Server = 2,
+    /// The host's disk has no room for it. StartSession has it tried once more.
+    Room = 3,
+}
+impl SystemComingWait {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SYSTEM_COMING_WAIT_UNSPECIFIED",
+            Self::Connection => "SYSTEM_COMING_WAIT_CONNECTION",
+            Self::Server => "SYSTEM_COMING_WAIT_SERVER",
+            Self::Room => "SYSTEM_COMING_WAIT_ROOM",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SYSTEM_COMING_WAIT_UNSPECIFIED" => Some(Self::Unspecified),
+            "SYSTEM_COMING_WAIT_CONNECTION" => Some(Self::Connection),
+            "SYSTEM_COMING_WAIT_SERVER" => Some(Self::Server),
+            "SYSTEM_COMING_WAIT_ROOM" => Some(Self::Room),
             _ => None,
         }
     }
