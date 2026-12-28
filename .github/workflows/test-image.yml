@@ -1992,7 +1992,7 @@ jobs:
           if [[ "$HAS_LIST" == true ]]; then
             "$tool" first-pieces "$image" .scratch/kernel-boot/asked.txt "$work/first.txt"
             "$tool" whose-pieces "$image" "$work/disk.img" "$work/first.txt" "$work/needed.txt" \
-              "$work/system.pieces.features" | tee "$work/whose.txt"
+              "$work/system.pieces.features" "$work/files.tsv" | tee "$work/whose.txt"
             first=(--first "$work/first.txt" --needed "$work/needed.txt")
           fi
           uv run subsystems/dsa/guest/image/pack-pieces.py "$work/disk.img" "$work/system.pieces" \
@@ -2013,12 +2013,15 @@ jobs:
             echo "- system.vhdx: $(($(stat -c %s "$image/system.vhdx") / 1048576)) MiB"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Nothing of the disk is there before but the index. The second start of the first has nobody to ask.
-      # Nobody signs which pieces a start reads, so one that is told nothing of them, and one that is told
-      # wrong ones, have to start too.
+      # Nothing of the disk is there before but the index. Nobody signs which pieces a start reads, so one
+      # that is told nothing of them, and one that is told wrong ones, have to start too. Two are started
+      # again and again with nobody to ask: with what a start may wait for beside what the recorded ones
+      # read, and with those alone, which shows what the rest is worth and does not have to start.
       - name: Start Android ${{ matrix.android }} from the pieces
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
-        timeout-minutes: 90
+        timeout-minutes: 150
+        env:
+          HAS_LIST: ${{ steps.starts.outcome == 'success' }}
         run: |
           set -o pipefail
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
@@ -2033,19 +2036,27 @@ jobs:
           count=$(($(stat -c %s "$work/disk.img") / 65536))
           seq $((count - 2000)) $((count - 1)) > "$work/wrong.txt"
           pack wrong --first "$work/wrong.txt"
+          kinds=(known unknown wrong)
+          if [[ "$HAS_LIST" == true ]]; then
+            pack recorded --first "$work/first.txt" --needed "$work/first.txt"
+            kinds+=(recorded)
+          fi
           rm "$work/disk.img" "$work/again.img"
           failed=0
-          for kind in known unknown wrong; do
+          for kind in "${kinds[@]}"; do
             echo "== what a start reads is $kind"
             sudo systemctl stop dsa-hostd.service || true
             sudo rm -rf /var/lib/dsa/direct-mapped ~/.local/share/dsa
-            bundles="$work/$kind.pieces" index="$work/$kind.index" again=()
+            bundles="$work/$kind.pieces" index="$work/$kind.index" offline=()
             if [[ "$kind" == known ]]; then
-              bundles="$work/system.pieces" index="$work/system.pieces.index" again=(--again-without-server)
+              bundles="$work/system.pieces" index="$work/system.pieces.index"
+            fi
+            if [[ "$HAS_LIST" == true && ( "$kind" == known || "$kind" == recorded ) ]]; then
+              offline=(--starts-without-server)
             fi
             bash .github/scripts/kernel-boot/start-in-pieces.sh \
               --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
-              --image "$KERNEL_BOOT_IMAGE" --bundles "$bundles" --index "$index" "${again[@]}" \
+              --image "$KERNEL_BOOT_IMAGE" --bundles "$bundles" --index "$index" "${offline[@]}" \
               --logs ".scratch/kernel-boot/logs/in-pieces-$kind" 2>&1 | tee ".scratch/in-pieces-$kind.txt" \
               || { echo "::error::Android does not start from pieces when what a start reads is $kind"; failed=1; }
             {
@@ -2056,6 +2067,15 @@ jobs:
                 "$tool" files-of-pieces "$KERNEL_BOOT_IMAGE" "$missing" | sed 's/^/  - did not come: /'
               fi
             } >> "$GITHUB_STEP_SUMMARY"
+            starts=".scratch/kernel-boot/logs/in-pieces-$kind/starts.tsv"
+            if [[ -s "$starts" ]]; then
+              uv run .github/scripts/kernel-boot/starts-without-server.py "${starts%/*}" "$work/files.tsv" "$kind" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$kind" == known ]] && cut -f 3 "$starts" | grep -qx no; then
+                echo "::error::Android stands still without a connection though all is here that a start may wait for"
+                failed=1
+              fi
+            fi
           done
           exit $failed
 
@@ -2070,6 +2090,7 @@ jobs:
             .scratch/pieces/first.txt
             .scratch/pieces/needed.txt
             .scratch/pieces/whose.txt
+            .scratch/pieces/files.tsv
             .scratch/pieces/system.pieces.features
             .scratch/pieces/sizes.txt
             .scratch/pieces/system.pieces.index

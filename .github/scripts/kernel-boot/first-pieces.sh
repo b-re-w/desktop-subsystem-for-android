@@ -34,13 +34,16 @@ console=~/.local/share/dsa/logs/android-console.log
 
 # start <first or second>: starts Android, and returns once most of its programs did what they begin with.
 start() {
-    local from
+    local from began=$SECONDS active
     from="$(stat -c %s "$console" 2> /dev/null || echo 0)"
     follow_log "$logs/logcat-$1.txt" "$logs/logcat-$1-errors.txt"
     dsa start --wait --timeout 1200
+    active=$SECONDS
     timeout 60 "$adb" connect "$address"
     timeout 300 "$adb" -s "$address" wait-for-device
     timeout 300 "$adb" -s "$address" shell am wait-for-broadcast-idle > "$logs/broadcasts-$1.txt" 2>&1
+    echo "With all of the disk here Android was Active $((active - began)) s after the $1 start, and had given every" \
+        "program the news of it $((SECONDS - active)) s later"
     # A log that grew too large was renamed before the start, and this is a new one.
     [[ "$(stat -c %s "$console")" -ge "$from" ]] || from=0
     tail -c +"$((from + 1))" "$console" \

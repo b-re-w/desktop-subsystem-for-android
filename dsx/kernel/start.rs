@@ -2739,6 +2739,12 @@ fn file_comes(open: u64) -> i64 {
 kernel_abi! {
 fn file_ready(open: u64, at: u64, length: u64, asked: *mut u64) -> i64 {
     with_folders(|folders| {
+        // One that does not come is shown and read never.
+        #[cfg(all(target_os = "linux", feature = "says-pieces"))]
+        let _ = folders.with_file(open, |file| {
+            says_pieces::asked(file, at, length);
+            Ok(())
+        });
         // SAFETY: the kernel passes a word of its own that nothing else uses meanwhile.
         let ready = folders.ready(open, at, length, unsafe { &mut *asked })?;
         Ok(ready.map_or(0, |compared| compared + 1))
