@@ -2792,6 +2792,81 @@ fn x_fr37_what_another_start_may_need_comes_while_android_runs() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// On a full disk the apps go that were not used for longest, and what a start needs stays: what the image says of it,
+/// and what a start on this computer read besides.
+#[test]
+fn x_nfr11_on_a_full_disk_the_longest_unused_apps_go_and_android_still_starts() {
+    use dsx_files::feature_store::write_uses;
+    use dsx_files::features::{self, Feature, Places};
+    let root = scratch("room");
+    let dir = root.join("image");
+    let mut disk = disk_in_pieces();
+    let [needed, nobodys, started, old, new] = [40, 41, 42, 43, 44u64];
+    for piece in needed..=new {
+        let start = (piece * PIECE) as usize;
+        disk[start..start + PIECE as usize].fill(piece as u8);
+    }
+    let server = image_of_disk(&dir, &disk, &[needed as usize]);
+    let app = |name: &str, piece: u64| Feature {
+        name: name.into(),
+        pieces: piece..piece + 1,
+        needs: Vec::new(),
+        apps: vec![name.into()],
+    };
+    let list = [app("started", started), app("old", old), app("new", new)];
+    let places = Places {
+        blocks: Vec::new(),
+        end: disk.len() as u64,
+    };
+    let list = features::bytes(&list, &places).unwrap();
+    fs::write(dir.join(files::FEATURES_FILE), list).unwrap();
+
+    let (images, _) = maker(&root, &server);
+    let get = || {
+        let coming = images.come("1", &dir, "somebody").unwrap();
+        let all: Vec<u64> = (0..coming.by.pieces().count()).collect();
+        coming.by.get_now(&all).unwrap();
+        coming
+    };
+    let coming = get();
+    let mut read = dsx_files::pieces::Here::none(coming.by.pieces().count());
+    read.set(started, true);
+    let note = coming.ready.path.with_extension("img.started");
+    fs::write(note, read.bytes()).unwrap();
+    let apps = (images.store).apps("1", &dir, &images.remotes, Box::new(|| {}));
+    for (app, day) in [(0, 1), (1, 2), (2, 3)] {
+        write_uses(&apps, &[app].into(), |one| one.on(day)).unwrap();
+    }
+    let there = |coming: &coming::Coming| {
+        let here = coming.by.pieces().here();
+        [needed, nobodys, started, old, new].map(|piece| here.has(piece))
+    };
+    let looks = || images.looked.lock().unwrap()["1"].looks.clone();
+    assert!(looks().make_room(1));
+    let now = there(&coming);
+    assert!(!now[3] && now[4] && now[2] && now[0], "{now:?}");
+    looks().make_room(u64::MAX);
+    assert_eq!(there(&coming), [true, false, true, false, false]);
+    assert!(!looks().make_room(1), "nothing is left to go");
+    assert!(images.store.has_come("1", &dir));
+
+    // Nobody else makes room of a disk that a start has. Once none has it, whoever needs room does.
+    assert_eq!(images.store.make_room(&images.remotes, 1), 0);
+    drop(coming);
+    drop(get());
+    let began = std::time::Instant::now();
+    while images.store.make_room(&images.remotes, u64::MAX) == 0 {
+        // What brought the pieces may still end.
+        assert!(began.elapsed() < Duration::from_secs(60), "no room is made");
+        std::thread::yield_now();
+    }
+    let coming = images.come("1", &dir, "somebody").unwrap();
+    assert_eq!(there(&coming), [true, false, true, false, false]);
+    drop(coming);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Without a list of what a start may need nobody promises that it does without a connection.
 #[test]
 fn x_fr37_an_image_that_does_not_say_what_a_start_needs_promises_nothing() {

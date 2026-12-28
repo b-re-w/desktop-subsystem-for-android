@@ -30,13 +30,15 @@ use std::fs;
 use std::io::{self, Read as _, Seek as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 use dsx_files::bytes::{Bytes, Taker};
+use dsx_files::feature_store;
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::{count, Pieces, PIECE};
 use serde::{Deserialize, Serialize};
 
+use super::apps::Apps;
 use super::bundles::{Disk, Index, Published};
 use super::known::Known;
 use super::only::{from_folder, same_place};
@@ -193,8 +195,15 @@ pub fn published(dir: &Path) -> Option<Published> {
     Published::read(&serde_json::from_slice(&text).ok()?)
 }
 
-fn index(dir: &Path, published: &Published) -> io::Result<Index> {
+pub(super) fn index(dir: &Path, published: &Published) -> io::Result<Index> {
     Index::read(&mut fs::File::open(dir.join(INDEX_FILE))?, published)
+}
+
+/// What the pieces of the disk of the image in `dir` are made of, whose index is `index`.
+pub(super) fn disk_of(dir: &Path, index: Index, remotes: &Remotes) -> io::Result<Disk> {
+    let from: From = serde_json::from_slice(&fs::read(dir.join(FROM_FILE))?)
+        .map_err(|why| io::Error::other(format!("{FROM_FILE} is broken: {why}")))?;
+    Ok(Disk::new(index, Beside::of(dir, remotes(&from))))
 }
 
 fn failed(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> Failure {
@@ -202,7 +211,7 @@ fn failed(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> Failure {
 }
 
 /// The pieces that the host reads of the disk at `path` itself, whose first piece is there.
-fn hosts_own(path: &Path, bytes: u64) -> io::Result<BTreeSet<u64>> {
+pub(super) fn hosts_own(path: &Path, bytes: u64) -> io::Result<BTreeSet<u64>> {
     let partitions = crate::gpt::partitions(&mut fs::File::open(path)?)?;
     let found = partitions.iter().find(|partition| partition.name == SUPER);
     let found = found.ok_or_else(|| io::Error::other("the disk has no super partition"))?;
@@ -298,6 +307,66 @@ impl Store {
         Some((by.upgrade()?, known.upgrade()?))
     }
 
+    /// The apps of the image `version` in `dir`, whose disk comes in pieces. `tell` is called as something of them is
+    /// another.
+    pub(super) fn apps(
+        &self,
+        version: &str,
+        dir: &Path,
+        remotes: &Remotes,
+        tell: Box<dyn Fn() + Send + Sync>,
+    ) -> Apps {
+        let disk = self.pieces_folder(version).join(DISK_FILE);
+        Apps::new(version, dir, disk, self.folder(), remotes, tell)
+    }
+
+    /// Makes `bytes` of room with the apps that nobody uses now of the disks that no start has: an image that Android
+    /// may go back to keeps what it starts with. How many bytes that made. None are made while something else is
+    /// done with the disks.
+    pub(super) fn make_room(&self, remotes: &Remotes, bytes: u64) -> u64 {
+        let _run = match RUNS.try_lock() {
+            Ok(run) => run,
+            Err(TryLockError::Poisoned(run)) => run.into_inner(),
+            Err(TryLockError::WouldBlock) => return 0,
+        };
+        let mut made = 0;
+        for folder in fs::read_dir(self.folder().join(FOLDER))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if made >= bytes {
+                break;
+            }
+            let (folder, name) = (folder.path(), folder.file_name());
+            let Some(version) = name.to_str().filter(|one| self.used(one).is_none()) else {
+                continue;
+            };
+            let note = fs::read_to_string(folder.join(IMAGE_NOTE));
+            let Ok(image) = note.map(|note| same_place(&folder, Path::new(&note))) else {
+                continue;
+            };
+            let apps = self.apps(version, &image, remotes, Box::new(|| {}));
+            let here = || {
+                let length = fs::metadata(folder.join(DISK_FILE))?.len();
+                Ok::<_, io::Error>(Pieces::look(&folder.join(DISK_FILE), length)?.0.count())
+            };
+            let room = || -> io::Result<u64> {
+                let Some(store) = feature_store::Store::own(&apps)? else {
+                    return Ok(0);
+                };
+                let before = here()?;
+                store.make_room(bytes - made)?;
+                Ok(before.saturating_sub(here()?) * PIECE)
+            };
+            match room() {
+                Ok(some) => made += some,
+                Err(why) => eprintln!("no room is made of Android {version}: {why}"),
+            }
+        }
+        made
+    }
+
     /// The disks of the other images than `version`.
     fn others(&self, version: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(self.folder().join(FOLDER)) else {
@@ -323,10 +392,6 @@ impl Store {
             io::ErrorKind::InvalidData => Failure::Mismatch(why.to_string()),
             _ => failed(dir.join(INDEX_FILE).display())(why),
         })?;
-        let text = fs::read(dir.join(FROM_FILE)).map_err(failed(dir.join(FROM_FILE).display()))?;
-        let from: From = serde_json::from_slice(&text)
-            .map_err(|why| Failure::Failed(format!("{FROM_FILE} is broken: {why}")))?;
-
         let folder = self.pieces_folder(version);
         let path = folder.join(DISK_FILE);
         let known = index.sums().sum();
@@ -355,10 +420,8 @@ impl Store {
             disk_bytes: published.bytes,
             super_bytes: published.super_bytes,
         };
-        let disk = Known::new(
-            Disk::new(index, Beside::of(dir, remotes(&from))),
-            self.others(version),
-        );
+        let disk = disk_of(dir, index, remotes).map_err(failed(dir.join(FROM_FILE).display()))?;
+        let disk = Known::new(disk, self.others(version));
         // The first piece says where the partitions are.
         self.bring_first(&pieces, &disk, &[0], &mut |_| {}, stop)?;
         let own = hosts_own(&path, published.bytes)

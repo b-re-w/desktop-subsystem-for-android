@@ -36,9 +36,11 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
+use dsx_files::feature_store::{self, Home, Looks};
 use dsx_files::folder::{Bringing, Reconnects, Waits};
 use dsx_files::pieces::PIECE;
 
+use super::apps::Apps;
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
@@ -65,6 +67,21 @@ pub(super) type ReconnectsOf = Box<dyn Fn(&str) -> Reconnects + Send + Sync>;
 
 /// The pieces that some start may need and that are not there, by the image's version.
 type Left = HashMap<String, BTreeSet<u64>>;
+
+/// What looks after the apps of an image that Android runs from.
+pub(super) struct Looked {
+    apps: Arc<Apps>,
+    pub(super) looks: Looks,
+    by: Weak<Bringing>,
+}
+
+/// Tells who follows the image store.
+fn ring(told: &Mutex<Option<Arc<Bells>>>) {
+    let told = told.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(bells) = told {
+        bells.ring();
+    }
+}
 
 /// How often progress is written to the log.
 const LOG_EVERY: Duration = Duration::from_secs(15);
@@ -122,8 +139,10 @@ pub struct DirectMappedImages {
     only: OnceLock<Weak<ImageStore>>,
     /// What is still to come of each image that came here since the service started.
     left: Arc<Mutex<Left>>,
+    /// The images whose disk Android has now and whose start is not over, by their versions.
+    pub(super) looked: Mutex<HashMap<String, Looked>>,
     /// Reads where an image's pieces are.
-    remotes: Remotes,
+    pub(super) remotes: Remotes,
     /// Says when the computer of a user has a connection again.
     pub(super) reconnects: ReconnectsOf,
 }
@@ -184,6 +203,7 @@ impl DirectMappedImages {
             log,
             only: OnceLock::new(),
             left: Arc::default(),
+            looked: Mutex::default(),
             remotes,
             reconnects,
         });
@@ -496,23 +516,66 @@ impl DirectMappedImages {
 
     pub(super) fn come(&self, version: &str, dir: &Path, user: &str) -> Result<Coming, Failure> {
         let started = Instant::now();
-        let coming = self.store.come(
-            version,
-            dir,
-            &self.remotes,
-            (self.reconnects)(user),
-            &mut self.progress_log(version),
-            &|| self.stopping(),
-        )?;
+        let come = || {
+            self.store.come(
+                version,
+                dir,
+                &self.remotes,
+                (self.reconnects)(user),
+                &mut self.progress_log(version),
+                &|| self.stopping(),
+            )
+        };
+        let coming = match come() {
+            // What nobody uses goes before Android does without a start.
+            Err(Failure::NoRoom(room)) if self.store.make_room(&self.remotes, room.bytes) > 0 => {
+                come()?
+            }
+            came => came?,
+        };
         (self.log)(&format!(
             "direct-mapped: {} has what a start reads after {:.1} s; the rest comes as Android reads it",
             coming.ready.path.display(),
             started.elapsed().as_secs_f64()
         ));
         self.say_what_waits(&coming.by);
+        self.look_after(version, dir, &coming.by);
         self.get_needed(version, dir, &coming)?;
         self.tell();
         Ok(coming)
+    }
+
+    /// Looks after the apps of the image `version` in `dir`, whose disk `by` brings: they go when nobody uses them, and
+    /// when the host's disk is full. Those of the images that nothing runs from go first then.
+    fn look_after(&self, version: &str, dir: &Path, by: &Arc<Bringing>) {
+        let told = Arc::clone(&self.told);
+        let tell = move || ring(&told);
+        let apps = (self.store).apps(version, dir, &self.remotes, Box::new(tell));
+        let apps = Arc::new(apps);
+        let looks = feature_store::look_after(Arc::clone(&apps) as Arc<dyn Home>, by);
+        by.on_full({
+            let (store, remotes) = (self.store.clone(), Arc::clone(&self.remotes));
+            let (looks, log) = (looks.clone(), Arc::clone(&self.log));
+            move |bytes| {
+                let of_others = store.make_room(&remotes, bytes);
+                let is_made = of_others >= bytes || looks.make_room(bytes - of_others);
+                log(&format!(
+                    "direct-mapped: the disk is full; {} what nobody uses of Android's system",
+                    match is_made || of_others > 0 {
+                        true => "room is made with",
+                        false => "nothing is left to go of",
+                    }
+                ));
+                is_made || of_others > 0
+            }
+        });
+        let looked = Looked {
+            apps,
+            looks,
+            by: Arc::downgrade(by),
+        };
+        let mut all = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(version.to_owned(), looked);
     }
 
     /// Has all come that some start of Android may need, after what somebody waits for, and keeps it: two starts do not
@@ -1114,10 +1177,7 @@ impl DirectMappedImages {
 
     /// Tells who follows the image store that a copy was made, or could not be.
     fn tell(&self) {
-        let told = self.told.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(bells) = told {
-            bells.ring();
-        }
+        ring(&self.told);
     }
 
     fn mark_failed(&self, version: &str, failure: &Failure) {
@@ -1178,6 +1238,39 @@ impl StartCopies for DirectMappedImages {
         is_in_pieces(dir)
             .then(|| self.left_of(version, dir))
             .flatten()
+    }
+
+    fn has_started(&self, version: &str) {
+        let mut all = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let looked = all.remove(version);
+        drop(all);
+        let Some(looked) = looked else {
+            return;
+        };
+        let Some(by) = looked.by.upgrade() else {
+            return;
+        };
+        let (log, name) = (Arc::clone(&self.log), version.to_owned());
+        // It waits for the kernel.
+        let begun = std::thread::Builder::new()
+            .name("dsa-started".into())
+            .spawn(move || {
+                match looked.apps.keep_started(&by) {
+                    Ok(0) => {}
+                    Ok(new) => log(&format!(
+                        "direct-mapped: Android {name} started; {new} more pieces of its system stay for the next start"
+                    )),
+                    Err(why) => log(&format!(
+                        "direct-mapped: what the start of Android {name} read is not noted, and may go: {why}"
+                    )),
+                }
+                looked.looks.look();
+            });
+        if let Err(why) = begun {
+            (self.log)(&format!(
+                "direct-mapped: what the start of Android read is not noted, and may go: {why}"
+            ));
+        }
     }
 
     fn try_again(&self, version: &str) {

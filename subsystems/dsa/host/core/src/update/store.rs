@@ -346,6 +346,10 @@ pub trait StartCopies: Send + Sync {
         let _ = (version, dir);
         None
     }
+    /// Android finished starting from the image `version`. May be said more than once for a start.
+    fn has_started(&self, version: &str) {
+        let _ = version;
+    }
     /// Makes the current image's copy, `version`'s, in the background when it could not be made
     /// before.
     fn try_again(&self, version: &str);
@@ -764,6 +768,13 @@ impl ImageStore {
     pub fn still_to_come(&self, image: &InstalledImage) -> Option<u64> {
         let dir = self.image_dir(&image.version);
         self.copies()?.still_to_come(&image.version, &dir)
+    }
+
+    /// Android finished starting from the image `version`.
+    pub fn has_started(&self, version: &str) {
+        if let Some(copies) = self.copies() {
+            copies.has_started(version);
+        }
     }
 
     /// Has the copy of `version`, the current image, made in the background if it is not there,

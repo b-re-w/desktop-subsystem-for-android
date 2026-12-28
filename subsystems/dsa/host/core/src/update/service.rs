@@ -1090,6 +1090,7 @@ impl UpdatingAndroid {
         let Some(booted) = self.image_restart.booted() else {
             return;
         };
+        self.store.has_started(&booted);
         // Its agent passed the handshake, so this host can go back to it later.
         if let Err(error) = self
             .store

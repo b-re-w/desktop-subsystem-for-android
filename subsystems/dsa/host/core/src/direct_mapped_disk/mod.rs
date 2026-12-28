@@ -20,6 +20,7 @@
 //! image's one system disk ([`Store::keep_only`]): the compressed one goes, and the copy stays for
 //! as long as the image does.
 
+mod apps;
 pub mod bundles;
 pub mod coming;
 pub mod disk;
