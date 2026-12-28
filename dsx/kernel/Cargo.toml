@@ -13,6 +13,9 @@ path = "lib.rs"
 [features]
 # Says how often the kernel asks for what a boot is measured by. For builds made to be tested.
 counts = []
+# Says each piece of a large file that is only read, such as the system's disk, when the kernel asks for it the
+# first time (Linux). For the build that finds out what a start reads.
+says-pieces = []
 
 [dependencies]
 # The connections the host's programs in this process take from the guest, and the memory both

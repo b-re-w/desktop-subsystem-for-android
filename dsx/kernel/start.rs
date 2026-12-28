@@ -2521,6 +2521,11 @@ fn file_about(open: u64, about: *mut About) -> i64 {
 kernel_abi! {
 fn file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64 {
     with_folders(|folders| {
+        #[cfg(all(target_os = "linux", feature = "says-pieces"))]
+        let _ = folders.with_file(open, |file| {
+            says_pieces::asked(file, at, length);
+            Ok(())
+        });
         // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
         let read = folders.read(open, at, unsafe { room(bytes, length) })?;
         Ok(read as u64)
@@ -2807,9 +2812,49 @@ fn shown() -> Option<&'static Shown> {
     unsafe { SHOWN.load(Ordering::Acquire).as_ref() }
 }
 
+/// Says which pieces of a large file that is only read the kernel asks for, each when it is the first time.
+#[cfg(all(target_os = "linux", feature = "says-pieces"))]
+mod says_pieces {
+    use std::collections::BTreeSet;
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::AsRawFd;
+    use std::sync::{Mutex, PoisonError};
+
+    use dsx_files::pieces::PIECE;
+
+    /// The least size of such a file: the system's disk has some GiB, and the guest's other files are small.
+    const LARGE: u64 = 1 << 30;
+
+    /// By the file's size and the piece.
+    static ASKED: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
+
+    pub(super) fn asked(file: &File, from: u64, length: u64) {
+        let size = file.metadata().map_or(0, |about| about.len());
+        // SAFETY: it only asks how the file is open.
+        let how = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        if size < LARGE || length == 0 || from >= size || how & libc::O_ACCMODE != libc::O_RDONLY {
+            return;
+        }
+        let last = (from.saturating_add(length) - 1).min(size - 1);
+        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = (from / PIECE..=last / PIECE).filter(|piece| asked.insert((size, *piece)));
+        let said: String = new
+            .map(|piece| format!("piece asked: {size} {piece}\n"))
+            .collect();
+        // In one, so that no other line comes in between.
+        let _ = io::stderr().write_all(said.as_bytes());
+    }
+}
+
 kernel_abi! {
 fn file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64 {
     with_folders(|folders| {
+        #[cfg(all(target_os = "linux", feature = "says-pieces"))]
+        let _ = folders.with_file(open, |file| {
+            says_pieces::asked(file, from, dsx_memory::VIEW);
+            Ok(())
+        });
         folders.with_file(open, |file| match shown() {
             Some(shown) => shown.show(name, file, from, at, write != 0),
             None => Err(io::ErrorKind::Unsupported.into()),
