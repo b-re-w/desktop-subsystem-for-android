@@ -597,6 +597,8 @@ impl DirectMappedImages {
                 missing.copied().collect()
             }
         };
+        let apps = (self.store).apps(version, dir, &self.remotes, Box::new(|| {}));
+        let of_apps = apps.comes(pieces);
         let is_all = left.is_empty();
         self.lock_left().insert(version.to_owned(), left.clone());
         let waits = self.fetch_of(version);
@@ -605,6 +607,7 @@ impl DirectMappedImages {
             if let Some(waits) = waits() {
                 waits.is_over();
             }
+            coming.by.have(of_apps.into_iter());
             return Ok(());
         }
         if let Some(waits) = waits() {
@@ -655,9 +658,9 @@ impl DirectMappedImages {
             ring(&told);
         });
         // Where nobody says which those are, all of the disk would come for it.
-        if !coming.needed.is_empty() {
-            coming.by.have(left.into_iter());
-        }
+        let left = left.into_iter().filter(|_| !coming.needed.is_empty());
+        // The apps after what a start may need.
+        coming.by.have(left.chain(of_apps));
         Ok(())
     }
 

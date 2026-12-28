@@ -372,7 +372,14 @@ fn whose_pieces(
     let write = |path: &str, bytes: &[u8]| {
         std::fs::write(path, bytes).map_err(|e| format!("writing {path}: {e}"))
     };
-    write(features, &files::features(&plan, &mut opened)?)?;
+    let list = files::features(&plan, &mut opened)?;
+    write(features, &list)?;
+    let (default_apps, missing) =
+        files::default_apps(list).map_err(|e| format!("the list of the apps: {e}"))?;
+    let missing = match missing.is_empty() {
+        true => String::new(),
+        false => format!("\nnot in the image: {}", missing.join(", ")),
+    };
     let read = listed(first)?;
     let all = files::needed(&plan, &read);
     let text: String = all.iter().map(|piece| format!("{piece}\n")).collect();
@@ -390,7 +397,8 @@ fn whose_pieces(
     Ok(format!(
         "recorded starts read: {} MiB\nwith the rest of their files and the file systems' own: {} MiB\nthe file \
          systems' own alone: {} MiB\nthe programs of init's services, their libraries and the settings: {} MiB, {} \
-         MiB with the first\nevery file of no app: {} MiB, {} MiB with the first\nthe disk: {} MiB",
+         MiB with the first\nevery file of no app: {} MiB, {} MiB with the first\nthe \
+         default apps: {} MiB, {} MiB of them with the first{missing}\nthe disk: {} MiB",
         mib(&read),
         mib(&all),
         mib(&own),
@@ -398,6 +406,8 @@ fn whose_pieces(
         mib(&both(&named)),
         mib(&of_no_app),
         mib(&both(&of_no_app)),
+        mib(&default_apps),
+        mib(&default_apps.intersection(&all).copied().collect()),
         plan.disk_bytes >> 20
     ))
 }

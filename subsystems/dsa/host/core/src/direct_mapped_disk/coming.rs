@@ -362,6 +362,9 @@ impl Store {
         if all {
             let pieces = coming.by.pieces();
             self.bring_first(pieces, &known, &coming.needed, progress, stop)?;
+            // And the apps, of which the user has all or used some. Android starts without them.
+            let apps = self.apps(version, dir, remotes, Box::new(|| {}));
+            self.bring_first(pieces, &known, &apps.comes(pieces), progress, stop)?;
             pieces
                 .keep(&coming.needed, true)
                 .and_then(|()| pieces.sync())
@@ -391,6 +394,23 @@ impl Store {
     ) -> Apps {
         let disk = self.pieces_folder(version).join(DISK_FILE);
         Apps::new(version, dir, disk, self.folder(), remotes, tell)
+    }
+
+    /// The apps of the image whose apps were used last, but for `version`'s: what Android ran from before that.
+    fn before(&self, version: &str, remotes: &Remotes) -> Option<Apps> {
+        let folders = fs::read_dir(self.folder().join(FOLDER)).ok()?.flatten();
+        let others = folders.filter_map(|folder| {
+            let name = folder.file_name();
+            let other = name.to_str().filter(|other| *other != version)?;
+            let note = fs::read_to_string(folder.path().join(IMAGE_NOTE)).ok()?;
+            let image = same_place(&folder.path(), Path::new(&note));
+            // One that Android was never up from has nothing of the user's.
+            let apps = self.apps(other, &image, remotes, Box::new(|| {}));
+            let when = apps.settled().filter(|_| apps.was_up())?;
+            Some((when, apps))
+        });
+        let last = others.max_by_key(|(when, _)| *when);
+        last.map(|(_, apps)| apps)
     }
 
     /// Makes `bytes` of room with the apps that nobody uses now of the disks that no start has: an image that Android
@@ -513,6 +533,13 @@ impl Store {
             .keep(&wanted, true)
             .and_then(|()| pieces.sync())
             .map_err(failed(format!("writing {}", path.display())))?;
+        // Until Android was up from it. The image before may have been used meanwhile.
+        if !self.was_up(version) {
+            let apps = self.apps(version, dir, remotes, Box::new(|| {}));
+            if let Err(why) = apps.settle(self.before(version, remotes).as_ref(), &pieces) {
+                eprintln!("what the user has of the apps of Android {version} is not known: {why}");
+            }
+        }
         let known = Arc::new(disk);
         let from = Arc::clone(&known);
         let by = Bringing::with_connection(Arc::new(pieces), from, reconnects);

@@ -208,6 +208,21 @@ fn linked_with(elf: &[u8]) -> Vec<String> {
     list().unwrap_or_default()
 }
 
+/// The pieces of the default apps in the list `list`, and the names of those that it has not.
+pub fn default_apps(list: Vec<u8>) -> io::Result<(BTreeSet<u64>, Vec<&'static str>)> {
+    let list = features::Features::open(list)?;
+    let mut missing = super::apps::DEFAULT_APPS.to_vec();
+    let mut pieces = BTreeSet::new();
+    for one in 0..list.count() {
+        let app = list.get(one)?;
+        if let Some(at) = missing.iter().position(|name| *name == app.name) {
+            missing.remove(at);
+            pieces.extend(app.pieces);
+        }
+    }
+    Ok((pieces, missing))
+}
+
 /// How much of the disk `pieces` are, in MiB.
 pub fn mib(pieces: &BTreeSet<u64>) -> u64 {
     (pieces.len() as u64 * PIECE) >> 20

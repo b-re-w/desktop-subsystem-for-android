@@ -2857,7 +2857,6 @@ fn x_fr37_a_first_start_waits_for_the_rest_and_a_later_one_for_nothing() {
 #[test]
 fn x_nfr11_on_a_full_disk_the_longest_unused_apps_go_and_android_still_starts() {
     use dsx_files::feature_store::write_uses;
-    use dsx_files::features::{self, Feature, Places};
     let root = scratch("room");
     let dir = root.join("image");
     let mut disk = disk_in_pieces();
@@ -2867,19 +2866,9 @@ fn x_nfr11_on_a_full_disk_the_longest_unused_apps_go_and_android_still_starts() 
         disk[start..start + PIECE as usize].fill(piece as u8);
     }
     let server = image_of_disk(&dir, &disk, &[needed as usize]);
-    let app = |name: &str, piece: u64| Feature {
-        name: name.into(),
-        pieces: piece..piece + 1,
-        needs: Vec::new(),
-        apps: vec![name.into()],
-    };
+    let app = |name, piece: u64| (name, piece..piece + 1);
     let list = [app("started", started), app("old", old), app("new", new)];
-    let places = Places {
-        blocks: Vec::new(),
-        end: disk.len() as u64,
-    };
-    let list = features::bytes(&list, &places).unwrap();
-    fs::write(dir.join(files::FEATURES_FILE), list).unwrap();
+    list_apps(&dir, &disk, &list);
 
     let (images, _) = maker(&root, &server);
     let get = || {
@@ -2925,6 +2914,107 @@ fn x_nfr11_on_a_full_disk_the_longest_unused_apps_go_and_android_still_starts() 
     drop(coming);
     images.stop();
     let _ = fs::remove_dir_all(&root);
+}
+
+/// All of the default apps comes without anybody opening them. What the user chose, used and removed of an image holds
+/// for the one after it, by the names of the apps, wherever their pieces are now.
+#[test]
+fn x_fr38_the_users_apps_are_the_same_after_an_update() {
+    use dsx_files::feature_book::{Use, NAMED};
+    use dsx_files::feature_store::{write_uses, Change, Store as Apps};
+    let root = scratch("apps-next");
+    let (old, new) = (root.join("old"), root.join("new"));
+    let piece = PIECE as usize;
+    let mut disk = disk_in_pieces();
+    for at in 40..48 {
+        disk[at * piece..(at + 1) * piece].fill(at as u8);
+    }
+    let mut next = disk.clone();
+    // Of one app a piece is another, and one app is somewhere else. Between them is what no app has.
+    next[42 * piece..43 * piece].fill(0xc2);
+    next.copy_within(44 * piece..46 * piece, 50 * piece);
+    let (clock, calculator) = ("com.android.deskclock", "com.android.calculator2");
+    let image = |dir: &Path, disk: &[u8], apps: &[(&str, std::ops::Range<u64>)]| {
+        let server = image_of_disk(dir, disk, &[48]);
+        list_apps(dir, disk, apps);
+        server
+    };
+    let before = [
+        (clock, 40..41),
+        (calculator, 41..42),
+        ("changed", 42..44),
+        ("same", 44..46),
+    ];
+    let its = image(&old, &disk, &before);
+    let (images, _) = maker(&root, &its);
+    let coming = images.come("1", &old, "somebody").unwrap();
+    let wait_for = |coming: &coming::Coming, these: &[u64]| {
+        let began = std::time::Instant::now();
+        while !these.iter().all(|piece| coming.by.pieces().has(*piece)) {
+            assert!(began.elapsed() < Duration::from_secs(60), "{these:?}");
+            std::thread::yield_now();
+        }
+    };
+    wait_for(&coming, &[40, 41]);
+    assert!(!coming.by.pieces().has(42), "nobody asked for it");
+    coming.by.get_now(&[42, 44]).unwrap();
+    let home = |version: &str, dir: &Path| {
+        (images.store).apps(version, dir, &images.remotes, Box::new(|| {}))
+    };
+    let apps = home("1", &old);
+    let removes = Change {
+        remove: vec![calculator.into()],
+        ..Change::default()
+    };
+    let store = Apps::brought(&apps, Arc::clone(&coming.by));
+    store.change(&removes).unwrap();
+    assert!(!coming.by.pieces().has(41));
+    assert!(apps.comes(coming.by.pieces()).is_empty(), "it comes back");
+    write_uses(&apps, &[2].into(), |one| one.on(7)).unwrap();
+    write_uses(&apps, &[3].into(), |one| one.on(8)).unwrap();
+    fs::write(coming.ready.path.with_extension("img.started"), []).unwrap();
+    drop((store, coming));
+
+    let after = [
+        ("another", 39..40),
+        (calculator, 40..41),
+        (clock, 41..42),
+        ("changed", 42..44),
+        ("same", 50..52),
+    ];
+    let its = image(&new, &next, &after);
+    let (images, _) = maker(&root, &its);
+    let coming = images.come("2", &new, "somebody").unwrap();
+    // The clock whole, all of the one that changed, and of the other what was here of it.
+    wait_for(&coming, &[41, 42, 43, 50]);
+    let pieces = coming.by.pieces();
+    assert!(!pieces.has(40) && !pieces.has(51));
+    assert!(pieces.kept().has(41) && !pieces.kept().has(42));
+    let uses = fs::read(coming.ready.path.with_extension("img.uses")).unwrap();
+    let uses = Use::read(&uses, after.len());
+    let known: Vec<(u32, u32)> = uses.iter().map(|one| (one.last, one.roots)).collect();
+    assert_eq!(known, [(0, 0), (0, 0), (0, NAMED), (7, 0), (8, 0)]);
+    drop(coming);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Writes the list of the apps `apps` of `disk`, each with its pieces, into the image's folder `dir`.
+fn list_apps(dir: &Path, disk: &[u8], apps: &[(&str, std::ops::Range<u64>)]) {
+    use dsx_files::features::{self, Feature, Places};
+    let app = |(name, pieces): &(&str, std::ops::Range<u64>)| Feature {
+        name: (*name).into(),
+        pieces: pieces.clone(),
+        needs: Vec::new(),
+        apps: vec![(*name).into()],
+    };
+    let list: Vec<Feature> = apps.iter().map(app).collect();
+    let places = Places {
+        blocks: Vec::new(),
+        end: disk.len() as u64,
+    };
+    let list = features::bytes(&list, &places).unwrap();
+    fs::write(dir.join(files::FEATURES_FILE), list).unwrap();
 }
 
 /// Without a list of what a start may need nobody promises that it does without a connection.

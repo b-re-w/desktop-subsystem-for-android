@@ -6,22 +6,27 @@
 //! Two starts do not read the same, so the last ones are not all among the first. So Android starts without a
 //! connection also after room was made.
 //!
+//! The default apps are the user's from the start, as if they had chosen them: all of each comes, and stays until the
+//! user removes it. What they chose or used of an image, and when, holds for the image after it too, by the names of
+//! the apps ([`Apps::settle`]).
+//!
 //! Nothing vouches for the list of the apps. A wrong one costs time alone: what goes is brought again, and is
 //! compared with the signed list then.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use dsx_files::feature_book::Book;
+use dsx_files::feature_book::{Book, Use, NAMED};
 use dsx_files::feature_store::{Home, Own};
-use dsx_files::features::{self, Features, Places};
+use dsx_files::features::{self, Feature, Features, Places};
 use dsx_files::file_write::replace;
 use dsx_files::folder::Bringing;
 use dsx_files::pieces::{count, Here, Pieces};
 
-use super::bundles::{Disk, Published};
+use super::bundles::{Disk, Index, Published};
 use super::coming::{disk_of, hosts_own, index, published, Remotes};
 use super::files::FEATURES_FILE;
 
@@ -30,6 +35,32 @@ const RULE_FILE: &str = "unused-features";
 /// What is put after the disk's name for the days on which each app was used, and for what starts read.
 const USES: &str = ".uses";
 const STARTED: &str = ".started";
+/// And for the pieces of the apps that are to come though nobody reads them.
+const COMES: &str = ".comes";
+
+/// The apps that Android comes with for the user, of which all is on this computer.
+pub const DEFAULT_APPS: [&str; 7] = [
+    "com.android.deskclock",
+    "com.android.gallery3d",
+    "com.android.camera2",
+    "com.android.music",
+    "com.android.calculator2",
+    "com.android.soundrecorder",
+    "com.android.documentsui",
+];
+
+/// The pieces that a file beside the disk names.
+fn noted(path: &Path, count: u64) -> Here {
+    let mut noted = Here::none(count);
+    let said = std::fs::read(path).unwrap_or_default();
+    for piece in 0..count {
+        let byte = said.get((piece / 8) as usize);
+        if byte.is_some_and(|byte| byte >> (piece % 8) & 1 != 0) {
+            noted.set(piece, true);
+        }
+    }
+    noted
+}
 
 /// The apps of an image, and its disk.
 pub(super) struct Apps {
@@ -103,15 +134,120 @@ impl Apps {
 
     /// The pieces that starts on this computer read.
     fn started(&self, pieces: u64) -> Here {
-        let mut started = Here::none(pieces);
-        let said = std::fs::read(self.beside(STARTED)).unwrap_or_default();
-        for piece in 0..pieces {
-            let byte = said.get((piece / 8) as usize);
-            if byte.is_some_and(|byte| byte >> (piece % 8) & 1 != 0) {
-                started.set(piece, true);
+        noted(&self.beside(STARTED), pieces)
+    }
+
+    /// When each of `count` apps was used, and why the user has it.
+    fn uses(&self, count: u32) -> io::Result<Vec<Use>> {
+        let bytes = match std::fs::read(self.uses_path()) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Vec::new(),
+            bytes => bytes?,
+        };
+        Ok(Use::read(&bytes, count as usize))
+    }
+
+    /// When something of them was used or chosen last. None for those that nobody settled.
+    pub(super) fn settled(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.uses_path()).ok()?.modified().ok()
+    }
+
+    /// Has these be as the user had those of `before`, the image that Android ran from until now, for a disk from
+    /// which Android was not up yet. `pieces` are this one's. An app that the user chose comes whole. Of one that
+    /// they used comes what was here of it, and all of it when some of that is another now: it is to run without a
+    /// connection as it did. The default apps are chosen where nothing else is known of them.
+    pub(super) fn settle(&self, before: Option<&Apps>, pieces: &Pieces) -> io::Result<()> {
+        let Some(book) = self.book()? else {
+            return Ok(());
+        };
+        let index = index(&self.dir, &self.published()?)?;
+        let old = match before {
+            Some(before) => before.for_the_next()?,
+            None => None,
+        };
+        let mut uses = Vec::new();
+        let (mut chosen, mut others) = (BTreeSet::new(), BTreeSet::new());
+        let mut comes = BTreeSet::new();
+        for number in 0..book.count() {
+            let app = book.feature(number);
+            let was = old
+                .as_ref()
+                .and_then(|old| Some((old, old.book.find(&app.name)?)));
+            let mut its = Use::default();
+            match was {
+                Some((old, was)) => {
+                    its = Use {
+                        // What is shown of this disk is another kernel's to say.
+                        trial: 0,
+                        ..old.uses[was as usize]
+                    };
+                    if its.roots == 0 && its.last > 0 {
+                        comes.extend(old.counterparts(was, app, &index));
+                    }
+                }
+                None if DEFAULT_APPS.contains(&app.name.as_str()) => its.roots = NAMED,
+                None => {}
             }
+            match its.roots {
+                0 => others.insert(number),
+                _ => chosen.insert(number),
+            };
+            uses.extend(its.bytes());
         }
-        started
+        let chosen: Vec<u32> = chosen.into_iter().collect();
+        let chosen = book.with_needs(&chosen);
+        others.retain(|one| !chosen.contains(one));
+        let kept = book.all_pieces(&chosen);
+        pieces.keep(&book.all_pieces(&others), false)?;
+        pieces.keep(&kept, true)?;
+        comes.extend(kept);
+        let mut note = Here::none(pieces.count());
+        for piece in comes {
+            // One of zeros is there as it is.
+            note.set(piece, index.bundle_of(piece).is_some());
+        }
+        replace(&self.beside(COMES), note.bytes(), "comes-new")?;
+        replace(&self.uses_path(), &uses, "uses-new")
+    }
+
+    fn for_the_next(&self) -> io::Result<Option<Old>> {
+        let Some(book) = self.book()? else {
+            return Ok(None);
+        };
+        let published = self.published()?;
+        Ok(Some(Old {
+            uses: self.uses(book.count())?,
+            here: Pieces::look(&self.path, published.bytes)?.0,
+            index: index(&self.dir, &published)?,
+            book,
+        }))
+    }
+
+    /// The pieces of the apps that are still to come though nobody reads them.
+    pub(super) fn comes(&self, pieces: &Pieces) -> Vec<u64> {
+        let path = self.beside(COMES);
+        if !path.exists() {
+            return Vec::new();
+        }
+        let (noted, here, kept) = (noted(&path, pieces.count()), pieces.here(), pieces.kept());
+        let absent = (0..pieces.count()).filter(|piece| noted.has(*piece) && !here.has(*piece));
+        // One that the user removed since, or that went, does not come back for this: nothing is known of its use.
+        let list = self.list(pieces.count());
+        let uses = list
+            .as_ref()
+            .ok()
+            .and_then(|list| self.uses(list.count()).ok());
+        let is_used = |piece: u64| {
+            let app = list.as_ref().ok()?.find(piece).ok()??;
+            Some(uses.as_ref()?.get(app as usize)?.last > 0)
+        };
+        let left: Vec<u64> = absent
+            .filter(|piece| kept.has(*piece) || is_used(*piece) == Some(true))
+            .collect();
+        if left.is_empty() {
+            // From now on they come and go as the user has them do.
+            let _ = std::fs::remove_file(&path);
+        }
+        left
     }
 
     /// Android started from the disk, which `by` brings: what it read of it stays from now on, and how many pieces
@@ -131,6 +267,30 @@ impl Apps {
             replace(&self.beside(STARTED), started.bytes(), "started-new")?;
         }
         Ok(new)
+    }
+}
+
+/// The apps of the image before.
+struct Old {
+    book: Book,
+    uses: Vec<Use>,
+    here: Here,
+    index: Index,
+}
+
+impl Old {
+    /// The pieces of `app`, of the disk of `index`, for what was here of the app `was`: the same ones, or all of them
+    /// when some are not the same any more.
+    fn counterparts(&self, was: u32, app: &Feature, index: &Index) -> Vec<u64> {
+        let mut now: HashMap<&[u8], u64> = HashMap::new();
+        for piece in app.pieces.clone() {
+            now.extend(index.sum_of(piece).map(|sum| (sum, piece)));
+        }
+        let its = self.book.feature(was).pieces.clone();
+        let were = its.filter(|piece| self.here.has(*piece));
+        let same = were.map(|piece| now.get(self.index.sum_of(piece)?).copied());
+        let same: Option<Vec<u64>> = same.collect();
+        same.unwrap_or_else(|| app.pieces.clone().collect())
     }
 }
 
@@ -167,10 +327,8 @@ impl Home for Apps {
                 first.set(piece, true);
             }
         }
-        let uses = match std::fs::read(self.uses_path()) {
-            Err(why) if why.kind() == io::ErrorKind::NotFound => Vec::new(),
-            uses => uses?,
-        };
+        let uses = self.uses(list.count())?;
+        let uses: Vec<u8> = uses.into_iter().flat_map(Use::bytes).collect();
         let both = Pieces::look(&self.path, published.bytes)?;
         Book::open(&list, both, first, &uses, published.bytes).map(Some)
     }

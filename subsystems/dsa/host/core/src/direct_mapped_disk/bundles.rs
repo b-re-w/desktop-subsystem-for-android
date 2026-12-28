@@ -278,6 +278,11 @@ impl Index {
         (one != ZEROS).then_some((one / self.in_each) as usize)
     }
 
+    /// What the piece `piece` of the disk is, as its SHA-256.
+    pub fn sum_of(&self, piece: u64) -> Option<&[u8]> {
+        self.sums.each().nth(usize::try_from(piece).ok()?)
+    }
+
     /// How much of the file is to be got for `pieces`, without its first `here` bytes, which are there: a bundle comes
     /// whole, whichever of its pieces is wanted.
     pub fn to_get(&self, pieces: impl IntoIterator<Item = u64>, here: u64) -> u64 {
