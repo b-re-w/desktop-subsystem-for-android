@@ -952,6 +952,12 @@ pub struct SharedFolderState {
 /// user chose, on this connection. A client that connects again is told of those there still are.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchNotices {}
+/// Has go what no program used for long of Android's system on this computer, which is brought again
+/// when one does. The host's own maintenance asks for it, on the day on which something goes
+/// (`dsa features tidy`). Nothing is started for it, and what the user chose stays. The service
+/// answers Done once it went.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TidySystem {}
 /// Something the user is told, with two answers to choose from, on a connection that watches the
 /// notices (WatchNotices). The client has the words, in the user's language.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2550,7 +2556,10 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12")]
+    #[prost(
+        oneof = "task_event::Body",
+        tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12, 13"
+    )]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2592,6 +2601,10 @@ pub mod task_event {
         /// comes and is not part of the tasks a late watcher starts from.
         #[prost(message, tag = "12")]
         CaptureFrame(super::CaptureFrame),
+        /// The user is told that an app they opened waits for the internet, so its window may not come
+        /// for long. It is passed on as it comes and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "13")]
+        AppHeldUp(super::AppHeldUp),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -5062,6 +5075,12 @@ pub struct AppLaunched {
     #[prost(string, tag = "1")]
     pub package_name: ::prost::alloc::string::String,
 }
+/// The user is told that the app with this package name, which they opened, waits for the internet.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AppHeldUp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+}
 /// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
 /// the caller's window manager; the service answers Done, and passes it to the PressKeys that
 /// waits for it.
@@ -5183,7 +5202,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897, 898"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5475,6 +5494,8 @@ pub mod request {
         AnswerCaptureFrame(super::AnswerCaptureFrame),
         #[prost(message, tag = "897")]
         WatchNotices(super::WatchNotices),
+        #[prost(message, tag = "898")]
+        TidySystem(super::TidySystem),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
