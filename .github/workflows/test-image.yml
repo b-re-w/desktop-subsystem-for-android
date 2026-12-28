@@ -1916,7 +1916,7 @@ jobs:
     needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64]
     if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     permissions:
       contents: read
     strategy:
@@ -1977,6 +1977,7 @@ jobs:
 
       # Also without the list, in the disk's order: it is the same disk.
       - name: Publish the disk in pieces and make it again
+        id: publish
         if: ${{ !cancelled() && steps.starts.outcome != 'skipped' }}
         env:
           HAS_LIST: ${{ steps.starts.outcome == 'success' }}
@@ -2008,6 +2009,47 @@ jobs:
             sed 's/^/- /' "$work/sizes.txt"
             echo "- system.vhdx: $(($(stat -c %s "$image/system.vhdx") / 1048576)) MiB"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Nothing of the disk is there before but the index. The second start of the first has nobody to ask.
+      # Nobody signs which pieces a start reads, so one that is told nothing of them, and one that is told
+      # wrong ones, have to start too.
+      - name: Start Android ${{ matrix.android }} from the pieces
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        timeout-minutes: 90
+        run: |
+          set -o pipefail
+          icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          work="$PWD/.scratch/pieces"
+          pack() {
+            uv run subsystems/dsa/guest/image/pack-pieces.py "$work/disk.img" "$work/$1.pieces" "$work/$1.index" --level 3 "${@:2}"
+          }
+          pack unknown
+          # The last pieces of the disk, which no start begins with.
+          count=$(($(stat -c %s "$work/disk.img") / 65536))
+          seq $((count - 2000)) $((count - 1)) > "$work/wrong.txt"
+          pack wrong --first "$work/wrong.txt"
+          rm "$work/disk.img" "$work/again.img"
+          failed=0
+          for kind in known unknown wrong; do
+            echo "== what a start reads is $kind"
+            sudo systemctl stop dsa-hostd.service || true
+            sudo rm -rf /var/lib/dsa/direct-mapped ~/.local/share/dsa
+            bundles="$work/$kind.pieces" index="$work/$kind.index" again=()
+            if [[ "$kind" == known ]]; then
+              bundles="$work/system.pieces" index="$work/system.pieces.index" again=(--again-without-server)
+            fi
+            bash .github/scripts/kernel-boot/start-in-pieces.sh \
+              --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
+              --image "$KERNEL_BOOT_IMAGE" --bundles "$bundles" --index "$index" "${again[@]}" \
+              --logs ".scratch/kernel-boot/logs/in-pieces-$kind" 2>&1 | tee ".scratch/in-pieces-$kind.txt" \
+              || { echo "::error::Android does not start from pieces when what a start reads is $kind"; failed=1; }
+            {
+              echo "- what a start reads is $kind:"
+              grep -E ' s after the |came, and the disk takes' ".scratch/in-pieces-$kind.txt" | sed 's/^/  - /' || true
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit $failed
 
       - name: Keep the logs and the list
         if: always()
