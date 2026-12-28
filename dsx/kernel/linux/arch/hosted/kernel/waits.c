@@ -20,7 +20,7 @@
  * where a thread is <pid>|<pid of its process>|<name>|<name of its process>, the step is 0 for the
  * threads above, and a line without a call says "-". The end is on the clock of the log's own times.
  *
- * The log has the last of these alone, so what all of them come to is said before, for each named process and
+ * The log has the longest and the last of these alone, so what all of them come to is said before, for each named process and
  * by what ended the waits, the longest first:
  *
  *   hosted_waits: sum: <name of the process>|<call>|<how>|<by's name>|<name of its process>|<by's call>|<times>|<us>
@@ -59,6 +59,7 @@
 #include <trace/events/timer.h>
 
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/spent.h>
 #include <asm/syscall.h>
 
@@ -124,12 +125,24 @@ static bool is_named(const struct hosted_waiter *who)
 	return false;
 }
 
+/*
+ * What `task` is in. A call that sleeps or wakes somebody in the compartment does so before it leaves:
+ * the scheduler tells of the switch, and only __switch_to() goes outside. What the thread left with last
+ * is an earlier call's then.
+ */
+static unsigned int asks_of(const struct task_struct *task)
+{
+	if (task == current && hosted_is_inside())
+		return task->thread.inside_times.row + 1;
+	return task->thread.asks;
+}
+
 /* `task` is the current one, or the one that is about to be, whose process is there. */
 static void tell(struct hosted_waiter *who, struct task_struct *task)
 {
 	who->pid = task->pid;
 	who->process = task->tgid;
-	who->asks = task->thread.asks;
+	who->asks = asks_of(task);
 	memcpy(who->name, task->comm, sizeof(who->name));
 	memcpy(who->process_name, READ_ONCE(task->group_leader)->comm, sizeof(who->process_name));
 	who->name[TASK_COMM_LEN - 1] = who->process_name[TASK_COMM_LEN - 1] = 0;
@@ -178,11 +191,12 @@ static void wait_over(struct task_struct *task, u64 now)
 static void switched(void *data, bool preempted, struct task_struct *from, struct task_struct *to,
 		     unsigned int state)
 {
+	unsigned int asks = asks_of(from);
 	u64 now = local_clock();
 
 	/* A task that asked for nothing has its own code run, which the task sleeps for. */
-	if (!preempted && state && (from->thread.asks || from->flags & PF_KTHREAD)) {
-		from->thread.waiting.asks = from->thread.asks;
+	if (!preempted && state && (asks || from->flags & PF_KTHREAD)) {
+		from->thread.waiting.asks = asks;
 		from->thread.waiting.began = now;
 	}
 	if (to->thread.waiting.began) {
@@ -330,6 +344,8 @@ static void say(const struct record *record)
  * the kernel says.
  */
 #define SAID	64
+/* A named thread's wait of this and more is said with what it goes back to, however many came after it. */
+#define SAID_ALWAYS	(50 * NSEC_PER_MSEC)
 
 /* How many causes of waits are told apart in one answer, and how many of them are said. */
 #define CAUSES	256
@@ -410,35 +426,49 @@ static void say_causes(unsigned int first, unsigned int end)
 	kvfree(causes);
 }
 
-/* The records from `first` on, up to the ones that are there now. Returns where those end. */
-static unsigned int say_from(unsigned int first)
+/*
+ * The waits of `least` and more of the named threads from `first` to `end`, and what they go back to: the
+ * last SAID of these. Returns how many lines that were.
+ */
+static unsigned int say_waits(unsigned int first, unsigned int end, u64 least)
 {
-	unsigned int at, end = min_t(unsigned int, atomic_read(&made), RECORDS), lines = 0, many = 0;
+	unsigned int at, lines = 0, many = 0;
 
 	for (at = first; at < end; at++) {
-		if (!smp_load_acquire(&records[at].ended) || !is_named(&records[at].who))
+		if (!smp_load_acquire(&records[at].ended) || !is_named(&records[at].who) ||
+		    records[at].ended - records[at].began < least)
 			continue;
 		records[at].step = 1;
 		look_into(at, 1);
 	}
-	say_causes(first, end);
 	/* What was said before is said again where a wait of now goes back to it. */
 	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++)
 		many += !!records[at].step;
 	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++) {
 		if (!records[at].step)
 			continue;
-		records[at].step = 0;
-		if (many-- > SAID)
-			continue;
-		say(&records[at]);
-		/* The log keeps less than this may be, so its readers catch up. */
-		if (++lines % 32 == 0) {
-			console_lock();
-			console_unlock();
-			cond_resched();
+		if (many-- <= SAID) {
+			say(&records[at]);
+			/* The log keeps less than this may be, so its readers catch up. */
+			if (++lines % 32 == 0) {
+				console_lock();
+				console_unlock();
+				cond_resched();
+			}
 		}
+		records[at].step = 0;
 	}
+	return lines;
+}
+
+/* The records from `first` on, up to the ones that are there now. Returns where those end. */
+static unsigned int say_from(unsigned int first)
+{
+	unsigned int end = min_t(unsigned int, atomic_read(&made), RECORDS), lines;
+
+	say_causes(first, end);
+	lines = say_waits(first, end, SAID_ALWAYS);
+	lines += say_waits(first, end, 0);
 	pr_info("hosted_waits: %u lines of %u records%s; named threads also waited %lld times for less than %llu us, %lld us in all\n",
 		lines, end - first, end == RECORDS ? ", and there was no room for more" : "",
 		atomic64_read(&short_times), div_u64(LEAST, NSEC_PER_USEC),
