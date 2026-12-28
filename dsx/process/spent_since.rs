@@ -662,6 +662,11 @@ pub(crate) struct Letting {
     /// Until its space was this one's, and until the pieces were out of it.
     has: std::time::Duration,
     taken: std::time::Duration,
+    /// The changes in its queue by then, those that had no room there, and whether a piece was one that it
+    /// had yet to take up or let go of.
+    queued: u64,
+    late: usize,
+    waits: bool,
 }
 
 impl Letting {
@@ -674,6 +679,9 @@ impl Letting {
             process: 0,
             has: std::time::Duration::ZERO,
             taken: std::time::Duration::ZERO,
+            queued: 0,
+            late: 0,
+            waits: false,
         }
     }
 
@@ -682,8 +690,9 @@ impl Letting {
         self.has = self.began.elapsed();
     }
 
-    pub(crate) fn taken(&mut self) {
+    pub(crate) fn taken(&mut self, queued: u64, late: usize, waits: bool) {
         self.taken = self.began.elapsed();
+        (self.queued, self.late, self.waits) = (queued, late, waits);
     }
 }
 
@@ -693,11 +702,18 @@ impl Drop for Letting {
         if all >= Self::LONG {
             eprintln!(
                 "spent: host process {} let go of the kernel's pieces in {} ms: {} until it was \
-                 looked at, {} until they were out of it, and the rest until it applied that",
+                 looked at, {} until they were out of it, and the rest until it applied that: {} changes \
+                 in its queue, {} that had no room there, and {}",
                 self.process,
                 all.as_millis(),
                 self.has.as_millis(),
                 self.taken.saturating_sub(self.has).as_millis(),
+                self.queued,
+                self.late,
+                match self.waits {
+                    true => "a piece that it took up or let go of just then",
+                    false => "no piece on its way",
+                },
             );
         }
     }

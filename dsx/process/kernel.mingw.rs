@@ -878,7 +878,18 @@ impl crate::guests::Process for Guest {
     }
 
     fn over(&self) {
+        #[cfg(feature = "settle-dump")]
+        let began = std::time::Instant::now();
         super::over(self.watch.child());
+        // Nobody who waits for it goes on before the host has taken the word that ends it.
+        #[cfg(feature = "settle-dump")]
+        if began.elapsed() >= std::time::Duration::from_millis(20) {
+            eprintln!(
+                "spent: the host was told to end process {} in {} ms",
+                crate::guests::Process::host_id(self),
+                began.elapsed().as_millis()
+            );
+        }
         self.control.over();
     }
 

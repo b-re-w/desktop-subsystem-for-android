@@ -5409,9 +5409,13 @@ impl<H: Host> Spaces for Guests<H> {
             let owes = had || !space.own_reachable();
             // A process whose threads all wait would keep the memory for as long as they do.
             let queued = !owes || space.queue_late();
-            drop(space);
             #[cfg(feature = "settle-dump")]
-            took.taken();
+            took.taken(
+                (space.queue.as_ref()).map_or(0, |it| it.written().wrapping_sub(it.applied())),
+                space.late.len(),
+                waits,
+            );
+            drop(space);
             let full = owes && guest.let_go() && !queued;
             if full || waits {
                 // The process applies what is in its queue. There is room in it then.
