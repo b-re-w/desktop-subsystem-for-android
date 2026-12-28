@@ -111,6 +111,10 @@ pub fn is_the_images(
     }
     let home = module.map(|module| format!("/apex/{module}"));
     for mount in mounts.iter().rev() {
+        // Something laid over the file itself, and not over a folder it is in.
+        if mount.point == path {
+            return false;
+        }
         let Some(rest) = below(path, &mount.point) else {
             continue;
         };
