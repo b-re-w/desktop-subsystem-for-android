@@ -1034,8 +1034,11 @@ fn nfr1_the_copys_super_partition_ends_after_its_last_partition() {
 fn image_folder(root: &Path, version: &str) -> PathBuf {
     let dir = root.join(version);
     fs::create_dir_all(&dir).unwrap();
-    let (source, expected) = image(&dir);
-    fs::rename(&source, dir.join("system.img")).unwrap();
+    // The disk comes last and in one step: a service that has the image may remove it as soon as it is there. Nor is
+    // anything else made beside the images, which the service removes when it does not know it.
+    let aside = root.with_file_name(format!("{version}.aside"));
+    fs::create_dir_all(&aside).unwrap();
+    let (source, expected) = image(&aside);
     let manifest = serde_json::json!({
         "version": version,
         "files": { "system.img": {} },
@@ -1046,6 +1049,8 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
         },
     });
     fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
+    fs::rename(&source, dir.join("system.img")).unwrap();
+    fs::remove_dir(&aside).unwrap();
     dir
 }
 
