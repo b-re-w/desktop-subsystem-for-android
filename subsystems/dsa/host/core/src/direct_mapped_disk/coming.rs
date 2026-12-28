@@ -16,14 +16,17 @@
 //! An index without the pieces that a start reads, or with others, costs time and nothing else: each
 //! piece that is not there is waited for.
 //!
+//! What another image's disk on this computer has of a new one's is not asked for again: it is read there, and
+//! moved into the new one's as the old image goes ([`super::known`]).
+//!
 //! Android itself does without no piece: a service of its own that cannot read its program ends the
 //! start. So one that is not there is waited for, also while Android starts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsx_files::bytes::Bytes;
 use dsx_files::folder::{Bringing, Reconnects};
@@ -31,6 +34,7 @@ use dsx_files::pieces::{count, Pieces, PIECE};
 use serde::{Deserialize, Serialize};
 
 use super::bundles::{Disk, Index, Published};
+use super::known::Known;
 use super::only::{from_folder, same_place};
 use super::{Failure, MissingRoom, Progress, Ready, Store, RUNS};
 
@@ -61,6 +65,10 @@ pub struct From {
 
 /// Reads what an address holds, in parts.
 pub type Remotes = Arc<dyn Fn(&From) -> Arc<dyn Bytes> + Send + Sync>;
+
+/// The disks that a start has: what brings each, and what it is brought from.
+pub(super) type Used = Arc<Mutex<UsedDisks>>;
+type UsedDisks = HashMap<String, (Weak<Bringing>, Weak<Known>)>;
 
 /// A disk that comes, for a start of Android.
 #[derive(Clone)]
@@ -156,6 +164,59 @@ impl Store {
         stop: &dyn Fn() -> bool,
     ) -> Result<Coming, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        let (coming, known) = self.come_now(version, dir, remotes, reconnects, progress, stop)?;
+        let used = (Arc::downgrade(&coming.by), Arc::downgrade(&known));
+        self.lock_used().insert(version.to_owned(), used);
+        Ok(coming)
+    }
+
+    /// The same before a start needs it. One that has the disk already goes on having it alone.
+    pub fn come_ahead(
+        &self,
+        version: &str,
+        dir: &Path,
+        remotes: &Remotes,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        if self.used(version).is_some() || self.has_come(version, dir) {
+            return Ok(());
+        }
+        // Nobody waits for a piece of it yet.
+        let nobody: Reconnects = Box::new(|_| Ok(Box::new(())));
+        self.come_now(version, dir, remotes, nobody, progress, stop)
+            .map(drop)
+    }
+
+    fn lock_used(&self) -> MutexGuard<'_, UsedDisks> {
+        self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn used(&self, version: &str) -> Option<(Arc<Bringing>, Arc<Known>)> {
+        let used = self.lock_used();
+        let (by, known) = used.get(version)?;
+        Some((by.upgrade()?, known.upgrade()?))
+    }
+
+    /// The disks of the other images than `version`.
+    fn others(&self, version: &str) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.folder().join(FOLDER)) else {
+            return Vec::new();
+        };
+        let entries = entries.flatten().filter(|one| one.file_name() != *version);
+        entries.map(|one| one.path().join(DISK_FILE)).collect()
+    }
+
+    fn come_now(
+        &self,
+        version: &str,
+        dir: &Path,
+        remotes: &Remotes,
+        reconnects: Reconnects,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(Coming, Arc<Known>), Failure> {
         let published = published(dir).ok_or_else(|| {
             Failure::Failed("its image.json says nothing of a disk in pieces".into())
         })?;
@@ -195,7 +256,7 @@ impl Store {
             disk_bytes: published.bytes,
             super_bytes: published.super_bytes,
         };
-        let disk = Disk::new(index, remotes(&from));
+        let disk = Known::new(Disk::new(index, remotes(&from)), self.others(version));
         // The first piece says where the partitions are.
         self.bring_first(&pieces, &disk, &[0], &mut |_| {}, stop)?;
         let own = hosts_own(&path, published.bytes)
@@ -205,26 +266,31 @@ impl Store {
             .into_iter()
             .chain(own)
             // One of zeros reads so where nothing was written.
-            .filter(|piece| disk.index().bundle_of(*piece).is_some() && seen.insert(*piece))
+            .filter(|piece| disk.disk().index().bundle_of(*piece).is_some() && seen.insert(*piece))
             .collect();
-        self.bring_first(&pieces, &disk, &wanted, progress, stop)?;
+        // Without a connection those come at least that another image has.
+        let known_first = disk.known_first(&wanted);
+        self.bring_first(&pieces, &disk, &known_first, progress, stop)?;
         pieces
             .keep(&wanted, true)
             .and_then(|()| pieces.sync())
             .map_err(failed(format!("writing {}", path.display())))?;
-        let by = Bringing::with_connection(Arc::new(pieces), Arc::new(disk), reconnects);
-        Ok(Coming {
+        let known = Arc::new(disk);
+        let from = Arc::clone(&known);
+        let by = Bringing::with_connection(Arc::new(pieces), from, reconnects);
+        let coming = Coming {
             ready,
             published,
             by,
-        })
+        };
+        Ok((coming, known))
     }
 
     /// Has `wanted` there, or says why not all are.
     fn bring_first(
         &self,
         pieces: &Pieces,
-        disk: &Disk,
+        disk: &Known,
         wanted: &[u64],
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
@@ -281,9 +347,28 @@ impl Store {
         })
     }
 
-    /// Removes the disks that come of images which are no longer on this computer. One that is in use stays until
-    /// the next look here.
-    pub fn remove_gone_pieces(&self) -> Vec<PathBuf> {
+    /// Moves what the disk at `path`, whose image is gone, has of the disk of the image `version` in `dir` into that.
+    fn take_over(&self, path: &Path, version: &str, dir: &Path) -> io::Result<()> {
+        if let Some((by, known)) = self.used(version) {
+            return known.take_over(path, by.pieces());
+        }
+        let own = self.pieces_folder(version).join(DISK_FILE);
+        let published = published(dir).filter(|_| own.is_file());
+        let Some(published) = published else {
+            return Ok(());
+        };
+        let index = index(dir, &published)?;
+        let pieces = Pieces::open(&own, &index.sums().sum())?;
+        // Nobody is asked for any: what is wrong there stays away.
+        let nowhere: Vec<u8> = Vec::new();
+        let known = Known::new(Disk::new(index, Arc::new(nowhere)), [path.to_owned()]);
+        known.take_over(path, &pieces)
+    }
+
+    /// Removes the disks that come of images which are no longer on this computer. What the disk of `current`, a
+    /// version and its image's folder, can use of one is moved there first. One that is in use, or that could not be
+    /// moved, stays until the next look here.
+    pub fn remove_gone_pieces(&self, current: Option<(&str, &Path)>) -> Vec<PathBuf> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(entries) = fs::read_dir(self.folder().join(FOLDER)) else {
             return Vec::new();
@@ -295,6 +380,27 @@ impl Store {
             let image = note.ok().map(|note| same_place(&folder, Path::new(&note)));
             if image.is_some_and(|image| has_pieces(&image)) {
                 continue;
+            }
+            let version = folder.file_name().and_then(|name| name.to_str());
+            if version.is_some_and(|version| self.used(version).is_some()) {
+                continue;
+            }
+            let path = folder.join(DISK_FILE);
+            if let Some((version, dir)) = current.filter(|(_, dir)| has_pieces(dir)) {
+                match self.take_over(&path, version, dir) {
+                    // The disk is full: these come again when somebody reads them.
+                    Err(why) if why.kind() == io::ErrorKind::StorageFull => {}
+                    Err(why) if path.is_file() => {
+                        eprintln!("what {} has stays there: {why}", path.display());
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            for (_, known) in self.lock_used().values() {
+                if let Some(known) = known.upgrade() {
+                    known.forget(&path);
+                }
             }
             if fs::remove_dir_all(&folder).is_ok() {
                 removed.push(folder);

@@ -36,7 +36,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
-use dsx_files::folder::Bringing;
 
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
@@ -78,9 +77,6 @@ struct State {
     made_ahead: Option<String>,
     /// How many boots make a copy, or wait to: the thread leaves the store to them.
     boots: usize,
-    /// Who brings the disk of each image that comes in pieces, while a start of Android has it. Nobody else opens
-    /// that disk meanwhile.
-    coming: HashMap<String, Weak<Bringing>>,
 }
 
 /// Why the copy of an image could not be made.
@@ -463,10 +459,6 @@ impl DirectMappedImages {
             Failure::Mismatch(why) => crate::start_failure::not_verified(&why),
             why => format!("the system disk of {version} cannot be started from: {why}"),
         })?;
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let by = Arc::downgrade(&disk.by);
-        state.coming.insert(version.to_string(), by);
-        drop(state);
         // Its super partition is where its own files are.
         support.system_disk.super_bytes = disk.published.super_bytes;
         Ok((disk, support))
@@ -494,15 +486,20 @@ impl DirectMappedImages {
     /// Has what a start reads come of the image `version` in `dir` before one needs it, on the thread. Whether it
     /// is there.
     fn come_ahead(&self, version: &str, dir: &Path) -> bool {
-        let is_used = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (state.coming.get(version)).is_some_and(|by| by.strong_count() > 0)
-        };
-        if is_used || self.store.has_come(version, dir) {
-            return true;
-        }
-        match self.come(version, dir, "") {
-            Ok(_) => true,
+        let ahead = self.store.come_ahead(
+            version,
+            dir,
+            &self.remotes,
+            &mut self.progress_log(version),
+            &|| self.stopping(),
+        );
+        match ahead {
+            Ok(()) => {
+                self.tell();
+                true
+            }
+            // The next run of the service goes on with it.
+            Err(Failure::Stopped) => false,
             Err(why) => {
                 (self.log)(&format!(
                     "direct-mapped: the system disk of {version} does not come ahead: {why}; the next start of \
@@ -711,15 +708,18 @@ impl DirectMappedImages {
     fn run(&self, current: &CurrentImage) {
         let mut seen = 0;
         while !self.stopping() {
-            if let Some(wanted) = current() {
-                self.keep(&wanted);
+            let wanted = current();
+            if let Some(wanted) = &wanted {
+                self.keep(wanted);
                 for (version, dir) in std::iter::once(&wanted.current).chain(&wanted.before) {
                     if self.is_checked(version) {
                         self.let_go_of_compressed(version, dir);
                     }
                 }
             }
-            for removed in self.store.remove_gone_pieces() {
+            let now = wanted.as_ref().map(|wanted| &wanted.current);
+            let now = now.map(|(version, dir)| (version.as_str(), dir.as_path()));
+            for removed in self.store.remove_gone_pieces(now) {
                 (self.log)(&format!(
                     "direct-mapped: removed {}, the system disk of an image that is gone",
                     removed.display()

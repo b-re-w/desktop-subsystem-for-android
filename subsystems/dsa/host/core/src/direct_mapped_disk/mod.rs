@@ -23,6 +23,7 @@
 pub mod bundles;
 pub mod coming;
 pub mod disk;
+mod known;
 pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
 mod only;
@@ -213,6 +214,9 @@ pub struct Store {
     folder: PathBuf,
     /// The bytes free for this program on the disk that holds a folder.
     free: FreeBytes,
+    /// The disks that come in pieces and that a start of Android has now, by their versions. Nobody else opens one
+    /// meanwhile.
+    used: coming::Used,
 }
 
 /// Says how many bytes are free for this program on the disk that holds the folder it is given.
@@ -288,6 +292,7 @@ impl Store {
         Store {
             folder: folder.into(),
             free: Arc::new(|folder| Ok(dsx_files::folder::disk_space(folder)?.1)),
+            used: coming::Used::default(),
         }
     }
 

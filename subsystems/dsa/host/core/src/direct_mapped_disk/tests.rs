@@ -2311,7 +2311,12 @@ impl dsx_files::bytes::Bytes for Server {
 /// An image folder without a system disk, whose disk comes in pieces with those of `first` before the others.
 fn image_in_pieces(dir: &Path, first: &[usize]) -> (Vec<u8>, Arc<Server>) {
     let disk = disk_in_pieces();
-    let (bundles, index) = packed(&disk, first);
+    let server = image_of_disk(dir, &disk, first);
+    (disk, server)
+}
+
+fn image_of_disk(dir: &Path, disk: &[u8], first: &[usize]) -> Arc<Server> {
+    let (bundles, index) = packed(disk, first);
     let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
     let said = bundles::Published::of(&sums, 4 << 20);
     fs::create_dir_all(dir).unwrap();
@@ -2324,19 +2329,27 @@ fn image_in_pieces(dir: &Path, first: &[usize]) -> (Vec<u8>, Arc<Server>) {
     };
     let from = serde_json::to_string(&from).unwrap();
     fs::write(dir.join(coming::FROM_FILE), from).unwrap();
-    let server = Arc::new(Server {
+    Arc::new(Server {
         bundles,
         asked: AtomicUsize::new(0),
         answers: AtomicUsize::new(usize::MAX),
-    });
-    (disk, server)
+    })
 }
 
 fn come(store: &Store, dir: &Path, server: &Arc<Server>) -> Result<coming::Coming, Failure> {
+    come_as(store, "1", dir, server)
+}
+
+fn come_as(
+    store: &Store,
+    version: &str,
+    dir: &Path,
+    server: &Arc<Server>,
+) -> Result<coming::Coming, Failure> {
     let server = Arc::clone(server);
     let remotes: coming::Remotes = Arc::new(move |_| Arc::clone(&server) as _);
     let nobody: dsx_files::folder::Reconnects = Box::new(|_| Ok(Box::new(())));
-    store.come("1", dir, &remotes, nobody, &mut nothing, &|| false)
+    store.come(version, dir, &remotes, nobody, &mut nothing, &|| false)
 }
 
 /// The pieces of the disk before its super partition, which begins at 2 MiB, that hold something.
@@ -2381,9 +2394,9 @@ fn x_fr36_a_start_from_pieces_gets_what_it_reads_and_the_rest_comes_later() {
         come(&store, &dir, &server).unwrap();
         assert_eq!(server.asked.load(Ordering::SeqCst), asked);
         // The disk goes with its image.
-        assert!(store.remove_gone_pieces().is_empty());
+        assert!(store.remove_gone_pieces(None).is_empty());
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(store.remove_gone_pieces().len(), 1);
+        assert_eq!(store.remove_gone_pieces(None).len(), 1);
         assert!(!store.has_come("1", &dir));
         let _ = fs::remove_dir_all(&root);
     }
@@ -2474,4 +2487,104 @@ fn x_fr36_a_piece_that_changed_on_the_disk_comes_again_when_the_check_fails() {
     assert!(coming.mend());
     assert!(fs::read(&path).unwrap()[..2 * MIB] == disk[..2 * MIB]);
     let _ = fs::remove_dir_all(&root);
+}
+
+/// The disk of the next image: the same but for one piece, and with two others in each other's place.
+fn next_disk(disk: &[u8]) -> Vec<u8> {
+    let mut next = disk.to_vec();
+    let piece = PIECE as usize;
+    next[40 * piece..41 * piece].fill(0x5a);
+    let (one, two) = (48 * piece, 49 * piece);
+    next.copy_within(one..one + piece, two);
+    next[one..one + piece].copy_from_slice(&disk[two..two + piece]);
+    next
+}
+
+#[test]
+fn x_fr36_a_new_image_gets_only_the_pieces_that_changed() {
+    let root = scratch("comes-next");
+    let (old, new) = (root.join("old"), root.join("new"));
+    let (disk, server) = image_in_pieces(&old, &[]);
+    let store = Store::new(root.join("copies"));
+    let before = come(&store, &old, &server).unwrap();
+    let all: Vec<u64> = (0..before.by.pieces().count()).collect();
+    before.by.get_now(&all).unwrap();
+    let next = next_disk(&disk);
+    let its = image_of_disk(&new, &next, &[48, 49]);
+    // Nobody can be asked, and a start of the new image reads nothing that changed.
+    its.answers.store(0, Ordering::SeqCst);
+    let after = come_as(&store, "2", &new, &its).unwrap();
+    assert!(after.by.pieces().has(48) && !after.by.pieces().has(40));
+    its.answers.store(usize::MAX, Ordering::SeqCst);
+    after.by.get_now(&all).unwrap();
+    assert_eq!(its.asked.load(Ordering::SeqCst), 1, "one piece changed");
+    assert!(fs::read(&after.ready.path).unwrap() == next);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn x_fr36_a_wrong_piece_of_the_image_before_comes_from_the_server() {
+    let root = scratch("comes-next-wrong");
+    let (old, new) = (root.join("old"), root.join("new"));
+    let (disk, server) = image_in_pieces(&old, &[48]);
+    let store = Store::new(root.join("copies"));
+    let path = come(&store, &old, &server).unwrap().ready.path;
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(48 * PIECE)).unwrap();
+    file.write_all(&[0xa5; 100]).unwrap();
+    drop(file);
+    let its = image_of_disk(&new, &disk, &[48]);
+    let after = come_as(&store, "2", &new, &its).unwrap();
+    assert_eq!(its.asked.load(Ordering::SeqCst), 1);
+    assert!(after.by.pieces().check(48).unwrap());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// What the user read of the image before is there without a connection after that image went, whether Android runs
+/// from the new one or not, and takes no room twice.
+#[test]
+fn x_fr37_what_the_image_before_had_stays_when_it_goes() {
+    for runs in [true, false] {
+        let root = scratch(&format!("comes-moves-{runs}"));
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (disk, server) = image_in_pieces(&old, &[]);
+        let store = Store::new(root.join("copies"));
+        let before = come(&store, &old, &server).unwrap();
+        before.by.get_now(&[40, 48]).unwrap();
+        drop(before);
+        let next = next_disk(&disk);
+        let its = image_of_disk(&new, &next, &[]);
+        let after = come_as(&store, "2", &new, &its).unwrap();
+        assert!(!after.by.pieces().has(49));
+        let running = runs.then_some(after);
+        its.answers.store(0, Ordering::SeqCst);
+        fs::remove_dir_all(&old).unwrap();
+        assert_eq!(store.remove_gone_pieces(Some(("2", &new))).len(), 1);
+        assert!(!store.folder().join("pieces/1").exists());
+        let after = running.unwrap_or_else(|| come_as(&store, "2", &new, &its).unwrap());
+        // It has what was the piece 48 as its piece 49, and not what changed.
+        let pieces = after.by.pieces();
+        assert!(pieces.has(49) && pieces.check(49).unwrap() && !pieces.has(40));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// An image that was installed whole has all that the same image has in pieces.
+#[test]
+fn x_fr36_the_disk_in_pieces_can_be_made_of_the_whole_copy() {
+    let mut dev = RawDisk::new(Cursor::new(system_disk())).unwrap();
+    let plan = disk::plan(&mut dev, &keep()).unwrap();
+    let mut whole = Vec::new();
+    for index in 0..plan.units().len() {
+        plan.write_unit(&mut dev, index, &mut whole, &|| false)
+            .unwrap();
+    }
+    let mut dev = RawDisk::new(Cursor::new(whole)).unwrap();
+    let plan = disk::plan_in_pieces(&mut dev, &keep()).unwrap();
+    let mut again = Vec::new();
+    for index in 0..plan.units().len() {
+        plan.write_unit(&mut dev, index, &mut again, &|| false)
+            .unwrap();
+    }
+    assert!(again == disk_in_pieces());
 }
