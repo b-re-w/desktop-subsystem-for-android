@@ -21,7 +21,7 @@ use crate::pass::{add_as, argument_word, bpf, Instruction, CALL_NUMBER, MARKED, 
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 /// What a channel's word for the listener holds: 0, or the listener's number in the thread's process and this
@@ -336,7 +336,11 @@ impl Listener {
 
     /// What this side knows, in words.
     pub(crate) fn at(&self) -> String {
-        let told = self.told();
+        let told = match self.told.try_lock() {
+            Ok(told) => told,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return "somebody holds what this side knows".into(),
+        };
         #[cfg(debug_assertions)]
         let counts = format!(
             "; heard near {}, later {}, by who answered {}, ended {}",

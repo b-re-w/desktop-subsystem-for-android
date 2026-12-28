@@ -278,6 +278,13 @@ pub mod pseudo_console;
 mod relay;
 #[cfg(all(
     target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[doc(hidden)]
+#[path = "stand_where.linux.rs"]
+pub mod stand_where;
+#[cfg(all(
+    target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
     feature = "settle-dump"
 ))]

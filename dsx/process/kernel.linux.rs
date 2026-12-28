@@ -767,6 +767,7 @@ impl Guest {
         };
         let child = Arc::new(Mutex::new(child));
         let channels = Arc::new(Mutex::new(vec![Arc::downgrade(&channel)]));
+        crate::stand_where::keep(locked(&child).id(), &channel);
         // SAFETY: plain values; the call makes a descriptor of the process, which it then is.
         let process = checked(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) })?;
         // SAFETY: made just now, and this function's own.
@@ -962,6 +963,7 @@ impl Guest {
         let mut channels = locked(&self.channels);
         channels.retain(|known| known.strong_count() > 0);
         channels.push(Arc::downgrade(&channel));
+        crate::stand_where::keep(self.pid as u32, &channel);
         Ok(channel)
     }
 

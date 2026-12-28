@@ -114,6 +114,7 @@ use crate::keys::can_be_off as keys_off;
 /// keeps the signal that asks for the memory from every thread: it is read from a descriptor
 /// ([`tell_memory_when_asked`]), and each thread made after this keeps it blocked too.
 pub fn prepare() {
+    crate::stand_where::begin();
     if let Err(why) = crate::contain::host::asks::begin() {
         eprintln!("the guest has no sockets on the host's network: {why}");
     }

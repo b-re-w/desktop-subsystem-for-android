@@ -753,6 +753,7 @@ fn run_heard(
     std::fs::write(&files, first_files::with_init(program)).unwrap();
 
     let mut command = Command::new(kernel);
+    command.env(dsx_process::stand_where::ASKED, "1");
     command.arg("--first-files").arg(&files);
     command.args(options).arg(image);
     if !line.is_empty() {
@@ -780,9 +781,15 @@ fn run_heard(
     let (said, told, status) = match ended.recv_timeout(Duration::from_secs(120)) {
         Ok(ended) => ended,
         Err(_) => {
+            // It says where each of its threads and channels stands, which takes it no time.
             // SAFETY: plain values; the process is this test's child, not waited for yet.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            ended.recv().unwrap()
+            unsafe { libc::kill(pid, libc::SIGUSR2) };
+            let by_itself = ended.recv_timeout(Duration::from_secs(5));
+            by_itself.unwrap_or_else(|_| {
+                // SAFETY: as above.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                ended.recv().unwrap()
+            })
         }
     };
     let said = String::from_utf8_lossy(&said);

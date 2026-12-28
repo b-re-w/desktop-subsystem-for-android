@@ -650,6 +650,7 @@ fn run(name: &str, programs: &[(&str, &[u8])]) {
     std::fs::write(&files, first_files::with_programs(programs)).unwrap();
 
     let mut run = Command::new(kernel)
+        .env(dsx_process::stand_where::ASKED, "1")
         .arg("--first-files")
         .arg(&files)
         .arg(image)
@@ -671,9 +672,15 @@ fn run(name: &str, programs: &[(&str, &[u8])]) {
     let (said, told, status) = ended
         .recv_timeout(Duration::from_secs(120))
         .unwrap_or_else(|_| {
+            // It says where each of its threads and channels stands, which takes it no time.
             // SAFETY: plain values; the process is this test's child, not waited for yet.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            ended.recv().unwrap()
+            unsafe { libc::kill(pid, libc::SIGUSR2) };
+            let by_itself = ended.recv_timeout(Duration::from_secs(5));
+            by_itself.unwrap_or_else(|_| {
+                // SAFETY: as above.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                ended.recv().unwrap()
+            })
         });
     let said = String::from_utf8_lossy(&said);
     let told = String::from_utf8_lossy(&told);
