@@ -65,6 +65,10 @@ pub const THREAD_PAGES: u64 = (CHANNEL + SIGNAL_STACK + THREAD_STACK) / PAGE;
 /// would end the process when the thread wakes next.
 pub const NO_SEQUENCES: (&str, &str) = ("GLIBC_TUNABLES", "glibc.pthread.rseq=0");
 
+/// The setting in a guest process's environment that has its threads hand their calls over where the kernel's
+/// process can hear them so (Linux).
+pub const HANDS_OVER: &str = "DSX_HANDS_OVER";
+
 /// Where each part of a thread's run is, from the run's start.
 pub const THREAD_CHANNEL: u64 = 0;
 pub const THREAD_SIGNAL_STACK: u64 = CHANNEL;

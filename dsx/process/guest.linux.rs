@@ -44,7 +44,7 @@ use crate::kernel::{
     BELL, DESCRIPTORS, HANDED_END, HANDED_FROM, KEPT_END, LEADER, MAPPER, PROGRAM,
 };
 use crate::layout::{
-    self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK, THREAD_CHANNEL, THREAD_PAGES,
+    self, Layout, CLOCK, HANDS_OVER, HEAP, NO_SEQUENCES, PAGE, STACK, THREAD_CHANNEL, THREAD_PAGES,
     THREAD_SIGNAL_STACK,
 };
 use crate::Start;
@@ -61,7 +61,7 @@ use std::ops::Range;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
@@ -476,7 +476,8 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let setting = format!("{name}={value}");
     // Its kernel's process says to the copy whether somebody watches.
     let watched = crate::crash::host::for_copy();
-    let environment: Vec<&[u8]> = [Some(setting.as_str()), watched.as_deref()]
+    let hands = std::env::var_os(HANDS_OVER).map(|_| format!("{HANDS_OVER}=1"));
+    let environment: Vec<&[u8]> = [Some(setting.as_str()), watched.as_deref(), hands.as_deref()]
         .into_iter()
         .flatten()
         .map(str::as_bytes)
@@ -727,6 +728,8 @@ fn register_barriers(barriers: u64) -> Result<()> {
 static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
 /// The same of the one that has the descriptors.
 static LEADER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
+/// Whether each guest thread offers to hand its calls over ([`Channel::offers_to_hand_over`]).
+static HANDS: AtomicBool = AtomicBool::new(false);
 
 /// The second step: the placed copy starts what the kernel's process has the process do, and is a part
 /// of it from then on.
@@ -740,6 +743,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     register_barriers(start.barriers)?;
     keep_descriptors(trap::allow_descriptors()?)?;
     std::panic::set_hook(Box::new(|panic| report(&panic.to_string())));
+    HANDS.store(std::env::var_os(HANDS_OVER).is_some(), Ordering::Relaxed);
     crate::crash::host::rings(BELL);
     crate::crash::follow_kernel();
     crate::crash::end_with_panics();
@@ -837,6 +841,9 @@ unsafe extern "C" fn enter_thread(stack: u64) -> ! {
         channel.rings(BELL as usize);
         channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
         channel.wakes_for_descriptors(LEADER_WAITS_AT.load(Ordering::Relaxed));
+        if HANDS.load(Ordering::Relaxed) {
+            channel.offers_to_hand_over();
+        }
         trap::live(channel, at + THREAD_SIGNAL_STACK)
     }
 }

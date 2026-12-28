@@ -23,7 +23,7 @@ use crate::debug::{self, Ask, Words};
 use crate::errands::PAGES_LEN;
 use crate::handover::{begin as begin_with, pair_that_ends};
 use crate::hands::{Given, Leader, LeaderToBe, Mapper, RUNS_MOST};
-use crate::layout::{Layout, NO_SEQUENCES, PAGE, THREAD_CHANNEL, THREAD_PAGES};
+use crate::layout::{Layout, HANDS_OVER, NO_SEQUENCES, PAGE, THREAD_CHANNEL, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::apart::Done;
@@ -41,7 +41,7 @@ use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut, Range};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{fence, AtomicBool, AtomicU8, Ordering};
@@ -735,6 +735,9 @@ impl Guest {
         let (name, value) = NO_SEQUENCES;
         command.env(name, value);
         command.envs(crate::crash::for_guests());
+        if hands_over() {
+            command.env(HANDS_OVER, "1");
+        }
         crate::registers::before_program()?;
         // Nothing of this process's runs in the new one before its program. So the host need not copy
         // this process's memory map for it, while whose every change waits, nor each page that is written
@@ -1010,6 +1013,42 @@ impl Guest {
         self.leader.start(address, place, Box::new(made))
     }
 
+    /// Hears the calls of the guest's thread on `thread` at its listener, which is `number` in the process and
+    /// is there no more after. The thread waits for its first answer.
+    fn hears(&self, thread: &Channel, number: u32) -> Result<()> {
+        let listener = self.leader.fetch_guests(u64::from(number))?;
+        self.leader.take_lent(u64::from(number))?;
+        let known = (locked(&self.channels).iter())
+            .find(|known| std::ptr::eq(known.as_ptr(), thread))
+            .cloned()
+            .ok_or_else(|| Error::other("the channel is not the process's"))?;
+        let heard: Mutex<Option<Hearing>> = Mutex::new(None);
+        let later = move |listener: RawFd| {
+            let channel = known.clone();
+            // SAFETY: the caller's listener is open.
+            let again = unsafe { BorrowedFd::borrow_raw(listener) }.try_clone_to_owned();
+            let hearing = again.and_then(|listener| {
+                hear(listener, move |_| {
+                    if let Some(channel) = channel.upgrade() {
+                        channel.hears_late();
+                    }
+                    false
+                })
+            });
+            match hearing {
+                Ok(hearing) => *locked(&heard) = Some(hearing),
+                Err(error) => {
+                    // The thread would stay in its call for good.
+                    eprintln!("a call of a guest thread cannot be heard of: {error}");
+                    if let Some(channel) = known.upgrade() {
+                        channel.close();
+                    }
+                }
+            }
+        };
+        thread.hears(listener.into(), Box::new(later))
+    }
+
     /// The host's id of the thread on `thread`, which this waits for when the thread is being made.
     fn id_of(&self, thread: &Channel) -> Option<u32> {
         let known = || locked(&self.started).ids.get(&key(thread)).copied();
@@ -1246,6 +1285,21 @@ impl Drop for Guest {
     }
 }
 
+/// Whether guest threads hand their calls over ([`dsx_syscall::hand`]). It is found out once, and said.
+fn hands_over() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| match dsx_syscall::hand::possible() {
+        Ok(()) => {
+            eprintln!("calls: a guest thread hands each over on its own processor");
+            true
+        }
+        Err(why) => {
+            eprintln!("calls: a guest thread wakes the kernel for each by a futex: {why}");
+            false
+        }
+    })
+}
+
 /// The one thread that a guest process has, by its channel.
 struct Lone(Arc<Channel>);
 
@@ -1368,7 +1422,17 @@ impl crate::guests::Process for Guest {
     }
 
     fn placed(&self, thread: &Channel, said: u32) -> u32 {
-        self.id_of(thread).unwrap_or(said)
+        let place = self.id_of(thread).unwrap_or(said);
+        if let Some(number) = thread.offered() {
+            // Without it the thread's calls come as they do on any host.
+            if let Err(error) = self.hears(thread, number) {
+                eprintln!(
+                    "a thread of the host process {} does not hand its calls over: {error}",
+                    self.pid
+                );
+            }
+        }
+        place
     }
 
     fn frame(&self, thread: &Channel, pages: Range<u64>) -> Option<Frame> {
