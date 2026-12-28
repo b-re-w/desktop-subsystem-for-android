@@ -2588,3 +2588,37 @@ fn x_fr36_the_disk_in_pieces_can_be_made_of_the_whole_copy() {
     }
     assert!(again == disk_in_pieces());
 }
+
+/// An installer for a computer without a connection has the bundles, and one may have only the first of them.
+#[test]
+fn x_fr37_an_image_with_its_bundles_starts_and_runs_without_a_connection() {
+    let root = scratch("comes-beside");
+    let dir = root.join("image");
+    let (disk, server) = image_in_pieces(&dir, &[48]);
+    server.answers.store(0, Ordering::SeqCst);
+    fs::write(dir.join(coming::BUNDLES_FILE), &server.bundles).unwrap();
+    let store = Store::new(root.join("copies"));
+    let coming = come(&store, &dir, &server).unwrap();
+    let all: Vec<u64> = (0..coming.by.pieces().count()).collect();
+    coming.by.get_now(&all).unwrap();
+    assert!(fs::read(&coming.ready.path).unwrap() == disk);
+    drop(coming);
+    // Half of them: the others are asked for.
+    server.answers.store(usize::MAX, Ordering::SeqCst);
+    let half = &server.bundles[..server.bundles.len() / 2];
+    fs::write(dir.join(coming::BUNDLES_FILE), half).unwrap();
+    let other = Store::new(root.join("others"));
+    let coming = come(&other, &dir, &server).unwrap();
+    coming.by.get_now(&all).unwrap();
+    assert!(fs::read(&coming.ready.path).unwrap() == disk);
+    let (_, index) = packed(&disk, &[48]);
+    let published = bundles::Published::of(
+        &dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap(),
+        4 << 20,
+    );
+    let index = bundles::Index::read(&mut &index[..], &published).unwrap();
+    let count = all.iter().filter_map(|piece| index.bundle_of(*piece)).max();
+    let asked = server.asked.load(Ordering::SeqCst);
+    assert!(asked > 0 && asked < count.unwrap() + 1, "{asked}");
+    let _ = fs::remove_dir_all(&root);
+}

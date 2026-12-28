@@ -16,6 +16,9 @@
 //! An index without the pieces that a start reads, or with others, costs time and nothing else: each
 //! piece that is not there is waited for.
 //!
+//! An installer for a computer without a connection has the bundles beside the index ([`BUNDLES_FILE`]), all of
+//! them or the first ones. A piece of those is made of that file, and nobody is asked for it.
+//!
 //! What another image's disk on this computer has of a new one's is not asked for again: it is read there, and
 //! moved into the new one's as the old image goes ([`super::known`]).
 //!
@@ -24,11 +27,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Read as _, Seek as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use dsx_files::bytes::Bytes;
+use dsx_files::bytes::{Bytes, Taker};
 use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::{count, Pieces, PIECE};
 use serde::{Deserialize, Serialize};
@@ -42,6 +46,8 @@ use super::{Failure, MissingRoom, Progress, Ready, Store, RUNS};
 pub const INDEX_FILE: &str = "system.pieces.index";
 /// Where the bundles are, in the image's folder.
 pub const FROM_FILE: &str = "system.pieces.json";
+/// The bundles, or the first bytes of them, when the image's folder has them.
+pub const BUNDLES_FILE: &str = "system.pieces";
 /// The name of the disk in its folder.
 const DISK_FILE: &str = "system.img";
 /// The file beside the disk that says which image folder it is of.
@@ -61,6 +67,79 @@ pub const FOR_A_TEST: &str = "DSA_SYSTEM_IN_PIECES";
 pub struct From {
     pub url: String,
     pub size: u64,
+}
+
+/// The bundles where a file has the first bytes of them, and `from` has them all.
+struct Beside {
+    file: Mutex<Option<fs::File>>,
+    length: u64,
+    from: Arc<dyn Bytes>,
+}
+
+impl Beside {
+    fn of(dir: &Path, from: Arc<dyn Bytes>) -> Arc<dyn Bytes> {
+        let opened = fs::File::open(dir.join(BUNDLES_FILE));
+        let known = opened.and_then(|file| Ok((file.metadata()?.len(), file)));
+        match known {
+            Ok((length, file)) => Arc::new(Self {
+                file: Mutex::new(Some(file)),
+                length,
+                from,
+            }),
+            Err(_) => from,
+        }
+    }
+
+    fn here(&self, part: &Range<u64>) -> Option<Vec<u8>> {
+        if part.end > self.length {
+            return None;
+        }
+        let mut bytes = vec![0; usize::try_from(part.end.checked_sub(part.start)?).ok()?];
+        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = file.as_mut()?;
+        file.seek(io::SeekFrom::Start(part.start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+}
+
+impl Bytes for Beside {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        match self.here(&(at..at.saturating_add(into.len() as u64))) {
+            Some(bytes) => into.copy_from_slice(&bytes),
+            None => return self.from.read(at, into),
+        }
+        Ok(())
+    }
+
+    fn read_each(&self, wanted: &[Range<u64>], got: Taker<'_>) -> io::Result<()> {
+        let mut done = 0;
+        while let Some(part) = wanted.get(done) {
+            if let Some(bytes) = self.here(part) {
+                got(done, bytes)?;
+                done += 1;
+                continue;
+            }
+            // Those that follow and are not here either, in one question.
+            let rest = &wanted[done..];
+            let far = rest.iter().take_while(|part| part.end > self.length);
+            let count = far.count().max(1);
+            self.from.read_each(&rest[..count], &mut |number, bytes| {
+                got(done + number, bytes)
+            })?;
+            done += count;
+        }
+        Ok(())
+    }
+
+    fn rest(&self) {
+        self.from.rest();
+    }
+
+    fn close(&self) {
+        *self.file.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.from.close();
+    }
 }
 
 /// Reads what an address holds, in parts.
@@ -256,7 +335,10 @@ impl Store {
             disk_bytes: published.bytes,
             super_bytes: published.super_bytes,
         };
-        let disk = Known::new(Disk::new(index, remotes(&from)), self.others(version));
+        let disk = Known::new(
+            Disk::new(index, Beside::of(dir, remotes(&from))),
+            self.others(version),
+        );
         // The first piece says where the partitions are.
         self.bring_first(&pieces, &disk, &[0], &mut |_| {}, stop)?;
         let own = hosts_own(&path, published.bytes)
