@@ -1896,8 +1896,10 @@ fn packed(disk: &[u8], first: &[usize]) -> (Vec<u8>, Vec<u8>) {
     (bundles, index)
 }
 
-fn index_of(bytes: &[u8]) -> io::Result<bundles::Index> {
-    bundles::Index::read(bytes, &Sha256::digest(bytes).into())
+/// The index in `bytes`, which is of the disk `disk`.
+fn index_of(bytes: &[u8], disk: &[u8]) -> io::Result<bundles::Index> {
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    bundles::Index::read(&mut &bytes[..], &bundles::Published::of(&sums, 1))
 }
 
 /// The disk that `index` makes of `bundles`.
@@ -1933,7 +1935,7 @@ fn x_nfr11_the_disk_is_the_same_whatever_order_its_pieces_are_published_in() {
     let mut files = Vec::new();
     for first in [vec![], vec![count - 1, 16, 0], (0..count).rev().collect()] {
         let (bundles, index) = packed(&disk, &first);
-        let read = index_of(&index).unwrap();
+        let read = index_of(&index, &disk).unwrap();
         assert!(disk_from(&dir, &read, bundles.clone()).unwrap() == disk);
         // What a start reads is at the beginning of the file.
         if let Some(piece) = first.first() {
@@ -1943,7 +1945,7 @@ fn x_nfr11_the_disk_is_the_same_whatever_order_its_pieces_are_published_in() {
     }
     assert!(files[0] != files[1], "the order of the file is another one");
     // Zeros are not published, and the same piece only once.
-    let read = index_of(&packed(&disk, &[]).1).unwrap();
+    let read = index_of(&packed(&disk, &[]).1, &disk).unwrap();
     let zeros = (0..count as u64).filter(|piece| read.bundle_of(*piece).is_none());
     assert!(zeros.count() > 0);
     let _ = fs::remove_dir_all(&dir);
@@ -1954,17 +1956,31 @@ fn x_nfr11_a_broken_bundle_or_index_makes_no_disk() {
     let dir = scratch("broken-bundles");
     let disk = disk_in_pieces();
     let (bundles, index) = packed(&disk, &[]);
-    let read = index_of(&index).unwrap();
+    let read = index_of(&index, &disk).unwrap();
     let mut other = bundles.clone();
     let at = other.len() / 2;
     other[at] ^= 1;
     assert!(disk_from(&dir, &read, other).is_err());
     assert!(disk_from(&dir, &read, bundles[..bundles.len() - 1].to_vec()).is_err());
-    // An index is known by its hash.
-    let known = Sha256::digest(&index).into();
-    let mut other = index.clone();
-    other[30] ^= 1;
-    assert!(bundles::Index::read(&other, &known).is_err());
+    // One of another disk, whose pieces are what it says, is not this image's.
+    let mut other = disk.clone();
+    other[0] ^= 1;
+    let others = packed(&other, &[]).1;
+    assert!(index_of(&others, &other).is_ok());
+    assert!(index_of(&others, &disk).is_err());
+    // One that has two pieces at each other's place brings neither.
+    let mut swapped = index.clone();
+    let place = |piece: usize| 24 + 4 * piece;
+    let count = disk.len() / PIECE as usize;
+    let known: Vec<usize> = (0..count)
+        .filter(|piece| read.bundle_of(*piece as u64).is_some())
+        .collect();
+    let number = |piece: usize| &index[place(piece)..][..4];
+    let unlike = (known.iter()).find(|piece| number(**piece) != number(known[0]));
+    let (one, two) = (place(known[0]), place(*unlike.unwrap()));
+    (0..4).for_each(|byte| swapped.swap(one + byte, two + byte));
+    let swapped = index_of(&swapped, &disk).unwrap();
+    assert!(disk_from(&dir, &swapped, bundles.clone()).is_err());
     // One of another form is refused, whoever made it.
     for change in [
         |index: &mut Vec<u8>| index[0] ^= 1,
@@ -1976,7 +1992,7 @@ fn x_nfr11_a_broken_bundle_or_index_makes_no_disk() {
     ] {
         let mut other = index.clone();
         change(&mut other);
-        assert!(index_of(&other).is_err());
+        assert!(index_of(&other, &disk).is_err());
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1984,7 +2000,7 @@ fn x_nfr11_a_broken_bundle_or_index_makes_no_disk() {
 #[test]
 fn x_nfr11_an_update_needs_only_the_pieces_the_older_disk_has_nowhere() {
     let disk = disk_in_pieces();
-    let of = |disk: &[u8]| index_of(&packed(disk, &[]).1).unwrap();
+    let of = |disk: &[u8]| index_of(&packed(disk, &[]).1, disk).unwrap();
     let older = of(&disk);
     assert!(older.changed(&older).is_empty());
     // A piece changed, and all of them at another place.
@@ -2015,4 +2031,256 @@ fn x_nfr11_the_disk_that_hosts_make_today_stays_as_it_is() {
     for pair in places.windows(2) {
         assert_eq!(pair[0].0 + pair[0].1.next_multiple_of(BLOCK), pair[1].0);
     }
+}
+
+/// What the signed `image.json` says of the disk is all that a host needs to know which index is of it.
+#[test]
+fn x_nfr11_the_image_says_which_pieces_are_its_own() {
+    let disk = disk_in_pieces();
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    let said = bundles::Published::of(&sums, 4 << 20);
+    assert_eq!((said.bytes, said.super_bytes), (disk.len() as u64, 4 << 20));
+    let manifest = serde_json::json!({ bundles::KEY: &said });
+    assert_eq!(bundles::Published::read(&manifest), Some(said.clone()));
+    // An image of 1.x says nothing of it, and one of a later form nothing that this host knows.
+    let none = serde_json::json!({ "direct_mapped": {} });
+    assert_eq!(bundles::Published::read(&none), None);
+    for (key, value) in [
+        ("format", serde_json::json!(2)),
+        ("pieces_sha256", serde_json::json!("ab")),
+        ("pieces_sha256", serde_json::json!("g".repeat(64))),
+        ("bytes", serde_json::json!(PIECE + 1)),
+    ] {
+        let mut other = manifest.clone();
+        other[bundles::KEY][key] = value;
+        assert_eq!(bundles::Published::read(&other), None, "{key}");
+    }
+}
+
+/// What a start reads is found out on the disk that hosts make today, and published for the other.
+#[test]
+fn x_nfr11_what_a_start_reads_is_found_on_the_disk_that_comes_in_pieces() {
+    let mut dev = RawDisk::new(Cursor::new(system_disk())).unwrap();
+    let mut disk_of = |plan: &disk::DiskPlan| {
+        let mut disk = Vec::new();
+        for index in 0..plan.units().len() {
+            plan.write_unit(&mut dev, index, &mut disk, &|| false)
+                .unwrap();
+        }
+        disk
+    };
+    let mut source = RawDisk::new(Cursor::new(system_disk())).unwrap();
+    let today = disk::plan(&mut source, &keep()).unwrap();
+    let other = disk::plan_in_pieces(&mut source, &keep()).unwrap();
+    let (old, new) = (disk_of(&today), disk_of(&other));
+    let piece = PIECE as usize;
+    for at in 0..old.len() / piece {
+        let there = today.moved(&other, &[at as u64]);
+        let all: Vec<&[u8]> = (there.iter())
+            .flat_map(|at| new[*at as usize * piece..][..piece].chunks(BLOCK as usize))
+            .collect();
+        // What says how long the disk is differs between the two.
+        let is_about_the_disk = at * piece < 2 * MIB + 64 * 1024 || (at + 1) * piece == old.len();
+        for block in old[at * piece..][..piece].chunks(BLOCK as usize) {
+            let is_there = all.contains(&block) || block.iter().all(|byte| *byte == 0);
+            assert!(is_there || is_about_the_disk, "a block of the piece {at}");
+        }
+    }
+    // In the order that they were read in, each once.
+    let all = today.moved(&other, &[48, 32, 48]);
+    let apart = [today.moved(&other, &[48]), today.moved(&other, &[32])].concat();
+    assert_eq!(all, apart);
+}
+
+/// The same for files that are placed in another order.
+#[test]
+fn x_nfr11_each_block_of_a_file_is_found_where_the_other_layout_has_it() {
+    let mut dev = RawDisk::new(Cursor::new(plain_erofs(&lengths()))).unwrap();
+    let mut reader = Reader::new(&mut dev).unwrap();
+    let mut laid = |layout| {
+        let plan = erofs_write::plan(&mut reader, layout).unwrap();
+        let mut copy = Vec::new();
+        erofs_write::write(&mut reader, &plan, &mut copy, &|| false).unwrap();
+        (plan, copy)
+    };
+    let (today, old) = laid(erofs_write::Layout::Packed);
+    let (other, new) = laid(erofs_write::Layout::Pieces { within: 0 });
+    for (at, block) in old.chunks(BLOCK as usize).enumerate().skip(2) {
+        let there = today.moved(&other, at as u64 * BLOCK).unwrap() as usize;
+        assert!(new[there..][..BLOCK as usize] == *block, "the block {at}");
+    }
+    assert_eq!(today.moved(&other, old.len() as u64), None);
+}
+
+/// A disk of four pieces that are not alike, and what is published of it.
+fn small_disk() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let disk: Vec<u8> = (0..4 * PIECE as usize)
+        .map(|at| (at / 97 + at * (at / PIECE as usize + 3)) as u8)
+        .collect();
+    let (bundles, index) = packed(&disk, &[]);
+    (disk, bundles, index)
+}
+
+/// The signed hash says which piece is where, how many there are and how long they and the disk are.
+#[test]
+fn x_nfr11_a_list_that_is_cut_moved_or_of_another_disk_is_refused() {
+    let (disk, _, index) = small_disk();
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    let said = bundles::Published::of(&sums, 1);
+    let read =
+        |index: &[u8], said: &bundles::Published| bundles::Index::read(&mut &index[..], said);
+    assert!(read(&index, &said).is_ok());
+    // Two pieces at each other's place: the same sums, and the same length.
+    let piece = PIECE as usize;
+    let moved = [&disk[piece..2 * piece], &disk[..piece], &disk[2 * piece..]].concat();
+    assert!(read(&packed(&moved, &[]).1, &said).is_err());
+    // A list that ends early, also for one that says so itself.
+    let shorter = packed(&disk[..3 * piece], &[]).1;
+    assert!(read(&shorter, &said).is_err());
+    let mut also = said.clone();
+    also.bytes -= PIECE;
+    assert!(read(&shorter, &also).is_err());
+    assert!(read(&index, &also).is_err());
+    // The hash of the list alone is not the signed one.
+    let mut other = said.clone();
+    other.pieces_sha256 = hex(&sums.sum());
+    assert!(read(&index, &other).is_err());
+}
+
+/// Nothing vouches for the index but for its list. Whatever it says is refused or brings only right pieces.
+#[test]
+fn x_nfr11_an_index_from_a_stranger_neither_crashes_nor_takes_much_memory() {
+    let (disk, bundles, index) = small_disk();
+    let dir = scratch("stranger");
+    // Each number of its head, its places and its lengths as the least, the most and what is just wrong.
+    let numbers = 24 + 4 * 4 + 4;
+    for at in (8..numbers).step_by(4) {
+        for number in [0, 1, 3, 4, 5, 64, 1 << 20, u32::MAX - 1, u32::MAX] {
+            let mut other = index.clone();
+            put(&mut other, at, &number.to_le_bytes());
+            let Ok(read) = index_of(&other, &disk) else {
+                continue;
+            };
+            assert!(read.place(0).is_none_or(|place| place.end <= 5 * PIECE));
+            if let Ok(made) = disk_from(&dir, &read, bundles.clone()) {
+                assert!(made == disk, "{number} at {at}");
+            }
+        }
+    }
+    // One without an end is not read to it.
+    struct Endless(u64);
+    impl io::Read for Endless {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.0 += into.len() as u64;
+            into.fill(1);
+            Ok(into.len())
+        }
+    }
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    let said = bundles::Published::of(&sums, 1);
+    let mut endless = Endless(0);
+    assert!(bundles::Index::read(&mut endless, &said).is_err());
+    assert!(
+        endless.0 <= 2 * said.index_at_most() + 8192,
+        "{}",
+        endless.0
+    );
+    let longer = [&index[..], &[0]].concat();
+    assert!(index_of(&longer, &disk).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A bundle holds four pieces and no more, whatever it says itself.
+#[test]
+fn x_nfr11_a_bundle_that_is_more_than_its_pieces_is_refused() {
+    let (disk, bundles, index) = small_disk();
+    let read = index_of(&index, &disk).unwrap();
+    assert!(read.unpack(0, &bundles).unwrap() == disk);
+    let level = ruzstd::encoding::CompressionLevel::Fastest;
+    let of = |bytes: &[u8]| ruzstd::encoding::compress_to_vec(bytes, level);
+    // More than its pieces, a great deal more in few bytes, fewer, and none.
+    let longer = [&disk[..], &[1]].concat();
+    for bytes in [longer, vec![0; 64 << 20], disk[1..].to_vec(), Vec::new()] {
+        assert!(read.unpack(0, &of(&bytes)).is_err(), "{}", bytes.len());
+    }
+    // Two frames, bytes that are none, and one that asks for half a gigabyte to be kept.
+    let mut asks = bundles.clone();
+    asks[5] = 19 << 3;
+    for bytes in [[&bundles[..], &bundles[..]].concat(), vec![0; 100], asks] {
+        assert!(read.unpack(0, &bytes).is_err());
+    }
+    for cut in 0..32 {
+        assert!(read
+            .unpack(0, &bundles[..bundles.len() * cut / 32])
+            .is_err());
+    }
+}
+
+/// In whatever order the pieces are published and asked for, each comes and is the disk's: a wrong list of what a
+/// start reads only makes it wait longer.
+#[test]
+fn x_nfr11_every_piece_comes_whatever_the_order_says() {
+    use dsx_files::pieces::{Pieces, Sums};
+    let dir = scratch("any-order");
+    let disk = disk_in_pieces();
+    let count = disk.len() / PIECE as usize;
+    let sums = Sums::of(&mut &disk[..]).unwrap();
+    let orders = [vec![], vec![count - 1, 3], (0..count).rev().collect()];
+    for (number, first) in orders.iter().enumerate() {
+        let (bundles, index) = packed(&disk, first);
+        let from = bundles::Disk::new(index_of(&index, &disk).unwrap(), Arc::new(bundles));
+        let path = dir.join(number.to_string());
+        let pieces = Pieces::make(&path, sums.clone()).unwrap();
+        // One by itself as a program that waits for it, and the rest together.
+        let mut wanted: Vec<u64> = (0..count as u64)
+            .map(|at| (at * 7 + 5) % count as u64)
+            .collect();
+        wanted.extend(0..count as u64);
+        let mut came = 0;
+        for some in [&wanted[..1], &wanted[1..]] {
+            pieces.bring(some, &from, &mut |piece, result| {
+                result.unwrap_or_else(|why| panic!("the piece {piece}: {why}"));
+                came += 1;
+            });
+        }
+        assert_eq!(came, wanted.len());
+        drop(pieces);
+        assert!(fs::read(&path).unwrap() == disk);
+    }
+    // Any part of it, also across pieces and of zeros.
+    let (bundles, index) = packed(&disk, &[]);
+    let from = bundles::Disk::new(index_of(&index, &disk).unwrap(), Arc::new(bundles));
+    use dsx_files::bytes::Bytes;
+    for part in [0..10, 65_530..65_540, 3_000_000..3_300_001] {
+        let got = from.take(part.start as u64, part.len()).unwrap();
+        assert!(got == disk[part.clone()], "{part:?}");
+    }
+    assert!(from.take(disk.len() as u64 - 1, 2).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What is not the disk's piece is told of, and nothing of it is in the disk.
+#[test]
+fn x_nfr11_a_wrong_piece_is_not_put_into_the_disk() {
+    use dsx_files::pieces::Pieces;
+    let dir = scratch("wrong-piece");
+    let (disk, bundles, mut index) = small_disk();
+    // The first piece is said to be where the second is.
+    index.copy_within(28..32, 24);
+    let from = bundles::Disk::new(index_of(&index, &disk).unwrap(), Arc::new(bundles));
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    let path = dir.join("disk");
+    let pieces = Pieces::make(&path, sums).unwrap();
+    let mut told = Vec::new();
+    pieces.bring(&[0, 1], &from, &mut |piece, came| {
+        told.push((piece, came.is_ok()))
+    });
+    told.sort();
+    assert_eq!(told, [(0, false), (1, true)]);
+    assert!(!pieces.has(0) && pieces.has(1));
+    drop(pieces);
+    let (piece, made) = (PIECE as usize, fs::read(&path).unwrap());
+    assert!(made[..piece].iter().all(|byte| *byte == 0));
+    assert!(made[piece..2 * piece] == disk[piece..2 * piece]);
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -22,10 +22,17 @@
 //! dsa-release disk-in-pieces <image-dir> <out.img>
 //!                                              writes the system disk whose long files begin
 //!                                              with a piece, which pack-pieces.py publishes
-//! dsa-release disk-from-pieces <index> <bundles> <out.img>
+//! dsa-release record-pieces <image-dir> <disk.img>
+//!                                              records in its image.json what that disk's
+//!                                              pieces are
+//! dsa-release first-pieces <image-dir> <list> <out>
+//!                                              writes which pieces of that disk have what the
+//!                                              listed ones of the disk a host makes today
+//!                                              have, for pack-pieces.py --first
+//! dsa-release disk-from-pieces <image-dir> <index> <bundles> <out.img>
 //!                                              makes that disk again from what
 //!                                              pack-pieces.py wrote, and checks every piece
-//! dsa-release changed-pieces <older index> <newer index>
+//! dsa-release changed-pieces <older image-dir> <its index> <newer image-dir> <its index>
 //!                                              says how much of the newer disk an update
 //!                                              from the older one downloads
 //! dsa-release program <version> <setup-url> <setup-file>
@@ -43,11 +50,12 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-use dsa_host_core::direct_mapped_disk::bundles::Index;
+use dsa_host_core::direct_mapped_disk::bundles::{self, Index, Published};
 use dsa_host_core::direct_mapped_disk::{disk, ReadAt};
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry};
 use dsa_host_core::update::program::{self, ProgramManifest, SetupFile, Version};
 use dsx_files::folder::Sparse;
+use dsx_files::pieces::{Sums, PIECE};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
@@ -56,8 +64,10 @@ const USAGE: &str = "usage: dsa-release keygen <secret.key> | public-key <secret
                      image-entry <base-url> <image-dir> | direct-mapped <image-dir> | \
                      direct-mapped-partitions <image-dir> <out-dir> [pieces] | \
                      disk-in-pieces <image-dir> <out.img> | \
-                     disk-from-pieces <index> <bundles> <out.img> | \
-                     changed-pieces <older index> <newer index> | \
+                     record-pieces <image-dir> <disk.img> | \
+                     first-pieces <image-dir> <list> <out> | \
+                     disk-from-pieces <image-dir> <index> <bundles> <out.img> | \
+                     changed-pieces <older image-dir> <its index> <newer image-dir> <its index> | \
                      program <version> <setup-url> <setup-file> | \
                      sign <secret.key> <list.json> | verify <public-key> <list.json> | \
                      verify-program <public-key> <program.json>";
@@ -232,12 +242,16 @@ fn direct_mapped(dir: &str) -> Result<String, String> {
     ))
 }
 
+/// The `image.json` of the image folder `dir`.
+fn manifest_of(dir: &Path) -> Result<serde_json::Value, String> {
+    let text = std::fs::read(dir.join("image.json"));
+    serde_json::from_slice(&text.map_err(|e| format!("reading image.json: {e}"))?)
+        .map_err(|e| format!("image.json is not JSON: {e}"))
+}
+
 /// The system disk of the image folder `dir`, and how the copy of it is laid out.
 fn planned(dir: &Path, in_pieces: bool) -> Result<(Box<dyn ReadAt>, disk::DiskPlan), String> {
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(dir.join("image.json")).map_err(|e| format!("reading image.json: {e}"))?,
-    )
-    .map_err(|e| format!("image.json is not JSON: {e}"))?;
+    let manifest = manifest_of(dir)?;
     let keep: Vec<String> = manifest["direct_mapped"]["verified_partitions"]
         .as_array()
         .map(|list| {
@@ -273,16 +287,60 @@ fn disk_in_pieces(dir: &str, out: &str) -> Result<String, String> {
     )
 }
 
-/// The index that pack-pieces.py wrote at `path`. Whoever publishes one signs its hash; here it was just
-/// made.
-fn index_at(path: &str) -> Result<Index, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
-    let known = Sha256::digest(&bytes).into();
-    Index::read(&bytes, &known).map_err(|e| format!("{path}: {e}"))
+/// Records in the `image.json` of the image folder `dir` what the pieces of `disk` are, which
+/// [`disk_in_pieces`] wrote of that image.
+fn record_pieces(dir: &str, disk: &str) -> Result<String, String> {
+    let dir = Path::new(dir);
+    let (_, plan) = planned(dir, true)?;
+    let mut file = std::fs::File::open(disk).map_err(|e| format!("opening {disk}: {e}"))?;
+    let sums = Sums::of(&mut file).map_err(|e| format!("reading {disk}: {e}"))?;
+    if sums.length() != plan.disk_bytes {
+        return Err(format!("{disk} is not the disk of this image"));
+    }
+    let mut manifest = manifest_of(dir)?;
+    let said = Published::of(&sums, plan.super_bytes);
+    manifest[bundles::KEY] = serde_json::to_value(&said).expect("serialises");
+    let text = serde_json::to_string_pretty(&manifest).expect("serialises");
+    let path = dir.join("image.json");
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| format!("writing {}: {e}", path.display()))?;
+    Ok(format!(
+        "the list of its {} pieces is {}",
+        sums.count(),
+        said.pieces_sha256
+    ))
 }
 
-fn disk_from_pieces(index: &str, bundles: &str, out: &str) -> Result<String, String> {
-    let index = index_at(index)?;
+/// The pieces in `list` are those of the disk that a host makes today, as the kernel's process said them.
+fn first_pieces(dir: &str, list: &str, out: &str) -> Result<String, String> {
+    let dir = Path::new(dir);
+    let (today, in_pieces) = (planned(dir, false)?.1, planned(dir, true)?.1);
+    let text = std::fs::read_to_string(list).map_err(|e| format!("reading {list}: {e}"))?;
+    let pieces: Result<Vec<u64>, _> = text.split_whitespace().map(str::parse).collect();
+    let pieces = pieces.map_err(|e| format!("{list} is not a list of pieces: {e}"))?;
+    if pieces.iter().any(|piece| piece * PIECE >= today.disk_bytes) {
+        return Err(format!("{list} is of another disk"));
+    }
+    let first = today.moved(&in_pieces, &pieces);
+    let text: String = first.iter().map(|piece| format!("{piece}\n")).collect();
+    std::fs::write(out, text).map_err(|e| format!("writing {out}: {e}"))?;
+    Ok(format!(
+        "{} pieces of today's disk are in {} of the other",
+        pieces.len(),
+        first.len()
+    ))
+}
+
+/// The index that pack-pieces.py wrote at `path` for the image in `dir`.
+fn index_at(dir: &str, path: &str) -> Result<Index, String> {
+    let of = Published::read(&manifest_of(Path::new(dir))?)
+        .ok_or_else(|| format!("the image.json in {dir} says nothing of a disk in pieces"))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("opening {path}: {e}"))?;
+    Index::read(&mut file, &of).map_err(|e| format!("{path}: {e}"))
+}
+
+fn disk_from_pieces(dir: &str, index: &str, bundles: &str, out: &str) -> Result<String, String> {
+    let index = index_at(dir, index)?;
     let file = std::fs::File::open(bundles).map_err(|e| format!("opening {bundles}: {e}"))?;
     let why = |e: std::io::Error| format!("writing {out}: {e}");
     let made = std::fs::OpenOptions::new()
@@ -298,8 +356,8 @@ fn disk_from_pieces(index: &str, bundles: &str, out: &str) -> Result<String, Str
     Ok(format!("wrote {} MiB into {out}", index.length() >> 20))
 }
 
-fn changed_pieces(older: &str, newer: &str) -> Result<String, String> {
-    let (older, newer) = (index_at(older)?, index_at(newer)?);
+fn changed_pieces(older: [&str; 2], newer: [&str; 2]) -> Result<String, String> {
+    let (older, newer) = (index_at(older[0], older[1])?, index_at(newer[0], newer[1])?);
     let changed = newer.changed(&older);
     let bundles: std::collections::BTreeSet<usize> = changed
         .iter()
@@ -429,10 +487,14 @@ fn run(args: &[String]) -> Result<String, String> {
             direct_mapped_partitions(dir, out, true)
         }
         [command, dir, out] if command == "disk-in-pieces" => disk_in_pieces(dir, out),
-        [command, index, bundles, out] if command == "disk-from-pieces" => {
-            disk_from_pieces(index, bundles, out)
+        [command, dir, disk] if command == "record-pieces" => record_pieces(dir, disk),
+        [command, dir, list, out] if command == "first-pieces" => first_pieces(dir, list, out),
+        [command, dir, index, bundles, out] if command == "disk-from-pieces" => {
+            disk_from_pieces(dir, index, bundles, out)
         }
-        [command, older, newer] if command == "changed-pieces" => changed_pieces(older, newer),
+        [command, older, its, newer, own] if command == "changed-pieces" => {
+            changed_pieces([older, its], [newer, own])
+        }
         [command, key, list] if command == "sign" => {
             let bytes = std::fs::read(list).map_err(|e| format!("reading {list}: {e}"))?;
             let signature = hex(&read_key(key)?.sign(&bytes).to_bytes());

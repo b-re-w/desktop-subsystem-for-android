@@ -1120,7 +1120,23 @@ jobs:
             exit 1
           fi
 
-      # The step above changed image.json, so it is signed again with the verified boot key: the
+      # No release has the disk that comes in pieces yet. Here image.json says which pieces are its own, as the
+      # image's signature is what vouches for them. Which of them a start reads is found out later, by the
+      # first-pieces job, and nothing has to be signed again for that.
+      - name: Record what the pieces of the system disk are
+        if: env.BOOT_IMAGE == 'true'
+        run: |
+          dir="$(echo subsystems/dsa/target/image/*/)"
+          if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then exit 0; fi
+          tool=subsystems/dsa/target/release/dsa-release
+          sudo rm -rf /mnt/pieces
+          sudo install -d -o "$USER" /mnt/pieces
+          "$tool" disk-in-pieces "$dir" /mnt/pieces/disk.img
+          "$tool" record-pieces "$dir" /mnt/pieces/disk.img
+          sudo rm -rf /mnt/pieces
+          jq -e .pieces "$dir/image.json"
+
+      # The steps above changed image.json, so it is signed again with the verified boot key: the
       # host checks the signature before every boot, and a boot whose image.json does not verify
       # is refused.
       - name: Sign image.json with the verified boot key
@@ -1164,39 +1180,6 @@ jobs:
           done
           sudo rm -rf "$work"
           exit $failed
-
-      # The system's disk as it is to be published to come in pieces, which no release has yet: what the
-      # host makes of the bundles is the disk they were made from, to the byte.
-      - name: Publish the system's disk in pieces and make it again
-        run: |
-          image="$(echo subsystems/dsa/target/image/*/)"
-          if ! jq -e .direct_mapped "$image/image.json" > /dev/null; then
-            echo "::notice::the image declares no direct-mapped mode, so it has no disk that comes in pieces"
-            exit 0
-          fi
-          (cd subsystems/dsa && cargo build -q --release -p dsa-host-core --bin dsa-release)
-          work=/mnt/pieces-check
-          sudo rm -rf "$work"
-          sudo install -d -o "$USER" "$work"
-          tool=subsystems/dsa/target/release/dsa-release
-          before="$(sha256sum "$image/system.vhdx" "$image/image.json")"
-          "$tool" disk-in-pieces "$image" "$work/disk.img"
-          uv run subsystems/dsa/guest/image/pack-pieces.py "$work/disk.img" "$work/system.pieces" "$work/system.pieces.index" \
-            | tee "$work/sizes.txt"
-          "$tool" disk-from-pieces "$work/system.pieces.index" "$work/system.pieces" "$work/again.img"
-          cmp "$work/disk.img" "$work/again.img"
-          # GitHub takes files of less than 2 GiB.
-          [[ "$(stat -c %s "$work/system.pieces")" -lt 2147483648 ]] || { echo "::error::the file of bundles is too large for a release"; exit 1; }
-          # What hosts of today download is as it was.
-          [[ "$(sha256sum "$image/system.vhdx" "$image/image.json")" == "$before" ]] || { echo "::error::the image's own files changed"; exit 1; }
-          {
-            echo "### The system's disk in pieces (Android ${{ matrix.android }}, ${{ matrix.arch }})"
-            echo
-            sed 's/^/- /' "$work/sizes.txt"
-            echo "- system.vhdx: $(($(stat -c %s "$image/system.vhdx") / 1048576)) MiB"
-            echo "- room the disk takes with its holes: $(($(stat -c %b "$work/again.img") / 2048)) MiB"
-          } >> "$GITHUB_STEP_SUMMARY"
-          sudo rm -rf "$work"
 
       # Runs on every image, the one from the cache too.
       - name: Check the image
@@ -1671,16 +1654,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Keep gfxstream's renderer between runs
+      - &keep-renderer
+        name: Keep gfxstream's renderer between runs
         uses: actions/cache@v4
         with:
           path: .scratch/renderer
           key: linux-renderer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/graphics/build-linux-renderer.sh') }}
 
-      - name: Set up uv
+      - &set-up-uv
+        name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Build gfxstream's renderer
+      - &build-renderer
+        name: Build gfxstream's renderer
         run: bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer
 
       - name: Keep the Rust build between runs
@@ -1690,7 +1676,8 @@ jobs:
           key: kernel-boot-linux
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
-      - name: Download the kernel
+      - &download-kernel
+        name: Download the kernel
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.arch == 'arm64' && 'hosted-kernel-arm64' || 'hosted-kernel' }}
@@ -1702,13 +1689,15 @@ jobs:
           name: guest-crash-probe${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/kernel-boot/crash-probe
 
-      - name: Download the image
+      - &download-image
+        name: Download the image
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.arch == 'arm64' && format('boot-image-android-{0}-arm64', matrix.android) || matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
           path: .scratch/kernel-boot/image
 
-      - name: Read the image's verified boot key
+      - &read-key
+        name: Read the image's verified boot key
         run: |
           image="$(ls -d "$PWD"/.scratch/kernel-boot/image/*/ | head -1)"
           test -f "$image/system.vhdx" || { echo "::error::the downloaded image has no system.vhdx"; exit 1; }
@@ -1773,7 +1762,8 @@ jobs:
               cp "$executable" "$out/$name"
             done
 
-      - name: Install a headless Wayland compositor, a keyring and a software Vulkan driver
+      - &install-desktop
+        name: Install a headless Wayland compositor, a keyring and a software Vulkan driver
         timeout-minutes: 20
         run: |
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
@@ -1789,7 +1779,8 @@ jobs:
 
       # GitHub's ARM64 runner has no Android SDK, and Google makes no adb for ARM64 Linux, so the
       # distribution's is used there. The x86_64 runner has the SDK's.
-      - name: Install the distribution's adb
+      - &install-adb
+        name: Install the distribution's adb
         if: matrix.arch == 'arm64'
         timeout-minutes: 10
         run: |
@@ -1914,5 +1905,120 @@ jobs:
           path: |
             .scratch/kernel-boot/programs/dsa-kernel
             .scratch/kernel-boot/programs/dsa-process
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  # Which pieces of the system's disk a start of Android reads, on each image, and the disk published in
+  # pieces with those first. No release has it yet: what a host makes of the published files is compared
+  # with the disk they were made of, to the byte.
+  first-pieces:
+    name: Publish the system's disk in pieces (Android ${{ matrix.android }}, ${{ matrix.arch }})
+    needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64]
+    if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - *keep-renderer
+
+      - *set-up-uv
+
+      - *build-renderer
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsa -> target
+          key: first-pieces
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - *download-kernel
+
+      - *download-image
+
+      - *read-key
+
+      # The kernel's process says each piece that is asked for, which one that ships never does.
+      - name: Build the host's programs
+        working-directory: subsystems/dsa
+        run: |
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
+            cargo build --release -p dsa-cli -p dsa-host-linux --features dsa-host-linux/gfxstream
+          cargo build --release -p dsa-host-core --bin dsa-release
+          cargo build --release -p dsa-host-kernel --bin dsa-kernel --features dsx-process/says-pieces
+          cargo rustc --release -p dsa-host-kernel --bin dsa-process -- -C target-feature=+crt-static
+          out="$GITHUB_WORKSPACE/.scratch/kernel-boot/programs"
+          mkdir -p "$out"
+          cp target/release/{dsa,dsa-linux-hostd,dsa-compositor,dsa-gfx,dsa-devices,dsa-kernel,dsa-process} "$out/"
+
+      - *install-desktop
+
+      - *install-adb
+
+      - name: Find out what a start of Android ${{ matrix.android }} reads
+        id: starts
+        timeout-minutes: 60
+        run: |
+          icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          "${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}" kill-server || true
+          rm -f ~/.android/adbkey ~/.android/adbkey.pub
+          bash .github/scripts/kernel-boot/first-pieces.sh \
+            --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
+            --image "$KERNEL_BOOT_IMAGE" --logs .scratch/kernel-boot/logs --list .scratch/kernel-boot/asked.txt
+
+      # Also without the list, in the disk's order: it is the same disk.
+      - name: Publish the disk in pieces and make it again
+        if: ${{ !cancelled() && steps.starts.outcome != 'skipped' }}
+        env:
+          HAS_LIST: ${{ steps.starts.outcome == 'success' }}
+        run: |
+          image="$KERNEL_BOOT_IMAGE"
+          work="$PWD/.scratch/pieces"
+          mkdir -p "$work"
+          tool=subsystems/dsa/target/release/dsa-release
+          before="$(sha256sum "$image/system.vhdx" "$image/image.json")"
+          "$tool" disk-in-pieces "$image" "$work/disk.img"
+          first=()
+          if [[ "$HAS_LIST" == true ]]; then
+            "$tool" first-pieces "$image" .scratch/kernel-boot/asked.txt "$work/first.txt"
+            first=(--first "$work/first.txt")
+          fi
+          uv run subsystems/dsa/guest/image/pack-pieces.py "$work/disk.img" "$work/system.pieces" \
+            "$work/system.pieces.index" "${first[@]}" > "$work/sizes.txt"
+          cat "$work/sizes.txt"
+          # It takes only the index of the disk that image.json says.
+          "$tool" disk-from-pieces "$image" "$work/system.pieces.index" "$work/system.pieces" "$work/again.img"
+          cmp "$work/disk.img" "$work/again.img"
+          # GitHub takes files of less than 2 GiB.
+          [[ "$(stat -c %s "$work/system.pieces")" -lt 2147483648 ]] || { echo "::error::the file of bundles is too large for a release"; exit 1; }
+          # What hosts of today download is as it was.
+          [[ "$(sha256sum "$image/system.vhdx" "$image/image.json")" == "$before" ]] || { echo "::error::the image's own files changed"; exit 1; }
+          {
+            echo "### The system's disk in pieces (Android ${{ matrix.android }}, ${{ matrix.arch }})"
+            echo
+            sed 's/^/- /' "$work/sizes.txt"
+            echo "- system.vhdx: $(($(stat -c %s "$image/system.vhdx") / 1048576)) MiB"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs and the list
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-pieces-android-${{ matrix.android }}-${{ matrix.arch }}
+          path: |
+            .scratch/kernel-boot/logs/
+            .scratch/kernel-boot/asked.txt
+            .scratch/pieces/first.txt
+            .scratch/pieces/sizes.txt
+            .scratch/pieces/system.pieces.index
           include-hidden-files: true
           if-no-files-found: ignore

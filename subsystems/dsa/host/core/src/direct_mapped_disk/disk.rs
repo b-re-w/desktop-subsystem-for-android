@@ -20,9 +20,10 @@
 
 use dsx_files::pieces::PIECE;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::Write;
 
-use super::erofs_read::Reader;
+use super::erofs_read::{Reader, BLOCK};
 use super::erofs_write;
 use super::ReadAt;
 use crate::diagnostics::crc32;
@@ -613,6 +614,45 @@ fn new_tables(
 }
 
 impl DiskPlan {
+    /// The pieces of the disk `to`, which is made of the same image another way, that have what `pieces` of this
+    /// one have, in the order of those.
+    pub fn moved(&self, to: &DiskPlan, pieces: &[u64]) -> Vec<u64> {
+        let mut seen = BTreeSet::new();
+        let blocks = pieces.iter().flat_map(|piece| {
+            let start = piece * PIECE;
+            (start..start + PIECE).step_by(BLOCK as usize)
+        });
+        let places = blocks.filter_map(|at| self.moved_block(to, at));
+        let there = places.map(|at| at / PIECE);
+        there.filter(|piece| seen.insert(*piece)).collect()
+    }
+
+    fn moved_block(&self, to: &DiskPlan, at: u64) -> Option<u64> {
+        let tail = self.super_offset + self.super_bytes;
+        if at >= tail {
+            return Some(to.super_offset + to.super_bytes + (at - tail))
+                .filter(|at| *at < to.disk_bytes);
+        }
+        let first = self
+            .partitions
+            .first()
+            .map_or(self.super_bytes, |p| p.offset);
+        if at < self.super_offset + first {
+            return Some(at);
+        }
+        let inside = at - self.super_offset;
+        let index = self.partitions.partition_point(|p| p.offset <= inside);
+        let index = index.checked_sub(1)?;
+        let (from, there) = (&self.partitions[index], to.partitions.get(index)?);
+        let inside = inside - from.offset;
+        let moved = match (&from.copy, &there.copy) {
+            (Some(from), Some(to)) => from.moved(to, inside)?,
+            _ if inside < from.len => inside,
+            _ => return None,
+        };
+        Some(to.super_offset + there.offset + moved)
+    }
+
     /// The partitions (indexes into [`partitions`](Self::partitions)) the copy holds an
     /// uncompressed file system for.
     pub fn copied(&self) -> Vec<usize> {

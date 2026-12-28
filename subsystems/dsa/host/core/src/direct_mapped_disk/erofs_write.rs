@@ -77,6 +77,27 @@ impl Plan {
     pub fn bytes(&self) -> u64 {
         self.total_blocks * BLOCK
     }
+
+    /// Where `to`, which is laid out of the same file system another way, has what this copy has at the byte `at`.
+    /// `None` for what no file has.
+    pub(super) fn moved(&self, to: &Plan, at: u64) -> Option<u64> {
+        let block = at / BLOCK;
+        if block < 1 + self.meta_blocks {
+            return Some(at);
+        }
+        // The order is that of the blocks. A file without data has none.
+        let begins = |index: &usize| u64::from(self.nodes[*index].block);
+        let with_data = self
+            .order
+            .iter()
+            .filter(|index| self.nodes[**index].size > 0);
+        let with_data: Vec<&usize> = with_data.collect();
+        let after = with_data.partition_point(|index| begins(index) <= block);
+        let index = *with_data[after.checked_sub(1)?];
+        let inside = at - begins(&index) * BLOCK;
+        (inside < self.nodes[index].size.next_multiple_of(BLOCK))
+            .then(|| u64::from(to.nodes[index].block) * BLOCK + inside)
+    }
 }
 
 fn xattr_body(xattrs: &[Xattr]) -> Vec<u8> {
