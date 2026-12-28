@@ -2417,6 +2417,34 @@ fn fr3_a_late_watcher_starts_from_the_tasks_that_exist_now() {
     assert_eq!(session.tasks(), vec![clock(3, "Alarm")]);
 }
 
+/// The user is told of an app that waits for a part of Android's system when they opened it or see it, and not of one
+/// that woke by itself, whose notice would come out of nowhere.
+#[test]
+fn x_fr37_an_app_that_woke_by_itself_is_not_told_of() {
+    let (session, mut agent, _launcher) = active_session();
+    let watch = session.watch_tasks();
+    let app = "com.example.clock";
+    let told = || session.told_of(app).map(|(_, task)| task);
+    assert_eq!(told(), None);
+    let request = TaskRequest::Launch {
+        package_name: app.into(),
+    };
+    session.request(request).expect("the launch is sent");
+    assert_eq!(told(), Some(0), "it has no window yet");
+    let next = |what: &dyn Fn(&TaskEvent) -> bool| {
+        while !what(&watch.events.recv_timeout(WAIT).expect("a task event")) {}
+    };
+    send_body(&mut agent, task_updated(7, "Clock"));
+    next(&|event| matches!(event, TaskEvent::Updated(_)));
+    assert_eq!(told(), Some(7));
+    send_body(
+        &mut agent,
+        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+    );
+    next(&|event| matches!(event, TaskEvent::Removed { .. }));
+    assert_eq!(told(), None, "it is closed, and goes on by itself");
+}
+
 /// An app of which nothing is on this computer is told of before Android hears of it, once however often it is clicked,
 /// and opens with the connection.
 #[test]

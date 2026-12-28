@@ -1104,6 +1104,8 @@ struct Shared {
     held_folders: Mutex<Option<Arc<HeldFolders>>>,
     /// The apps that open once there is a connection.
     opening: Mutex<HashSet<String>>,
+    /// Who tells the user of their apps that wait for a part of the image, where one may ([`Session::tells_of`]).
+    waiting: std::sync::OnceLock<std::sync::Weak<crate::notices::WaitingApps>>,
     /// What the user is told by their window manager, as this runs in no session of theirs.
     notices: Arc<dsx_window::notice_board::Board>,
     /// What the guest was last told of the shared folders. Held while it is told, so what is older
@@ -1328,6 +1330,8 @@ impl AccessibilityHub {
 #[derive(Default)]
 struct TaskHub {
     table: TaskTable,
+    /// The apps that the user opened and that have no window yet.
+    opened: HashSet<String>,
     watchers: Vec<crate::queue::Sender<TaskEvent>>,
 }
 
@@ -1344,15 +1348,14 @@ impl Shared {
         app.map_or_else(|| package.to_owned(), |app| app.label.clone())
     }
 
-    /// The app that a process of the kernel's name `name` is of, with a task that has a window: its name for the user,
-    /// and the task or 0. None for one that is no app's, or may be of two.
+    /// The app that a process of the kernel's name `name` is of, when it has a window or the user opened it: its name
+    /// for the user, and the window's task or 0. None for one that is no app's, may be of two, or woke by itself: the
+    /// user waits for nothing of that one.
     fn app_of(&self, name: &str) -> Option<(String, u64)> {
         use crate::notices::is_of_app;
-        let (tasks, installed) = {
+        let (tasks, opened) = {
             let hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let installed = hub.table.installed_apps().unwrap_or_default();
-            let installed = installed.iter().map(|app| app.package_name.clone());
-            (hub.table.tasks(), installed.collect::<Vec<_>>())
+            (hub.table.tasks(), hub.opened.clone())
         };
         let with_window = tasks
             .iter()
@@ -1361,7 +1364,7 @@ impl Shared {
             let number = u64::try_from(task.task_id).unwrap_or(0);
             return Some((self.label_of(&task.package_name), number));
         }
-        let mut of = installed.iter().filter(|package| is_of_app(name, package));
+        let mut of = opened.iter().filter(|package| is_of_app(name, package));
         let package = of.next().filter(|_| of.next().is_none())?;
         Some((self.label_of(package), 0))
     }
@@ -1595,7 +1598,22 @@ impl Shared {
             TaskEvent::Removed { task_id } => hub.table.has_task(*task_id),
             _ => false,
         };
+        let opened = match &event {
+            TaskEvent::Launched { package_name } => {
+                hub.opened.insert(package_name.clone());
+                true
+            }
+            TaskEvent::Updated(task) if opens_or_ends => {
+                hub.opened.remove(&task.package_name);
+                false
+            }
+            _ => false,
+        };
         if !hub.table.apply(&event) {
+            drop(hub);
+            if opened {
+                self.look_who_waits();
+            }
             return false;
         }
         if opens_or_ends {
@@ -1614,11 +1632,21 @@ impl Shared {
         hub.watchers
             .retain(|watcher| events.iter().all(|e| watcher.send(e.clone()).is_ok()));
         drop(hub);
+        if opened || opens_or_ends {
+            self.look_who_waits();
+        }
         // Kept outside the lock: keeping the list writes it out.
         if let Some(apps) = installed {
             self.keep_installed_list(&apps);
         }
         true
+    }
+
+    /// An app is something to the user by now, or no longer, and may wait for a part of the image.
+    fn look_who_waits(&self) {
+        if let Some(waiting) = self.waiting.get().and_then(std::sync::Weak::upgrade) {
+            waiting.look_again();
+        }
     }
 
     /// Hands `apps`, the installed apps now, to whoever keeps them.
@@ -2105,6 +2133,7 @@ impl Shared {
     fn clear_tasks(&self) {
         let mut hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let removed = hub.table.clear();
+        hub.opened.clear();
         hub.watchers.retain(|watcher| {
             removed
                 .iter()
@@ -2245,6 +2274,7 @@ impl Session {
             kernel_shares: Mutex::new(None),
             held_folders: Mutex::new(None),
             opening: Mutex::default(),
+            waiting: std::sync::OnceLock::new(),
             notices: Arc::default(),
             telling_folders: Mutex::new(None),
             device_name: Mutex::new(None),
@@ -2645,9 +2675,16 @@ impl Session {
     }
 
     /// Has the user told of their apps that wait for a part of the image, which the starts say to `waiting`.
-    pub fn tells_of(&self, waiting: &crate::notices::WaitingApps) {
+    pub fn tells_of(&self, waiting: &Arc<crate::notices::WaitingApps>) {
         let shared = Arc::downgrade(&self.shared);
         waiting.tell_on(self.notices(), move |name| shared.upgrade()?.app_of(name));
+        let _ = self.shared.waiting.set(Arc::downgrade(waiting));
+    }
+
+    /// Whom the user is told of when the process that the kernel calls `name` waits for a part of the image: an app that
+    /// has a window or that they opened, with its name and the window's task, or 0.
+    pub fn told_of(&self, name: &str) -> Option<(String, u64)> {
+        self.shared.app_of(name)
     }
 
     /// Opens the app `package` of which nothing is on this computer yet, with `request`, once there is a connection:

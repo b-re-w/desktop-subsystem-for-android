@@ -58,27 +58,48 @@ pub fn tell(guest: &str, by: &Arc<Bringing>, program: PathBuf) {
     follow(by, describes, shows);
 }
 
+/// Has another look at which of the programs that wait the user is to be told of ([`tell_on`]).
+#[derive(Clone)]
+pub struct Looks(Weak<Waiting>);
+
+impl Looks {
+    /// What the user sees of the programs changed: one that is something to them by now is told of, and one that is
+    /// nothing any more no longer.
+    pub fn look_again(&self) {
+        if let Some(waiting) = self.0.upgrade() {
+            waiting.look_again();
+        }
+    }
+
+    /// Nobody can wait for any of it any more.
+    pub fn is_over(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 /// The same on `board`, for a service that runs in no session of the user's. `describes` says what they are told of
-/// each program, and is asked again as nothing comes yet of one that it has nothing of.
+/// each program. Who knows that it would say another thing now has it asked again with what this gives.
 pub fn tell_on(
     board: &Arc<Board>,
     by: &Arc<Bringing>,
     describes: impl Fn(&Waiter) -> Option<About> + Send + Sync + 'static,
-) {
+) -> Looks {
     let board = Arc::clone(board);
     let shows: Shows =
         Box::new(move |about, answered| Ok(Box::new(board.post(about.clone(), answered))));
-    follow(by, Box::new(describes), shows);
+    follow(by, Box::new(describes), shows)
 }
 
-fn follow(by: &Arc<Bringing>, describes: Describes, shows: Shows) {
+fn follow(by: &Arc<Bringing>, describes: Describes, shows: Shows) -> Looks {
     let waiting = Arc::new(Waiting {
         describes,
         by: Arc::downgrade(by),
         shows,
         all: Mutex::default(),
     });
+    let looks = Looks(Arc::downgrade(&waiting));
     by.on_waits(move |what| waiting.hear(what));
+    looks
 }
 
 impl Waiting {
@@ -102,6 +123,21 @@ impl Waiting {
                 let again = all.values_mut();
                 let again = again.filter(|one| one.notice.is_none() && !one.is_closed);
                 again.for_each(|one| self.show(one));
+            }
+        }
+    }
+
+    fn look_again(self: &Arc<Self>) {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        for one in all.values_mut() {
+            match (self.describes)(&one.waiter) {
+                // What it is told of again after this is another notice, whatever became of this one.
+                None => {
+                    one.notice = None;
+                    one.is_closed = false;
+                }
+                Some(_) if one.notice.is_none() && !one.is_closed => self.show(one),
+                Some(_) => {}
             }
         }
     }
@@ -217,5 +253,67 @@ mod tests {
         asked.recv().unwrap()(Answer::Closed);
         waiting.hear(Waits::StillAway);
         assert_eq!(news(), ["shown", "gone"]);
+    }
+
+    #[test]
+    fn x_fr37_a_program_is_told_of_only_while_it_is_something_to_the_user() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (say, said) = channel();
+        let (asks, asked) = channel::<Answered>();
+        let is_open = Arc::new(AtomicBool::new(false));
+        let opened = Arc::clone(&is_open);
+        let waiting = Arc::new(Waiting {
+            describes: Box::new(move |waiter| {
+                opened.load(Ordering::SeqCst).then(|| About::Waits {
+                    name: waiter.name.clone(),
+                    guest: String::new(),
+                    number: 0,
+                    at_terminal: false,
+                })
+            }),
+            by: Weak::new(),
+            shows: Box::new(move |_, answered| {
+                say.send("shown").unwrap();
+                asks.send(answered).unwrap();
+                Ok(Box::new(Fake(say.clone())))
+            }),
+            all: Mutex::default(),
+        });
+        let looks = Looks(Arc::downgrade(&waiting));
+        let news = || said.try_iter().collect::<Vec<_>>();
+        // It woke by itself.
+        waiting.hear(Waits::Begins(Waiter {
+            number: 70,
+            seen: 7,
+            at_terminal: false,
+            name: "clock".into(),
+        }));
+        waiting.hear(Waits::StillAway);
+        looks.look_again();
+        assert!(news().is_empty());
+        // The user opens it, and it still waits for the same.
+        is_open.store(true, Ordering::SeqCst);
+        looks.look_again();
+        looks.look_again();
+        assert_eq!(news(), ["shown"]);
+        // Its window is closed, and then opened again. Who closed the notice before is asked anew by that.
+        for _ in 0..2 {
+            is_open.store(false, Ordering::SeqCst);
+            looks.look_again();
+            assert_eq!(news(), ["gone"]);
+            is_open.store(true, Ordering::SeqCst);
+            looks.look_again();
+            assert_eq!(news(), ["shown"]);
+        }
+        asked.try_iter().last().unwrap()(Answer::Closed);
+        looks.look_again();
+        assert_eq!(news(), ["gone"]);
+        is_open.store(false, Ordering::SeqCst);
+        looks.look_again();
+        is_open.store(true, Ordering::SeqCst);
+        looks.look_again();
+        assert_eq!(news(), ["shown"]);
+        drop(waiting);
+        assert!(looks.is_over());
     }
 }

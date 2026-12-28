@@ -5,7 +5,7 @@
 //! [`shown`] ends then.
 
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dsa_transport::Connector;
 use dsx_files::folder::Bringing;
@@ -24,7 +24,11 @@ type AppOf = Box<dyn Fn(&str) -> Option<(String, u64)> + Send + Sync>;
 /// Where the programs of the user's Android are told of that wait for a part of its system. A start is made before
 /// its session is, which says here who is told, and what the programs are ([`crate::session::Session::tells_of`]).
 #[derive(Default)]
-pub struct WaitingApps(OnceLock<(Arc<Board>, AppOf)>);
+pub struct WaitingApps {
+    told: OnceLock<(Arc<Board>, AppOf)>,
+    /// Of each image that Android runs from, or did.
+    looks: Mutex<Vec<notice_waiting::Looks>>,
+}
 
 impl WaitingApps {
     pub(crate) fn tell_on(
@@ -32,7 +36,7 @@ impl WaitingApps {
         board: Arc<Board>,
         app_of: impl Fn(&str) -> Option<(String, u64)> + Send + Sync + 'static,
     ) {
-        let _ = self.0.set((board, Box::new(app_of)));
+        let _ = self.told.set((board, Box::new(app_of)));
     }
 
     /// Has the user told of the apps that wait for what `by` brings, which they may have tried again or close. `log`
@@ -42,16 +46,16 @@ impl WaitingApps {
         by: &Arc<Bringing>,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) {
-        let Some((board, _)) = self.0.get() else {
+        let Some((board, _)) = self.told.get() else {
             return;
         };
         let its = Arc::clone(self);
-        notice_waiting::tell_on(board, by, move |waiter| {
+        let looks = notice_waiting::tell_on(board, by, move |waiter| {
             log(&format!(
                 "direct-mapped: Android's {} (process {}) waits for a part of the system disk that cannot come now",
                 waiter.name, waiter.seen
             ));
-            let (_, app_of) = its.0.get()?;
+            let (_, app_of) = its.told.get()?;
             let (name, number) = app_of(&waiter.name)?;
             Some(About::Waits {
                 name,
@@ -60,6 +64,20 @@ impl WaitingApps {
                 at_terminal: false,
             })
         });
+        let mut all = self.all_looks();
+        all.retain(|one| !one.is_over());
+        all.push(looks);
+    }
+
+    fn all_looks(&self) -> std::sync::MutexGuard<'_, Vec<notice_waiting::Looks>> {
+        self.looks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The user opened an app, or a window opened or closed: who is told of is another by now.
+    pub(crate) fn look_again(&self) {
+        // Without the lock: it asks the session, which may be about to say this once more.
+        let looks = self.all_looks().clone();
+        looks.iter().for_each(notice_waiting::Looks::look_again);
     }
 }
 
