@@ -297,7 +297,7 @@ impl Partition {
         within: &counter::Within,
     ) -> Result<Result<(), Unsure>, Error> {
         self.asked(index, |line, answers| {
-            let found = counter::difference(within, line, answers)?;
+            let found = counter::kept(within, line, answers)?;
             counter::even(within, found, line, answers)
         })
     }
@@ -903,16 +903,16 @@ unsafe impl partition::Hypervisor for Partition {
         let Some(within) = counter::within() else {
             return Ok(true);
         };
+        let known = |told: Result<_, Unsure>| told.map_err(counter::untold).ok();
         let mut first = self.first.lock().unwrap_or_else(|held| held.into_inner());
         let said = match *first {
             Some((then, Some(said))) if then == clock => Some(said),
             Some(_) => {
                 drop(first);
-                let told = self.tells(index, clock, &within)?;
-                told.ok().map(|(said, _)| said)
+                known(self.tells(index, clock, &within)?).map(|(said, _)| said)
             }
             None => {
-                let told = self.tells(index, clock, &within)?.ok();
+                let told = known(self.tells(index, clock, &within)?);
                 // What could not be told is not kept: it says something of the host now, and nothing of
                 // the counter.
                 if let Some((said, written)) = told {

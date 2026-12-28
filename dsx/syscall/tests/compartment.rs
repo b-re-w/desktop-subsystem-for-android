@@ -861,7 +861,11 @@ fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
         println!("{unknown} of {readings} readings were of a counter that nothing was known of");
         assert!(
             unknown < readings / 2,
-            "nothing was known of the counter at {unknown} of {readings} readings"
+            "nothing was known of the counter at {unknown} of {readings} readings, the last time as {}, with \
+             {} counts to wait at {} a second",
+            counter::untold().map_or("nobody looked".into(), |why| why.to_string()),
+            counter.slack,
+            counter.frequency
         );
     }
 }
