@@ -80,6 +80,9 @@ pub struct StatusChange {
     /// Where an update of DSA itself stands, as Status.program_update says it.
     #[prost(message, optional, tag = "6")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
+    /// What of its system is still to come, as Status.coming says it.
+    #[prost(message, optional, tag = "7")]
+    pub coming: ::core::option::Option<SystemComing>,
 }
 /// Settings the caller follows were saved, on a WatchStatus connection: the caller reads the
 /// ones it uses again (GetSettings, ListAppWindowSettings).
@@ -3022,6 +3025,23 @@ pub struct Status {
     /// from a service older than this field.
     #[prost(message, optional, tag = "5")]
     pub program_update: ::core::option::Option<ProgramUpdateProgress>,
+    /// What of Android's system is still on its way to this computer, while its start waits for
+    /// that. Absent when nothing is.
+    #[prost(message, optional, tag = "6")]
+    pub coming: ::core::option::Option<SystemComing>,
+}
+/// What of Android's system is still on its way to this computer. A start that waits for it is
+/// ended with StopSession; what came stays.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SystemComing {
+    /// How many bytes of the disk. 0 while that is not known.
+    #[prost(uint64, tag = "1")]
+    pub bytes_left: u64,
+    /// How long that takes at the pace so far. 0 while no pace is known.
+    #[prost(uint32, tag = "2")]
+    pub seconds_left: u32,
+    #[prost(enumeration = "SystemComingWait", tag = "3")]
+    pub waits_for: i32,
 }
 /// The answer to UpdateProgram.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -6891,6 +6911,43 @@ impl ProgramUpdatePhase {
             "PROGRAM_UPDATE_PHASE_RESTARTING" => Some(Self::Restarting),
             "PROGRAM_UPDATE_PHASE_APPLIED" => Some(Self::Applied),
             "PROGRAM_UPDATE_PHASE_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// Why nothing comes of Android's system now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SystemComingWait {
+    /// It comes.
+    Unspecified = 0,
+    /// The computer has no connection. It goes on by itself with the next one.
+    Connection = 1,
+    /// The server does not answer. StartSession has it asked once more.
+    Server = 2,
+    /// The host's disk has no room for it. StartSession has it tried once more.
+    Room = 3,
+}
+impl SystemComingWait {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SYSTEM_COMING_WAIT_UNSPECIFIED",
+            Self::Connection => "SYSTEM_COMING_WAIT_CONNECTION",
+            Self::Server => "SYSTEM_COMING_WAIT_SERVER",
+            Self::Room => "SYSTEM_COMING_WAIT_ROOM",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SYSTEM_COMING_WAIT_UNSPECIFIED" => Some(Self::Unspecified),
+            "SYSTEM_COMING_WAIT_CONNECTION" => Some(Self::Connection),
+            "SYSTEM_COMING_WAIT_SERVER" => Some(Self::Server),
+            "SYSTEM_COMING_WAIT_ROOM" => Some(Self::Room),
             _ => None,
         }
     }

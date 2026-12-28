@@ -837,6 +837,10 @@ impl crate::guests::Process for Guest {
         Guest::settle(self)
     }
 
+    fn is_told_to_end(&self) -> bool {
+        self.control.is_over()
+    }
+
     #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
@@ -878,7 +882,8 @@ impl crate::guests::Process for Guest {
     }
 
     fn over(&self) {
-        super::over(self.watch.child())
+        super::over(self.watch.child());
+        self.control.over();
     }
 
     fn stop(&self, place: u32) {

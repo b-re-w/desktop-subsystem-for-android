@@ -40,6 +40,7 @@ use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
 #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
@@ -126,6 +127,7 @@ pub struct Controls {
     channel: Arc<Channel>,
     control: Arc<Control>,
     jobs: Arc<Mutex<Jobs>>,
+    over: AtomicBool,
 }
 
 impl std::ops::Deref for Controls {
@@ -149,6 +151,7 @@ impl Controls {
             channel: channel.clone(),
             control: Arc::new(Control::new(channel, child)),
             jobs: Arc::default(),
+            over: AtomicBool::new(false),
         }
     }
 
@@ -163,6 +166,22 @@ impl Controls {
     /// Whether the process may still be asked.
     pub fn is_there(&self) -> bool {
         !self.channel.closed()
+    }
+
+    /// The host was told to end the process ([`over`]). Whoever waits for its answer goes on now. The host takes its
+    /// memory apart first, for up to seconds, before it says that the process ended.
+    ///
+    /// A thread of the process may run on for a moment, until the processor it is on has heard. So who gives
+    /// memory that the process has to somebody else looks at [`Controls::is_over`], and waits for the end.
+    pub fn over(&self) {
+        // First: whoever goes on for the other finds it.
+        self.over.store(true, Ordering::SeqCst);
+        self.channel.close();
+    }
+
+    /// Whether the process was told to end by [`Controls::over`].
+    pub fn is_over(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
     }
 
     /// What the control is with, in words, for a report of a process that does not answer. It waits
