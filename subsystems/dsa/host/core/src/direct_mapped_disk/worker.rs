@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
 use dsx_files::feature_store::{self, Home, Looks};
-use dsx_files::folder::{Bringing, Reconnects, Waits};
+use dsx_files::folder::{Bringing, Reconnects};
 use dsx_files::pieces::PIECE;
 
 use super::apps::Apps;
@@ -46,7 +46,7 @@ use super::getting;
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
 use crate::queue::{Bell, Bells};
-use crate::update::store::{ImageStore, StartCopies};
+use crate::update::store::{Absent, ImageStore, StartCopies};
 
 /// The images the thread keeps the copies of, each by its version and folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +142,8 @@ pub struct DirectMappedImages {
     left: Arc<Mutex<Left>>,
     /// Who waits for the rest of an image that Android starts from, by its version.
     fetches: Mutex<HashMap<String, Weak<getting::Shared>>>,
+    /// Who Android runs for, by the image's version.
+    users: Mutex<HashMap<String, String>>,
     /// The images whose disk Android has now and whose start is not over, by their versions.
     pub(super) looked: Mutex<HashMap<String, Looked>>,
     /// Reads where an image's pieces are.
@@ -208,6 +210,7 @@ impl DirectMappedImages {
             left: Arc::default(),
             looked: Mutex::default(),
             fetches: Mutex::default(),
+            users: Mutex::default(),
             remotes,
             reconnects,
         });
@@ -229,6 +232,10 @@ impl DirectMappedImages {
             ));
         }
         images
+    }
+
+    pub(crate) fn log(&self) -> Log {
+        Arc::clone(&self.log)
     }
 
     /// The store the copies are kept in.
@@ -542,11 +549,17 @@ impl DirectMappedImages {
             coming.ready.path.display(),
             started.elapsed().as_secs_f64()
         ));
+        self.users().insert(version.to_owned(), user.to_owned());
         self.say_what_waits(&coming.by);
         self.look_after(version, dir, &coming.by);
         self.get_needed(version, dir, &coming)?;
         self.tell();
         Ok(coming)
+    }
+
+    /// Who Android runs for from the image `version`, for whether their computer has a connection.
+    fn users(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Looks after the apps of the image `version` in `dir`, whose disk `by` brings: they go when nobody uses them, and
@@ -695,22 +708,9 @@ impl DirectMappedImages {
         self.left.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Writes down what Android waits for while a piece does not come: a start that stands still for that looks like
-    /// one that stands still for anything else.
+    /// Writes down what Android waited for: a start that stands still for that looks like one that stands still for
+    /// anything else.
     fn say_what_waits(&self, by: &Bringing) {
-        let log = Arc::clone(&self.log);
-        by.on_waits(move |what| match what {
-            Waits::Begins(waiter) => log(&format!(
-                "direct-mapped: Android's {} (process {}) waits for a part of the system disk that cannot come now",
-                waiter.name, waiter.seen
-            )),
-            Waits::Ends(number) => log(&format!(
-                "direct-mapped: the kernel's process {number} waits for the system disk no more"
-            )),
-            Waits::StillAway => {
-                log("direct-mapped: a part of the system disk was asked for again, and cannot come yet")
-            }
-        });
         let log = Arc::clone(&self.log);
         by.on_stream(move |went| {
             if went.came < went.pieces {
@@ -1299,6 +1299,17 @@ impl StartCopies for DirectMappedImages {
         is_in_pieces(dir)
             .then(|| self.left_of(version, dir))
             .flatten()
+    }
+
+    fn absent(&self, version: &str, dir: &Path, package: &str) -> Option<Absent> {
+        if !is_in_pieces(dir) {
+            return None;
+        }
+        let user = self.users().get(version).cloned()?;
+        let apps = (self.store).apps(version, dir, &self.remotes, Box::new(|| {}));
+        let bytes = apps.absent(package).ok()??;
+        let reconnects = (self.reconnects)(&user);
+        Some(Absent { bytes, reconnects })
     }
 
     fn has_started(&self, version: &str) {

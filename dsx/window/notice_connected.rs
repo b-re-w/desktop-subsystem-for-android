@@ -3,10 +3,12 @@
 
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
 
 use dsx_files::folder::Reconnects;
 
 use crate::notice::{About, Answer, Notice};
+use crate::notice_board::Board;
 
 enum News {
     Connected(bool),
@@ -28,6 +30,33 @@ pub fn may_open(
         let name = name.to_owned();
         Notice::show(program, &About::Absent { name, bytes }, answered)
     })
+}
+
+/// The same with a notice on `board`, for a service that runs in no session of the user's.
+pub fn may_open_on(
+    board: &Arc<Board>,
+    reconnects: &Reconnects,
+    name: &str,
+    bytes: u64,
+) -> Result<bool, String> {
+    wait(reconnects, &|tell| {
+        let answered = move |answer| {
+            let _ = tell.send(News::Answered(answer));
+        };
+        let name = name.to_owned();
+        Ok(board.post(About::Absent { name, bytes }, answered))
+    })
+}
+
+/// Whether the computer has a connection now, as the host says at once. One of which nothing is known has.
+pub fn is_connected(reconnects: &Reconnects) -> bool {
+    let (tell, told) = channel();
+    let follows = reconnects(Box::new(move |is_so| {
+        let _ = tell.send(is_so);
+    }));
+    let said = told.try_recv();
+    drop(follows);
+    said.unwrap_or(true)
 }
 
 fn wait<T>(

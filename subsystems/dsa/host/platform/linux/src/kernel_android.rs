@@ -143,10 +143,13 @@ pub(crate) fn create(
     let by_service = is_root() && uid != 0;
 
     let image_restart = Arc::<ImageRestart>::default();
+    // Which apps wait for a part of the image, whom the session tells of.
+    let waiting = Arc::<dsa_host_core::notices::WaitingApps>::default();
     let next_boot = Arc::new(HostedBoot {
         id: user.to_owned(),
         host_user: uid.to_string(),
         next: Default::default(),
+        waiting: Arc::clone(&waiting),
         store: updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
@@ -330,6 +333,7 @@ pub(crate) fn create(
     session.serve_log_port(take(device::LOG), build);
     // The shells of the user's terminal, each on a connection of its own.
     session.serve_shells(take(device::SHELL), build);
+    session.tells_of(&waiting);
     // The computer's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(

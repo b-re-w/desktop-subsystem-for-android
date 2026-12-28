@@ -77,6 +77,8 @@ pub struct HostedBoot {
     pub host_user: String,
     /// The image of the start that is about to come, which [`HostedBoot::get_ready`] chose.
     pub next: Mutex<Option<CurrentImage>>,
+    /// Where the user hears of the apps that wait for a part of the image.
+    pub waiting: Arc<crate::notices::WaitingApps>,
     pub store: Option<Arc<crate::update::store::ImageStore>>,
     /// What this user's start was decided to boot, and where each boot says what it boots. It is
     /// the one their [`UpdatingAndroid`](crate::update::service::UpdatingAndroid) has.
@@ -132,6 +134,8 @@ impl HostedBoot {
             true => {
                 let (disk, support) =
                     (self.images).boot_disk_come(&version, &current.dir, &self.host_user)?;
+                let log = self.images.log();
+                self.waiting.follow(&disk.by, move |line| log(line));
                 let ready = disk.ready.clone();
                 coming = Some(disk);
                 (ready, support)
@@ -508,6 +512,7 @@ mod tests {
             id: "test".into(),
             host_user: String::new(),
             next: Mutex::default(),
+            waiting: Arc::default(),
             store: Some(Arc::new(store)),
             image_restart: Arc::default(),
             configured: None,

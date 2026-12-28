@@ -2417,6 +2417,62 @@ fn fr3_a_late_watcher_starts_from_the_tasks_that_exist_now() {
     assert_eq!(session.tasks(), vec![clock(3, "Alarm")]);
 }
 
+/// An app of which nothing is on this computer is told of before Android hears of it, once however often it is clicked,
+/// and opens with the connection.
+#[test]
+fn x_fr37_an_app_that_is_not_here_opens_once_there_is_a_connection() {
+    use dsa_host_core::update::store::Absent;
+    use dsx_window::notice::{About, Answer};
+    type Tells = Arc<Mutex<Vec<Box<dyn Fn(bool) + Send + Sync>>>>;
+    let (session, mut agent, _launcher) = active_session();
+    let session = Arc::new(session);
+    let tells = Tells::default();
+    let open = |package: &str| {
+        let tells = Arc::clone(&tells);
+        let absent = Absent {
+            bytes: 5 << 20,
+            reconnects: Box::new(move |tell| {
+                tell(false);
+                tells.lock().unwrap().push(tell);
+                Ok(Box::new(()))
+            }),
+        };
+        let request = TaskRequest::Launch {
+            package_name: package.into(),
+        };
+        session.open_with_connection(package, absent, request);
+    };
+    let bell = dsa_host_core::queue::Bell::new();
+    session.notices().ring_on_change(&bell);
+    let mut seen = 0;
+    open("com.example.clock");
+    open("com.example.clock");
+    assert!(bell.wait(&mut seen));
+    let now = session.notices().now();
+    let about = About::Absent {
+        name: "com.example.clock".into(),
+        bytes: 5 << 20,
+    };
+    assert_eq!(now.values().collect::<Vec<_>>(), [&about]);
+    // One that the user cancels is not opened, and may be clicked again.
+    let number = *now.keys().next().unwrap();
+    session.notices().answer(number, Answer::Second);
+    let began = std::time::Instant::now();
+    while session.notices().now().is_empty() {
+        assert!(began.elapsed() < WAIT, "it cannot be opened again");
+        open("com.example.clock");
+        thread::yield_now();
+    }
+    for tell in tells.lock().unwrap().iter() {
+        tell(true);
+    }
+    let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
+    let Some(Body::LaunchApp(launch)) = sent.body else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(launch.package_name, "com.example.clock");
+}
+
 #[test]
 fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
     let (session, mut agent, _launcher) = active_session();

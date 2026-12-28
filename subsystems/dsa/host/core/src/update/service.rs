@@ -1385,7 +1385,25 @@ impl UserGuest for UpdatingAndroid {
     }
 
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
-        UserGuest::request(&*self.session, request)
+        let opens = match &request {
+            TaskRequest::Launch { package_name }
+            | TaskRequest::NewWindow { package_name }
+            | TaskRequest::LaunchShortcut { package_name, .. } => Some(package_name.clone()),
+            _ => None,
+        };
+        // Before Android makes a process of an app that is not here, which would wait for its first piece.
+        let absent = opens.and_then(|package| {
+            let absent = (self.store).absent(&self.image_restart.booted()?, &package)?;
+            let is_connected = dsx_window::notice_connected::is_connected(&absent.reconnects);
+            (!is_connected).then_some((package, absent))
+        });
+        match absent {
+            Some((package, absent)) => {
+                self.session.open_with_connection(&package, absent, request);
+                Ok(())
+            }
+            None => UserGuest::request(&*self.session, request),
+        }
     }
 
     fn freeze(&self) -> Result<(), TaskRequestError> {

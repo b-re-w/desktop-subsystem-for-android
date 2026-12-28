@@ -222,6 +222,23 @@ impl Apps {
         }))
     }
 
+    /// How much is to be downloaded before the app `package` can begin, of which nothing is here. None for one that has
+    /// some of it, and for one that is no app of this image.
+    pub(super) fn absent(&self, package: &str) -> io::Result<Option<u64>> {
+        let Some(book) = self.book()? else {
+            return Ok(None);
+        };
+        let Some(app) = book
+            .find_app(package)
+            .filter(|_| book.absent(package).is_some())
+        else {
+            return Ok(None);
+        };
+        let index = index(&self.dir, &self.published()?)?;
+        let its = book.all_pieces(&book.with_needs(&[app]));
+        Ok(Some(index.to_get(its, 0)))
+    }
+
     /// The pieces of the apps that are still to come though nobody reads them.
     pub(super) fn comes(&self, pieces: &Pieces) -> Vec<u64> {
         let path = self.beside(COMES);

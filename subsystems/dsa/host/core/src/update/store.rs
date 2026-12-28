@@ -346,6 +346,12 @@ pub trait StartCopies: Send + Sync {
         let _ = (version, dir);
         None
     }
+    /// How much is to come of the app `package` of the image `version` in `dir`, which Android runs from, when nothing
+    /// of the app is on this computer.
+    fn absent(&self, version: &str, dir: &Path, package: &str) -> Option<Absent> {
+        let _ = (version, dir, package);
+        None
+    }
     /// Android finished starting from the image `version`. May be said more than once for a start.
     fn has_started(&self, version: &str) {
         let _ = version;
@@ -353,6 +359,14 @@ pub trait StartCopies: Send + Sync {
     /// Makes the current image's copy, `version`'s, in the background when it could not be made
     /// before.
     fn try_again(&self, version: &str);
+}
+
+/// An app of Android's of which nothing is on this computer yet.
+pub struct Absent {
+    /// How many bytes are to be downloaded.
+    pub bytes: u64,
+    /// Says whether the computer has a connection.
+    pub reconnects: dsx_files::folder::Reconnects,
 }
 
 /// The image a start of Android boots ([`ImageStore::start_image`]).
@@ -768,6 +782,12 @@ impl ImageStore {
     pub fn still_to_come(&self, image: &InstalledImage) -> Option<u64> {
         let dir = self.image_dir(&image.version);
         self.copies()?.still_to_come(&image.version, &dir)
+    }
+
+    /// What is to come of the app `package` of the image `version` when nothing of it is on this computer.
+    pub fn absent(&self, version: &str, package: &str) -> Option<Absent> {
+        let dir = self.image_dir(version);
+        self.copies()?.absent(version, &dir, package)
     }
 
     /// Android finished starting from the image `version`.

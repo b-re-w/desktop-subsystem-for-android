@@ -2957,10 +2957,15 @@ fn x_fr38_the_users_apps_are_the_same_after_an_update() {
     };
     wait_for(&coming, &[40, 41]);
     assert!(!coming.by.pieces().has(42), "nobody asked for it");
-    coming.by.get_now(&[42, 44]).unwrap();
     let home = |version: &str, dir: &Path| {
         (images.store).apps(version, dir, &images.remotes, Box::new(|| {}))
     };
+    // How much one takes that is not here is said before it opens. One that is no app takes nothing.
+    let absent = |package| home("1", &old).absent(package).unwrap();
+    assert!(absent("same").is_some_and(|bytes| bytes > 0 && bytes < 2 * PIECE));
+    assert_eq!((absent(clock), absent("no.app")), (None, None));
+    coming.by.get_now(&[42, 44]).unwrap();
+    assert_eq!(absent("same"), None);
     let apps = home("1", &old);
     let removes = Change {
         remove: vec![calculator.into()],

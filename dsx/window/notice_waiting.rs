@@ -29,8 +29,8 @@ struct One {
     is_closed: bool,
 }
 
-/// What the user is told of a program that waits.
-type Describes = Box<dyn Fn(&Waiter) -> About + Send + Sync>;
+/// What the user is told of a program that waits. None for one that is nothing to them.
+type Describes = Box<dyn Fn(&Waiter) -> Option<About> + Send + Sync>;
 
 struct Waiting {
     describes: Describes,
@@ -47,21 +47,23 @@ pub fn tell(guest: &str, by: &Arc<Bringing>, program: PathBuf) {
         Ok(Box::new(notice))
     });
     let guest = guest.to_owned();
-    let describes: Describes = Box::new(move |waiter| About::Waits {
-        name: waiter.name.clone(),
-        guest: guest.clone(),
-        number: waiter.seen,
-        at_terminal: waiter.at_terminal,
+    let describes: Describes = Box::new(move |waiter| {
+        Some(About::Waits {
+            name: waiter.name.clone(),
+            guest: guest.clone(),
+            number: waiter.seen,
+            at_terminal: waiter.at_terminal,
+        })
     });
     follow(by, describes, shows);
 }
 
 /// The same on `board`, for a service that runs in no session of the user's. `describes` says what they are told of
-/// each program.
+/// each program, and is asked again as nothing comes yet of one that it has nothing of.
 pub fn tell_on(
     board: &Arc<Board>,
     by: &Arc<Bringing>,
-    describes: impl Fn(&Waiter) -> About + Send + Sync + 'static,
+    describes: impl Fn(&Waiter) -> Option<About> + Send + Sync + 'static,
 ) {
     let board = Arc::clone(board);
     let shows: Shows =
@@ -105,8 +107,10 @@ impl Waiting {
     }
 
     fn show(self: &Arc<Self>, one: &mut One) {
+        let Some(about) = (self.describes)(&one.waiter) else {
+            return;
+        };
         one.turn += 1;
-        let about = (self.describes)(&one.waiter);
         let (of, number, turn) = (Arc::clone(self), one.waiter.number, one.turn);
         let answered = Box::new(move |answer| of.answered(number, turn, answer));
         match (self.shows)(&about, answered) {
@@ -165,11 +169,13 @@ mod tests {
             Ok(Box::new(Fake(say.clone())))
         });
         let waiting = Arc::new(Waiting {
-            describes: Box::new(|waiter| About::Waits {
-                name: waiter.name.clone(),
-                guest: "ubuntu-24.04".into(),
-                number: waiter.seen,
-                at_terminal: waiter.at_terminal,
+            describes: Box::new(|waiter| {
+                (waiter.name == "python3").then(|| About::Waits {
+                    name: waiter.name.clone(),
+                    guest: "ubuntu-24.04".into(),
+                    number: waiter.seen,
+                    at_terminal: waiter.at_terminal,
+                })
             }),
             by: Weak::new(),
             shows,
@@ -196,6 +202,15 @@ mod tests {
         waiting.hear(Waits::Ends(70));
         assert_eq!(news(), ["gone"]);
         asked.recv().unwrap()(Answer::Closed);
+
+        // One that is nothing to the user is not told of.
+        waiting.hear(Waits::Begins(Waiter {
+            number: 71,
+            name: "journald".into(),
+            ..waiter.clone()
+        }));
+        waiting.hear(Waits::Ends(71));
+        assert!(news().is_empty());
 
         // Who closes the notice is not asked again.
         waiting.hear(Waits::Begins(waiter));

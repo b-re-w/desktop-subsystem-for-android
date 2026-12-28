@@ -5,14 +5,75 @@
 //! [`shown`] ends then.
 
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
 
 use dsa_transport::Connector;
-use dsx_window::notice::{self, Own};
+use dsx_files::folder::Bringing;
+use dsx_window::notice::{self, About, Own};
+use dsx_window::notice_board::Board;
+use dsx_window::notice_waiting;
 use dsx_window::widget_windows::ScreenRect;
 
 use crate::follower::{Log, ServiceStarts};
 use crate::host_api::Dsa;
 use crate::ui_language::UiLanguage;
+
+/// Who a program of Android is to the user: its app's name, and the task whose window it has, or 0.
+type AppOf = Box<dyn Fn(&str) -> Option<(String, u64)> + Send + Sync>;
+
+/// Where the programs of the user's Android are told of that wait for a part of its system. A start is made before
+/// its session is, which says here who is told, and what the programs are ([`crate::session::Session::tells_of`]).
+#[derive(Default)]
+pub struct WaitingApps(OnceLock<(Arc<Board>, AppOf)>);
+
+impl WaitingApps {
+    pub(crate) fn tell_on(
+        &self,
+        board: Arc<Board>,
+        app_of: impl Fn(&str) -> Option<(String, u64)> + Send + Sync + 'static,
+    ) {
+        let _ = self.0.set((board, Box::new(app_of)));
+    }
+
+    /// Has the user told of the apps that wait for what `by` brings, which they may have tried again or close. `log`
+    /// hears of every program that waits: one of Android's own is nothing that the user could close.
+    pub fn follow(
+        self: &Arc<Self>,
+        by: &Arc<Bringing>,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) {
+        let Some((board, _)) = self.0.get() else {
+            return;
+        };
+        let its = Arc::clone(self);
+        notice_waiting::tell_on(board, by, move |waiter| {
+            log(&format!(
+                "direct-mapped: Android's {} (process {}) waits for a part of the system disk that cannot come now",
+                waiter.name, waiter.seen
+            ));
+            let (_, app_of) = its.0.get()?;
+            let (name, number) = app_of(&waiter.name)?;
+            Some(About::Waits {
+                name,
+                guest: String::new(),
+                number,
+                at_terminal: false,
+            })
+        });
+    }
+}
+
+/// Whether a process that the kernel calls `name` is one of the app `package`: Android calls it by the last 15 letters
+/// of its name, which is the package's, and for another process of the app a colon and more after that.
+pub(crate) fn is_of_app(name: &str, package: &str) -> bool {
+    /// How long the kernel's names are at the most.
+    const LONGEST: usize = 15;
+    let begins = name.split(':').next().unwrap_or(name);
+    match name.len() < LONGEST {
+        true => begins == package,
+        false => begins.len() > 3 && package.ends_with(begins),
+    }
+}
 
 /// Shows the notice that this program was started for, and gives what it ends with. None when it was started for
 /// something else, so a window manager asks this before it does anything. `window_of` says where the window of a task
@@ -38,15 +99,37 @@ pub fn follow_in_background(
     build: String,
     log: Log,
 ) {
-    let begun = dsx_api::notices::follow_in_background::<Dsa>(
-        connector,
-        starts,
-        build,
-        std::sync::Arc::clone(&log),
-    );
+    let begun =
+        dsx_api::notices::follow_in_background::<Dsa>(connector, starts, build, Arc::clone(&log));
     if let Err(why) = begun {
         log(&format!(
             "the user will not be told what waits for the internet: {why}"
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_fr37_a_program_that_waits_is_known_by_its_app() {
+        assert!(is_of_app("com.a.notes", "com.a.notes"));
+        assert!(is_of_app("com.a.notes:up", "com.a.notes"));
+        assert!(is_of_app(
+            "ndroid.deskclock".get(1..).unwrap(),
+            "com.android.deskclock"
+        ));
+        assert!(is_of_app(".soundrecorder:", "com.android.soundrecorder"));
+        // Android's own, and what only ends like one.
+        for name in [
+            "system_server",
+            "surfaceflinger",
+            "zygote64",
+            "notes",
+            "com.android.x:y",
+        ] {
+            assert!(!is_of_app(name, "com.a.notes"), "{name}");
+        }
     }
 }

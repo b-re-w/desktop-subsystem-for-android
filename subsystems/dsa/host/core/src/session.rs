@@ -1102,6 +1102,8 @@ struct Shared {
     /// The user's folders that are shared, where a program of theirs holds them
     /// ([`Session::share_held_folders`]).
     held_folders: Mutex<Option<Arc<HeldFolders>>>,
+    /// The apps that open once there is a connection.
+    opening: Mutex<HashSet<String>>,
     /// What the user is told by their window manager, as this runs in no session of theirs.
     notices: Arc<dsx_window::notice_board::Board>,
     /// What the guest was last told of the shared folders. Held while it is told, so what is older
@@ -1334,6 +1336,36 @@ struct TaskHub {
 pub type FollowSharing = Arc<dyn Fn(&Sharing) + Send + Sync>;
 
 impl Shared {
+    /// The name of the app `package` for the user.
+    fn label_of(&self, package: &str) -> String {
+        let hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let known = hub.table.installed_apps().unwrap_or_default();
+        let app = known.iter().find(|app| app.package_name == package);
+        app.map_or_else(|| package.to_owned(), |app| app.label.clone())
+    }
+
+    /// The app that a process of the kernel's name `name` is of, with a task that has a window: its name for the user,
+    /// and the task or 0. None for one that is no app's, or may be of two.
+    fn app_of(&self, name: &str) -> Option<(String, u64)> {
+        use crate::notices::is_of_app;
+        let (tasks, installed) = {
+            let hub = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let installed = hub.table.installed_apps().unwrap_or_default();
+            let installed = installed.iter().map(|app| app.package_name.clone());
+            (hub.table.tasks(), installed.collect::<Vec<_>>())
+        };
+        let with_window = tasks
+            .iter()
+            .find(|task| is_of_app(name, &task.package_name));
+        if let Some(task) = with_window {
+            let number = u64::try_from(task.task_id).unwrap_or(0);
+            return Some((self.label_of(&task.package_name), number));
+        }
+        let mut of = installed.iter().filter(|package| is_of_app(name, package));
+        let package = of.next().filter(|_| of.next().is_none())?;
+        Some((self.label_of(package), 0))
+    }
+
     /// What the guest is told of the shared folders, once the host serves them.
     fn file_sharing_body(&self) -> Option<Body> {
         let location = self
@@ -2212,6 +2244,7 @@ impl Session {
             shares_at: Mutex::new(None),
             kernel_shares: Mutex::new(None),
             held_folders: Mutex::new(None),
+            opening: Mutex::default(),
             notices: Arc::default(),
             telling_folders: Mutex::new(None),
             device_name: Mutex::new(None),
@@ -2609,6 +2642,60 @@ impl Session {
     /// Where what the user is told about their Android is kept, for their window manager to show.
     pub fn notices(&self) -> Arc<dsx_window::notice_board::Board> {
         Arc::clone(&self.shared.notices)
+    }
+
+    /// Has the user told of their apps that wait for a part of the image, which the starts say to `waiting`.
+    pub fn tells_of(&self, waiting: &crate::notices::WaitingApps) {
+        let shared = Arc::downgrade(&self.shared);
+        waiting.tell_on(self.notices(), move |name| shared.upgrade()?.app_of(name));
+    }
+
+    /// Opens the app `package` of which nothing is on this computer yet, with `request`, once there is a connection:
+    /// the user is told first how much is to come, and may cancel. Another click meanwhile changes nothing.
+    pub fn open_with_connection(
+        self: &Arc<Self>,
+        package: &str,
+        absent: crate::update::store::Absent,
+        request: TaskRequest,
+    ) {
+        let mut opening = self
+            .shared
+            .opening
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !opening.insert(package.to_owned()) {
+            return;
+        }
+        drop(opening);
+        let name = self.shared.label_of(package);
+        let (board, shared) = (self.notices(), Arc::clone(&self.shared));
+        let (session, package) = (Arc::downgrade(self), package.to_owned());
+        let begun = std::thread::Builder::new()
+            .name("dsa-absent-app".into())
+            .spawn(move || {
+                let opens = dsx_window::notice_connected::may_open_on(
+                    &board,
+                    &absent.reconnects,
+                    &name,
+                    absent.bytes,
+                );
+                let mut opening = shared.opening.lock().unwrap_or_else(|e| e.into_inner());
+                opening.remove(&package);
+                drop(opening);
+                match opens {
+                    Ok(true) => {
+                        let opened = session.upgrade().map(|session| session.request(request));
+                        if let Some(Err(why)) = opened {
+                            eprintln!("session: {package} is not opened: {why}");
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(why) => eprintln!("session: {package} is not opened: {why}"),
+                }
+            });
+        if let Err(why) = begun {
+            eprintln!("session: nobody waits for a connection to open an app: {why}");
+        }
     }
 
     /// The user's folders that a program of theirs holds, on a host where one does.

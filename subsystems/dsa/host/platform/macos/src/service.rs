@@ -297,10 +297,13 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         images.keep_only_copies(&updates.store);
     }
     let image_restart = Arc::<ImageRestart>::default();
+    // Which apps wait for a part of the image, whom the session tells of.
+    let waiting = Arc::<dsa_host_core::notices::WaitingApps>::default();
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
         host_user: name.to_string(),
         next: Default::default(),
+        waiting: Arc::clone(&waiting),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
@@ -446,6 +449,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     session.serve_log_port(take(dsa_host_core::device_names::LOG), build);
     // The shells of the user's terminal, each on a connection of its own.
     session.serve_shells(take(dsa_host_core::device_names::SHELL), build);
+    session.tells_of(&waiting);
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(
         &session,

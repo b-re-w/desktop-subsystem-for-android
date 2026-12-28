@@ -342,10 +342,13 @@ pub fn create_user_android(
     let trace_on = Arc::new(AtomicBool::new(false));
     let traced = Arc::clone(&trace_on);
     let image_restart = Arc::<ImageRestart>::default();
+    // Which apps wait for a part of the image, whom the session tells of.
+    let waiting = Arc::<dsa_host_core::notices::WaitingApps>::default();
     let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
         host_user: sid.to_string(),
         next: Default::default(),
+        waiting: Arc::clone(&waiting),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.configured_image_dir(),
@@ -460,6 +463,7 @@ pub fn create_user_android(
         log_signs: launcher.log_signs(),
         image_restart,
         cellular,
+        waiting,
     };
     serve_android(
         host, launcher, running, shares, identity, trace_on, programs,
@@ -538,6 +542,8 @@ impl HostedBoot {
 
 /// What the service reaches a user's running Android by.
 struct Running {
+    /// Which apps wait for a part of the image.
+    waiting: Arc<dsa_host_core::notices::WaitingApps>,
     /// Where it is while it runs.
     guest: crate::guest_listener::GuestSlot,
     /// What tells its kernel how fast it works.
@@ -628,6 +634,7 @@ fn serve_android(
         log_signs,
         image_restart,
         cellular,
+        waiting,
     } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
@@ -648,6 +655,7 @@ fn serve_android(
     let session_config = config.session_config();
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
+    session.tells_of(&waiting);
     // The PC's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
     session.follow_first_boot(dsa_host_core::first_boot::FirstBoot::new(&user_disks));
