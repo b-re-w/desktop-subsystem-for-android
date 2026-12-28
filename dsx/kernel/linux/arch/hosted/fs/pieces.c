@@ -48,6 +48,7 @@
 #include <linux/printk.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/timekeeping.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -111,26 +112,44 @@ static unsigned int use_word(void)
 	return current->thread.pieces_fault ? USE_FAULT : USE_READ;
 }
 
-/* Those of the marked pieces stay that some task uses, or is about to. */
-static void uses_keep(struct pieces *pieces)
+#define GO_TOGETHER	64
+
+/* The pieces that are to go now, and which of them a task uses. With coming_lock held. */
+static unsigned long going[GO_TOGETHER];
+static bool going_used[GO_TOGETHER];
+
+/*
+ * Those of the first `count` of `going` stay that some task uses, or is about to. One that is not shown has no
+ * mark, and a read of the disk itself may use it all the same.
+ */
+static void uses_keep(struct pieces *pieces, long count)
 {
 	struct task_struct *process, *task;
 	unsigned int word;
+	long at;
 
-	/* After they were marked (use_begin()). */
+	memset(going_used, 0, sizeof(going_used));
+	/* After they were marked, here and by the host as it gave their numbers (use_begin()). */
 	smp_mb();
 	rcu_read_lock();
 	for_each_process_thread(process, task) {
 		for (word = 0; word < ARRAY_SIZE(task->thread.pieces_uses); word++) {
 			struct pieces_use *use = &task->thread.pieces_uses[word];
-			unsigned long number, last;
+			unsigned long first, last;
 
 			if (smp_load_acquire(&use->pieces) != pieces)
 				continue;
 			/* Of a task that changes them just now they may be of two pieces: it sees the mark itself. */
-			last = min(READ_ONCE(use->last), pieces->pages / PIECE_PAGES);
-			for (number = READ_ONCE(use->first); number <= last; number++)
+			first = READ_ONCE(use->first);
+			last = READ_ONCE(use->last);
+			for (at = 0; at < count; at++) {
+				unsigned long number = going[at] & ~HOSTED_PIECE_UNUSED;
+
+				if (number < first || number > last)
+					continue;
+				going_used[at] = true;
 				xa_clear_mark(&pieces->shown, number, GOES);
+			}
 		}
 	}
 	rcu_read_unlock();
@@ -722,15 +741,15 @@ static bool place_mapped(unsigned long place)
 	return false;
 }
 
-/* Has the piece go if it is marked still and at rest, and tells the host. */
-static void piece_go(struct pieces *pieces, unsigned long number)
+/* Has the piece go if it is at rest, and is marked still or was neither shown nor used, and tells the host. */
+static void piece_go(struct pieces *pieces, unsigned long number, bool used)
 {
 	bool gone = false;
 	void *entry;
 
 	if (mutex_trylock(&pieces->showing)) {
 		entry = xa_load(&pieces->shown, number);
-		gone = !entry || (xa_get_mark(&pieces->shown, number, GOES) && place_rests(xa_to_value(entry)));
+		gone = entry ? xa_get_mark(&pieces->shown, number, GOES) && place_rests(xa_to_value(entry)) : !used;
 		if (entry && gone) {
 			xa_erase(&pieces->shown, number);
 			xa_erase(&placed, xa_to_value(entry));
@@ -748,28 +767,25 @@ static void piece_go(struct pieces *pieces, unsigned long number)
 	}
 }
 
-#define GO_TOGETHER	64
-
 /* With coming_lock held. */
 static void pieces_go(struct pieces *pieces)
 {
-	static unsigned long numbers[GO_TOGETHER];
 	long count, at;
 
-	while ((count = hosted_host->file_goes(pieces->open, numbers, GO_TOGETHER)) > 0) {
+	while ((count = hosted_host->file_goes(pieces->open, going, GO_TOGETHER)) > 0) {
 		for (at = 0; at < count; at++) {
-			unsigned long number = numbers[at] & ~HOSTED_PIECE_UNUSED;
+			unsigned long number = going[at] & ~HOSTED_PIECE_UNUSED;
 			void *entry = xa_load(&pieces->shown, number);
 
 			/* Only this work takes one away: what is shown in the place stays while it is looked at. */
-			if (entry && !(numbers[at] & HOSTED_PIECE_UNUSED && place_mapped(xa_to_value(entry))))
+			if (entry && !(going[at] & HOSTED_PIECE_UNUSED && place_mapped(xa_to_value(entry))))
 				xa_set_mark(&pieces->shown, number, GOES);
 		}
-		uses_keep(pieces);
+		uses_keep(pieces, count);
 		if (xa_marked(&pieces->shown, GOES))
 			files_leave();
 		for (at = 0; at < count; at++)
-			piece_go(pieces, numbers[at] & ~HOSTED_PIECE_UNUSED);
+			piece_go(pieces, going[at] & ~HOSTED_PIECE_UNUSED, going_used[at]);
 	}
 }
 

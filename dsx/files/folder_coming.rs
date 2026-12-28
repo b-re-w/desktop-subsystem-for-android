@@ -269,6 +269,9 @@ pub(super) struct Coming {
     /// What the program says is there, and what was found right since the file was opened.
     here: Marks,
     right: Marks,
+    /// The kernel was told that they are to go, and nobody looked for them since. Who does has them stay. Set and
+    /// cleared with `state` held.
+    leaving: Marks,
     state: Mutex<State>,
     /// The connection that says what is wanted, while the program is there.
     wants: Mutex<Option<Link>>,
@@ -306,6 +309,9 @@ struct State {
     goes: VecDeque<u64>,
     /// Those of them that stay on the disk ([`RESTS`]).
     resting: HashSet<u64>,
+    /// Those that are compared with the list now, by how many threads. None of them goes meanwhile: what was read
+    /// of it would say nothing of what is there after.
+    compared: HashMap<u64, usize>,
     /// Those that programs used, until it is told.
     used: Vec<u64>,
     /// Those that were asked for and cannot come now.
@@ -355,6 +361,7 @@ impl Coming {
             length,
             here: Marks::none(count),
             right: Marks::none(count),
+            leaving: Marks::none(count),
             state: Mutex::default(),
             wants: Mutex::new(None),
             news,
@@ -511,20 +518,32 @@ impl Coming {
         let mut state = lock(&self.state);
         let count = into.len().min(state.goes.len());
         for (to, piece) in into.iter_mut().zip(state.goes.drain(..count)) {
+            // Before the kernel looks who uses it: whoever it does not find then finds this.
+            self.leaving.set(piece & !UNUSED, true);
             *to = piece;
         }
         count
     }
 
     pub(super) fn left(&self, piece: u64, gone: bool) {
-        let rests = lock(&self.state).resting.remove(&piece);
-        if gone && !rests {
+        let (gone, rests) = {
+            let mut state = lock(&self.state);
+            let rests = state.resting.remove(&piece);
+            // Who looked for it since the kernel was told may read it now, and who asked for it waits for it.
+            let is_wanted = !self.leaving.has(piece)
+                || state.compared.contains_key(&piece)
+                || state.asked.contains(&piece);
+            let gone = gone && !is_wanted;
             // Before it is said, so that whoever reads it from now on asks for it anew.
-            self.here.set(piece, false);
-        }
-        if gone {
-            self.right.set(piece, false);
-        }
+            if gone && !rests {
+                self.here.set(piece, false);
+            }
+            if gone {
+                self.right.set(piece, false);
+            }
+            self.leaving.set(piece, false);
+            (gone, rests)
+        };
         self.say(&[piece | if gone && !rests { LEFT } else { STAYS }]);
     }
 
@@ -629,6 +648,40 @@ impl Coming {
         self.tell(PieceNews::Came);
     }
 
+    /// Somebody looks for a piece. If it is to go it stays. If it went, that is known when this returns.
+    fn stays(&self, piece: u64) {
+        if self.leaving.has(piece) {
+            let _state = lock(&self.state);
+            self.leaving.set(piece, false);
+        }
+    }
+
+    /// The piece is about to be compared with the list, and stays until [`Coming::compared`]. False when it is not
+    /// there.
+    fn compares(&self, piece: u64) -> bool {
+        let mut state = lock(&self.state);
+        let is_here = self.here.has(piece);
+        if is_here {
+            *state.compared.entry(piece).or_insert(0) += 1;
+        }
+        is_here
+    }
+
+    /// It was compared, and is what it should be or not.
+    fn compared(&self, piece: u64, is_right: bool) {
+        let mut state = lock(&self.state);
+        if let Some(count) = state.compared.get_mut(&piece) {
+            *count -= 1;
+            if *count == 0 {
+                state.compared.remove(&piece);
+            }
+        }
+        if is_right {
+            self.right.set(piece, true);
+            state.wrong.remove(&piece);
+        }
+    }
+
     /// Whether all of the `length` bytes from `at` of `file` are there and right: `Some` with how many pieces
     /// were compared for it, or `None` when some are asked for now, and [`News`] says when to ask again.
     /// `asked` is 0 the first time and is given back as it was left: a piece that did not come since then
@@ -645,14 +698,15 @@ impl Coming {
         let end = end.ok_or(errno::EINVAL)?;
         let (mut compared, mut missing) = (0, Vec::new());
         for piece in at / pieces::PIECE..end.div_ceil(pieces::PIECE) {
+            self.stays(piece);
             if self.right.has(piece) {
                 continue;
             }
-            if self.here.has(piece) {
+            if self.compares(piece) {
                 compared += 1;
-                if self.is_right(file, piece).map_err(number_of)? {
-                    self.right.set(piece, true);
-                    lock(&self.state).wrong.remove(&piece);
+                let is_right = self.is_right(file, piece);
+                self.compared(piece, matches!(is_right, Ok(true)));
+                if is_right.map_err(number_of)? {
                     continue;
                 }
                 // Once it comes anew. A disk that gives other bytes than were written to it has no end.
@@ -860,7 +914,12 @@ const SOME_ROOM: u64 = 64 << 20;
 
 /// Pieces that the kernel is asked to let go of.
 struct Going {
+    /// The kernel's process that was asked, and those of which it said nothing yet.
+    reader: u64,
     left: BTreeSet<u64>,
+    /// Those of them that were to be told as there since. The kernel hears that only if they stay: it may have let
+    /// go of one already, and would read what is not there any more.
+    held: BTreeSet<u64>,
     /// They stay on the disk, and `gone` are those that were not shown.
     rests: bool,
     also_kept: bool,
@@ -1138,7 +1197,7 @@ impl Bringing {
 
     /// Has `these` there when it returns, on the caller's thread. A program that wants one meanwhile has it
     /// too. An error is of the first that did not come.
-    pub fn get_now(&self, these: &[u64]) -> io::Result<()> {
+    pub fn get_now(self: &Arc<Self>, these: &[u64]) -> io::Result<()> {
         let mut failed = None;
         self.pieces
             .bring(these, &*self.from, &mut |piece, came| match came {
@@ -1226,7 +1285,9 @@ impl Bringing {
                 let numbers: Vec<u64> = left.iter().map(|piece| piece | mark).collect();
                 let (tell, over) = channel();
                 state.going = Some(Going {
+                    reader: state.readers.keys().next().copied().unwrap_or(0),
                     left,
+                    held: BTreeSet::new(),
                     rests,
                     also_kept: !unused,
                     gone: Vec::new(),
@@ -1241,7 +1302,15 @@ impl Bringing {
             };
             // It ends with what tells of it.
             let _ = over.recv();
-            let going = lock(&self.state).going.take();
+            let going = {
+                let mut state = lock(&self.state);
+                let going = state.going.take();
+                // Whoever was asked is gone, and another may wait for these.
+                for &piece in going.iter().flat_map(|going| &going.held) {
+                    self.say_came(&mut state, piece);
+                }
+                going
+            };
             let Some(mut going) = going else {
                 return Err(ErrorKind::BrokenPipe.into());
             };
@@ -1258,14 +1327,15 @@ impl Bringing {
     }
 
     /// What the kernel's process says of a piece that is to go.
-    fn left(&self, piece: u64, is_let_go: bool) {
+    fn left(&self, reader: u64, piece: u64, is_let_go: bool) {
         let mut state = lock(&self.state);
         let Some(going) = state.going.as_mut() else {
             return;
         };
-        if !going.left.remove(&piece) {
+        if going.reader != reader || !going.left.remove(&piece) {
             return;
         }
+        let is_held = going.held.remove(&piece);
         if is_let_go && going.rests {
             going.gone.push(piece);
         } else if is_let_go {
@@ -1278,13 +1348,16 @@ impl Bringing {
         if going.left.is_empty() {
             let _ = going.over.send(());
         }
+        if is_held {
+            self.say_came(&mut state, piece);
+        }
     }
 
     /// A reader went.
     fn without(&self, reader: u64) {
         let mut state = lock(&self.state);
         state.readers.remove(&reader);
-        if let (Some(going), true) = (&state.going, state.readers.is_empty()) {
+        if let Some(going) = state.going.as_ref().filter(|going| going.reader == reader) {
             let _ = going.over.send(());
         }
         let is_last = state.readers.is_empty();
@@ -1511,16 +1584,22 @@ impl Bringing {
     /// connection ends.
     pub(super) fn tell(&self, reader: u64, connection: &mut Passing) -> io::Result<()> {
         let (to, told) = channel();
-        {
+        let here = {
             let mut state = lock(&self.state);
             if state.is_over {
                 return Ok(());
             }
-            // Before it is said what is there: what comes in between is told after it.
+            // In one with what is there: what comes after that is told after it.
             state.readers.insert(reader, to);
-        }
+            let mut here = self.pieces.here();
+            // Another kernel's process may have let go of these. Who wants one of them asks for it.
+            for &piece in state.going.iter().flat_map(|going| &going.left) {
+                here.set(piece, false);
+            }
+            here
+        };
         let known = self.pieces.sum();
-        let first = [&known[..], self.pieces.here().bytes()].concat();
+        let first = [&known[..], here.bytes()].concat();
         let said = connection.send(&first, None);
         let done = said.and_then(|()| {
             told.into_iter()
@@ -1535,7 +1614,7 @@ impl Bringing {
     pub(super) fn hear(self: &Arc<Self>, reader: u64, connection: &mut Passing) -> io::Result<()> {
         let heard = loop {
             match connection.receive() {
-                Ok(Some((said, _))) => self.heard(&said),
+                Ok(Some((said, _))) => self.heard(reader, &said),
                 Ok(None) => break Ok(()),
                 Err(why) => break Err(why),
             }
@@ -1566,7 +1645,7 @@ impl Bringing {
         self.say([&[ROOM][..], &bytes_of(&[number, made.into()])].concat());
     }
 
-    fn heard(self: &Arc<Self>, said: &[u8]) {
+    fn heard(self: &Arc<Self>, reader: u64, said: &[u8]) {
         let mut both = numbers(said);
         let first = both.clone().next().unwrap_or(0);
         if first & WAITS != 0 && said.len() == 24 + WAITS_NAME {
@@ -1582,8 +1661,8 @@ impl Bringing {
         for number in numbers(said) {
             let piece = number & !(DOUBTED | LEFT | STAYS | USED);
             match number & !piece {
-                LEFT => self.left(piece, true),
-                STAYS => self.left(piece, false),
+                LEFT => self.left(reader, piece, true),
+                STAYS => self.left(reader, piece, false),
                 USED if piece < self.pieces.count() => used.push(piece),
                 0 | DOUBTED => wanted.push(number),
                 _ => {}
@@ -1607,17 +1686,39 @@ impl Bringing {
         readers.retain(|_, reader| reader.send(what.clone()).is_ok());
     }
 
-    fn came(&self, piece: u64) {
-        {
+    fn came(self: &Arc<Self>, piece: u64) {
+        let is_gone = {
             let state = &mut *lock(&self.state);
-            state.asked.remove(&piece);
             state.more.remove(&piece);
             for stream in &mut state.streams {
                 stream.waited.remove(&piece);
             }
-        }
+            // It may have been let go of since it was put in, and somebody have asked for it after that.
+            let is_gone = !self.pieces.has(piece);
+            if !is_gone {
+                state.asked.remove(&piece);
+                self.say_came(state, piece);
+            }
+            is_gone && state.asked.contains(&piece)
+        };
         self.moved.notify_all();
-        self.say([&[CAME][..], &piece.to_le_bytes()].concat());
+        if is_gone {
+            self.start(vec![piece]);
+        }
+    }
+
+    /// Tells of a piece that is there, unless the kernel is to let go of it: then only once it said that it stays.
+    fn say_came(&self, state: &mut Brings, piece: u64) {
+        if !self.pieces.has(piece) {
+            return;
+        }
+        match &mut state.going {
+            Some(going) if going.left.contains(&piece) => drop(going.held.insert(piece)),
+            _ => {
+                let said = [&[CAME][..], &piece.to_le_bytes()].concat();
+                (state.readers).retain(|_, reader| reader.send(said.clone()).is_ok());
+            }
+        }
     }
 
     fn failed(&self, piece: u64, why: Errno) {
@@ -1913,7 +2014,7 @@ impl Bringing {
     }
 
     /// Asks for `waited`, which somebody waits for, and then for `more`, in one question, and puts in what comes.
-    fn stream(&self, more: Vec<u64>, waited: &[u64]) -> NotCome {
+    fn stream(self: &Arc<Self>, more: Vec<u64>, waited: &[u64]) -> NotCome {
         let these = [waited, &more].concat();
         let (number, beside) = {
             let state = &mut *lock(&self.state);
@@ -2086,7 +2187,7 @@ impl Bringing {
     }
 
     /// Gets `these`, for which the disk had no room, once more when some could be made.
-    fn get_with_room(&self, these: &[u64]) {
+    fn get_with_room(self: &Arc<Self>, these: &[u64]) {
         let room = these.len() as u64 * pieces::PIECE;
         if !self.on_full.get().is_some_and(|make| make(room)) {
             return (these.iter()).for_each(|&piece| self.failed(piece, errno::ENOSPC));
@@ -2176,5 +2277,202 @@ impl Brought {
         for (_, _, by, _) in self.0.drain(..) {
             by.end();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pieces::{Sums, PIECE};
+    use std::path::PathBuf;
+    use std::sync::mpsc::Receiver;
+
+    const FOLLOWED: u64 = 7;
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// A file of three pieces that are all there, and a folder of its own.
+    struct Whole {
+        folder: PathBuf,
+        bytes: Vec<u8>,
+        pieces: Arc<Pieces>,
+    }
+
+    impl Whole {
+        fn new(name: &str) -> Self {
+            let name = format!("dsx-goes-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let bytes: Vec<u8> = (0..3 * PIECE).map(|at| (at / 9 % 251) as u8 + 1).collect();
+            let sums = Sums::of(&mut &bytes[..]).unwrap();
+            let pieces = Pieces::make(&folder.join("file"), sums).unwrap();
+            for (piece, part) in (0..).zip(bytes.chunks(PIECE as usize)) {
+                pieces.put(piece, part).unwrap();
+            }
+            Self {
+                folder,
+                bytes,
+                pieces: Arc::new(pieces),
+            }
+        }
+
+        /// The file as the kernel's process has it, which knows that all of it is there. Nobody is at the other end.
+        fn coming(&self) -> (Arc<Coming>, File) {
+            let count = self.pieces.count();
+            let coming = Coming {
+                connect: Connect::new(|| Err(ErrorKind::NotConnected.into())),
+                folder: String::new(),
+                path: String::new(),
+                sums: File::open(self.folder.join(format!("file{}", pieces::SUMS))).unwrap(),
+                known: self.pieces.sum(),
+                length: self.pieces.length(),
+                here: Marks::none(count),
+                right: Marks::none(count),
+                leaving: Marks::none(count),
+                state: Mutex::default(),
+                wants: Mutex::new(None),
+                news: News::default(),
+                rooms: Arc::default(),
+                volume: None,
+                note: None,
+            };
+            (0..count).for_each(|piece| coming.here.set(piece, true));
+            let file = File::open(self.folder.join("file")).unwrap();
+            (Arc::new(coming), file)
+        }
+
+        /// Who brings the file, and what it tells the one kernel's process that has it.
+        fn bringing(&self) -> (Arc<Bringing>, Receiver<Vec<u8>>) {
+            let from = Arc::new(self.bytes.clone());
+            let by = Bringing::new(Arc::clone(&self.pieces), from);
+            let (to, told) = channel();
+            lock(&by.state).readers.insert(FOLLOWED, to);
+            (by, told)
+        }
+    }
+
+    impl Drop for Whole {
+        fn drop(&mut self) {
+            self.pieces.close();
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// The kernel is told that piece 1 is to go.
+    fn goes(coming: &Coming) {
+        coming.hear(&[&[GOES][..], &1u64.to_le_bytes()].concat());
+        let mut numbers = [0; 4];
+        assert_eq!((coming.goes(&mut numbers), numbers[0]), (1, 1));
+    }
+
+    fn ready(coming: &Arc<Coming>, file: &File) -> Result<Option<u64>, Errno> {
+        coming.ready(file, PIECE, PIECE, &mut 0)
+    }
+
+    #[test]
+    fn x_fr38_a_piece_that_is_compared_as_it_is_to_go_stays() {
+        let whole = Whole::new("compared");
+        let (coming, file) = whole.coming();
+        // A program has just had it come, and it is being compared for that one.
+        assert!(coming.compares(1));
+        goes(&coming);
+        // Nothing of the kernel's has it yet.
+        coming.left(1, true);
+        coming.compared(1, true);
+        assert!(coming.here.has(1), "it was let go of under who compared it");
+        assert_eq!(ready(&coming, &file), Ok(Some(0)));
+        // The next time nobody looks at it.
+        goes(&coming);
+        coming.left(1, true);
+        assert!(!coming.here.has(1) && !coming.right.has(1));
+        assert!(!matches!(ready(&coming, &file), Ok(Some(_))));
+    }
+
+    #[test]
+    fn x_fr38_a_piece_that_is_looked_for_as_it_is_to_go_stays() {
+        let whole = Whole::new("looked-for");
+        let (coming, file) = whole.coming();
+        assert_eq!(ready(&coming, &file), Ok(Some(1)));
+        goes(&coming);
+        // The kernel saw nobody who uses it, and then somebody hears that it is there.
+        assert_eq!(ready(&coming, &file), Ok(Some(0)));
+        coming.left(1, true);
+        assert!(coming.here.has(1) && coming.right.has(1));
+        // One that is on its way to somebody stays as well.
+        coming.here.set(1, false);
+        coming.right.set(1, false);
+        lock(&coming.state).asked.insert(1);
+        goes(&coming);
+        coming.left(1, true);
+        coming.hear(&[&[CAME][..], &1u64.to_le_bytes()].concat());
+        assert_eq!(ready(&coming, &file), Ok(Some(1)));
+    }
+
+    /// Has piece 1 let go of on a thread of its own, until the kernel's process was told.
+    fn leaves(
+        by: &Arc<Bringing>,
+        told: &Receiver<Vec<u8>>,
+    ) -> std::thread::JoinHandle<io::Result<Vec<u64>>> {
+        let of = Arc::clone(by);
+        let leaves = std::thread::spawn(move || of.leave(&[1], false));
+        let said = told.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(said, [&[GOES][..], &1u64.to_le_bytes()].concat());
+        leaves
+    }
+
+    #[test]
+    fn x_fr38_a_piece_is_not_told_as_there_while_the_kernel_lets_go_of_it() {
+        let whole = Whole::new("told");
+        let (by, told) = whole.bringing();
+        let came = [&[CAME][..], &1u64.to_le_bytes()].concat();
+        // It was put in a moment before, or another waited for it, and that is told only now.
+        let going = leaves(&by, &told);
+        by.came(1);
+        assert!(told.try_recv().is_err(), "the kernel may have let go of it");
+        by.left(FOLLOWED, 1, true);
+        assert_eq!(going.join().unwrap().unwrap(), [1]);
+        assert!(told.try_recv().is_err(), "it is not there any more");
+        assert!(!whole.pieces.has(1));
+        // Who asks for it after that has it come anew.
+        by.heard(FOLLOWED, &1u64.to_le_bytes());
+        assert_eq!(told.recv_timeout(PATIENCE).unwrap(), came);
+        assert!(whole.pieces.check(1).unwrap());
+        // One that stays is told of then.
+        let going = leaves(&by, &told);
+        by.came(1);
+        assert!(told.try_recv().is_err());
+        by.left(FOLLOWED, 1, false);
+        assert_eq!(told.recv_timeout(PATIENCE).unwrap(), came);
+        assert_eq!(going.join().unwrap().unwrap(), []);
+    }
+
+    #[test]
+    fn x_fr38_a_piece_that_went_before_it_was_told_as_there_comes_again_for_who_asked() {
+        let whole = Whole::new("again");
+        let (by, told) = whole.bringing();
+        // It came for nobody and went before that was told, and somebody asked for it since.
+        whole.pieces.let_go(1, true).unwrap();
+        lock(&by.state).asked.insert(1);
+        by.came(1);
+        let came = [&[CAME][..], &1u64.to_le_bytes()].concat();
+        assert_eq!(told.recv_timeout(PATIENCE).unwrap(), came);
+        assert!(whole.pieces.check(1).unwrap());
+    }
+
+    #[test]
+    fn x_nfr5_who_lets_go_waits_for_no_kernel_that_went() {
+        let whole = Whole::new("went");
+        let (by, told) = whole.bringing();
+        let going = leaves(&by, &told);
+        // Another one has the file by the time that the first went, and answers for itself alone.
+        let (to, next) = channel();
+        lock(&by.state).readers.insert(FOLLOWED + 1, to);
+        by.left(FOLLOWED + 1, 1, true);
+        assert!(whole.pieces.has(1));
+        by.without(FOLLOWED);
+        let said = next.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(said[0], GOES);
+        by.left(FOLLOWED + 1, 1, true);
+        assert_eq!(going.join().unwrap().unwrap(), [1]);
     }
 }
