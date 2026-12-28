@@ -2294,6 +2294,8 @@ struct Server {
     bundles: Vec<u8>,
     asked: AtomicUsize,
     answers: AtomicUsize,
+    /// Where each part ended that was asked for.
+    ends: Mutex<Vec<u64>>,
 }
 
 impl dsx_files::bytes::Bytes for Server {
@@ -2304,6 +2306,7 @@ impl dsx_files::bytes::Bytes for Server {
         }
         self.answers.fetch_sub(1, Ordering::SeqCst);
         self.asked.fetch_add(1, Ordering::SeqCst);
+        self.ends.lock().unwrap().push(at + into.len() as u64);
         dsx_files::bytes::Bytes::read(&self.bundles, at, into)
     }
 }
@@ -2333,6 +2336,7 @@ fn image_of_disk(dir: &Path, disk: &[u8], first: &[usize]) -> Arc<Server> {
         bundles,
         asked: AtomicUsize::new(0),
         answers: AtomicUsize::new(usize::MAX),
+        ends: Mutex::default(),
     })
 }
 
@@ -2489,14 +2493,14 @@ fn x_fr36_a_piece_that_changed_on_the_disk_comes_again_when_the_check_fails() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// The disk of the next image: the same but for one piece, and with two others in each other's place.
+/// The disk of the next image: the same but for one piece, and with one more that has what another has.
 fn next_disk(disk: &[u8]) -> Vec<u8> {
     let mut next = disk.to_vec();
     let piece = PIECE as usize;
     next[40 * piece..41 * piece].fill(0x5a);
-    let (one, two) = (48 * piece, 49 * piece);
-    next.copy_within(one..one + piece, two);
-    next[one..one + piece].copy_from_slice(&disk[two..two + piece]);
+    // One of zeros is there without anybody bringing it.
+    assert!(disk[48 * piece..49 * piece].iter().any(|byte| *byte != 0));
+    next.copy_within(48 * piece..49 * piece, 49 * piece);
     next
 }
 
@@ -2514,7 +2518,8 @@ fn x_fr36_a_new_image_gets_only_the_pieces_that_changed() {
     // Nobody can be asked, and a start of the new image reads nothing that changed.
     its.answers.store(0, Ordering::SeqCst);
     let after = come_as(&store, "2", &new, &its).unwrap();
-    assert!(after.by.pieces().has(48) && !after.by.pieces().has(40));
+    let there = after.by.pieces();
+    assert!(there.has(48) && there.has(49) && !there.has(40));
     its.answers.store(usize::MAX, Ordering::SeqCst);
     after.by.get_now(&all).unwrap();
     assert_eq!(its.asked.load(Ordering::SeqCst), 1, "one piece changed");
@@ -2564,7 +2569,8 @@ fn x_fr37_what_the_image_before_had_stays_when_it_goes() {
         let after = running.unwrap_or_else(|| come_as(&store, "2", &new, &its).unwrap());
         // It has what was the piece 48 as its piece 49, and not what changed.
         let pieces = after.by.pieces();
-        assert!(pieces.has(49) && pieces.check(49).unwrap() && !pieces.has(40));
+        assert!(pieces.has(48) && pieces.has(49) && !pieces.has(40));
+        assert!(pieces.check(48).unwrap() && pieces.check(49).unwrap());
         let _ = fs::remove_dir_all(&root);
     }
 }
@@ -2611,14 +2617,8 @@ fn x_fr37_an_image_with_its_bundles_starts_and_runs_without_a_connection() {
     let coming = come(&other, &dir, &server).unwrap();
     coming.by.get_now(&all).unwrap();
     assert!(fs::read(&coming.ready.path).unwrap() == disk);
-    let (_, index) = packed(&disk, &[48]);
-    let published = bundles::Published::of(
-        &dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap(),
-        4 << 20,
-    );
-    let index = bundles::Index::read(&mut &index[..], &published).unwrap();
-    let count = all.iter().filter_map(|piece| index.bundle_of(*piece)).max();
-    let asked = server.asked.load(Ordering::SeqCst);
-    assert!(asked > 0 && asked < count.unwrap() + 1, "{asked}");
+    // Only of what the file does not have: a bundle that it has the beginning of is one of those.
+    let ends = server.ends.lock().unwrap();
+    assert!(!ends.is_empty() && ends.iter().all(|end| *end > half.len() as u64));
     let _ = fs::remove_dir_all(&root);
 }
