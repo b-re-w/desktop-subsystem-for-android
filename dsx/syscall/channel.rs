@@ -1284,7 +1284,9 @@ impl Channel {
         self.take_as(NEAR, late)
     }
 
-    fn take_as(&self, waits: Waits, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
+    fn take_as(&self, mut waits: Waits, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
+        // The thread was given this processor with its answer ([`Channel::is_found_asleep`]).
+        waits.awake &= !self.shared.hands_over();
         let (_, slept) = self.wait(Side::Kernel, waits, late, |state| {
             state == CALLED || state == CLOSED
         });
@@ -1314,7 +1316,11 @@ impl Channel {
         // A mark that the request found too late to take away ([`Channel::go`]). It is not for the
         // next one: this side may wait for that here, and a thread that found the mark would ring
         // and wake nobody. The thread sees this no later than the answer.
-        slot.kernel_asleep.store(0, Ordering::Relaxed);
+        match self.shared.hands_over() {
+            // It may have found this side asleep since that was said of it ahead: then a call of it comes.
+            true => self.says(Side::Kernel, 0),
+            false => slot.kernel_asleep.store(0, Ordering::Relaxed),
+        }
         Some(match slot.kind.load(Ordering::Relaxed) {
             START => Request::Start {
                 place: self.word(0) as u32,
@@ -1404,6 +1410,7 @@ impl Channel {
     /// sees the process end does. They wake this side by what this side says of itself and by its own
     /// event, as they do in [`Channel::next`].
     pub fn reply_and_next(&self, reply: Reply) -> Option<Request> {
+        self.is_found_asleep();
         let (asleep, close) = self.say(reply);
         let awake = !host::HANDS_OVER || close;
         if asleep && awake {
@@ -1579,7 +1586,23 @@ impl Channel {
     /// [`Channel::reply`], after which the kernel's side stays near while the thread runs on: it
     /// waits in [`Channel::stay`], and may let the thread go meanwhile ([`Channel::go`]).
     pub fn reply_near(&self, reply: Reply) {
+        self.is_found_asleep();
         self.answers(reply);
+    }
+
+    /// Says that this side, which is about to answer and then to wait for the thread, sleeps already, where the
+    /// thread hands over by a call of the host's ([`Shared::hands_over`]).
+    ///
+    /// The host has the thread go on where this side runs, and may do so before this side is at its sleep. A
+    /// thread that found it awake waited for it awake then, and kept it from the one processor that both had:
+    /// each call took [`Channel::SPIN`] more. One that finds it asleep hands over, and sleeps. This side says
+    /// the same again as it begins to wait, and looks then at whatever came meanwhile.
+    ///
+    /// [`Shared::hands_over`]: host::Shared::hands_over
+    fn is_found_asleep(&self) {
+        if self.shared.hands_over() {
+            self.says(Side::Kernel, 1);
+        }
     }
 
     /// Waits near a thread that runs on ([`Channel::reply_near`]) until it asks, until it waits in a
@@ -1933,16 +1956,10 @@ impl Channel {
             slept = true;
             let most = late.map(|(long, _)| long);
             let woken = if std::mem::take(&mut owes) {
-                let woken = self.shared.hand_over(side, most);
-                // The kernel's side may have this one go on before the answer is there: another thread of
-                // this process gives it, in a moment.
-                if self.shared.hands_over() {
-                    if let Some(now) = self.awake(false, &ready) {
-                        self.says(side, 0);
-                        return (now, true);
-                    }
-                }
-                woken
+                // The kernel's side may have this one go on before the answer is there, which another thread
+                // of this process gives. It is not waited for awake: this one may be on the processor that the
+                // kernel's side needs to have that thread give it.
+                self.shared.hand_over(side, most)
             } else {
                 self.shared.sleep(side, most)
             };

@@ -186,6 +186,65 @@ fn nfr4_a_thread_that_hands_over_has_each_answer_whatever_else_wakes_the_kernels
     });
 }
 
+/// The kernel's side answers and waits for what comes next in one step. The thread may have asked again by the time
+/// that this side looks.
+#[test]
+fn nfr4_a_thread_that_hands_over_has_each_answer_that_is_given_with_the_next_wait() {
+    both(asks_all, |channel, _| {
+        while channel.stay(|| false) != Stayed::Asked {}
+        let mut asked = channel.next_asked();
+        for number in 0..CALLS {
+            assert_eq!(asked, Some(Request::Syscall(call(number))));
+            if number % 7 == 0 {
+                std::thread::yield_now();
+            }
+            let reply = Reply::Return(number * 2);
+            if number + 1 == CALLS {
+                return channel.reply_near(reply);
+            }
+            asked = channel.reply_and_next(reply);
+        }
+    });
+}
+
+/// The host has the thread go on where the kernel's side runs, maybe before that side sleeps. The thread finds it
+/// asleep all the same, and hands over at once: were it to wait awake, it would keep the other from the processor.
+#[test]
+fn nfr4_a_thread_that_calls_again_at_once_does_not_wait_awake() {
+    const AGAIN: u64 = 200;
+    /// How long the kernel's side is kept from its sleep.
+    const KEPT: Duration = Duration::from_millis(1);
+    let used = || {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: room for the answer.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    };
+    both(
+        move |thread| {
+            let before = used();
+            for number in 0..AGAIN {
+                assert_eq!(thread.call(call(number)), Some(number * 2));
+            }
+            let took = used() - before;
+            println!("{AGAIN} calls took the thread {took:?} on a processor");
+            assert!(took < Channel::SPIN * AGAIN as u32, "it waited awake");
+        },
+        |channel, _| {
+            for number in 0..AGAIN {
+                while channel.stay(|| false) != Stayed::Asked {}
+                assert_eq!(channel.next_asked(), Some(Request::Syscall(call(number))));
+                channel.reply_near(Reply::Return(number * 2));
+                assert_ne!(channel.kernel_side(), "awake, or being woken");
+                std::thread::sleep(KEPT);
+            }
+        },
+    );
+}
+
 /// The answer that another thread of the guest's process gives comes to a thread that is out of its call.
 #[test]
 fn nfr4_a_thread_that_hands_over_has_an_answer_that_a_thread_of_its_process_gives() {
