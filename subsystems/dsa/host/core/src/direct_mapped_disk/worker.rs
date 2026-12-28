@@ -30,13 +30,14 @@
 //! (a full disk) may be gone by then. The image store asks here which images have their copy
 //! ([`StartCopies`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
 use dsx_files::folder::{Bringing, Reconnects, Waits};
+use dsx_files::pieces::PIECE;
 
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
@@ -61,6 +62,9 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// What says when the computer of the user it is given has a connection again.
 pub(super) type ReconnectsOf = Box<dyn Fn(&str) -> Reconnects + Send + Sync>;
+
+/// The pieces that some start may need and that are not there, by the image's version.
+type Left = HashMap<String, BTreeSet<u64>>;
 
 /// How often progress is written to the log.
 const LOG_EVERY: Duration = Duration::from_secs(15);
@@ -106,16 +110,18 @@ enum Check {
 
 /// The maker of direct-mapped system disks; see the module.
 pub struct DirectMappedImages {
-    store: Store,
+    pub(super) store: Store,
     state: Mutex<State>,
     changed: Condvar,
     /// Wakes the thread to look at the current image.
     wake: Bell,
     /// The bells of the image store followed, rung when a copy was made or could not be.
-    told: Mutex<Option<Arc<Bells>>>,
+    told: Arc<Mutex<Option<Arc<Bells>>>>,
     log: Log,
     /// The images whose copy is their one system disk.
     only: OnceLock<Weak<ImageStore>>,
+    /// What is still to come of each image that came here since the service started.
+    left: Arc<Mutex<Left>>,
     /// Reads where an image's pieces are.
     remotes: Remotes,
     /// Says when the computer of a user has a connection again.
@@ -174,9 +180,10 @@ impl DirectMappedImages {
             state: Mutex::default(),
             changed: Condvar::new(),
             wake: Bell::new(),
-            told: Mutex::default(),
+            told: Arc::default(),
             log,
             only: OnceLock::new(),
+            left: Arc::default(),
             remotes,
             reconnects,
         });
@@ -487,7 +494,7 @@ impl DirectMappedImages {
         Ok((disk, support))
     }
 
-    fn come(&self, version: &str, dir: &Path, user: &str) -> Result<Coming, Failure> {
+    pub(super) fn come(&self, version: &str, dir: &Path, user: &str) -> Result<Coming, Failure> {
         let started = Instant::now();
         let coming = self.store.come(
             version,
@@ -503,8 +510,61 @@ impl DirectMappedImages {
             started.elapsed().as_secs_f64()
         ));
         self.say_what_waits(&coming.by);
+        self.get_needed(version, dir, &coming)?;
         self.tell();
         Ok(coming)
+    }
+
+    /// Has all come that some start of Android may need, after what somebody waits for, and keeps it: two starts do not
+    /// read the same, and the next one may have no connection.
+    fn get_needed(&self, version: &str, dir: &Path, coming: &Coming) -> Result<(), Failure> {
+        let pieces = coming.by.pieces();
+        let kept = pieces.keep(&coming.needed, true);
+        kept.map_err(|why| Failure::Failed(format!("noting what stays of the disk: {why}")))?;
+        let Some(left) = self.store.missing(version, dir) else {
+            return Ok(());
+        };
+        let is_all = left.is_empty();
+        self.lock_left().insert(version.to_owned(), left.clone());
+        if is_all {
+            return Ok(());
+        }
+        let (all_left, by) = (Arc::clone(&self.left), Arc::downgrade(&coming.by));
+        let (log, told) = (Arc::clone(&self.log), Arc::clone(&self.told));
+        let version = version.to_owned();
+        coming.by.on_came(move || {
+            let Some(by) = by.upgrade() else {
+                return;
+            };
+            {
+                let mut all_left = all_left.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(left) = all_left.get_mut(&version).filter(|left| !left.is_empty()) else {
+                    return;
+                };
+                left.retain(|piece| !by.pieces().has(*piece));
+                if !left.is_empty() {
+                    return;
+                }
+            }
+            if let Err(why) = by.pieces().sync() {
+                log(&format!("direct-mapped: the system disk is not written yet: {why}"));
+            }
+            log(&format!(
+                "direct-mapped: all that a start of {version} may need is here; Android starts without a connection"
+            ));
+            if let Some(told) = &*told.lock().unwrap_or_else(|e| e.into_inner()) {
+                told.ring();
+            }
+        });
+        // Where nobody says which those are, all of the disk would come for it.
+        if !coming.needed.is_empty() {
+            coming.by.have(left.into_iter());
+        }
+        Ok(())
+    }
+
+    fn lock_left(&self) -> std::sync::MutexGuard<'_, Left> {
+        self.left.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Writes down what Android waits for while a piece does not come: a start that stands still for that looks like
@@ -1096,6 +1156,23 @@ impl StartCopies for DirectMappedImages {
     fn missing_room(&self, version: &str) -> Option<MissingRoom> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.failed.get(version)?.room.clone()
+    }
+
+    fn still_to_come(&self, version: &str, dir: &Path) -> Option<u64> {
+        if !is_in_pieces(dir) {
+            return None;
+        }
+        let known = self.lock_left().get(version).map(BTreeSet::len);
+        let left = match known {
+            Some(left) => left,
+            // Nobody changes the disk before a start, which says it anew.
+            None => {
+                let missing = self.store.missing(version, dir)?;
+                let mut all_left = self.lock_left();
+                all_left.entry(version.to_owned()).or_insert(missing).len()
+            }
+        };
+        (left > 0).then_some(left as u64 * PIECE)
     }
 
     fn try_again(&self, version: &str) {

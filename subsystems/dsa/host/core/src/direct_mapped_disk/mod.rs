@@ -23,6 +23,7 @@
 pub mod bundles;
 pub mod coming;
 pub mod disk;
+pub mod files;
 pub mod getting;
 mod known;
 pub use crate::{erofs_read, lz4};

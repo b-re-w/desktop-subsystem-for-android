@@ -3,7 +3,7 @@
 //! an erofs `system_a` with LZ4 clusters (full and compact indexes), inline data, a symbolic
 //! link, a folder and extended attributes, an `odm_a` kept as it is, and an empty `system_b`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar};
@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::erofs_read::{Reader, BLOCK, LAYOUT_FLAT_PLAIN, S_IFDIR, S_IFLNK};
 use super::*;
 use crate::diagnostics::crc32;
+use crate::update::store::StartCopies as _;
 use crate::vhdx::RawDisk;
 
 const MIB: usize = 1 << 20;
@@ -1891,6 +1892,8 @@ fn packed(disk: &[u8], first: &[usize]) -> (Vec<u8>, Vec<u8>) {
     let is_first =
         |at: &&usize| first.contains(at) || first.iter().any(|it| pieces[*it] == pieces[**at]);
     let starts = order.iter().filter(is_first).count() as u32;
+    // Nobody says here what other starts may need.
+    index.extend_from_slice(&starts.to_le_bytes());
     index.extend_from_slice(&starts.to_le_bytes());
     for number in published.iter().chain(&ends) {
         index.extend_from_slice(&number.to_le_bytes());
@@ -1974,7 +1977,7 @@ fn x_nfr11_a_broken_bundle_or_index_makes_no_disk() {
     assert!(index_of(&others, &disk).is_err());
     // One that has two pieces at each other's place brings neither.
     let mut swapped = index.clone();
-    let place = |piece: usize| 28 + 4 * piece;
+    let place = |piece: usize| 32 + 4 * piece;
     let count = disk.len() / PIECE as usize;
     let known: Vec<usize> = (0..count)
         .filter(|piece| read.bundle_of(*piece as u64).is_some())
@@ -2157,7 +2160,7 @@ fn x_nfr11_an_index_from_a_stranger_neither_crashes_nor_takes_much_memory() {
     let (disk, bundles, index) = small_disk();
     let dir = scratch("stranger");
     // Each number of its head, its places and its lengths as the least, the most and what is just wrong.
-    let numbers = 28 + 4 * 4 + 4;
+    let numbers = 32 + 4 * 4 + 4;
     for at in (8..numbers).step_by(4) {
         for number in [0, 1, 3, 4, 5, 64, 1 << 20, u32::MAX - 1, u32::MAX] {
             let mut other = index.clone();
@@ -2270,7 +2273,7 @@ fn x_nfr11_a_wrong_piece_is_not_put_into_the_disk() {
     let dir = scratch("wrong-piece");
     let (disk, bundles, mut index) = small_disk();
     // The first piece is said to be where the second is.
-    index.copy_within(32..36, 28);
+    index.copy_within(36..40, 32);
     let from = bundles::Disk::new(index_of(&index, &disk).unwrap(), Arc::new(bundles));
     let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
     let path = dir.join("disk");
@@ -2722,13 +2725,91 @@ fn x_nfr11_the_plan_says_where_each_file_is_on_the_disk() {
     let plan = disk::plan_in_pieces(&mut dev, &keep()).unwrap();
     let disk = disk_in_pieces();
     let files = plan.files();
+    let find = |path: &str| {
+        let found = files.iter().find(|file| file.path == path);
+        found.unwrap_or_else(|| panic!("{path} is not in {files:?}"))
+    };
     let of = |path: &str| {
-        let found = files.iter().find(|(name, ..)| name == path);
-        let (_, start, size) = found.unwrap_or_else(|| panic!("{path} is not in {files:?}"));
-        disk[*start as usize..][..*size as usize].to_vec()
+        let file = find(path);
+        disk[file.start as usize..][..file.size as usize].to_vec()
     };
     let f3: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
     assert_eq!(of("system_a/f3"), f3);
     assert_eq!(of("system_a/f2"), repeat(PATTERN_C, 3000));
-    assert!(files.iter().any(|(name, ..)| name == "system_a/d/f4"));
+    find("system_a/d/f4");
+    // A start that read one of them may need all of it, and the file systems themselves.
+    let read = BTreeSet::from([find("system_a/f3").start / PIECE]);
+    let needed = files::needed(&plan, &read);
+    assert!(find("system_a/f3")
+        .pieces()
+        .all(|piece| needed.contains(&piece)));
+    let own = plan.own();
+    assert!(own.iter().any(|file| file.path == "system_a/d"));
+    assert!(own
+        .iter()
+        .flat_map(|file| file.pieces())
+        .all(|piece| needed.contains(&piece)));
+    // Nothing in it is an app's.
+    let list = files::features(&plan, &mut Cursor::new(&disk)).unwrap();
+    let list = dsx_files::features::Features::open(list).unwrap();
+    assert_eq!(list.count(), 0);
+}
+
+/// Two starts do not read the same, so what a start may need comes after the first of them, and only then is it said
+/// that Android starts without a connection.
+#[test]
+fn x_fr37_what_another_start_may_need_comes_while_android_runs() {
+    let root = scratch("comes-needed");
+    let dir = root.join("image");
+    let (disk, server) = image_in_pieces(&dir, &[48]);
+    // The index says that a start may need every piece that is published.
+    let path = dir.join(coming::INDEX_FILE);
+    let mut index = fs::read(&path).unwrap();
+    index.copy_within(20..24, 28);
+    fs::write(&path, index).unwrap();
+    let (images, _) = maker(&root, &server);
+    let missing = || images.store.missing("1", &dir).unwrap().len();
+    assert!(missing() > 0);
+    let coming = images.come("1", &dir, "somebody").unwrap();
+    let began = std::time::Instant::now();
+    while missing() > 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "it does not come"
+        );
+        std::thread::yield_now();
+    }
+    assert!(fs::read(&coming.ready.path).unwrap() == disk);
+    assert!(coming
+        .needed
+        .iter()
+        .all(|piece| coming.by.pieces().kept().has(*piece)));
+    // It is told once the last of them was written down.
+    while images.still_to_come("1", &dir).is_some() {
+        assert!(began.elapsed() < Duration::from_secs(60), "nobody says it");
+        std::thread::yield_now();
+    }
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Without a list of what a start may need nobody promises that it does without a connection.
+#[test]
+fn x_fr37_an_image_that_does_not_say_what_a_start_needs_promises_nothing() {
+    let root = scratch("comes-unknown");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &[]);
+    let (images, _) = maker(&root, &server);
+    let coming = images.come("1", &dir, "somebody").unwrap();
+    assert!(images.still_to_come("1", &dir).is_some());
+    let asked = server.asked.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        server.asked.load(Ordering::SeqCst),
+        asked,
+        "all of it comes"
+    );
+    drop(coming);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
 }

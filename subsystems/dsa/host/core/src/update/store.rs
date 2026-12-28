@@ -340,6 +340,12 @@ pub trait StartCopies: Send + Sync {
     /// The room the copy of `version` lacked when it was last to be made, if that is why it is
     /// not there.
     fn missing_room(&self, version: &str) -> Option<MissingRoom>;
+    /// How many bytes are still to come of the image `version` in `dir` before Android starts without a connection.
+    /// `None` when nothing is.
+    fn still_to_come(&self, version: &str, dir: &Path) -> Option<u64> {
+        let _ = (version, dir);
+        None
+    }
     /// Makes the current image's copy, `version`'s, in the background when it could not be made
     /// before.
     fn try_again(&self, version: &str);
@@ -752,6 +758,12 @@ impl ImageStore {
     /// it.
     pub fn missing_room(&self, version: &str) -> Option<MissingRoom> {
         self.copies()?.missing_room(version)
+    }
+
+    /// How many bytes of `image` are still to come before Android starts from it without a connection.
+    pub fn still_to_come(&self, image: &InstalledImage) -> Option<u64> {
+        let dir = self.image_dir(&image.version);
+        self.copies()?.still_to_come(&image.version, &dir)
     }
 
     /// Has the copy of `version`, the current image, made in the background if it is not there,

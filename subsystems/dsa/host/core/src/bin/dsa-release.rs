@@ -46,14 +46,16 @@
 //! The secret key is 32 bytes in hexadecimal. Keep it out of the repository; CI reads it
 //! from a secret. The public key goes into the service's configuration.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
 use dsa_host_core::direct_mapped_disk::bundles::{self, Index, Published};
-use dsa_host_core::direct_mapped_disk::{disk, ReadAt};
+use dsa_host_core::direct_mapped_disk::{disk, files, ReadAt};
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry};
 use dsa_host_core::update::program::{self, ProgramManifest, SetupFile, Version};
+use dsx_files::file_pieces;
 use dsx_files::folder::Sparse;
 use dsx_files::pieces::{Sums, PIECE};
 use ed25519_dalek::{Signer, SigningKey};
@@ -67,6 +69,7 @@ const USAGE: &str = "usage: dsa-release keygen <secret.key> | public-key <secret
                      record-pieces <image-dir> <disk.img> | \
                      first-pieces <image-dir> <list> <out> | \
                      files-of-pieces <image-dir> <list> | \
+                     whose-pieces <image-dir> <disk.img> <first list> <needed list> <features> | \
                      disk-from-pieces <image-dir> <index> <bundles> <out.img> | \
                      changed-pieces <older image-dir> <its index> <newer image-dir> <its index> | \
                      program <version> <setup-url> <setup-file> | \
@@ -332,61 +335,71 @@ fn first_pieces(dir: &str, list: &str, out: &str) -> Result<String, String> {
     ))
 }
 
-/// How many bytes of the disk have `files`, in whole pieces.
-fn in_pieces_of<'a>(files: impl Iterator<Item = &'a (String, u64, u64)>) -> u64 {
-    let pieces: std::collections::BTreeSet<u64> = files
-        .flat_map(|(_, start, size)| start / PIECE..(start + size).div_ceil(PIECE))
-        .collect();
-    pieces.len() as u64 * PIECE
+/// The pieces whose numbers the file `list` has.
+fn listed(list: &str) -> Result<BTreeSet<u64>, String> {
+    let text = std::fs::read_to_string(list).map_err(|e| format!("reading {list}: {e}"))?;
+    let pieces: Result<_, _> = text.split_whitespace().map(str::parse).collect();
+    pieces.map_err(|e| format!("{list} is not a list of pieces: {e}"))
 }
 
-/// Says which files the pieces in `list` are of, on the disk in pieces of the image in `dir`, and how much the
-/// disk would have with all of those files, and with every file that is of no app.
+/// Says which files the pieces in `list` are of, on the disk in pieces of the image in `dir`.
 fn files_of_pieces(dir: &str, list: &str) -> Result<String, String> {
     let plan = planned(Path::new(dir), true)?.1;
-    let text = std::fs::read_to_string(list).map_err(|e| format!("reading {list}: {e}"))?;
-    let pieces: Result<std::collections::BTreeSet<u64>, _> =
-        text.split_whitespace().map(str::parse).collect();
-    let pieces = pieces.map_err(|e| format!("{list} is not a list of pieces: {e}"))?;
-    let files = plan.files();
-    let is_read = |(_, start, size): &&(String, u64, u64)| {
-        let its = start / PIECE..(start + size).div_ceil(PIECE);
-        pieces.range(its).next().is_some()
-    };
-    let is_apps = |path: &str| {
-        let of_apps = ["/app/", "/priv-app/", "/overlay/"];
-        of_apps.iter().any(|folder| path.contains(folder))
-    };
-    let read: Vec<_> = files.iter().filter(is_read).collect();
-    let mut said = String::new();
-    // Many small files are in one piece: each may be the one that was read.
-    if pieces.len() <= 64 {
-        for piece in &pieces {
-            let its = files.iter().filter(|(_, start, size)| {
-                (start / PIECE..(start + size).div_ceil(PIECE)).contains(piece)
-            });
-            let names: Vec<&str> = its.map(|(path, ..)| path.as_str()).take(12).collect();
-            said += &format!("piece {piece}: {}\n", names.join(", "));
-        }
+    let pieces = listed(list)?;
+    let (files, own) = (plan.files(), plan.own());
+    let mut said = Vec::new();
+    for piece in &pieces {
+        let one = BTreeSet::from([*piece]);
+        let its = own.iter().chain(&files).filter(|file| file.is_in(&one));
+        // Many small files are in one piece: each may be the one that was read.
+        let names: Vec<&str> = its.map(|file| &*file.path).take(12).collect();
+        said.push(format!("piece {piece}: {}", names.join(", ")));
     }
-    let mib = |bytes: u64| bytes >> 20;
-    let of_no_app = || files.iter().filter(|(path, ..)| !is_apps(path));
-    let whole = read
-        .iter()
-        .copied()
-        .filter(|(path, ..)| !path.ends_with(".apk"));
-    let both = whole.clone().chain(of_no_app());
-    said += &format!(
-        "these {} pieces are {} MiB of {}; the files they are of, but for APKs, are {} MiB; every file that is of no app \
-         is {} MiB, and both are {} MiB",
-        pieces.len(),
-        mib(pieces.len() as u64 * PIECE),
-        mib(plan.disk_bytes),
-        mib(in_pieces_of(whole)),
-        mib(in_pieces_of(of_no_app())),
-        mib(in_pieces_of(both)),
-    );
-    Ok(said)
+    Ok(said.join("\n"))
+}
+
+/// Writes which pieces some start may need, where the recorded ones read those in `first`, to `needed`, and which app
+/// each piece is of to `features`: for the disk in pieces `disk` of the image in `dir`. Says how much of the disk that
+/// is, and how much other rules would have.
+fn whose_pieces(
+    [dir, disk]: [&str; 2],
+    first: &str,
+    [needed, features]: [&str; 2],
+) -> Result<String, String> {
+    let plan = planned(Path::new(dir), true)?.1;
+    let opened = std::fs::File::open(disk).map_err(|e| format!("opening {disk}: {e}"))?;
+    let mut opened = std::io::BufReader::new(opened);
+    let write = |path: &str, bytes: &[u8]| {
+        std::fs::write(path, bytes).map_err(|e| format!("writing {path}: {e}"))
+    };
+    write(features, &files::features(&plan, &mut opened)?)?;
+    let read = listed(first)?;
+    let all = files::needed(&plan, &read);
+    let text: String = all.iter().map(|piece| format!("{piece}\n")).collect();
+    write(needed, text.as_bytes())?;
+    let named = files::named(&plan, &mut opened).map_err(|e| format!("reading {disk}: {e}"))?;
+    let both = |other: &BTreeSet<u64>| all.union(other).copied().collect();
+    let mut of_no_app = plan.files();
+    of_no_app.retain(|file| {
+        let inside = file.path.find('/').map_or("", |at| &file.path[at..]);
+        files::app_of(inside).is_none()
+    });
+    let of_no_app = file_pieces::pieces_of(&of_no_app);
+    let own = file_pieces::pieces_of(&plan.own());
+    let mib = files::mib;
+    Ok(format!(
+        "recorded starts read: {} MiB\nwith the rest of their files and the file systems' own: {} MiB\nthe file \
+         systems' own alone: {} MiB\nthe programs of init's services, their libraries and the settings: {} MiB, {} \
+         MiB with the first\nevery file of no app: {} MiB, {} MiB with the first\nthe disk: {} MiB",
+        mib(&read),
+        mib(&all),
+        mib(&own),
+        mib(&named),
+        mib(&both(&named)),
+        mib(&of_no_app),
+        mib(&both(&of_no_app)),
+        plan.disk_bytes >> 20
+    ))
 }
 
 /// The index that pack-pieces.py wrote at `path` for the image in `dir`.
@@ -548,6 +561,9 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, dir, disk] if command == "record-pieces" => record_pieces(dir, disk),
         [command, dir, list, out] if command == "first-pieces" => first_pieces(dir, list, out),
         [command, dir, list] if command == "files-of-pieces" => files_of_pieces(dir, list),
+        [command, dir, disk, first, needed, features] if command == "whose-pieces" => {
+            whose_pieces([dir, disk], first, [needed, features])
+        }
         [command, dir, index, bundles, out] if command == "disk-from-pieces" => {
             disk_from_pieces(dir, index, bundles, out)
         }

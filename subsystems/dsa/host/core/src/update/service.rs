@@ -98,9 +98,24 @@ impl CheckNow {
 }
 
 /// What the user is told about the image now: that an image waits for room, as long as it does,
-/// else the latest of `notices`.
+/// else the latest of `notices`; and that Android does not start without a connection yet.
 fn news(store: &ImageStore, notices: &UpdateNotices) -> Option<String> {
-    room_notice(store).or_else(|| notices.get())
+    let all = [
+        room_notice(store).or_else(|| notices.get()),
+        connection_notice(store),
+    ];
+    let all: Vec<String> = all.into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
+/// The news while a part of the image that a start may need is still to come.
+fn connection_notice(store: &ImageStore) -> Option<String> {
+    let left = store.still_to_come(&store.start_image().ok()?.image)?;
+    Some(format!(
+        "Android cannot start without an internet connection yet: {} MiB of its system are still to come, which they \
+         do while Android runs with a connection",
+        left.div_ceil(1 << 20)
+    ))
 }
 
 /// The news while the current image has no copy to start from for want of room, and what starts

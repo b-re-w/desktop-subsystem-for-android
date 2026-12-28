@@ -18,6 +18,7 @@
 //! super's end ..  zeroes, then the backup GPT entries and header in the last 33 sectors
 //! ```
 
+use dsx_files::file_pieces::Placed;
 use dsx_files::pieces::PIECE;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -653,17 +654,38 @@ impl DiskPlan {
         Some(to.super_offset + there.offset + moved)
     }
 
-    /// Each file of the uncompressed file systems: its partition and path, its first byte on the disk, and how long
-    /// it is.
-    pub fn files(&self) -> Vec<(String, u64, u64)> {
-        let copied = (self.partitions.iter()).filter_map(|p| Some((p, p.copy.as_ref()?)));
-        let files = copied.flat_map(|(partition, copy)| {
+    /// Each file of the uncompressed file systems. Its path begins with its partition's name.
+    pub fn files(&self) -> Vec<Placed> {
+        self.placed(|copy| copy.files().collect())
+    }
+
+    /// What the disk has beside those files: what the file systems are made of, and the partitions that are as the
+    /// image has them.
+    pub fn own(&self) -> Vec<Placed> {
+        let as_they_are = (self.partitions.iter()).filter(|p| p.copy.is_none() && p.len > 0);
+        let mut own = self.placed(|copy| copy.own().collect());
+        own.extend(as_they_are.map(|partition| Placed {
+            path: partition.name.clone(),
+            start: self.super_offset + partition.offset,
+            size: partition.len,
+        }));
+        own
+    }
+
+    fn placed(&self, of: impl Fn(&erofs_write::Plan) -> Vec<(&str, u64, u64)>) -> Vec<Placed> {
+        let mut all = Vec::new();
+        for partition in &self.partitions {
+            let Some(copy) = &partition.copy else {
+                continue;
+            };
             let at = self.super_offset + partition.offset;
-            let name = &partition.name;
-            let of = move |(path, start, size)| (format!("{name}{path}"), at + start, size);
-            copy.files().into_iter().map(of).collect::<Vec<_>>()
-        });
-        files.collect()
+            all.extend(of(copy).into_iter().map(|(path, start, size)| Placed {
+                path: format!("{}{path}", partition.name),
+                start: at + start,
+                size,
+            }));
+        }
+        all
     }
 
     /// The partitions (indexes into [`partitions`](Self::partitions)) the copy holds an

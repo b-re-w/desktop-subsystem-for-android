@@ -18,9 +18,10 @@
 //! next such one, and an update brings only their pieces: when the data follows on as above, one block
 //! more in one file changes every piece after it. What is left free before such a file goes to small
 //! files that come soon after it in the walk. A piece is the least that a host's disk gives back, so
-//! what still stays free takes room there as soon as the rest of its piece does.
+//! what still stays free takes room there as soon as the rest of its piece does. The files of each app are together
+//! after all others, in pieces of their own, so that an app can come and go alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use dsx_files::pieces::PIECE;
@@ -29,6 +30,7 @@ use super::erofs_read::{
     Entry, Inode, Reader, Xattr, BLOCK, BLOCK_BITS, MAGIC, SUPERBLOCK_OFFSET, S_IFBLK, S_IFCHR,
     S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
 };
+use super::files::app_of;
 
 const EXTENDED_INODE: u64 = 64;
 const SLOT: u64 = 32;
@@ -48,6 +50,8 @@ pub enum Layout {
 
 struct Node {
     inode: Inode,
+    /// The path that the walk of the tree met it by first.
+    path: String,
     /// The folder's entries with the copy's inode numbers, `.` and `..` among them.
     entries: Option<Vec<(Vec<u8>, u64, u8)>>,
     nid: u64,
@@ -101,34 +105,17 @@ impl Plan {
 }
 
 impl Plan {
-    /// Each file with data: a path that leads to it, its first byte in the copy, and how long it is.
-    pub(super) fn files(&self) -> Vec<(String, u64, u64)> {
-        let numbers: HashMap<u64, usize> = (self.nodes.iter().enumerate())
-            .map(|(index, node)| (node.nid, index))
-            .collect();
-        let mut files = Vec::new();
-        let mut seen = vec![false; self.nodes.len()];
-        let mut walk: Vec<(usize, String)> = numbers
-            .get(&self.root)
-            .map(|root| (*root, String::new()))
-            .into_iter()
-            .collect();
-        while let Some((index, path)) = walk.pop() {
-            // Another name of a file, or a folder that is in itself (`.` and `..`).
-            if std::mem::replace(&mut seen[index], true) {
-                continue;
-            }
-            let node = &self.nodes[index];
-            for (name, nid, _) in node.entries.iter().flatten() {
-                if let Some(next) = numbers.get(nid) {
-                    walk.push((*next, format!("{path}/{}", String::from_utf8_lossy(name))));
-                }
-            }
-            if node.entries.is_none() && node.size > 0 {
-                files.push((path, u64::from(node.block) * BLOCK, node.size));
-            }
-        }
-        files
+    /// Each file with data: its path, its first byte in the copy, and how long it is.
+    pub(super) fn files(&self) -> impl Iterator<Item = (&str, u64, u64)> {
+        let files = (self.nodes.iter()).filter(|node| node.entries.is_none() && node.size > 0);
+        files.map(|node| (&*node.path, u64::from(node.block) * BLOCK, node.size))
+    }
+
+    /// What the file system itself is made of, as [`Plan::files`]: its beginning with the inodes, and each folder.
+    pub(super) fn own(&self) -> impl Iterator<Item = (&str, u64, u64)> {
+        let folders = (self.nodes.iter()).filter(|node| node.entries.is_some() && node.size > 0);
+        let folders = folders.map(|node| (&*node.path, u64::from(node.block) * BLOCK, node.size));
+        std::iter::once(("", 0, (1 + self.meta_blocks) * BLOCK)).chain(folders)
     }
 }
 
@@ -150,46 +137,81 @@ fn xattr_body(xattrs: &[Xattr]) -> Vec<u8> {
     body
 }
 
-/// The order for files of `blocks` blocks each whose data begins at the block `first`, and how many blocks
-/// stay free before each.
-fn arrange(blocks: &[u64], first: u64, layout: Layout) -> Vec<(usize, u64)> {
+/// The order for files of `blocks` blocks each whose data begins at the block `first`, and how many blocks stay free
+/// before each. `apps` says which app each is of, by a number: in pieces, each app's files are together after
+/// everything else, and begin with a piece that no other's are in.
+fn arrange(
+    blocks: &[u64],
+    apps: &[Option<usize>],
+    first: u64,
+    layout: Layout,
+) -> Vec<(usize, u64)> {
     let Layout::Pieces { within } = layout else {
         return (0..blocks.len()).map(|index| (index, 0)).collect();
     };
-    let piece = PIECE / BLOCK;
-    let mut order = Vec::with_capacity(blocks.len());
-    let mut is_placed = vec![false; blocks.len()];
+    let mut nobodys = Vec::new();
+    let mut of_apps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, app) in apps.iter().enumerate() {
+        match app {
+            Some(app) => of_apps.entry(*app).or_default().push(index),
+            None => nobodys.push(index),
+        }
+    }
     let mut at = first + within / BLOCK;
-    for index in 0..blocks.len() {
-        if is_placed[index] {
+    let mut order = Vec::with_capacity(blocks.len());
+    arrange_some(&nobodys, blocks, &mut at, &mut order);
+    for app in of_apps.values() {
+        let begins = at.next_multiple_of(PIECE / BLOCK);
+        let free = begins - at;
+        at = begins;
+        let from = order.len();
+        arrange_some(app, blocks, &mut at, &mut order);
+        // What is free before the app is before the first of its files that has data.
+        let first = order[from..]
+            .iter_mut()
+            .find(|(index, _)| blocks[*index] > 0);
+        match first {
+            Some((_, before)) => *before += free,
+            None => at -= free,
+        }
+    }
+    order
+}
+
+/// Puts `these` files after `at`, each as long as a piece or longer at the beginning of one.
+fn arrange_some(these: &[usize], blocks: &[u64], at: &mut u64, order: &mut Vec<(usize, u64)>) {
+    let piece = PIECE / BLOCK;
+    let mut is_placed = vec![false; these.len()];
+    for (number, &index) in these.iter().enumerate() {
+        if is_placed[number] {
             continue;
         }
         let mut free = 0;
         if blocks[index] >= piece {
-            free = at.next_multiple_of(piece) - at;
+            free = at.next_multiple_of(piece) - *at;
             let is_small =
-                |later: &usize| !is_placed[*later] && (1..piece).contains(&blocks[*later]);
+                |later: &usize| !is_placed[*later] && (1..piece).contains(&blocks[these[*later]]);
             let near: Vec<usize> = match free {
                 0 => Vec::new(),
-                _ => (index + 1..blocks.len())
+                _ => (number + 1..these.len())
                     .filter(is_small)
                     .take(NEAR)
                     .collect(),
             };
             for small in near {
-                if blocks[small] <= free {
-                    order.push((small, 0));
+                let own = blocks[these[small]];
+                if own <= free {
+                    order.push((these[small], 0));
                     is_placed[small] = true;
-                    free -= blocks[small];
-                    at += blocks[small];
+                    free -= own;
+                    *at += own;
                 }
             }
         }
         order.push((index, free));
-        is_placed[index] = true;
-        at += free + blocks[index];
+        is_placed[number] = true;
+        *at += free + blocks[index];
     }
-    order
 }
 
 /// Lays out the copy of the file system `reader` reads.
@@ -200,8 +222,8 @@ pub fn plan(reader: &mut Reader, layout: Layout) -> Result<Plan, String> {
     // Each folder's entries in the original's inode numbers, kept until all are numbered.
     let mut listings: Vec<Option<Vec<Entry>>> = Vec::new();
     let mut parents: Vec<usize> = Vec::new();
-    let mut stack = vec![(root_nid, 0usize)];
-    while let Some((nid, parent)) = stack.pop() {
+    let mut stack = vec![(root_nid, 0usize, String::new())];
+    while let Some((nid, parent, path)) = stack.pop() {
         if index_of.contains_key(&nid) {
             continue;
         }
@@ -213,7 +235,8 @@ pub fn plan(reader: &mut Reader, layout: Layout) -> Result<Plan, String> {
             // In name order, so the walk meets the children as the folder lists them.
             for entry in entries.iter().rev() {
                 if entry.name != b"." && entry.name != b".." {
-                    stack.push((entry.nid, index));
+                    let name = String::from_utf8_lossy(&entry.name);
+                    stack.push((entry.nid, index, format!("{path}/{name}")));
                 }
             }
             Some(entries)
@@ -226,6 +249,7 @@ pub fn plan(reader: &mut Reader, layout: Layout) -> Result<Plan, String> {
         };
         nodes.push(Node {
             inode,
+            path,
             entries: None,
             nid: 0,
             size: 0,
@@ -292,7 +316,17 @@ pub fn plan(reader: &mut Reader, layout: Layout) -> Result<Plan, String> {
     }
     let mut block = 1 + meta_blocks;
     let each: Vec<u64> = nodes.iter().map(|n| n.size.div_ceil(BLOCK)).collect();
-    let order = arrange(&each, block, layout);
+    let mut numbers: HashMap<String, usize> = HashMap::new();
+    let apps: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| {
+            // A folder stays with the file system, which cannot be walked without it.
+            let app = app_of(&node.path).filter(|_| node.entries.is_none())?;
+            let next = numbers.len();
+            Some(*numbers.entry(app.to_owned()).or_insert(next))
+        })
+        .collect();
+    let order = arrange(&each, &apps, block, layout);
     for &(index, free) in &order {
         let (node, blocks) = (&mut nodes[index], each[index]);
         node.gap = free * BLOCK;
@@ -495,4 +529,61 @@ fn write_nodes<'a>(
         out.write_all(&vec![0u8; pad as usize]).map_err(io)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where each file begins, in blocks from the start of the disk, and how many it has.
+    fn placed(order: &[(usize, u64)], blocks: &[u64], first: u64) -> Vec<(u64, u64)> {
+        let mut places = vec![(0, 0); blocks.len()];
+        let mut at = first;
+        for (index, free) in order {
+            at += free;
+            places[*index] = (at, blocks[*index]);
+            at += blocks[*index];
+        }
+        places
+    }
+
+    #[test]
+    fn x_nfr11_the_files_of_an_app_are_together_in_pieces_that_nobody_else_is_in() {
+        let piece = PIECE / BLOCK;
+        // A folder, an app of a long file and two short ones, one of nobody, an app of short ones, and one whose
+        // files are empty.
+        let blocks = [1, 40, 3, 5, 20, 2, 2, 0];
+        let apps = [
+            None,
+            Some(0),
+            Some(0),
+            None,
+            Some(0),
+            Some(1),
+            Some(1),
+            Some(2),
+        ];
+        for within in [0, 3 * BLOCK] {
+            let order = arrange(&blocks, &apps, 7, Layout::Pieces { within });
+            assert_eq!(order.len(), blocks.len());
+            let places = placed(&order, &blocks, 7 + within / BLOCK);
+            let pieces_of = |app: usize| {
+                let its = (0..blocks.len()).filter(|index| apps[*index] == Some(app));
+                let ends = its.map(|index| (places[index].0, places[index].0 + places[index].1));
+                let (start, end) = ends.fold((u64::MAX, 0), |all, one| {
+                    (all.0.min(one.0), all.1.max(one.1))
+                });
+                (start, end)
+            };
+            let (one, other) = (pieces_of(0), pieces_of(1));
+            assert_eq!((one.0 % piece, other.0 % piece), (0, 0));
+            assert!(one.1.div_ceil(piece) <= other.0 / piece);
+            // What is nobody's is before them, and each long file begins with a piece.
+            assert!(places[0].0 < one.0 && places[3].0 + 5 <= one.0);
+            assert_eq!((places[1].0 % piece, places[4].0 % piece), (0, 0));
+        }
+        // Without pieces they are as the walk met them.
+        let packed = arrange(&blocks, &apps, 7, Layout::Packed);
+        assert!(packed.iter().enumerate().all(|(at, one)| *one == (at, 0)));
+    }
 }

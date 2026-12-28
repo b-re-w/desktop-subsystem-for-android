@@ -157,6 +157,8 @@ pub struct Coming {
     pub published: Published,
     /// Brings the rest as the kernel's process asks for it.
     pub by: Arc<Bringing>,
+    /// The pieces that some start of Android may need. Those that are not there come after what somebody waits for.
+    pub needed: Vec<u64>,
 }
 
 impl Coming {
@@ -227,6 +229,24 @@ impl Store {
             Some(first.iter().chain(&own).all(is_there))
         };
         there().unwrap_or(false)
+    }
+
+    /// The pieces that are still to come of the image `version` in `dir` before Android starts without a connection
+    /// whatever that start reads: all that are missing where nobody says what a start may need.
+    pub fn missing(&self, version: &str, dir: &Path) -> Option<BTreeSet<u64>> {
+        let published = published(dir)?;
+        let index = index(dir, &published).ok()?;
+        let path = self.pieces_folder(version).join(DISK_FILE);
+        let here = Pieces::look(&path, published.bytes).ok();
+        let is_missing = |piece: &u64| {
+            let is_here = here.as_ref().is_some_and(|(here, _)| here.has(*piece));
+            !is_here && index.bundle_of(*piece).is_some()
+        };
+        let needed = index.needed();
+        Some(match needed.is_empty() {
+            true => (0..count(published.bytes)).filter(is_missing).collect(),
+            false => needed.into_iter().filter(is_missing).collect(),
+        })
     }
 
     /// The disk of the image `version` in `dir` for a start: made when it is not there yet, or gone on
@@ -329,7 +349,7 @@ impl Store {
                     .map_err(failed(format!("making {}", path.display())))?
             }
         };
-        let first = index.first();
+        let (first, needed) = (index.first(), index.needed());
         let ready = Ready {
             path: path.clone(),
             disk_bytes: published.bytes,
@@ -364,6 +384,7 @@ impl Store {
             ready,
             published,
             by,
+            needed,
         };
         Ok((coming, known))
     }

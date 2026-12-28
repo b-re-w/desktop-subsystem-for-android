@@ -20,6 +20,7 @@
 //! u32        how many pieces a bundle holds; the last one may hold fewer
 //! u32        how many pieces are published
 //! u32        how many of those a start reads, which are the first; none when that is not known
+//! u32        how many some start may need, which are those and the next; as many when that is not known
 //! u32 ..     for each piece of the disk, which of the published ones it is; all ones for one of zeros,
 //!            which is not published
 //! u32 ..     for each bundle, how long it is in the file; the bundles follow each other
@@ -41,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"dsabndl1";
-const HEAD: usize = 28;
+const HEAD: usize = 32;
 /// A piece that holds zeros only.
 const ZEROS: u32 = u32::MAX;
 /// The most pieces a bundle may hold, so that a broken index asks for no more memory than that.
@@ -163,6 +164,8 @@ pub struct Index {
     in_each: u32,
     /// How many of the first of those a start reads.
     first: u32,
+    /// How many of the first of those some start may need.
+    needed: u32,
     /// Where each bundle is in the file.
     places: Vec<Range<u64>>,
     sums: Sums,
@@ -191,7 +194,8 @@ impl Index {
         let (head, rest) = bytes.split_at_checked(HEAD)?;
         let length = u64::from_le_bytes(head.strip_prefix(MAGIC)?.first_chunk().copied()?);
         let number = |at: usize| Some(u32::from_le_bytes(*head.get(at..)?.first_chunk()?));
-        let (in_each, count, first) = (number(16)?, number(20)?, number(24)?);
+        let (in_each, count) = (number(16)?, number(20)?);
+        let (first, needed) = (number(24)?, number(28)?);
         if !(1..=MOST).contains(&in_each) || length != of || length % PIECE != 0 {
             return None;
         }
@@ -202,7 +206,7 @@ impl Index {
         };
         let pieces = usize::try_from(length / PIECE).ok()?;
         // Each is published once, so there are no more than the disk has.
-        if count as usize > pieces || first > count {
+        if count as usize > pieces || needed > count || first > needed {
             return None;
         }
         let (published, rest) = rest.split_at_checked(pieces.checked_mul(4)?)?;
@@ -230,6 +234,7 @@ impl Index {
             count,
             in_each,
             first,
+            needed,
             places,
             sums,
         })
@@ -247,9 +252,19 @@ impl Index {
     /// The pieces of the disk that a start reads, in the order in which they are published. Nothing vouches for
     /// this.
     pub fn first(&self) -> Vec<u64> {
+        self.up_to(self.first)
+    }
+
+    /// Those, and then the ones that some start may need though no recorded one read them: with all of them there,
+    /// Android starts without a connection. Nothing vouches for this either.
+    pub fn needed(&self) -> Vec<u64> {
+        self.up_to(self.needed)
+    }
+
+    fn up_to(&self, end: u32) -> Vec<u64> {
         let each = (0..).zip(&self.published);
         let mut first: Vec<(u32, u64)> = each
-            .filter(|(_, one)| **one < self.first)
+            .filter(|(_, one)| **one < end)
             .map(|(piece, one)| (*one, piece))
             .collect();
         first.sort_unstable();
