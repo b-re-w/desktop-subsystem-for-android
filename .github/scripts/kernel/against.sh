@@ -64,4 +64,11 @@ for round in $(seq "$rounds"); do
     [ "$round" -gt 2 ] || busy "$which" "$round"
   done
 done
-python3 -I "$here/compare-costs.py" "$said" | tee "$said/compared.txt"
+{
+  python3 -I "$here/compare-costs.py" "$said"
+  # Of the computer and this commit alone: what each way to hand a call over to another thread takes here.
+  echo
+  timeout 600 cargo test -q --release -p dsx-syscall --test hand_over_linux -- --ignored --nocapture --test-threads 1 \
+    > "$said/hand-over.txt" 2>&1 || tail -n 20 "$said/hand-over.txt"
+  sed -n 's/^.*way: \(.*\)$/- \1/p' "$said/hand-over.txt"
+} | tee "$said/compared.txt"
