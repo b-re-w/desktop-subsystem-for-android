@@ -7,11 +7,12 @@
 //! signal's handler here asks the first process over a socket and gives the call its result. The first process
 //! makes the same sockets either way and no other, for whoever has that socket: the kernel's process, and the
 //! process that asks names for a guest process, which is given it. Guest processes are not, so they may have no
-//! socket made at all, where they could before.
+//! socket made at all, where they could before: the call ends one that makes it. The sockets that the kernel wants
+//! for one it asks for itself ([`make`]).
 
 use super::sockets::{receive, say};
 use std::io::{Error, Result};
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The filter's word for the call: SIGSYS on the thread, and nothing is done.
@@ -92,6 +93,17 @@ extern "C" fn asked(_: libc::c_int, info: *mut libc::siginfo_t, context: *mut li
     }
 }
 
+/// A socket of this family, kind and protocol, asked for with no call that the filter stops. `None` where this
+/// program does not ask for its sockets.
+pub(crate) fn make(words: [i32; 3]) -> Option<Result<OwnedFd>> {
+    place()?;
+    Some(match ask(words) {
+        // SAFETY: it came just now, and is nobody else's.
+        Ok(made) => Ok(unsafe { OwnedFd::from_raw_fd(made) }),
+        Err(error) => Err(Error::from_raw_os_error(error)),
+    })
+}
+
 /// The socket of this family, kind and protocol, or the error's number.
 fn ask(words: [i32; 3]) -> std::result::Result<i32, i32> {
     let mut ends = [-1; 2];
@@ -153,7 +165,16 @@ mod tests {
             // SAFETY: the end is this thread's, and no program is looked for where sockets are asked for.
             unsafe { serve(ends[0], 0) }
         });
+        let datagrams = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+        assert!(make([libc::AF_INET, datagrams, 0]).is_none());
         over(ends[1]).unwrap();
+        let made = make([libc::AF_INET, datagrams, 0]).unwrap().unwrap();
+        UdpSocket::from(made).set_nonblocking(true).unwrap();
+        let refused = make([libc::AF_INET, datagrams, libc::IPPROTO_SCTP]).unwrap();
+        assert_eq!(
+            refused.unwrap_err().raw_os_error(),
+            Some(libc::EPROTONOSUPPORT)
+        );
         std::thread::spawn(|| {
             let mut filter = crate::contain::host::allowlist_with(Some(RET_TRAP));
             // Whatever a test's thread does besides is let run.

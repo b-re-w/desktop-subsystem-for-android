@@ -22,7 +22,7 @@ use crate::answers::{Answers, Question};
 use crate::debug::{self, Ask, Words};
 use crate::errands::PAGES_LEN;
 use crate::handover::{begin as begin_with, pair_that_ends};
-use crate::hands::{Given, Leader, LeaderToBe, Mapper, RUNS_MOST};
+use crate::hands::{socket_words, Given, Leader, LeaderToBe, Mapper, RUNS_MOST};
 use crate::layout::{Layout, HANDS_OVER, NO_SEQUENCES, PAGE, THREAD_CHANNEL, THREAD_PAGES};
 use crate::priority::Level;
 use crate::Start;
@@ -1636,7 +1636,17 @@ impl crate::guests::Process for Guest {
         if held.over || held.ended {
             return Err(ErrorKind::BrokenPipe.into());
         }
-        Ok(self.memory.mapper.socket(kind)?.into_raw_fd() as usize)
+        // On the host's network the container's first process makes it whoever asks, and answers this process
+        // alone. A guest process that made the call would be ended for it.
+        let made = match crate::contain::host::asks::place() {
+            Some(_) => {
+                drop(held);
+                crate::contain::host::asks::make(socket_words(kind))
+                    .unwrap_or_else(|| Err(ErrorKind::NotFound.into()))?
+            }
+            None => self.memory.mapper.socket(kind)?,
+        };
+        Ok(made.into_raw_fd() as usize)
     }
 
     fn make_socket(&self, kind: Socket, done: Done) {

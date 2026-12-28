@@ -161,6 +161,22 @@ enum Said<T> {
     Came(Option<T>),
 }
 
+/// The family, the kind and the protocol that socket() makes `kind` with.
+pub(crate) fn socket_words(kind: Socket) -> [i32; 3] {
+    let family = if kind.ipv6 {
+        libc::AF_INET6
+    } else {
+        libc::AF_INET
+    };
+    let (way, protocol) = match (kind.echoes, kind.datagrams, kind.ipv6) {
+        (true, _, false) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMP),
+        (true, _, true) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6),
+        (false, true, _) => (libc::SOCK_DGRAM, 0),
+        (false, false, _) => (libc::SOCK_STREAM, 0),
+    };
+    [family, way | libc::SOCK_CLOEXEC, protocol]
+}
+
 /// Hands the calling process's memory over, for the kernel's process to read, as the first thing that goes over
 /// the mapper's socket. This process has run its own program since before, so the memory it opens as its own is the
 /// one it keeps. No descriptor of it stays here.
@@ -364,19 +380,8 @@ impl Mapper {
     /// A new socket of the process's. Its only descriptor is this process's: a guest thread never has
     /// one, not for a moment.
     pub(crate) fn socket(&self, kind: Socket) -> Result<OwnedFd> {
-        let family = if kind.ipv6 {
-            libc::AF_INET6
-        } else {
-            libc::AF_INET
-        };
-        let (way, protocol) = match (kind.echoes, kind.datagrams, kind.ipv6) {
-            (true, _, false) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMP),
-            (true, _, true) => (libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6),
-            (false, true, _) => (libc::SOCK_DGRAM, 0),
-            (false, false, _) => (libc::SOCK_STREAM, 0),
-        };
-        let way = way | libc::SOCK_CLOEXEC;
-        let asked = [family as u64, way as u64, protocol as u64, 0, 0, 0];
+        let asked = socket_words(kind).map(|word| word as u64);
+        let asked = [asked[0], asked[1], asked[2], 0, 0, 0];
         let made = self.errands().call(libc::SYS_socket, asked)?;
         // What came over the socket before this one does.
         drop(self.offered());
