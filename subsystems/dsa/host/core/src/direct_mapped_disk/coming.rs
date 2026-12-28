@@ -144,6 +144,12 @@ impl Bytes for Beside {
     }
 }
 
+/// How many of the first bytes of the bundles the image's folder `dir` has.
+fn beside_length(dir: &Path) -> u64 {
+    let about = fs::metadata(dir.join(BUNDLES_FILE));
+    about.map_or(0, |about| about.len())
+}
+
 /// Reads what an address holds, in parts.
 pub type Remotes = Arc<dyn Fn(&From) -> Arc<dyn Bytes> + Send + Sync>;
 
@@ -245,6 +251,35 @@ impl Store {
         let nobody: Remotes = Arc::new(|_| Arc::new(Vec::new()));
         self.apps(version, Path::new(""), &nobody, Box::new(|| {}))
             .was_up()
+    }
+
+    /// How much is to be downloaded for what is missing of the pieces that the first of the image `version` in `dir`
+    /// needs, and for that with what some start may need besides.
+    pub(super) fn to_get(&self, version: &str, dir: &Path, remotes: &Remotes) -> (u64, u64) {
+        let both = || {
+            let published = published(dir)?;
+            let index = index(dir, &published).ok()?;
+            let path = self.pieces_folder(version).join(DISK_FILE);
+            let here = Pieces::look(&path, published.bytes).ok();
+            let is_absent = |piece: &u64| !here.as_ref().is_some_and(|(here, _)| here.has(*piece));
+            let (first, needed) = (index.first(), index.needed());
+            let known = Known::new(disk_of(dir, index, remotes).ok()?, self.others(version));
+            let get = |these: Vec<u64>| {
+                let absent = known.unknown(these.into_iter().filter(is_absent));
+                known.disk().index().to_get(absent, beside_length(dir))
+            };
+            Some((get(first), get(needed)))
+        };
+        both().unwrap_or_default()
+    }
+
+    /// The same for the pieces `left` of the image `version` in `dir`, whose disk a start has.
+    pub(super) fn to_get_of(&self, version: &str, dir: &Path, left: &BTreeSet<u64>) -> u64 {
+        let known = self.used(version);
+        known.map_or(0, |(_, known)| {
+            let absent = known.unknown(left.iter().copied());
+            known.disk().index().to_get(absent, beside_length(dir))
+        })
     }
 
     /// Whether the disk has room for `bytes` more. One that does not say has.

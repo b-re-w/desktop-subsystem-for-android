@@ -25,6 +25,7 @@ use dsx_process::getting::Getting;
 
 use super::boot_animation::{BootAnimation, Frame};
 use super::caption::{caption_tone, CaptionLayout, CaptionTone};
+use crate::host_api::GiveUp;
 use crate::tasks::StatusBarAppearance;
 use crate::ui_language::UiLanguage;
 
@@ -143,20 +144,21 @@ impl SplashPurpose {
 /// it has to wait. For a launch, the service at `api` is asked to start the user's Android when
 /// it is stopped, and this waits at most `timeout` for it on a watch of the status; `waiting` is
 /// called when it has to wait, and each time that what is still to come of Android's system is
-/// another. The preview starts nothing and asks the service nothing:
+/// another. The user may give it up with `gives_up` meanwhile. The preview starts nothing and asks the service nothing:
 /// `waiting` is called at once and `api` is never connected.
 pub fn ready_android(
     purpose: SplashPurpose,
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
+    gives_up: &GiveUp,
     mut waiting: impl FnMut(Option<Getting>),
 ) -> Result<(), String> {
     if !purpose.starts_android() {
         waiting(None);
         return Ok(());
     }
-    crate::host_api::ensure_android_for_app(api, build, timeout, waiting)
+    crate::host_api::ensure_android_for_app(api, build, timeout, gives_up, waiting)
 }
 
 /// The frame a waiting window shows first, for either purpose: the animation's frame at the
@@ -542,7 +544,14 @@ mod tests {
         assert_eq!(purpose, SplashPurpose::Preview);
         let mut api = RecordingApi::default();
         let mut shown = 0;
-        let ready = ready_android(purpose, &mut api, "test", ms(1000), |_| shown += 1);
+        let ready = ready_android(
+            purpose,
+            &mut api,
+            "test",
+            ms(1000),
+            &GiveUp::default(),
+            |_| shown += 1,
+        );
         assert_eq!(ready, Ok(()));
         assert_eq!(shown, 1, "the preview's window opens at once");
         assert_eq!(
@@ -553,7 +562,14 @@ mod tests {
         let launch = SplashPurpose::of(&args(&["--package", "com.example.notes"]));
         assert_eq!(launch, SplashPurpose::Launch);
         let mut api = RecordingApi::default();
-        let ready = ready_android(launch, &mut api, "test", ms(1000), |_| {});
+        let ready = ready_android(
+            launch,
+            &mut api,
+            "test",
+            ms(1000),
+            &GiveUp::default(),
+            |_| {},
+        );
         assert!(ready.is_err());
         assert!(
             api.connections > 0,

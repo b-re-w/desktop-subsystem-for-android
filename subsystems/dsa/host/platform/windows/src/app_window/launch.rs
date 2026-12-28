@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 use dsa_host_core::compositor::boot_splash::{ready_android, SplashPurpose};
 use dsa_host_core::compositor::starting_note::{self, Choice};
 use dsa_host_core::follower::{reach_until, ServiceStarts};
+use dsa_host_core::host_api::GiveUp;
 use dsa_transport::Connector;
 use dsx_process::getting::Getting;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::starting_splash::SplashControl;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
@@ -48,6 +48,7 @@ pub const WINDOW_MANAGER_NAME: &str = "dsa-wm.exe";
 /// another.
 pub fn ensure_android(
     api: &mut dyn Connector,
+    gives_up: &GiveUp,
     waiting: impl FnMut(Option<Getting>),
 ) -> Result<(), String> {
     // The service sizes Android's display from this when it starts it. It can still start
@@ -55,7 +56,14 @@ pub fn ensure_android(
     if let Err(why) = crate::monitors::record_current() {
         eprintln!("{BUILD}: {why}");
     }
-    ready_android(SplashPurpose::Launch, api, BUILD, START_ANDROID, waiting)
+    ready_android(
+        SplashPurpose::Launch,
+        api,
+        BUILD,
+        START_ANDROID,
+        gives_up,
+        waiting,
+    )
 }
 
 /// Plays the boot animation in the waiting window until the user closes it, for the settings
@@ -67,11 +75,18 @@ pub fn preview_boot_animation(
     logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
 ) -> Result<(), String> {
     let mut logger = Some(logger);
-    ready_android(SplashPurpose::Preview, api, BUILD, START_ANDROID, |_| {
-        if let Some(logger) = logger.take() {
-            super::starting_splash::run_preview(logger);
-        }
-    })
+    ready_android(
+        SplashPurpose::Preview,
+        api,
+        BUILD,
+        START_ANDROID,
+        &GiveUp::default(),
+        |_| {
+            if let Some(logger) = logger.take() {
+                super::starting_splash::run_preview(logger);
+            }
+        },
+    )
 }
 
 /// Makes sure the window manager runs: when `running` says it does not, `start` starts it,
@@ -313,7 +328,7 @@ impl StartingWindow {
 /// The starting window of something the user opened, once it has to wait for Android, and whether they gave it up there.
 pub struct Waiting {
     window: Option<StartingWindow>,
-    is_cancelled: Arc<AtomicBool>,
+    gives_up: GiveUp,
     /// The service's pipe.
     api: String,
     logger: Option<Arc<crate::compositor::log::CompositorLogger>>,
@@ -326,7 +341,7 @@ impl Waiting {
     ) -> Waiting {
         Waiting {
             window: None,
-            is_cancelled: Arc::default(),
+            gives_up: GiveUp::default(),
             api: api.to_owned(),
             logger,
         }
@@ -335,26 +350,14 @@ impl Waiting {
     /// Shows the window when it is not there yet, with what is still to come of Android's system.
     pub fn show(&mut self, getting: Option<Getting>) {
         let window = self.window.get_or_insert_with(|| {
-            let (is_cancelled, api) = (Arc::clone(&self.is_cancelled), self.api.clone());
+            let (gives_up, api) = (self.gives_up.clone(), self.api.clone());
             StartingWindow::show(self.logger.clone(), move |choice| {
-                if choice == Choice::Cancel {
-                    is_cancelled.store(true, Ordering::Release);
-                }
                 let api = api.clone();
-                // The window waits for nobody's answer.
-                let asked = thread::Builder::new()
-                    .name("dsa-app-window-choice".into())
-                    .spawn(move || {
-                        let mut api = crate::pipe::NamedPipeConnector { name: api };
-                        if let Err(why) = starting_note::answer(&mut api, BUILD, choice) {
-                            eprintln!(
-                                "{BUILD}: the service was not told what the user chose: {why}"
-                            );
-                        }
-                    });
-                if let Err(why) = asked {
-                    eprintln!("{BUILD}: the service is not told what the user chose: {why}");
-                }
+                let connect = move || {
+                    Box::new(crate::pipe::NamedPipeConnector { name: api }) as Box<dyn Connector>
+                };
+                let log = |line: &str| eprintln!("{BUILD}: {line}");
+                starting_note::answer(choice, &gives_up, connect, BUILD, log);
             })
         });
         window.control.tell(getting);
@@ -365,9 +368,10 @@ impl Waiting {
         self.window.take()
     }
 
-    /// Whether the user gave it up, so that nothing went wrong when it did not open.
-    pub fn is_cancelled(&self) -> bool {
-        self.is_cancelled.load(Ordering::Acquire)
+    /// Gives up the wait for Android ([`ensure_android`]), as the window has the user do. Whether they did says that
+    /// nothing went wrong when it did not open.
+    pub fn gives_up(&self) -> GiveUp {
+        self.gives_up.clone()
     }
 }
 

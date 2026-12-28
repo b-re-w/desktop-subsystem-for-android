@@ -24,7 +24,7 @@ use dsa_host_core::compositor::window_manager::{Focus, ManagerEvent};
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::follower::ServiceStarts;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{GiveUp, HostApiClient};
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::native_abi::in_user_language;
@@ -159,9 +159,9 @@ fn connect() -> Result<HostApiClient, String> {
 }
 
 /// A watch of the status on a connection of its own, which waits for Android to start.
-fn watch_status(
+fn watch_start(
 ) -> Result<dsa_host_core::host_api::StatusStream, dsa_host_core::host_api::ClientError> {
-    HostApiClient::connect(&mut connector(), BUILD, TIMEOUT)?.watch_status()
+    HostApiClient::connect(&mut connector(), BUILD, TIMEOUT)?.watch_start()
 }
 
 /// What the service's threads have for the main thread.
@@ -1526,11 +1526,8 @@ pub fn run() -> Result<(), String> {
 pub fn launch_shortcut(package: &str, id: &str) -> Result<(), String> {
     let mut client = connect()?;
     let mut starting = None;
-    let running = client.ensure_running(Duration::from_secs(120), watch_status, |status| {
-        show_starting(&mut starting, status.getting)
-    });
-    if let Err(why) = running {
-        return ended(&starting, &why);
+    if !running_for_app(&mut client, &mut starting)? {
+        return Ok(());
     }
     let watch = starting.as_ref().and_then(|_| watch_for_window(package));
     let launched = client
@@ -1590,42 +1587,35 @@ fn fade_into_app(
 /// It says what is still to come of Android's system, and there the user may give the start up.
 fn show_starting(
     starting: &mut Option<super::starting_splash::StartingWindow>,
+    gives_up: &GiveUp,
     getting: Option<dsx_process::getting::Getting>,
 ) {
     use dsa_host_core::compositor::starting_note;
     let window = starting.get_or_insert_with(|| {
-        super::starting_splash::StartingWindow::show(|choice| {
-            // The window waits for nobody's answer.
-            let asked = std::thread::Builder::new()
-                .name("dsa-starting-choice".into())
-                .spawn(move || {
-                    if let Err(why) = starting_note::answer(&mut connector(), BUILD, choice) {
-                        log(&format!(
-                            "the service was not told what the user chose: {why}"
-                        ));
-                    }
-                });
-            if let Err(why) = asked {
-                log(&format!(
-                    "the service is not told what the user chose: {why}"
-                ));
-            }
+        let gives_up = gives_up.clone();
+        super::starting_splash::StartingWindow::show(move |choice| {
+            let connect = || Box::new(connector()) as Box<dyn Connector>;
+            starting_note::answer(choice, &gives_up, connect, BUILD, log);
         })
     });
     window.tell(getting);
 }
 
-/// How a launch ends whose Android does not run. When the user gave it up, nothing went wrong.
-fn ended(
-    starting: &Option<super::starting_splash::StartingWindow>,
-    why: &dsa_host_core::host_api::ClientError,
-) -> Result<(), String> {
-    let is_cancelled = starting
-        .as_ref()
-        .is_some_and(|window| window.is_cancelled());
-    match is_cancelled {
-        true => Ok(()),
-        false => Err(why.to_string()),
+/// Starts Android for something the user opens, and waits for it with the starting window in `starting`. False when
+/// they gave it up there.
+fn running_for_app(
+    client: &mut HostApiClient,
+    starting: &mut Option<super::starting_splash::StartingWindow>,
+) -> Result<bool, String> {
+    let gives_up = GiveUp::default();
+    let running =
+        client.ensure_running_for_app(Duration::from_secs(120), watch_start, &gives_up, |status| {
+            show_starting(starting, &gives_up, status.getting)
+        });
+    match running {
+        Ok(()) => Ok(true),
+        Err(_) if gives_up.is_given() => Ok(false),
+        Err(why) => Err(why.to_string()),
     }
 }
 
@@ -1635,11 +1625,8 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
     match action {
         "--launch" => {
             let mut starting = None;
-            let running = client.ensure_running(Duration::from_secs(120), watch_status, |status| {
-                show_starting(&mut starting, status.getting)
-            });
-            if let Err(why) = running {
-                return ended(&starting, &why);
+            if !running_for_app(&mut client, &mut starting)? {
+                return Ok(());
             }
             let watch = starting.as_ref().and_then(|_| watch_for_window(package));
             let launched = client

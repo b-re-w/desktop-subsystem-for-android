@@ -12,6 +12,7 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dsx_process::getting::{Away, Getting};
@@ -310,6 +311,46 @@ pub enum StatusNews<S> {
     VersionsChanged,
 }
 
+/// Lets the user give up an app that waits for its guest to start ([`Client::ensure_running_for_app`]), from any
+/// thread.
+#[derive(Clone, Default)]
+pub struct GiveUp(Arc<Mutex<Given>>);
+
+#[derive(Default)]
+struct Given {
+    is_given: bool,
+    /// Tells the service, once it can be told.
+    tell: Option<Box<dyn FnMut() + Send>>,
+}
+
+impl GiveUp {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Given> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The user gives it up. Whoever waits hears that the watch ended.
+    pub fn give_up(&self) {
+        let mut given = self.lock();
+        given.is_given = true;
+        if let Some(mut tell) = given.tell.take() {
+            tell();
+        }
+    }
+
+    /// Whether they did, so that nothing went wrong when the app does not open.
+    pub fn is_given(&self) -> bool {
+        self.lock().is_given
+    }
+
+    fn tell_with(&self, mut tell: impl FnMut() + Send + 'static) {
+        let mut given = self.lock();
+        match given.is_given {
+            true => tell(),
+            false => given.tell = Some(Box::new(tell)),
+        }
+    }
+}
+
 impl<S> Client<S> {
     /// The state of the caller's guest.
     pub fn status(&mut self) -> Result<Status<S>, ClientError<S>> {
@@ -318,7 +359,19 @@ impl<S> Client<S> {
 
     /// Asks for the caller's guest to start. Returns the state right after the request.
     pub fn start(&mut self) -> Result<Status<S>, ClientError<S>> {
-        self.call(request::Body::StartSession(types::StartSession {}))
+        self.start_for(false)
+    }
+
+    /// As [`Client::start`], for an app that the caller opens and waits for
+    /// ([`Client::ensure_running_for_app`]).
+    pub fn start_for_app(&mut self) -> Result<Status<S>, ClientError<S>> {
+        self.start_for(true)
+    }
+
+    fn start_for(&mut self, for_an_app: bool) -> Result<Status<S>, ClientError<S>> {
+        self.call(request::Body::StartSession(types::StartSession {
+            for_an_app,
+        }))
     }
 
     /// Asks for the caller's guest to stop. Returns the state right after the request.
@@ -336,11 +389,18 @@ impl<S> Client<S> {
     /// saves of settings. The first [`StatusStream::next`] gives the state as it is; each later
     /// one waits for a change. The connection carries nothing else from here on, so the client
     /// is used up.
-    pub fn watch_status(mut self) -> Result<StatusStream<S>, ClientError<S>> {
-        match self.exchange(
-            request::Body::WatchStatus(types::WatchStatus {}),
-            self.timeout(),
-        )? {
+    pub fn watch_status(self) -> Result<StatusStream<S>, ClientError<S>> {
+        self.watch_status_as(false)
+    }
+
+    /// As [`Client::watch_status`], for one that waits for the guest to start.
+    pub fn watch_start(self) -> Result<StatusStream<S>, ClientError<S>> {
+        self.watch_status_as(true)
+    }
+
+    fn watch_status_as(mut self, awaits_start: bool) -> Result<StatusStream<S>, ClientError<S>> {
+        let watch = request::Body::WatchStatus(types::WatchStatus { awaits_start });
+        match self.exchange(watch, self.timeout())? {
             response::Body::Done(_) => Ok(StatusStream {
                 connection: self.into_connection(),
                 names: PhantomData,
@@ -387,8 +447,42 @@ impl<S: Subsystem> Client<S> {
         &mut self,
         timeout: Duration,
         watch: impl FnOnce() -> Result<StatusStream<S>, ClientError<S>>,
+        waiting: impl FnMut(&Status<S>),
+    ) -> Result<(), ClientError<S>> {
+        self.ensure(timeout, watch, None, waiting)
+    }
+
+    /// As [`Client::ensure_running`], for an app the user opens, which they may give up with `gives_up` while the
+    /// guest's system is still to come. The guest goes on starting for whoever else waits for it. `watch` opens the
+    /// watch with [`Client::watch_start`].
+    pub fn ensure_running_for_app(
+        &mut self,
+        timeout: Duration,
+        watch: impl FnOnce() -> Result<StatusStream<S>, ClientError<S>>,
+        gives_up: &GiveUp,
+        waiting: impl FnMut(&Status<S>),
+    ) -> Result<(), ClientError<S>> {
+        self.ensure(timeout, watch, Some(gives_up), waiting)
+    }
+
+    fn ensure(
+        &mut self,
+        timeout: Duration,
+        watch: impl FnOnce() -> Result<StatusStream<S>, ClientError<S>>,
+        gives_up: Option<&GiveUp>,
         mut waiting: impl FnMut(&Status<S>),
     ) -> Result<(), ClientError<S>> {
+        let watch = move || {
+            let stream = watch()?;
+            if let Some(gives_up) = gives_up {
+                let mut sender = stream.sender()?;
+                gives_up.tell_with(move || {
+                    // Without the connection the service knows that this one waits no more.
+                    let _ = sender.send(Body::StartGivenUp(types::StartGivenUp {}));
+                });
+            }
+            Ok(stream)
+        };
         let guest = S::IDENTITY.guest;
         let mut deadline = Instant::now() + timeout;
         let mut status = self.status()?;
@@ -417,10 +511,14 @@ impl<S: Subsystem> Client<S> {
                 }
                 SessionState::Stopped => {
                     started = true;
-                    status = self.start()?;
+                    status = self.start_for(gives_up.is_some())?;
                     continue;
                 }
                 SessionState::Starting | SessionState::Stopping => {}
+            }
+            // An app is among those that wait before the user sees that it does, and may give it up.
+            if gives_up.is_some() && stream.is_none() {
+                stream = watch.take().map(|watch| watch()).transpose()?;
             }
             let now = (status.state, status.getting);
             if last != Some(now) {
@@ -429,8 +527,6 @@ impl<S: Subsystem> Client<S> {
             }
             // A start asked for while it was stopping goes in once it has stopped.
             let is_getting = status.getting.is_some();
-            // One that ends while its system comes was given up, whoever asked for it.
-            started |= is_getting;
             let until = (!is_getting).then_some(deadline);
             status = next_status(&mut stream, &mut watch, until)?;
             if is_getting {
@@ -445,22 +541,24 @@ impl<S: Subsystem> Client<S> {
 /// stopped by a crash, or left stopped by a restart of the service) is started and waited
 /// for. `api` reaches the service, `build` names the caller, and `waiting` is called when it has to
 /// wait, so the caller can show that something is happening, and again each time that what is
-/// still to come of the guest's system is another. Every host's window
+/// still to come of the guest's system is another. The user may give it up
+/// with `gives_up` meanwhile. Every host's window
 /// program calls this before it asks for the app, so the app's window opens once the guest is
 /// ready. It waits on a watch of the status, which tells each change; nothing asks on a timer.
 pub fn ensure_guest_for_app<S: Subsystem>(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
+    gives_up: &GiveUp,
     mut waiting: impl FnMut(Option<Getting>),
 ) -> Result<(), String> {
     let guest = S::IDENTITY.guest;
     let mut client = Client::<S>::connect(&mut *api, build, Duration::from_secs(5))
         .map_err(|e| format!("{guest} cannot be started: {e}"))?;
     let mut told = None;
-    let watch = || Client::<S>::connect(api, build, Duration::from_secs(5))?.watch_status();
+    let watch = || Client::<S>::connect(api, build, Duration::from_secs(5))?.watch_start();
     client
-        .ensure_running(timeout, watch, |status| {
+        .ensure_running_for_app(timeout, watch, gives_up, |status| {
             if told != Some(status.getting) {
                 told = Some(status.getting);
                 waiting(status.getting);

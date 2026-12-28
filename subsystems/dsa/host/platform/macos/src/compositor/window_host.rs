@@ -8,7 +8,6 @@
 //! windows' input goes straight to the service's local API.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,7 +17,7 @@ use dsa_host_core::compositor::starting_note::{self, Choice};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::host_api::{GiveUp, HostApiClient};
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::key_map_follow::KeyMapFeed;
@@ -204,6 +203,8 @@ fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
     // finished, panicked or not.
     let (waiting_tx, waiting_rx) = channel::<Option<dsx_process::getting::Getting>>();
     let (done_tx, done_rx) = channel::<Result<(), String>>();
+    let gives_up = GiveUp::default();
+    let given = gives_up.clone();
     let worker = std::thread::Builder::new()
         .name("dsa-app-window-starting".into())
         .spawn(move || {
@@ -215,6 +216,7 @@ fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
                 &mut api,
                 BUILD,
                 dsa_host_core::host_api::APP_START_ANDROID,
+                &given,
                 |getting| {
                     let _ = waiting_tx.send(getting);
                     super::starting_splash::wake();
@@ -224,12 +226,11 @@ fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
         })
         .map_err(|e| format!("could not wait for Android: {e}"))?;
     let mut shown = false;
-    let is_cancelled = Arc::new(AtomicBool::new(false));
     let outcome = loop {
         while let Ok(getting) = waiting_rx.try_recv() {
             if !std::mem::replace(&mut shown, true) {
                 eprintln!("dsa-app-window: starting Android for {}", setup.package);
-                super::starting_splash::show(chooses(&setup.host_api, &is_cancelled));
+                super::starting_splash::show(chooses(&setup.host_api, &gives_up));
             }
             super::starting_splash::tell(getting);
         }
@@ -246,33 +247,20 @@ fn prepare_launch(setup: &HostSetup) -> Result<bool, String> {
     if outcome.is_err() {
         super::starting_splash::dismiss();
     }
-    match is_cancelled.load(Ordering::Acquire) && outcome.is_err() {
+    match gives_up.is_given() && outcome.is_err() {
         true => Ok(false),
         false => outcome.map(|()| true),
     }
 }
 
-/// Tells the service what the user chose in the starting window, on a thread of its own, as the window waits for
-/// nobody's answer.
-fn chooses(host_api: &Path, is_cancelled: &Arc<AtomicBool>) -> impl Fn(Choice) + 'static {
-    let (path, is_cancelled) = (host_api.to_path_buf(), Arc::clone(is_cancelled));
+/// Does what the user chose in the starting window.
+fn chooses(host_api: &Path, gives_up: &GiveUp) -> impl Fn(Choice) + 'static {
+    let (path, gives_up) = (host_api.to_path_buf(), gives_up.clone());
     move |choice| {
-        if choice == Choice::Cancel {
-            is_cancelled.store(true, Ordering::Release);
-        }
-        let mut api = UnixLocalConnector { path: path.clone() };
-        let asked = std::thread::Builder::new()
-            .name("dsa-app-window-choice".into())
-            .spawn(move || {
-                if let Err(why) = starting_note::answer(&mut api, BUILD, choice) {
-                    eprintln!(
-                        "dsa-app-window: the service was not told what the user chose: {why}"
-                    );
-                }
-            });
-        if let Err(why) = asked {
-            eprintln!("dsa-app-window: the service is not told what the user chose: {why}");
-        }
+        let path = path.clone();
+        let connect = move || Box::new(UnixLocalConnector { path }) as Box<dyn Connector>;
+        let log = |line: &str| eprintln!("dsa-app-window: {line}");
+        starting_note::answer(choice, &gives_up, connect, BUILD, log);
     }
 }
 

@@ -14,7 +14,6 @@ use std::thread;
 use std::time::Instant;
 
 use dsx_files::folder::Bringing;
-use dsx_files::pieces::PIECE;
 use dsx_process::getting::Pace;
 pub use dsx_process::getting::{Away, Getting};
 
@@ -102,7 +101,7 @@ impl Shared {
         self.changed.changed();
     }
 
-    /// `left` bytes are still to come. Said only when it moved by a hundredth, or when some come again.
+    /// `left` bytes are still to be downloaded. None are for what is on this computer elsewhere. Said only when it moved by a hundredth, or when some come again.
     pub(super) fn left(&self, left: u64) {
         let news = {
             let state = &mut *self.lock();
@@ -115,9 +114,9 @@ impl Shared {
             let seconds = state.pace.at(left, Instant::now());
             state.most = state.most.max(left);
             let is_little = |was: u64| was.abs_diff(left) < (state.most / 100).max(1);
-            let is_known = before.away.is_none() && before.left.is_some_and(is_little);
+            let is_known = before.away.is_none() && is_little(before.left.unwrap_or(0));
             (!is_known).then_some(Getting {
-                left: Some(left),
+                left: Some(left).filter(|left| *left > 0),
                 seconds,
                 away: None,
             })
@@ -158,9 +157,9 @@ impl Shared {
         }
     }
 
-    /// Some of the rest came, or could not: `left` bytes are missing of what `by` brings. `has_room` says whether the
-    /// disk has room for so many.
-    pub(super) fn rest(&self, left: u64, by: &Bringing, has_room: impl FnOnce(u64) -> bool) {
+    /// Some of the rest came, or could not: `left` bytes are still to be downloaded of what `by` brings. `has_room`
+    /// says whether the disk has room for that.
+    pub(super) fn rest(&self, left: u64, by: &Bringing, has_room: impl FnOnce() -> bool) {
         if by.away() > 0 {
             let is_connected = self.lock().is_connected;
             return self.away(match is_connected {
@@ -171,7 +170,7 @@ impl Shared {
         // What fails for another reason is not asked for again by itself.
         match by.is_idle() {
             false => self.left(left),
-            true if has_room(left) => self.away(Away::Server),
+            true if has_room() => self.away(Away::Server),
             true => self.away(Away::Room),
         }
     }
@@ -290,7 +289,7 @@ impl DirectMappedImages {
                     false => 0,
                 };
                 if left > 0 {
-                    its.0.left(left);
+                    its.0.left(images.to_get(&version, &dir).1);
                     images.follow_rest(&its.0, &version, &user);
                     its.may_begin();
                 }
@@ -335,15 +334,14 @@ impl DirectMappedImages {
         loop {
             let turns = shared.lock().turns;
             let gives_up = || self.stopping() || shared.lock().is_given_up;
-            // With what comes after it.
-            let whole = self.store.needed_left(version, dir);
-            if whole > 0 {
-                shared.left(whole);
-            }
-            let mut later = None;
+            // With what comes after it. How far it is is told in bytes of the disk, of which each stands for as much of
+            // the download.
+            let (first, whole) = self.to_get(version, dir);
+            shared.left(whole);
             let mut progress = |progress: &Progress| {
-                let later = *later.get_or_insert(whole.saturating_sub(progress.total));
-                shared.left(progress.total.saturating_sub(progress.done) + later);
+                let left = progress.total.saturating_sub(progress.done) as f64;
+                let left = first as f64 * left / progress.total.max(1) as f64;
+                shared.left(whole.saturating_sub(first) + left as u64);
             };
             let why = match self.come_for(version, dir, &mut progress, &gives_up) {
                 Ok(()) => return true,
@@ -387,9 +385,4 @@ impl DirectMappedImages {
             }
         }
     }
-}
-
-/// How many bytes `pieces` pieces are.
-pub(super) fn bytes_of(pieces: usize) -> u64 {
-    pieces as u64 * PIECE
 }

@@ -15,27 +15,49 @@ use dsx_window::widget_windows::paint::Canvas;
 use std::time::Duration;
 
 use super::caption::{scaled, CaptionPalette};
-use crate::host_api::HostApiClient;
+use crate::host_api::{GiveUp, HostApiClient};
 use crate::ui_language::UiLanguage;
 use crate::ui_text::starting_note::words;
 
 /// What the user may choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    /// Android is not started. What came stays.
+    /// The app is not opened. What came of Android stays.
     Cancel,
     /// What does not come is asked for once more.
     Retry,
 }
 
-/// Does what the user chose, through the service at `api`.
-pub fn answer(api: &mut dyn Connector, build: &str, choice: Choice) -> Result<(), String> {
-    let client = HostApiClient::connect(api, build, Duration::from_secs(5));
-    let done = client.and_then(|mut client| match choice {
-        Choice::Cancel => client.stop(),
-        Choice::Retry => client.start(),
-    });
-    done.map(drop).map_err(|why| why.to_string())
+/// Does what the user chose. Giving up ends the wait of this app alone, through `gives_up`: Android goes on starting
+/// for whoever else waits for it. What is asked for once more is asked for through the service that `connect` reaches,
+/// on a thread of its own, as the window waits for nobody's answer. `log` hears why that did not work.
+pub fn answer(
+    choice: Choice,
+    gives_up: &GiveUp,
+    connect: impl FnOnce() -> Box<dyn Connector> + Send + 'static,
+    build: &'static str,
+    log: fn(&str),
+) {
+    if choice == Choice::Cancel {
+        return gives_up.give_up();
+    }
+    let asks = move || {
+        let mut connector = connect();
+        let client = HostApiClient::connect(&mut *connector, build, Duration::from_secs(5));
+        if let Err(why) = client.and_then(|mut client| client.start_for_app()) {
+            log(&format!(
+                "the rest of Android's system is not asked for again: {why}"
+            ));
+        }
+    };
+    let asked = std::thread::Builder::new()
+        .name("dsa-starting-again".into())
+        .spawn(asks);
+    if let Err(why) = asked {
+        log(&format!(
+            "the rest of Android's system is not asked for again: {why}"
+        ));
+    }
 }
 
 /// What is said.

@@ -117,6 +117,7 @@ fn main() -> std::process::ExitCode {
         let window_manager_pipe = pipe_name(current_session());
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
         let mut starting = Waiting::new(api_pipe, logger.clone());
+        let gives_up = starting.gives_up();
         let installed = apk_install::open(&path).and_then(|mut apk| {
             prepare_app(
                 || {
@@ -135,6 +136,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
+                        &gives_up,
                         |getting| starting.show(getting),
                     )
                 },
@@ -148,7 +150,7 @@ fn main() -> std::process::ExitCode {
             drop(starting.take());
             outcome
         });
-        if starting.is_cancelled() {
+        if gives_up.is_given() {
             return std::process::ExitCode::SUCCESS;
         }
         drop(starting);
@@ -197,6 +199,7 @@ fn main() -> std::process::ExitCode {
         let window_manager_pipe = pipe_name(current_session());
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
         let mut starting = Waiting::new(api_pipe, logger.clone());
+        let gives_up = starting.gives_up();
         let sent = host_file::read(&path, action).and_then(|file| {
             prepare_app(
                 || {
@@ -215,6 +218,7 @@ fn main() -> std::process::ExitCode {
                         &mut NamedPipeConnector {
                             name: api_pipe.into(),
                         },
+                        &gives_up,
                         |getting| starting.show(getting),
                     )
                 },
@@ -231,7 +235,7 @@ fn main() -> std::process::ExitCode {
             drop(starting.take());
             sent
         });
-        if starting.is_cancelled() {
+        if gives_up.is_given() {
             return std::process::ExitCode::SUCCESS;
         }
         drop(starting);
@@ -270,10 +274,12 @@ fn main() -> std::process::ExitCode {
         const TITLE: &str = "Desktop Subsystem for Android";
         let api_pipe = dsa_host_windows::host_config::DEFAULT_PIPE_NAME;
         let mut starting = Waiting::new(api_pipe, logger.clone());
+        let gives_up = starting.gives_up();
         let opened = ensure_android(
             &mut NamedPipeConnector {
                 name: api_pipe.into(),
             },
+            &gives_up,
             |getting| starting.show(getting),
         )
         .and_then(|()| {
@@ -293,7 +299,7 @@ fn main() -> std::process::ExitCode {
             android_files::reachable(&path, WAIT).map(|()| path)
         })
         .and_then(|path| android_files::open_in_explorer(&path).map(|()| path));
-        if starting.is_cancelled() {
+        if gives_up.is_given() {
             return std::process::ExitCode::SUCCESS;
         }
         drop(starting);
@@ -416,6 +422,7 @@ fn main() -> std::process::ExitCode {
     // Opened by the user (from the Start menu, a pinned button or Windows search): the window
     // manager and Android are started first when they are not running.
     let mut starting = Waiting::new(api_pipe, logger.clone());
+    let gives_up = starting.gives_up();
     if launch {
         let prepared = prepare_app(
             || {
@@ -434,11 +441,12 @@ fn main() -> std::process::ExitCode {
                     &mut NamedPipeConnector {
                         name: api_pipe.into(),
                     },
+                    &gives_up,
                     |getting| starting.show(getting),
                 )
             },
         );
-        if starting.is_cancelled() {
+        if gives_up.is_given() {
             // The window goes first, as the user saw it close.
             drop(starting);
             return std::process::ExitCode::SUCCESS;

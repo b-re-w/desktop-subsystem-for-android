@@ -278,6 +278,16 @@ impl Index {
         (one != ZEROS).then_some((one / self.in_each) as usize)
     }
 
+    /// How much of the file is to be got for `pieces`, without its first `here` bytes, which are there: a bundle comes
+    /// whole, whichever of its pieces is wanted.
+    pub fn to_get(&self, pieces: impl IntoIterator<Item = u64>, here: u64) -> u64 {
+        let bundles = pieces.into_iter().filter_map(|piece| self.bundle_of(piece));
+        let bundles: BTreeSet<usize> = bundles.collect();
+        let places = bundles.into_iter().filter_map(|bundle| self.place(bundle));
+        let absent = places.filter(|place| place.end > here);
+        absent.map(|place| place.end - place.start).sum()
+    }
+
     /// Where a bundle is in the file.
     pub fn place(&self, bundle: usize) -> Option<Range<u64>> {
         self.places.get(bundle).cloned()

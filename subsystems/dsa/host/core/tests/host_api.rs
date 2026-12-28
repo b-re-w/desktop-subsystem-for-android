@@ -9,8 +9,8 @@ use dsa_host_core::android_api::conformance::{
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use dsa_host_core::host_api::{
-    GivenLogReader, HostApiClient, LogReader, PerUser, UserAndroid, UserAndroids, UserGuest,
-    UserGuests,
+    GiveUp, GivenLogReader, HostApiClient, LogReader, PerUser, UserAndroid, UserAndroids,
+    UserGuest, UserGuests,
 };
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
@@ -690,6 +690,8 @@ struct Booting {
     reads_left: std::sync::Mutex<u32>,
     fails: bool,
     starts: std::sync::atomic::AtomicU32,
+    /// Its system is still on its way, for which it goes on starting.
+    getting: std::sync::atomic::AtomicBool,
     /// Rung at each step of a start or a stop, as a session rings its watchers.
     bells: dsa_host_core::queue::Bells,
 }
@@ -701,6 +703,7 @@ impl Booting {
             reads_left: std::sync::Mutex::new(reads),
             fails,
             starts: std::sync::atomic::AtomicU32::new(0),
+            getting: std::sync::atomic::AtomicBool::new(false),
             bells: dsa_host_core::queue::Bells::default(),
         }
     }
@@ -716,7 +719,8 @@ impl UserGuest for Booting {
     fn state(&self) -> SessionState {
         let mut state = self.state.lock().unwrap();
         let mut left = self.reads_left.lock().unwrap();
-        let moving = matches!(*state, SessionState::Starting | SessionState::Stopping);
+        let is_held = self.getting.load(std::sync::atomic::Ordering::Relaxed);
+        let moving = !is_held && matches!(*state, SessionState::Starting | SessionState::Stopping);
         if moving {
             if *left == 0 {
                 *state = match *state {
@@ -758,7 +762,18 @@ impl UserGuest for Booting {
         self.bells.ring();
     }
 
-    fn stop(&self) {}
+    fn getting(&self) -> Option<dsx_process::getting::Getting> {
+        let is_so = self.getting.load(std::sync::atomic::Ordering::Relaxed);
+        is_so.then_some(dsx_process::getting::Getting {
+            left: Some(1 << 20),
+            ..Default::default()
+        })
+    }
+
+    fn stop(&self) {
+        *self.state.lock().unwrap() = SessionState::Stopped;
+        self.bells.ring();
+    }
 
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
@@ -867,13 +882,81 @@ fn booting_service(android: Arc<Booting>) -> (MemoryLocalConnector, RunningServi
     )
 }
 
+/// Two apps wait for the same start while Android's system comes. The user gives one up, and the other goes on. Once
+/// nobody waits, the start ends, unless somebody asked for Android itself.
+#[test]
+fn x_fr37_an_app_that_is_given_up_takes_no_other_with_it() {
+    for asks_for_android in [false, true] {
+        let android = Arc::new(Booting::new(SessionState::Stopped, 0, false));
+        android
+            .getting
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (connector, _service) = booting_service(Arc::clone(&android));
+        let (shown, waits) = std::sync::mpsc::channel();
+        let (over, ended) = std::sync::mpsc::channel();
+        let apps: Vec<GiveUp> = (0..2)
+            .map(|app| {
+                let (mut connector, shown, over) = (connector.clone(), shown.clone(), over.clone());
+                let gives_up = GiveUp::default();
+                let its = gives_up.clone();
+                std::thread::spawn(move || {
+                    let mut told = 0;
+                    let running = dsa_host_core::host_api::ensure_android_for_app(
+                        &mut connector,
+                        "test",
+                        WAIT,
+                        &its,
+                        |_| {
+                            told += 1;
+                            if told == 1 {
+                                shown.send(app).unwrap();
+                            }
+                        },
+                    );
+                    over.send((app, running.is_ok(), its.is_given())).unwrap();
+                });
+                // The next one finds the start under way.
+                assert_eq!(waits.recv_timeout(WAIT), Ok(app));
+                gives_up
+            })
+            .collect();
+        if asks_for_android {
+            HostApiClient::connect(&mut connector.clone(), "test", WAIT)
+                .and_then(|mut client| client.start())
+                .unwrap();
+        }
+        apps[0].give_up();
+        assert_eq!(ended.recv_timeout(WAIT), Ok((0, false, true)));
+        assert_eq!(android.state(), SessionState::Starting);
+        assert!(ended.try_recv().is_err(), "the other one waits");
+        apps[1].give_up();
+        assert_eq!(ended.recv_timeout(WAIT), Ok((1, false, true)));
+        if asks_for_android {
+            assert_eq!(android.state(), SessionState::Starting);
+            continue;
+        }
+        // It ends right after the connection does, which nothing tells of.
+        let began = std::time::Instant::now();
+        while android.state() != SessionState::Stopped {
+            assert!(began.elapsed() < WAIT, "Android goes on starting");
+            std::thread::yield_now();
+        }
+    }
+}
+
 #[test]
 fn fr7_opening_an_app_from_its_window_program_starts_a_stopped_android_once() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| told += 1)
-        .expect("Android runs");
+    dsa_host_core::host_api::ensure_android_for_app(
+        &mut connector,
+        "test",
+        WAIT,
+        &GiveUp::default(),
+        |_| told += 1,
+    )
+    .expect("Android runs");
     assert_eq!(android.state(), SessionState::Active);
     assert_eq!(android.starts(), 1);
     assert_eq!(told, 1, "the wait is shown once");
@@ -884,8 +967,14 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
     let android = Arc::new(Booting::new(SessionState::Active, 0, false));
     let (mut connector, _service) = booting_service(Arc::clone(&android));
     let mut told = 0;
-    dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| told += 1)
-        .expect("Android runs");
+    dsa_host_core::host_api::ensure_android_for_app(
+        &mut connector,
+        "test",
+        WAIT,
+        &GiveUp::default(),
+        |_| told += 1,
+    )
+    .expect("Android runs");
     assert_eq!(android.starts(), 0);
     assert_eq!(told, 0);
 }
@@ -894,8 +983,14 @@ fn fr7_opening_an_app_from_its_window_program_on_a_running_android_waits_for_not
 fn fr7_opening_an_app_from_its_window_program_says_why_android_did_not_start() {
     let android = Arc::new(Booting::new(SessionState::Stopped, 0, true));
     let (mut connector, _service) = booting_service(android);
-    let why = dsa_host_core::host_api::ensure_android_for_app(&mut connector, "test", WAIT, |_| {})
-        .expect_err("Android does not start");
+    let why = dsa_host_core::host_api::ensure_android_for_app(
+        &mut connector,
+        "test",
+        WAIT,
+        &GiveUp::default(),
+        |_| {},
+    )
+    .expect_err("Android does not start");
     assert!(why.starts_with("Android did not start"), "{why}");
     assert!(why.contains("no disk"), "{why}");
 }

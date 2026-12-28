@@ -1181,10 +1181,13 @@ pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
+    gives_up: &GiveUp,
     waiting: impl FnMut(Option<dsx_process::getting::Getting>),
 ) -> Result<(), String> {
-    dsx_api::status::ensure_guest_for_app::<Dsa>(api, build, timeout, waiting)
+    dsx_api::status::ensure_guest_for_app::<Dsa>(api, build, timeout, gives_up, waiting)
 }
+
+pub use dsx_api::status::GiveUp;
 
 /// DSA as the local API client knows it: the name the client's errors say ("the DSA
 /// service").
@@ -1738,6 +1741,11 @@ impl HostApiClient {
                 "expected the answer that Android has the file".into(),
             )),
         }
+    }
+
+    /// As [`Client::watch_start`]: the client is used up.
+    pub fn watch_start(self) -> Result<StatusStream, ClientError> {
+        self.0.watch_start()
     }
 
     /// As [`Client::watch_status`]: the client is used up.

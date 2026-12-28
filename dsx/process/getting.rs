@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 /// What of a guest's system is still on its way to this computer as the guest starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Getting {
-    /// How many bytes of the disk are still to come. None while that is not known.
+    /// How many bytes are still to be downloaded. None while that is not known.
     pub left: Option<u64>,
     /// How many seconds that takes at the pace so far. None while no pace is known.
     pub seconds: Option<u32>,

@@ -103,7 +103,6 @@ enum BandAction {
 pub struct StartingWindow {
     stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
-    is_cancelled: Arc<AtomicBool>,
 }
 
 /// Does what the user chooses while Android's system comes.
@@ -114,14 +113,7 @@ impl StartingWindow {
     /// nothing is shown and the launch goes on. `choose` does what the user chooses in it while
     /// Android's system comes, and must not take long.
     pub fn show(choose: impl Fn(Choice) + Send + 'static) -> StartingWindow {
-        let is_cancelled = Arc::new(AtomicBool::new(false));
-        let cancels = Arc::clone(&is_cancelled);
-        let choose: Chooses = Box::new(move |choice| {
-            if choice == Choice::Cancel {
-                cancels.store(true, Ordering::Release);
-            }
-            choose(choice);
-        });
+        let choose: Chooses = Box::new(choose);
         let stop = match Stop::new() {
             Ok(stop) => Arc::new(stop),
             Err(why) => {
@@ -130,7 +122,6 @@ impl StartingWindow {
                 return StartingWindow {
                     stop: Arc::new(Stop::never()),
                     thread: None,
-                    is_cancelled,
                 };
             }
         };
@@ -143,11 +134,7 @@ impl StartingWindow {
                 }
             })
             .ok();
-        StartingWindow {
-            stop,
-            thread,
-            is_cancelled,
-        }
+        StartingWindow { stop, thread }
     }
 
     /// Says what of Android's system is still to come, or that nothing is.
@@ -156,11 +143,6 @@ impl StartingWindow {
         if std::mem::replace(&mut *now, getting) != getting {
             self.stop.wake();
         }
-    }
-
-    /// Whether the user gave the start up in it.
-    pub fn is_cancelled(&self) -> bool {
-        self.is_cancelled.load(Ordering::Acquire)
     }
 }
 

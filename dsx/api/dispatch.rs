@@ -62,6 +62,7 @@ use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::tasks::{
     event_to_wire, installed_of, installed_to_wire, tasks_to_wire, GuestTaskEvent, LastApps,
 };
+use crate::waiters::Waiters;
 
 /// One user's guest, as the service drives it: what the service asks of every guest, whatever
 /// its kind.
@@ -946,6 +947,8 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// Each save of settings, which the watches of the status pass on.
     settings_saves: Arc<SettingsSaves>,
+    /// Who waits for their guest to start.
+    waiters: Waiters,
     /// The pictures of apps that wait for the window manager.
     captures: crate::screenshots::Captures,
 }
@@ -995,6 +998,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             settings_saves: Arc::new(SettingsSaves::default()),
+            waiters: Waiters::default(),
             captures: crate::screenshots::Captures::default(),
         }
     }
@@ -1182,8 +1186,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.stream_input(connection, &peer, request.id);
                 return None;
             }
-            if let Some(request::Body::WatchStatus(_)) = request.body {
-                self.watch_status(connection, &peer, request.id);
+            if let Some(request::Body::WatchStatus(watch)) = request.body {
+                self.watch_status(connection, &peer, request.id, watch.awaits_start);
                 return None;
             }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
@@ -1951,7 +1955,16 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// of that changes: the session rings the stream's bell where it changes state, and a
     /// save rings it too. The client sends nothing more: anything it sends closes the
     /// connection, except a frame that cannot be read, which is dropped.
-    fn watch_status(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    ///
+    /// A client that waits for the start (`awaits_start`) may say that the user gave it up, which
+    /// ends the connection too, and the start when nobody else wants it ([`crate::waiters`]).
+    fn watch_status(
+        &self,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        awaits_start: bool,
+    ) {
         let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => {
@@ -1969,7 +1982,14 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             id,
             body: Some(response::Body::Done(types::Done {})),
         };
+        // Before the client hears that it is watched: from then on it counts.
+        if awaits_start {
+            self.waiters.begins(&peer.user);
+        }
         if send(&mut *connection, Body::Response(answer)).is_err() {
+            if awaits_start {
+                self.waiters.ends(&peer.user, false, false);
+            }
             return;
         }
         let bell = Bell::new();
@@ -1987,6 +2007,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // So does what became of the user's shared folders.
         let folders_now = || android.held_folders().map(|folders| folders.states());
         let mut folders_told = folders_now();
+        let mut gave_up = false;
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -2028,8 +2049,30 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 true
             },
-            |frame, _| nothing_expected(&frame, peer, "watches the status"),
+            |frame, _| {
+                let given = Envelope {
+                    body: Some(Body::StartGivenUp(types::StartGivenUp {})),
+                };
+                gave_up = awaits_start && decode(&frame).is_ok_and(|said| said == given);
+                !gave_up && nothing_expected(&frame, peer, "watches the status")
+            },
         );
+        if !awaits_start {
+            return;
+        }
+        let is_up = !matches!(
+            android.state(),
+            SessionState::Starting | SessionState::Stalled | SessionState::Stopping
+        );
+        // Once all of its system is there nothing is left to give up.
+        if self.waiters.ends(&peer.user, gave_up, is_up) && android.getting().is_some() {
+            eprintln!(
+                "local API: nobody of {} waits for the {} any more; its start ends",
+                peer.user,
+                U::Subsystem::IDENTITY.guest
+            );
+            android.stop();
+        }
     }
 
     /// Answers a WatchPrintJobs request, then passes the print jobs of the client's guest to
@@ -3433,9 +3476,11 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => status(android.as_ref()),
             },
-            Some(request::Body::StartSession(_)) => match self.guests.guest(&peer.user) {
+            Some(request::Body::StartSession(start)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
+                    let was_stopped = android.state() == SessionState::Stopped;
+                    (self.waiters).asked(&peer.user, start.for_an_app, was_stopped);
                     android
                         .start_because(&format!("{client} of {} through the local API", peer.user));
                     status(android.as_ref())

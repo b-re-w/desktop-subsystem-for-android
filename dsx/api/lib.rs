@@ -28,6 +28,7 @@
 //!   knows of its apps.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
 //!   used, and the program list that names the subsystem's newest release.
+//! - [`waiters`]: the programs that wait for a guest to start, and when a start ends that nobody wants any more.
 //! - [`web`]: what an address on the web holds, read the way the host says and checked as the
 //!   host checks who answers.
 //!
@@ -48,4 +49,5 @@ pub mod settings;
 pub mod status;
 pub mod tasks;
 pub mod update;
+pub mod waiters;
 pub mod web;

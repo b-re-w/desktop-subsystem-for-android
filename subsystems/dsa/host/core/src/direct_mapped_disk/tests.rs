@@ -2815,8 +2815,11 @@ fn x_fr37_a_first_start_waits_for_the_rest_and_a_later_one_for_nothing() {
     let (fetch, news) = get();
     let fetch = fetch.unwrap();
     heard(&news, || fetch.may_begin());
-    let left = |fetch: &getting::Fetch| fetch.now().and_then(|now| now.left);
-    assert!(left(&fetch).is_some_and(|left| left > 0));
+    // What is left is told as it goes over the connection, and not as it is on the disk.
+    let left = fetch.now().and_then(|now| now.left).unwrap();
+    assert!(left < server.bundles.len() as u64, "{left}");
+    assert_eq!(left, images.to_get("1", &dir).1);
+    assert!(left < images.store.needed_left("1", &dir));
     assert!(images.store.needed_left("1", &dir) > 0);
     // Nobody can be asked for the rest at first, and the user has it asked for again.
     server.answers.store(0, Ordering::SeqCst);

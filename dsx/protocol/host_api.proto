@@ -94,7 +94,11 @@ enum SessionState {
 message GetStatus {}
 
 // Starts the caller's Android. Returns at once; the state moves on its own.
-message StartSession {}
+message StartSession {
+  // It is for an app that the caller opens, and waits for the start with WatchStatus.awaits_start:
+  // the start may end when nobody waits any more (StartGivenUp).
+  bool for_an_app = 1;
+}
 
 // Stops the caller's Android. Returns at once; the state moves on its own.
 message StopSession {}
@@ -118,7 +122,16 @@ message GetVmId {}
 // image downloaded or put in place, a trial boot ended, a restart that waits). From the
 // answer on, the connection carries only these frames from the service; a client that sends
 // anything more on it is disconnected.
-message WatchStatus {}
+message WatchStatus {
+  // The client waits for its Android to start, for an app that the user opened. It may say
+  // StartGivenUp on this connection, and nothing else.
+  bool awaits_start = 1;
+}
+
+// The user gave the app up that a client waits for (WatchStatus.awaits_start), while Android's
+// system is still on its way to this computer. The service ends the connection. It stops Android
+// when no other client waits for the start, and nobody asked for Android itself.
+message StartGivenUp {}
 
 // The caller's Android as it is now, on a WatchStatus connection.
 message StatusChange {
@@ -2769,7 +2782,7 @@ enum SystemComingWait {
 // What of Android's system is still on its way to this computer. A start that waits for it is
 // ended with StopSession; what came stays.
 message SystemComing {
-  // How many bytes of the disk. 0 while that is not known.
+  // How many bytes are still to be downloaded. 0 while that is not known.
   uint64 bytes_left = 1;
   // How long that takes at the pace so far. 0 while no pace is known.
   uint32 seconds_left = 2;
@@ -4849,5 +4862,6 @@ message Envelope {
     ShellInputTaken shell_input_taken = 875;
     SharedFoldersWanted shared_folders_wanted = 893;
     SharedFolderStates shared_folder_states = 894;
+    StartGivenUp start_given_up = 900;
   }
 }

@@ -621,7 +621,8 @@ impl DirectMappedImages {
         }
         let (all_left, by) = (Arc::clone(&self.left), Arc::downgrade(&coming.by));
         let (log, told) = (Arc::clone(&self.log), Arc::clone(&self.told));
-        let (version, store) = (version.to_owned(), self.store.clone());
+        let (version, dir) = (version.to_owned(), dir.to_owned());
+        let store = self.store.clone();
         coming.by.on_came(move || {
             let Some(by) = by.upgrade() else {
                 return;
@@ -632,11 +633,12 @@ impl DirectMappedImages {
                     return;
                 };
                 left.retain(|piece| !by.pieces().has(*piece));
-                let left = left.len();
-                drop(all_left);
-                if left > 0 {
+                if !left.is_empty() {
+                    let left = left.clone();
+                    drop(all_left);
                     if let Some(waits) = waits() {
-                        waits.rest(getting::bytes_of(left), &by, |bytes| store.has_room(bytes));
+                        let has_room = || store.has_room(left.len() as u64 * PIECE);
+                        waits.rest(store.to_get_of(&version, &dir, &left), &by, has_room);
                     }
                     return;
                 }
@@ -673,6 +675,11 @@ impl DirectMappedImages {
             }
         };
         (left > 0).then_some(left as u64 * PIECE)
+    }
+
+    /// As [`Store::to_get`].
+    pub(super) fn to_get(&self, version: &str, dir: &Path) -> (u64, u64) {
+        self.store.to_get(version, dir, &self.remotes)
     }
 
     pub(super) fn fetches(

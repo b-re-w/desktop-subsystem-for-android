@@ -109,6 +109,17 @@ impl Known {
         [known, rest].concat()
     }
 
+    /// Those of `these` that no other disk here has.
+    pub fn unknown(&self, these: impl IntoIterator<Item = u64>) -> Vec<u64> {
+        let others = self.others();
+        let is_known =
+            |piece: u64| (others.iter()).any(|(other, here)| other.has(here, piece).is_some());
+        these
+            .into_iter()
+            .filter(|piece| !is_known(*piece))
+            .collect()
+    }
+
     /// Moves what the disk at `path` has of this one into `pieces`, which is this one's file, and lets go of the
     /// file. What was moved takes room only once but for a few pieces.
     pub fn take_over(&self, path: &Path, pieces: &Pieces) -> io::Result<()> {
