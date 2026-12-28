@@ -308,6 +308,8 @@ pub(crate) struct Shared {
     descriptor_goes: AtomicBool,
     /// In the kernel's process: what it hears of the calls that hand over by, once it has that.
     hands: OnceLock<Listener>,
+    /// In the guest's: whether the thread knows that the kernel's process hears it ([`Shared::hands_over`]).
+    heard: AtomicBool,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -350,6 +352,7 @@ impl Shared {
             leader: AtomicU64::new(0),
             descriptor_goes: AtomicBool::new(false),
             hands: OnceLock::new(),
+            heard: AtomicBool::new(false),
         }
     }
 
@@ -481,12 +484,29 @@ impl Shared {
 
     /// Whether the thread of this channel hands over with a call that the kernel's process hears of
     /// ([`crate::hand`]). Either side asks for itself.
+    ///
+    /// The kernel's process begins to hear the thread while that waits for an answer. The thread finds that out
+    /// only before its next request, so that no call comes for the one that was out already: to listen for such a
+    /// one took a round of the loop that hears everything, for each thread that was made.
     pub(crate) fn hands_over(&self) -> bool {
         match self.page {
-            _ if self.hands.get().is_some() => true,
-            Page::Theirs => self.word_at(LISTENER).load(Ordering::Relaxed) == hand::TAKEN,
-            Page::Own(_) | Page::Part(..) => false,
+            Page::Own(_) | Page::Part(..) => self.hands.get().is_some(),
+            Page::Theirs => {
+                let known = self.heard.load(Ordering::Relaxed);
+                if known || self.slot().state.load(Ordering::SeqCst) != super::IDLE {
+                    return known;
+                }
+                let is = self.word_at(LISTENER).load(Ordering::SeqCst) == hand::TAKEN;
+                self.heard.store(is, Ordering::Relaxed);
+                is
+            }
         }
+    }
+
+    /// Whether the thread's next request wakes the one that changes the process's memory
+    /// ([`Shared::wake_mapper`]).
+    pub(crate) fn has_mapper_awake(&self) -> bool {
+        self.mapper.load(Ordering::Relaxed) != 0 && !self.left_asleep.load(Ordering::Relaxed)
     }
 
     /// Whether this is the thread's side of it, in the guest's process.
@@ -509,7 +529,7 @@ impl Shared {
     }
 
     /// The thread is to go on before its answer is there, which another thread of its process gives it.
-    fn lets_out(&self) {
+    pub(crate) fn lets_out(&self) {
         if let Some(listener) = self.hands.get() {
             listener.lets_out();
         }

@@ -1016,10 +1016,10 @@ impl Guest {
     }
 
     /// Hears the calls of the guest's thread on `thread` at its listener, which is `number` in the process and
-    /// is there no more after. The thread waits for its first answer.
+    /// goes there with the next descriptor that does. The thread waits for its first answer.
     fn hears(&self, thread: &Channel, number: u32) -> Result<()> {
         let listener = self.leader.fetch_guests(u64::from(number))?;
-        self.leader.take_lent(u64::from(number))?;
+        self.leader.take_lent_later(u64::from(number))?;
         let known = (locked(&self.channels).iter())
             .find(|known| std::ptr::eq(known.as_ptr(), thread))
             .cloned()

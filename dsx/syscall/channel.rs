@@ -562,6 +562,8 @@ pub(crate) struct Slot {
     worked: AtomicU32,
     // Whether the thread expects its answer to take long, and so sleeps for it.
     expects_long: AtomicU32,
+    // Whether another thread of the process is to answer the request, where the thread hands over.
+    answered_apart: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -1032,6 +1034,12 @@ impl Channel {
             let long = self.pace.is_long(Side::Caller, what);
             slot.expects_long.store(long.into(), Ordering::Relaxed);
         }
+        // Before the request is there ([`Shared::hands_over`]). The kernel's side lets the thread out as it takes
+        // one that another thread of this process answers.
+        if self.shared.hands_over() {
+            let apart = changes_memory && self.shared.has_mapper_awake();
+            slot.answered_apart.store(apart.into(), Ordering::Relaxed);
+        }
         // The mark of the reply this thread had last, which nobody changes until it asks. It is
         // taken before the request can be seen: once it is, the kernel's side may answer and let
         // the thread go again before this returns, and that mark is for the next request.
@@ -1318,7 +1326,12 @@ impl Channel {
         // and wake nobody. The thread sees this no later than the answer.
         match self.shared.hands_over() {
             // It may have found this side asleep since that was said of it ahead: then a call of it comes.
-            true => self.says(Side::Kernel, 0),
+            true => {
+                self.says(Side::Kernel, 0);
+                if slot.answered_apart.load(Ordering::Relaxed) != 0 {
+                    self.shared.lets_out();
+                }
+            }
             false => slot.kernel_asleep.store(0, Ordering::Relaxed),
         }
         Some(match slot.kind.load(Ordering::Relaxed) {
@@ -1825,7 +1838,7 @@ impl Channel {
     /// wakes it.
     fn finds_asleep(&self, side: Side) -> Result<(), u32> {
         let found = match side {
-            Side::Kernel if self.shared.is_the_threads() => FOUND,
+            Side::Kernel if self.shared.is_the_threads() && self.shared.hands_over() => FOUND,
             _ => 0,
         };
         (self.asleep(side))
@@ -1956,10 +1969,17 @@ impl Channel {
             slept = true;
             let most = late.map(|(long, _)| long);
             let woken = if std::mem::take(&mut owes) {
-                // The kernel's side may have this one go on before the answer is there, which another thread
-                // of this process gives. It is not waited for awake: this one may be on the processor that the
-                // kernel's side needs to have that thread give it.
-                self.shared.hand_over(side, most)
+                let woken = self.shared.hand_over(side, most);
+                // The kernel's side has this one go on before the answer is there where another thread of this
+                // process gives it, soon and beside this one ([`Shared::lets_out`]). Any other answer is not
+                // waited for awake: this one may be on the processor that the kernel's side needs for it.
+                if waits.twice {
+                    self.says(side, 0);
+                    if let Some(now) = self.awake(true, &ready) {
+                        return (now, true);
+                    }
+                }
+                woken
             } else {
                 self.shared.sleep(side, most)
             };

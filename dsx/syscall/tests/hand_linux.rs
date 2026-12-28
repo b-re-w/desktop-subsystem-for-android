@@ -8,7 +8,7 @@
 use dsx_syscall::channel::{Channels, Order, Stayed};
 use dsx_syscall::{hand, Call, Channel, Reply, Request};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -240,6 +240,51 @@ fn nfr4_a_thread_that_calls_again_at_once_does_not_wait_awake() {
                 channel.reply_near(Reply::Return(number * 2));
                 assert_ne!(channel.kernel_side(), "awake, or being woken");
                 std::thread::sleep(KEPT);
+            }
+        },
+    );
+}
+
+/// A touch that a thread of the process answers lets the thread go on as it is taken, long before the answer: it
+/// waits awake for that, and the calls between go on as any.
+#[test]
+fn nfr1_a_thread_goes_on_as_a_touch_is_taken_that_its_process_answers() {
+    static WAKES: AtomicU32 = AtomicU32::new(0);
+    let touch = |number: u64| Request::Memory {
+        address: number * 0x1000,
+        write: true,
+        execute: false,
+    };
+    both(
+        move |thread| {
+            // SAFETY: the word is this program's for good.
+            unsafe { thread.wakes(WAKES.as_ptr() as u64) };
+            for number in 0..CALLS {
+                match number % 3 {
+                    0 => assert_eq!(thread.call(call(number)), Some(number * 2)),
+                    _ => assert_eq!(thread.request(touch(number)), Some(Reply::Resume)),
+                }
+            }
+        },
+        move |channel, at| {
+            for number in 0..CALLS {
+                while channel.stay(|| false) != Stayed::Asked {}
+                let asked = channel.next_asked();
+                if number % 3 == 0 {
+                    assert_eq!(asked, Some(Request::Syscall(call(number))));
+                    channel.reply_near(Reply::Return(number * 2));
+                    continue;
+                }
+                assert_eq!(asked, Some(touch(number)));
+                // It was guessed wrong now and then: this side answers itself.
+                match number % 5 {
+                    0 => channel.reply_near(Reply::Resume),
+                    1 => {
+                        std::thread::sleep(Duration::from_micros(60));
+                        carries_out(channel.answer_later(Reply::Resume, at));
+                    }
+                    _ => carries_out(channel.answer_later(Reply::Resume, at)),
+                }
             }
         },
     );

@@ -150,6 +150,10 @@ impl Shared {
     }
     pub(crate) fn was_found(&self) {}
     pub(crate) fn leaves_near(&self) {}
+    pub(crate) fn has_mapper_awake(&self) -> bool {
+        false
+    }
+    pub(crate) fn lets_out(&self) {}
 
     pub(crate) fn create() -> Result<Self> {
         // No names that another program could open, and not inherited: the other process is

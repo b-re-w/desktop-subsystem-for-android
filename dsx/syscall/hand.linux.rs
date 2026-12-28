@@ -130,7 +130,7 @@ struct Told {
     /// one than that the thread may wait for its answer by the futex.
     out: bool,
     /// The thread found the kernel's side asleep, and the call that it makes for that was not heard of yet. It
-    /// makes one at a time. Also when it may have, as when this side began to hear its calls.
+    /// makes one at a time.
     owed: bool,
     /// [`Later`] was asked for, and has not come.
     later: bool,
@@ -162,10 +162,7 @@ impl Listener {
         Ok(Self {
             fd,
             later,
-            told: Mutex::new(Told {
-                owed: true,
-                ..Told::default()
-            }),
+            told: Mutex::default(),
             shared: AtomicBool::new(false),
             sleeper: AtomicI32::new(-1),
             gone: AtomicBool::new(false),
@@ -270,16 +267,29 @@ impl Listener {
         self.ends_next(told)
     }
 
-    /// The thread is to go on now, though its answer comes later.
+    /// The thread is to go on now, though its answer comes later: another thread of its process gives it, beside
+    /// what this side still does. So the thread goes on where the host finds a processor for it, and not on this
+    /// one, and waits awake there. Both would have to share this one otherwise.
     pub(crate) fn lets_out(&self) {
         let mut told = self.told();
         told.out = true;
-        let call = std::mem::take(&mut told.call);
-        if call != 0 {
-            self.ends(&mut told, call);
+        if told.call == 0 && !told.owed {
             return;
         }
-        self.ends_next(told);
+        // Whoever ends a call of the thread's holds `told`, so these are for this one alone.
+        let _ = ask(&self.fd, SET_FLAGS, 0);
+        match std::mem::take(&mut told.call) {
+            0 => {
+                self.ends_next_of(&mut told);
+            }
+            call => {
+                self.ends(&mut told, call);
+            }
+        }
+        let _ = ask(&self.fd, SET_FLAGS, ON_ONE_PROCESSOR);
+        if told.owed {
+            self.wait_for_it(told);
+        }
     }
 
     /// The kernel's side leaves the thread, or answered one that said it is awake: a call that comes is heard of
@@ -297,6 +307,15 @@ impl Listener {
     /// Ends the call that is owed and that nobody heard of yet, or has it heard of once it comes. Whether it
     /// ended one.
     fn ends_next(&self, mut told: MutexGuard<'_, Told>) -> bool {
+        let ended = self.ends_next_of(&mut told);
+        if told.owed {
+            self.wait_for_it(told);
+        }
+        ended
+    }
+
+    /// The first part of [`Listener::ends_next`]: `owed` stays where the call has not come.
+    fn ends_next_of(&self, told: &mut Told) -> bool {
         if !told.owed {
             return false;
         }
@@ -310,10 +329,9 @@ impl Listener {
                 {
                     told.counts[2] += 1;
                 }
-                return self.ends(&mut told, call);
+                return self.ends(told, call);
             }
         }
-        self.wait_for_it(told);
         false
     }
 

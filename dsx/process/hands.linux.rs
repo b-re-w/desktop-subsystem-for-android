@@ -754,6 +754,15 @@ impl Leader {
         self.hand.close(number)
     }
 
+    /// As [`Leader::take_lent`], with the next thing that the thread does: nobody waits for it, nor is it woken.
+    pub(crate) fn take_lent_later(&self, number: u64) -> Result<()> {
+        let mut table = self.table();
+        if !table.lent.remove(&number) && !self.made_there(number) {
+            return Ok(());
+        }
+        (self.hand.errands).later(libc::SYS_close, [number, 0, 0, 0, 0, 0])
+    }
+
     /// The descriptor `number`, as the host counts, that its kernel made for a guest thread's call, as
     /// this process's. It is the thread's word: none that the process has for itself, that it was lent
     /// or that its guest was passed is given for it.
