@@ -34,6 +34,7 @@ pub mod feature_book;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod features;
 pub mod file_names;
+pub mod file_pieces;
 pub mod file_share;
 pub mod file_write;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
