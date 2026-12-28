@@ -70,5 +70,7 @@ done
   echo
   timeout 600 cargo test -q --release -p dsx-syscall --test hand_over_linux -- --ignored --nocapture --test-threads 1 \
     > "$said/hand-over.txt" 2>&1 || tail -n 20 "$said/hand-over.txt"
+  # Which way the product's own calls went.
+  grep -ah "^calls: a guest thread" "$said"/this-1.txt "$said"/other-1.txt | sort -u | sed 's/^/- /' || true
   sed -n 's/^.*way: \(.*\)$/- \1/p' "$said/hand-over.txt"
 } | tee "$said/compared.txt"

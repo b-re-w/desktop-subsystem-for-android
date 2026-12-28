@@ -2846,6 +2846,50 @@ static void let_go_beside(void)
 	leave(ANSWER);
 }
 
+/*
+ * Threads that each compute a little and make a call, over and over and all at once. How a call comes to the
+ * kernel must not have them wait for each other's processors: what a round of all takes is told, for one call.
+ */
+#define CALLS_AT_ONCE 64UL
+static word call_rounds;
+
+static void call_beside(void)
+{
+	word member = __atomic_fetch_add(&members, 1, __ATOMIC_SEQ_CST);
+	word round, at, from = 0;
+
+	for (round = 0; round < call_rounds; round++) {
+		all_here();
+		if (!member)
+			from = counter();
+		for (at = 0; at < CALLS_AT_ONCE; at++) {
+			steps(1000);
+			call(GETPPID, 0, 0, 0, 0, 0, 0);
+		}
+		all_here();
+		if (!member)
+			took[round] = (counter() - from) / CALLS_AT_ONCE;
+	}
+	if (!member) {
+		tell("calls and a little work, four threads at once", call_rounds, 20000);
+		leave(ANSWER);
+	}
+	for (;;)
+		call(EXIT, 0, 0, 0, 0, 0, 0);
+}
+
+static void calls_beside_others(void)
+{
+	static char stacks[THREADS][16384] __attribute__((aligned(16)));
+	word at;
+
+	members = arrived = passed = 0;
+	others_do = call_beside;
+	for (at = 1; at < THREADS; at++)
+		must(start_thread((word)(stacks[at] + sizeof(stacks[at]))), "a thread that calls");
+	call_beside();
+}
+
 static void lets_go_beside_others(void)
 {
 	word at;
@@ -3021,6 +3065,8 @@ void begin(word *start)
 	check_reads();
 	let_go_rounds = 3000 / part;
 	ends_with(child_that(lets_go_beside_others), ANSWER << 8, "threads that let go of the same memory");
+	call_rounds = 500 / part;
+	ends_with(child_that(calls_beside_others), ANSWER << 8, "threads that call at once");
 	read_rounds = 500 / part;
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",

@@ -665,13 +665,14 @@ impl std::fmt::Display for Told<'_> {
         let us = |which| count(which) / 1000;
         write!(
             to,
-            " {} woke a processor near by {} us, {} rang {} us; \
+            " {} woke a processor near by {} us, {} rang {} us, {} heard on their own processor; \
              its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
              {} us for the lock ({} changes said nothing new)",
             count(Work::WokenNear),
             us(Work::WakingNear),
             count(Work::Rang),
             us(Work::Ringing),
+            count(Work::HeardThere),
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),

@@ -241,8 +241,10 @@ pub enum Work {
     WakingNear,
     Rang,
     Ringing,
+    /// The requests of any kind that the kernel's side had on the processor that the thread asked on.
+    HeardThere,
 }
-const WORKS: usize = 113;
+const WORKS: usize = 114;
 
 /// How the thread has the kernel's side hear that it asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,7 +440,9 @@ impl Kept {
 
     /// The kernel's side has the request, for which it `slept` or not.
     pub(super) fn takes(&self, slept: bool) {
-        self.taken_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);
+        let processor = host::processor();
+        self.taken_on[processor % PROCESSORS].fetch_add(1, Ordering::Relaxed);
+        self.did(Work::HeardThere, (processor == self.last_on()).into());
         RUNNING.ends(self.itself(), self.last_on());
         self.taker_slept.store(slept.into(), Ordering::Relaxed);
         self.taken_at.store(host::now(), Ordering::Relaxed);
