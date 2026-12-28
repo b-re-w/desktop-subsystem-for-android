@@ -147,8 +147,13 @@ impl Waiting {
             return;
         };
         one.turn += 1;
-        let (of, number, turn) = (Arc::clone(self), one.waiter.number, one.turn);
-        let answered = Box::new(move |answer| of.answered(number, turn, answer));
+        // The answer is kept with the notice, which this keeps: it does not keep this in turn.
+        let (of, number, turn) = (Arc::downgrade(self), one.waiter.number, one.turn);
+        let answered = Box::new(move |answer| {
+            if let Some(of) = of.upgrade() {
+                of.answered(number, turn, answer);
+            }
+        });
         match (self.shows)(&about, answered) {
             Ok(notice) => one.notice = Some(notice),
             Err(why) => eprintln!("nobody is told that {} waits: {why}", one.waiter.name),
