@@ -2414,10 +2414,7 @@ fn x_fr36_a_start_whose_connection_ends_goes_on_where_it_was() {
     let store = Store::new(root.join("copies"));
     server.answers.store(3, Ordering::SeqCst);
     let why = come(&store, &dir, &server).map(|_| ()).unwrap_err();
-    assert!(
-        matches!(&why, Failure::Failed(why) if why.contains("did not come")),
-        "{why}"
-    );
+    assert!(matches!(why, Failure::Away(_)), "{why}");
     assert!(!store.has_come("1", &dir));
     let before = server.asked.load(Ordering::SeqCst);
     server.answers.store(usize::MAX, Ordering::SeqCst);
@@ -2620,5 +2617,95 @@ fn x_fr37_an_image_with_its_bundles_starts_and_runs_without_a_connection() {
     // Only of what the file does not have: a bundle that it has the beginning of is one of those.
     let ends = server.ends.lock().unwrap();
     assert!(!ends.is_empty() && ends.iter().all(|end| *end > half.len() as u64));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The disk maker of a store of its own, which asks `server`, with what says that the connection is another.
+fn maker(root: &Path, server: &Arc<Server>) -> (Arc<DirectMappedImages>, Tells) {
+    let server = Arc::clone(server);
+    let tells = Tells::default();
+    let its = Arc::clone(&tells);
+    let images = DirectMappedImages::start_asking(
+        Store::new(root.join("copies")),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+        Arc::new(move |_| Arc::clone(&server) as _),
+        Box::new(move |_| {
+            let its = Arc::clone(&its);
+            Box::new(move |tell| {
+                // The host says at once how it is now.
+                tell(false);
+                its.lock().unwrap().push(tell);
+                Ok(Box::new(()))
+            })
+        }),
+    );
+    (images, tells)
+}
+
+type Tells = Arc<Mutex<Vec<Box<dyn Fn(bool) + Send + Sync>>>>;
+
+/// Waits until the notices of `news` have made `is_so` true.
+fn heard(news: &std::sync::mpsc::Receiver<()>, is_so: impl Fn() -> bool) {
+    while !is_so() {
+        news.recv_timeout(Duration::from_secs(60))
+            .expect("nothing was said");
+    }
+}
+
+#[test]
+fn x_fr37_a_first_start_waits_for_a_connection_and_goes_on_by_itself() {
+    let root = scratch("comes-waits");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &[48]);
+    server.answers.store(0, Ordering::SeqCst);
+    let (images, tells) = maker(&root, &server);
+    let get = || {
+        let (tell, news) = std::sync::mpsc::channel();
+        let changed = crate::session::PrerequisiteChange::new(move || {
+            let _ = tell.send(());
+        });
+        (images.get_ready("1", &dir, "somebody", changed), news)
+    };
+    let (fetch, news) = get();
+    let fetch = fetch.expect("nothing of it is there");
+    let is_away = || fetch.now().is_some_and(|now| now.is_away);
+    heard(&news, is_away);
+    // The host says that there is a connection, once it follows that.
+    server.answers.store(usize::MAX, Ordering::SeqCst);
+    while tells.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    tells.lock().unwrap()[0](true);
+    heard(&news, || fetch.now().is_none());
+    assert!(get().0.is_none(), "all is there");
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn x_fr37_a_first_start_that_the_user_stops_asks_for_nothing_more() {
+    let root = scratch("comes-given-up");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &[48]);
+    server.answers.store(0, Ordering::SeqCst);
+    let (images, tells) = maker(&root, &server);
+    let (tell, news) = std::sync::mpsc::channel();
+    let changed = crate::session::PrerequisiteChange::new(move || {
+        let _ = tell.send(());
+    });
+    let fetch = images.get_ready("1", &dir, "somebody", changed).unwrap();
+    heard(&news, || fetch.now().is_some_and(|now| now.is_away));
+    while news.try_recv().is_ok() {}
+    drop(fetch);
+    // Its thread says so as it ends.
+    news.recv_timeout(Duration::from_secs(60)).unwrap();
+    server.answers.store(usize::MAX, Ordering::SeqCst);
+    for tell in tells.lock().unwrap().iter() {
+        tell(true);
+    }
+    assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+    images.stop();
     let _ = fs::remove_dir_all(&root);
 }

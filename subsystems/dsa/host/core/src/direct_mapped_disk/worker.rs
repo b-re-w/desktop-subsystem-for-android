@@ -36,6 +36,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use dsx_api::web::Remote;
+use dsx_files::folder::Reconnects;
 
 use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
@@ -57,6 +58,9 @@ pub struct Wanted {
 pub type CurrentImage = Box<dyn Fn() -> Option<Wanted> + Send + Sync>;
 /// Where the thread writes what it did.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What says when the computer of the user it is given has a connection again.
+pub(super) type ReconnectsOf = Box<dyn Fn(&str) -> Reconnects + Send + Sync>;
 
 /// How often progress is written to the log.
 const LOG_EVERY: Duration = Duration::from_secs(15);
@@ -114,6 +118,8 @@ pub struct DirectMappedImages {
     only: OnceLock<Weak<ImageStore>>,
     /// Reads where an image's pieces are.
     remotes: Remotes,
+    /// Says when the computer of a user has a connection again.
+    pub(super) reconnects: ReconnectsOf,
 }
 
 /// The version of the image in the folder `dir`: its `image.json`'s, else the folder's name.
@@ -146,6 +152,23 @@ impl DirectMappedImages {
         lower_priority: Box<dyn FnOnce() -> Result<(), String> + Send>,
         log: Log,
     ) -> Arc<DirectMappedImages> {
+        let remotes: Remotes = Arc::new(|from| {
+            let web = crate::update::web(env!("CARGO_PKG_VERSION"));
+            Arc::new(Remote::new(web, from.url.as_str(), from.size))
+        });
+        let reconnects = Box::new(dsx_api::web::reconnects);
+        Self::start_asking(store, current, lower_priority, log, remotes, reconnects)
+    }
+
+    /// The same, with what the pieces of an image are asked for by.
+    pub(super) fn start_asking(
+        store: Store,
+        current: CurrentImage,
+        lower_priority: Box<dyn FnOnce() -> Result<(), String> + Send>,
+        log: Log,
+        remotes: Remotes,
+        reconnects: ReconnectsOf,
+    ) -> Arc<DirectMappedImages> {
         let images = Arc::new(DirectMappedImages {
             store,
             state: Mutex::default(),
@@ -154,10 +177,8 @@ impl DirectMappedImages {
             told: Mutex::default(),
             log,
             only: OnceLock::new(),
-            remotes: Arc::new(|from| {
-                let web = crate::update::web(env!("CARGO_PKG_VERSION"));
-                Arc::new(Remote::new(web, from.url.as_str(), from.size))
-            }),
+            remotes,
+            reconnects,
         });
         let worker = Arc::clone(&images);
         let spawned = std::thread::Builder::new()
@@ -308,8 +329,10 @@ impl DirectMappedImages {
                 }
             };
             if is_in_pieces(&dir) {
-                let is_there = self.come_ahead(&version, &dir);
-                self.end_ahead(&version, is_there);
+                // A start that waits for its own takes the store: this goes on after it.
+                if let Some(is_there) = self.come_ahead(&version, &dir) {
+                    self.end_ahead(&version, is_there);
+                }
                 continue;
             }
             let result = match (ImageSupport::from_image_dir(&dir), image_system_disk(&dir)) {
@@ -374,7 +397,7 @@ impl DirectMappedImages {
     }
 
     /// Says that a boot makes a copy, or no longer does.
-    fn count_boot(&self, one_more: bool) {
+    pub(super) fn count_boot(&self, one_more: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if one_more {
             state.boots += 1;
@@ -398,7 +421,7 @@ impl DirectMappedImages {
         self.wake.close();
     }
 
-    fn stopping(&self) -> bool {
+    pub(super) fn stopping(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).stop
     }
 
@@ -470,7 +493,7 @@ impl DirectMappedImages {
             version,
             dir,
             &self.remotes,
-            dsx_api::web::reconnects(user),
+            (self.reconnects)(user),
             &mut self.progress_log(version),
             &|| self.stopping(),
         )?;
@@ -483,30 +506,50 @@ impl DirectMappedImages {
         Ok(coming)
     }
 
+    /// Whether all that a start needs of the image `version` in `dir`, which comes in pieces, is there.
+    pub(super) fn is_there_in_pieces(&self, version: &str, dir: &Path) -> bool {
+        self.store.has_come(version, dir)
+    }
+
+    pub(super) fn say(&self, what: &str) {
+        (self.log)(what);
+    }
+
+    /// Has what a start reads come of the image `version` in `dir` before that start.
+    pub(super) fn come_for(
+        &self,
+        version: &str,
+        dir: &Path,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let mut log = self.progress_log(version);
+        let mut both = |so_far: &Progress| {
+            log(so_far);
+            progress(so_far);
+        };
+        let came = (self.store).come_ahead(version, dir, &self.remotes, &mut both, stop);
+        if came.is_ok() {
+            self.tell();
+        }
+        came
+    }
+
     /// Has what a start reads come of the image `version` in `dir` before one needs it, on the thread. Whether it
-    /// is there.
-    fn come_ahead(&self, version: &str, dir: &Path) -> bool {
-        let ahead = self.store.come_ahead(
-            version,
-            dir,
-            &self.remotes,
-            &mut self.progress_log(version),
-            &|| self.stopping(),
-        );
-        match ahead {
-            Ok(()) => {
-                self.tell();
-                true
-            }
-            // The next run of the service goes on with it.
-            Err(Failure::Stopped) => false,
+    /// is there, or `None` when it was stopped for a start or for good.
+    fn come_ahead(&self, version: &str, dir: &Path) -> Option<bool> {
+        // A start that waits for it goes on with it itself.
+        let stops = || self.stopping() || self.boot_waits();
+        match self.come_for(version, dir, &mut |_| {}, &stops) {
+            Ok(()) => Some(true),
+            Err(Failure::Stopped) => None,
             Err(why) => {
                 (self.log)(&format!(
                     "direct-mapped: the system disk of {version} does not come ahead: {why}; the next start of \
                      Android asks for it again"
                 ));
                 self.mark_failed(version, &why);
-                false
+                Some(false)
             }
         }
     }

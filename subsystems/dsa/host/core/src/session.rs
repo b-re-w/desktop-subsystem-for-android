@@ -164,6 +164,7 @@ use crate::background::{
 use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
+use crate::direct_mapped_disk::getting::{Fetch, Getting};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::Sharing;
 use crate::files::{self, FileAction, FileTransfer};
@@ -336,6 +337,9 @@ pub enum BootProblem {
     /// What the guest cannot run without is missing ([`GuestLauncher::prerequisite`]). Not the
     /// guest's fault, so an image on trial is not blamed for it.
     Prerequisite(String),
+    /// The image does not have on this computer yet what its start reads ([`GuestLauncher::get_ready`]). Nothing of
+    /// the image ran, so it is not blamed for it either.
+    Getting(Getting),
     /// The guest has not finished booting. `detail` is what the launcher can tell about it.
     BootUnfinished {
         waited: Duration,
@@ -359,10 +363,15 @@ impl BootProblem {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
+    /// Whether the guest does not run yet and waits for something that is not of its image.
+    pub fn is_before_the_guest(&self) -> bool {
+        matches!(self, BootProblem::Prerequisite(_) | BootProblem::Getting(_))
+    }
+
     /// How long the guest has waited, for a problem that counts it.
     fn waited(&self) -> Option<Duration> {
         match self {
-            BootProblem::Prerequisite(_) => None,
+            BootProblem::Prerequisite(_) | BootProblem::Getting(_) => None,
             BootProblem::BootUnfinished { waited, .. }
             | BootProblem::AgentUnreachable { waited, .. }
             | BootProblem::DiskFromOtherKeys { waited, .. } => Some(*waited),
@@ -372,7 +381,7 @@ impl BootProblem {
     /// The same problem, waited for `now`.
     fn waited_now(mut self, now: Duration) -> BootProblem {
         match &mut self {
-            BootProblem::Prerequisite(_) => {}
+            BootProblem::Prerequisite(_) | BootProblem::Getting(_) => {}
             BootProblem::BootUnfinished { waited, .. }
             | BootProblem::AgentUnreachable { waited, .. }
             | BootProblem::DiskFromOtherKeys { waited, .. } => *waited = now,
@@ -385,6 +394,7 @@ impl fmt::Display for BootProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BootProblem::Prerequisite(why) => f.write_str(why),
+            BootProblem::Getting(now) => now.fmt(f),
             BootProblem::BootUnfinished { waited, detail } => {
                 write!(
                     f,
@@ -595,6 +605,11 @@ pub trait GuestLauncher: Send + 'static {
     /// comes or goes ([`Session::window_manager_watching`]). A launcher that cannot tell
     /// returns false, and is asked about once a second instead.
     fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool;
+
+    /// Begins to get what the image of the next start does not have on this computer yet, and gives what gets it;
+    /// `None` when nothing is missing. The session waits for it before it starts the guest, for as long as it takes,
+    /// and drops it when the user stops the start. `change` is said each time that it is further.
+    fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch>;
 
     /// Whether [`prerequisite`](Self::prerequisite) keeps the user's window manager running.
     /// The window manager tells the session when it begins and stops watching the tasks, which
@@ -8799,6 +8814,36 @@ impl Worker {
         }
     }
 
+    /// Waits until what the start reads of its image is on this computer. Nothing is asked on a clock: what gets it
+    /// says when it is further. Returns false once the start was abandoned.
+    fn wait_for_image(&mut self) -> bool {
+        let notice = self.prerequisite_notice();
+        let Some(fetch) = self.launcher.get_ready(notice) else {
+            return true;
+        };
+        while let Some(now) = fetch.now() {
+            self.report_problem(BootProblem::Getting(now));
+            match self.next_command(None) {
+                Ok(command) => {
+                    // The user asked for Android once more: so its server is asked once more too.
+                    if matches!(command, Command::Start(_)) {
+                        fetch.again();
+                    }
+                    if !self.handle_starting(command) {
+                        return false;
+                    }
+                }
+                Err(_) => {
+                    self.shutting_down = true;
+                    self.stop(StopReason::Requested);
+                    return false;
+                }
+            }
+        }
+        self.shared.set_problem(None);
+        true
+    }
+
     fn start(&mut self, reason: &str) {
         eprintln!("session: starting Android, asked by: {reason}");
         self.lifecycle.starting();
@@ -8806,7 +8851,7 @@ impl Worker {
         // The processes of the guest before are gone.
         self.graphics_waits.clear();
         self.disk_pending = false;
-        if !self.wait_for_prerequisite() {
+        if !self.wait_for_prerequisite() || !self.wait_for_image() {
             return;
         }
         // Every way of starting (an app, the tray, dsa start) comes through here.
@@ -9229,6 +9274,8 @@ impl Worker {
                 self.stop(StopReason::Requested);
                 false
             }
+            // Whoever waits for it looks again after each command.
+            Command::PrerequisiteChanged => true,
             // The boot's own connection, its end and a failed listener are handled by the
             // wait in start(); a frame or a lost channel is from a boot already stopped.
             command => {

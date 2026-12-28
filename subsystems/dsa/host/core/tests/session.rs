@@ -11,6 +11,7 @@ use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
+use dsa_host_core::direct_mapped_disk::getting::{Fetch, Gets, Getting};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_volume::VolumeChanged;
 use dsa_host_core::ime::{ImeCursor, ImeEvent};
@@ -24,8 +25,8 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestExit, GuestPower, GuestStall, Session, SessionConfig,
-    SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestPower, GuestStall, PrerequisiteChange, Session,
+    SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::test_guest::TestGuest;
@@ -43,6 +44,9 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A guest whose "processes" are a counter: three while running, none once stopped.
 #[derive(Default)]
 struct Guest {
+    /// The next start has to get something of its image first, by what is put here then.
+    has_to_get: bool,
+    gets: Option<Gets>,
     processes: usize,
     starts: usize,
     fail_start: Option<String>,
@@ -188,6 +192,16 @@ impl FakeLauncher {
 }
 
 impl TestGuest for FakeLauncher {
+    fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
+        let mut guest = self.0.lock().unwrap();
+        if !std::mem::take(&mut guest.has_to_get) {
+            return None;
+        }
+        let (fetch, gets) = Fetch::new(change);
+        guest.gets = Some(gets);
+        Some(fetch)
+    }
+
     fn can_power_off(&self) -> bool {
         self.0.lock().unwrap().can_power_off
     }
@@ -661,6 +675,53 @@ fn fr2_a_guest_is_not_started_while_what_it_cannot_run_without_is_missing() {
     let _agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(session.problem(), None);
+}
+
+#[test]
+fn x_fr37_a_start_waits_for_its_image_says_how_far_it_is_and_goes_on() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().has_to_get = true;
+    let (session, mut connector) = timed_session(launcher.clone(), SessionConfig::default());
+    session.start();
+    wait_until("the problem is reported", || session.problem().is_some());
+    let away = Getting {
+        left: Some(3 << 20),
+        is_away: true,
+    };
+    let gets = launcher.0.lock().unwrap().gets.take().unwrap();
+    gets.say(Some(away));
+    wait_until("it waits for a connection", || {
+        session.problem() == Some(BootProblem::Getting(away))
+    });
+    assert_eq!(session.state(), SessionState::Starting);
+    assert_eq!(launcher.0.lock().unwrap().starts, 0);
+    // Whoever asks for Android meanwhile has its server asked once more.
+    session.start();
+    wait_until("it is asked again", || gets.turns() == 1);
+    gets.say(None);
+    let _agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(session.problem(), None);
+}
+
+#[test]
+fn x_fr37_a_start_that_waits_for_its_image_can_be_stopped() {
+    let launcher = FakeLauncher::default();
+    launcher.0.lock().unwrap().has_to_get = true;
+    let (session, _connector) = timed_session(launcher.clone(), SessionConfig::default());
+    session.start();
+    wait_until("the problem is reported", || session.problem().is_some());
+    let gets = launcher.0.lock().unwrap().gets.take().unwrap();
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    // It is given up right after the stop, which nothing tells of.
+    let began = std::time::Instant::now();
+    while !gets.is_given_up() {
+        assert!(began.elapsed() < WAIT, "it goes on");
+        thread::yield_now();
+    }
+    assert_eq!(session.problem(), None);
+    assert_eq!(launcher.0.lock().unwrap().starts, 0);
 }
 
 #[test]

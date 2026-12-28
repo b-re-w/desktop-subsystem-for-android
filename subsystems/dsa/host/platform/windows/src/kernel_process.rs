@@ -44,13 +44,14 @@ use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::BootSigns;
 use dsa_host_core::device_names as device;
+use dsa_host_core::direct_mapped_disk::getting::Fetch;
 use dsa_host_core::graphics_memory::{data_window, DataWindow};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_protocol::auth::BootSecret;
 use dsx_memory::host_facts::HostFacts;
@@ -144,6 +145,9 @@ pub type BootconfigSource = Box<dyn FnMut(&KernelGuest) -> String + Send>;
 /// Checked before each start: the reason the guest cannot start yet, or `None`.
 pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
 
+/// Gets what the image of the next start does not have here yet ([`GuestLauncher::get_ready`]).
+pub type GetReady = Box<dyn FnMut(PrerequisiteChange) -> Option<Fetch> + Send>;
+
 /// What one start boots: the guest, the folders of its disks, and what the bootconfig says of
 /// how the image was checked.
 pub struct KernelBoot {
@@ -176,6 +180,8 @@ pub struct KernelLauncher {
     bootconfig: BootconfigSource,
     /// What Android cannot run without, which the session asks for: the user's window manager.
     prerequisite: Option<Prerequisite>,
+    /// Gets what the image of the next start does not have here yet.
+    get_ready: Option<GetReady>,
     /// Where the data disk's key comes from: none, and a start whose image names that disk
     /// fails.
     data_disk_key: Option<DataDiskKey>,
@@ -459,6 +465,7 @@ impl KernelLauncher {
             config,
             bootconfig,
             prerequisite: None,
+            get_ready: None,
             data_disk_key: None,
             shares: None,
             graphics: graphics_window(None),
@@ -535,6 +542,12 @@ impl KernelLauncher {
     /// provide that, and says what is missing, if anything. Android does not start without it.
     pub fn with_prerequisite(mut self, prerequisite: Prerequisite) -> KernelLauncher {
         self.prerequisite = Some(prerequisite);
+        self
+    }
+
+    /// Has `get_ready` get what the image of each start does not have on this computer yet, before that start.
+    pub fn with_get_ready(mut self, get_ready: GetReady) -> KernelLauncher {
+        self.get_ready = Some(get_ready);
         self
     }
 
@@ -816,6 +829,10 @@ impl GuestLauncher for KernelLauncher {
     /// and goings from the window manager itself.
     fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
         true
+    }
+
+    fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
+        self.get_ready.as_mut().and_then(|get| get(change))
     }
 
     fn keeps_window_manager(&self) -> bool {

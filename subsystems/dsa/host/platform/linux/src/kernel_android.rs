@@ -143,9 +143,10 @@ pub(crate) fn create(
     let by_service = is_root() && uid != 0;
 
     let image_restart = Arc::<ImageRestart>::default();
-    let next_boot = HostedBoot {
+    let next_boot = Arc::new(HostedBoot {
         id: user.to_owned(),
         host_user: uid.to_string(),
+        next: Default::default(),
         store: updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
@@ -161,6 +162,10 @@ pub(crate) fn create(
         data_disk_size_gb: config.data_disk_size_gb,
         make_sparse: sparse_already,
         volume_bytes,
+    });
+    let get_ready = {
+        let (boot, access) = (Arc::clone(&next_boot), Arc::clone(&access));
+        Box::new(move |change| boot.get_ready(Some(&access), change))
     };
     eprintln!("{}", next_boot.verifier.describe_key());
     // What this computer says it is, with what the user chose, read at each start.
@@ -284,6 +289,7 @@ pub(crate) fn create(
     )
     .with_shares(shares.clone())
     .with_pieces(place(&served, PIECES), by_service)
+    .with_get_ready(get_ready)
     .with_data_disk_key({
         let keys = crate::host_services::root_keys(&config.settings_dir(), &account);
         Box::new(move || {

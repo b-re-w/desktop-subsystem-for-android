@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use dsa_protocol::auth::BootSecret;
 
+use crate::direct_mapped_disk::getting::Fetch;
 use crate::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 
 /// A [`GuestLauncher`] for a test, which only has to start and stop.
@@ -77,6 +78,11 @@ pub trait TestGuest: Send + 'static {
     fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
         let _ = change;
         false
+    }
+
+    fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
+        let _ = change;
+        None
     }
 
     fn keeps_window_manager(&self) -> bool {
@@ -184,6 +190,10 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn notify_prerequisite(&mut self, change: PrerequisiteChange) -> bool {
         TestGuest::notify_prerequisite(self, change)
+    }
+
+    fn get_ready(&mut self, change: PrerequisiteChange) -> Option<Fetch> {
+        TestGuest::get_ready(self, change)
     }
 
     fn keeps_window_manager(&self) -> bool {

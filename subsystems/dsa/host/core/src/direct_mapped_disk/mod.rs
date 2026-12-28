@@ -23,6 +23,7 @@
 pub mod bundles;
 pub mod coming;
 pub mod disk;
+pub mod getting;
 mod known;
 pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
@@ -257,6 +258,8 @@ pub enum Failure {
     /// The disk has too little room for it. What was written of it was removed, so that it keeps
     /// no room either.
     NoRoom(MissingRoom),
+    /// Nobody can be asked for what is missing of it now: the computer has no connection, or the server is away.
+    Away(String),
     /// The copy cannot be made: the image, the disk, or this host's format.
     Failed(String),
 }
@@ -281,7 +284,9 @@ impl std::fmt::Display for Failure {
         match self {
             Failure::Stopped => write!(f, "stopped before it was done"),
             Failure::NoRoom(room) => write!(f, "it needs {room}"),
-            Failure::Mismatch(why) | Failure::Failed(why) => write!(f, "{why}"),
+            Failure::Mismatch(why) | Failure::Away(why) | Failure::Failed(why) => {
+                write!(f, "{why}")
+            }
         }
     }
 }

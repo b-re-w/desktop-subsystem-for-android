@@ -280,6 +280,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
         host_user: name.to_string(),
+        next: Default::default(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),

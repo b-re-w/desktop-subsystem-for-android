@@ -9,11 +9,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::addon_disk::{AddonDisk, AttachedAddons};
 use crate::backup::FileAccess;
 use crate::direct_mapped_disk::coming::{is_in_pieces, Coming};
+use crate::direct_mapped_disk::getting::Fetch;
 use crate::direct_mapped_disk::worker::DirectMappedImages;
 use crate::file_write::sync_folder;
 use crate::hosted_boot::{
@@ -21,6 +22,7 @@ use crate::hosted_boot::{
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
+use crate::session::PrerequisiteChange;
 use crate::update::current::{image_to_boot, CurrentImage};
 use crate::verified_boot::{BootImage, ComingDisk, MappedCopy, VerifiedBoot, Verifier};
 use dsx_files::folder::{set_length, Bringing};
@@ -73,6 +75,8 @@ pub struct HostedBoot {
     pub id: String,
     /// The user's identifier on the host.
     pub host_user: String,
+    /// The image of the start that is about to come, which [`HostedBoot::get_ready`] chose.
+    pub next: Mutex<Option<CurrentImage>>,
     pub store: Option<Arc<crate::update::store::ImageStore>>,
     /// What this user's start was decided to boot, and where each boot says what it boots. It is
     /// the one their [`UpdatingAndroid`](crate::update::service::UpdatingAndroid) has.
@@ -104,7 +108,12 @@ impl HostedBoot {
     /// user's own rights, so its files are theirs and nothing in their folder leads this process
     /// anywhere they could not go. The image and the checks of it are this process's own.
     pub fn boot_as(&self, as_user: Option<&FileAccess>) -> Result<KernelImage, String> {
-        let current = self.image_for(as_user)?;
+        // The image that this start waited for, unless it is gone since.
+        let waited = self.next.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let current = match waited.filter(|image| image.dir.is_dir()) {
+            Some(image) => image,
+            None => self.image_for(as_user)?,
+        };
         let version = current
             .version
             .clone()
@@ -217,6 +226,23 @@ impl HostedBoot {
     /// The image this start boots. The one before a new image stands in for it only while it can
     /// read the user's data: a new image of a newer Android that ran here has made that data its
     /// own, and then only the new image will do.
+    /// Gets what the next start reads of its image, when that comes in pieces and not all is there. `changed` is
+    /// said as it goes on. Whatever else is wrong with the image, the start itself says.
+    pub fn get_ready(
+        &self,
+        as_user: Option<&FileAccess>,
+        changed: PrerequisiteChange,
+    ) -> Option<Fetch> {
+        let image = self.image_for(as_user).ok()?;
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let image = next.insert(image);
+        let version = image.version.as_deref()?;
+        if !is_in_pieces(&image.dir) {
+            return None;
+        }
+        (self.images).get_ready(version, &image.dir, &self.host_user, changed)
+    }
+
     fn image_for(&self, as_user: Option<&FileAccess>) -> Result<CurrentImage, String> {
         let decided = self.image_restart.take_decided();
         let image = |decided: Option<&str>| {
@@ -481,6 +507,7 @@ mod tests {
         let boot = HostedBoot {
             id: "test".into(),
             host_user: String::new(),
+            next: Mutex::default(),
             store: Some(Arc::new(store)),
             image_restart: Arc::default(),
             configured: None,

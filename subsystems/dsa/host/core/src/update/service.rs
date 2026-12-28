@@ -555,13 +555,14 @@ impl Boot for SessionBoot {
             // then an agent that never connects): the event is not sent again for it.
             if session.state() == SessionState::Stalled {
                 match session.problem() {
-                    Some(BootProblem::Prerequisite(_)) | None => {}
+                    None => {}
+                    Some(problem) if problem.is_before_the_guest() => {}
                     Some(problem) => return Err(problem.to_string()),
                 }
             }
             // What the guest cannot run without being missing says nothing about the image, so
             // the time on trial starts again once it is there.
-            if matches!(session.problem(), Some(BootProblem::Prerequisite(_))) {
+            if (session.problem()).is_some_and(|problem| problem.is_before_the_guest()) {
                 deadline = Instant::now() + timeout;
             }
             let left = deadline
@@ -584,7 +585,8 @@ impl Boot for SessionBoot {
                 Ok(event) if event.state == SessionState::Active => return Ok(()),
                 Ok(event) if event.state == SessionState::Stalled => match session.problem() {
                     // Not the image's fault; the same when it moved on again in between.
-                    Some(BootProblem::Prerequisite(_)) | None => {}
+                    None => {}
+                    Some(problem) if problem.is_before_the_guest() => {}
                     Some(problem) => return Err(problem.to_string()),
                 },
                 Ok(event) if event.state == SessionState::Stopped => {

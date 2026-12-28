@@ -345,6 +345,7 @@ pub fn create_user_android(
     let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
         host_user: sid.to_string(),
+        next: Default::default(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.configured_image_dir(),
@@ -366,12 +367,14 @@ pub fn create_user_android(
     };
     eprintln!("{}", boot.verifier.describe_key());
     let (store, key_owner) = (settings_store(config), sid.to_string());
-    let next_boot = HostedBoot {
+    let next_boot = Arc::new(HostedBoot {
         boot,
         settings: Arc::clone(&store),
         user: key_owner.clone(),
         rights,
-    };
+    });
+    let its = Arc::clone(&next_boot);
+    let get_ready = Box::new(move |change| its.boot.get_ready(its.rights.as_ref(), change));
     let keys_owner = sid.to_string();
     let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
     // What this PC says it is, with what the user chose, read at each start: Android reads it
@@ -435,7 +438,8 @@ pub fn create_user_android(
     .with_ends(ends)
     .with_data_disk_key(data_disk_key)
     .with_graphics_cap(config.graphics_shared_memory_mb)
-    .with_shares(Arc::clone(&shares));
+    .with_shares(Arc::clone(&shares))
+    .with_get_ready(get_ready);
     let launcher = match guest_files {
         // The server of its files ends then, unless a program has one open.
         Some(files) => {

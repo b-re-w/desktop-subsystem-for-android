@@ -421,6 +421,7 @@ impl Store {
             io::ErrorKind::InvalidData => Failure::Mismatch(format!(
                 "what its server has is not what its image.json says: {why}"
             )),
+            io::ErrorKind::NetworkUnreachable => Failure::Away(why.to_string()),
             _ => Failure::Failed(format!(
                 "{} of the {} MiB that a start needs are here, and the rest did not come: {why}",
                 done >> 20,
