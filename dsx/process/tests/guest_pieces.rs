@@ -27,7 +27,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dsx_files::bytes::Bytes;
 #[cfg(any(windows, target_os = "linux"))]
@@ -286,9 +286,11 @@ fn ended_program(by_touch: bool) -> Vec<u8> {
     it.end()
 }
 
-/// The program has a page of "second" as its memory, says [`WAITS`], and for some seconds finds in it, as in what
-/// it reads of the file, what is there, whatever the host does with the piece.
-fn going_program() -> Vec<u8> {
+/// The program has a page of "second" as its memory, says [`WAITS`], and `rounds` times finds in it, as in what it
+/// reads of the file, what is there, whatever the host does with the piece. It sleeps for a tenth of a second before
+/// each when `sleeps`. The numbers of a round's steps have a hundred more for each round: 1242 is step 42 of the
+/// twelfth.
+fn going_program(rounds: u64, sleeps: bool) -> Vec<u8> {
     let mut it = begun();
     let text = format!("{WAITS}\n");
     let text_at = put(&mut it.data, text.as_bytes());
@@ -298,15 +300,17 @@ fn going_program() -> Vec<u8> {
     steps.read(second);
     steps.expect(FILLED.into(), 41);
     steps.call(number::WRITE, &[1, text_at, text.len() as u64]);
-    let mut again = Steps::default();
-    again.call(number::NANOSLEEP, &[tenth, 0]);
-    again.read(second);
-    again.expect(FILLED.into(), 42);
-    again.write(to, 0);
-    reads(&mut again, SECOND, to, 8, 43);
-    again.read(to);
-    again.expect(FILLED.into(), 44);
-    steps.times(50, &again);
+    for round in 1..=rounds {
+        if sleeps {
+            steps.call(number::NANOSLEEP, &[tenth, 0]);
+        }
+        steps.read(second);
+        steps.expect(FILLED.into(), round * 100 + 42);
+        steps.write(to, 0);
+        reads(steps, SECOND, to, 8, round * 100 + 43);
+        steps.read(to);
+        steps.expect(FILLED.into(), round * 100 + 44);
+    }
     it.end()
 }
 
@@ -416,7 +420,16 @@ fn run_in(
     let _ = run.wait();
     offered.end();
     if let Some((_, step)) = said.lines().find_map(|line| line.split_once(WRONG)) {
-        panic!("{WRONG}{step}: its status is the number of the error the step had");
+        // The program ends with what it found taken from 0 (`Steps::fail`), as the kernel says in turn.
+        let ended = said.split_once("exitcode=0x").map(|(_, rest)| rest);
+        let ended = ended.and_then(|rest| u32::from_str_radix(rest.get(..8)?, 16).ok());
+        match ended.map(|status| (status >> 8) as u8) {
+            Some(status) => panic!(
+                "{WRONG}{step}: it found {:#04x}, or it was error {status}",
+                status.wrapping_neg()
+            ),
+            None => panic!("{WRONG}{step}, and the kernel did not say what it ended with"),
+        }
     }
     let end = format!(
         "Attempted to kill init! exitcode=0x{:08x}",
@@ -629,7 +642,7 @@ fn x_fr36_a_program_that_the_host_ends_as_it_touches_a_piece_leaves_nothing_in_t
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
     let (tell, told) = channel();
-    let program = going_program();
+    let program = going_program(50, true);
     let pieces = run("goes", &program, move |_, by| {
         let piece = piece_of(SECOND);
         // The program has it, so nobody takes it who asks for what is unused.
@@ -648,6 +661,34 @@ fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
         pieces.has(piece_of(SECOND)),
         "the program read it after that"
     );
+}
+
+/// As above, where nobody waits in between: the piece is to go at any moment of its coming again.
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+fn x_fr38_a_piece_that_is_to_go_just_as_it_comes_is_never_found_empty() {
+    let (tell, told) = channel();
+    let program = going_program(300, false);
+    let pieces = run("goes-at-once", &program, move |_, by| {
+        let piece = piece_of(SECOND);
+        let mut went = 0;
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            match by.pieces().has(piece) {
+                // The kernel's process ends before that with the program, and the file with it.
+                true => match by.leave(&[piece], false) {
+                    Ok(gone) => went += gone.len(),
+                    Err(_) => break,
+                },
+                false => std::thread::yield_now(),
+            }
+        }
+        tell.send(went).unwrap();
+    });
+    let went = told.recv().unwrap();
+    println!("it went {went} times");
+    assert!(went > 1);
+    drop(pieces);
 }
 
 /// A volume of this computer that is soon full, for as long as this is there.
