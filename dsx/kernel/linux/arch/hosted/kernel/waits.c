@@ -346,6 +346,8 @@ static void say(const struct record *record)
 #define SAID	64
 /* A named thread's wait of this and more is said with what it goes back to, however many came after it. */
 #define SAID_ALWAYS	(50 * NSEC_PER_MSEC)
+/* How many lines each of those has, the last ones before its end. */
+#define SAID_EACH	24
 
 /* How many causes of waits are told apart in one answer, and how many of them are said. */
 #define CAUSES	256
@@ -426,37 +428,27 @@ static void say_causes(unsigned int first, unsigned int end)
 	kvfree(causes);
 }
 
-/*
- * The waits of `least` and more of the named threads from `first` to `end`, and what they go back to: the
- * last SAID of these. Returns how many lines that were.
- */
-static unsigned int say_waits(unsigned int first, unsigned int end, u64 least)
+/* Says the last `most` of the records from `from` to `end` that are to be said, and returns how many. */
+static unsigned int say_marked(unsigned int from, unsigned int end, unsigned int most)
 {
 	unsigned int at, lines = 0, many = 0;
 
-	for (at = first; at < end; at++) {
-		if (!smp_load_acquire(&records[at].ended) || !is_named(&records[at].who) ||
-		    records[at].ended - records[at].began < least)
-			continue;
-		records[at].step = 1;
-		look_into(at, 1);
-	}
-	/* What was said before is said again where a wait of now goes back to it. */
-	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++)
+	for (at = from; at < end; at++)
 		many += !!records[at].step;
-	for (at = first > BEHIND ? first - BEHIND : 0; at < end; at++) {
+	for (at = from; at < end; at++) {
 		if (!records[at].step)
 			continue;
-		if (many-- <= SAID) {
+		if (many-- <= most) {
 			say(&records[at]);
-			/* The log keeps less than this may be, so its readers catch up. */
-			if (++lines % 32 == 0) {
-				console_lock();
-				console_unlock();
-				cond_resched();
-			}
+			lines++;
 		}
 		records[at].step = 0;
+	}
+	/* The log keeps less than all of these may be, so its readers catch up. */
+	if (lines) {
+		console_lock();
+		console_unlock();
+		cond_resched();
 	}
 	return lines;
 }
@@ -464,11 +456,28 @@ static unsigned int say_waits(unsigned int first, unsigned int end, u64 least)
 /* The records from `first` on, up to the ones that are there now. Returns where those end. */
 static unsigned int say_from(unsigned int first)
 {
-	unsigned int end = min_t(unsigned int, atomic_read(&made), RECORDS), lines;
+	unsigned int at, end = min_t(unsigned int, atomic_read(&made), RECORDS), lines = 0;
 
 	say_causes(first, end);
-	lines = say_waits(first, end, SAID_ALWAYS);
-	lines += say_waits(first, end, 0);
+	/* Each long one by itself: one that lasted for seconds would leave no room for the others. */
+	for (at = first; at < end; at++) {
+		const struct record *record = &records[at];
+		u64 ended = smp_load_acquire(&record->ended);
+
+		if (!ended || ended - record->began < SAID_ALWAYS || !is_named(&record->who))
+			continue;
+		records[at].step = 1;
+		look_into(at, 1);
+		lines += say_marked(at > BEHIND ? at - BEHIND : 0, at + 1, SAID_EACH);
+	}
+	for (at = first; at < end; at++) {
+		if (!smp_load_acquire(&records[at].ended) || !is_named(&records[at].who))
+			continue;
+		records[at].step = 1;
+		look_into(at, 1);
+	}
+	/* What was said before is said again where a wait of now goes back to it. */
+	lines += say_marked(first > BEHIND ? first - BEHIND : 0, end, SAID);
 	pr_info("hosted_waits: %u lines of %u records%s; named threads also waited %lld times for less than %llu us, %lld us in all\n",
 		lines, end - first, end == RECORDS ? ", and there was no room for more" : "",
 		atomic64_read(&short_times), div_u64(LEAST, NSEC_PER_USEC),
