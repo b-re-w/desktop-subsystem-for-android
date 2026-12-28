@@ -61,6 +61,7 @@
 //! - `stand_in`: the process beside an app on Linux that finishes the kernel's work in its compartment
 //!   when the app has ended or stands still.
 //! - [`getting`]: how far it is with what a guest's start still gets of its system.
+//! - [`maintenance`]: one run of a subsystem's program that the host's own scheduler makes, on a day.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
@@ -239,6 +240,8 @@ pub mod link_listener;
 pub mod localhost;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod localhost_ports;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod maintenance;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
