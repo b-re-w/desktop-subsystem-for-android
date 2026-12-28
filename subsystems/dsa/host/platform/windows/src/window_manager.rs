@@ -13,21 +13,25 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::window_manager::WindowManagerHost;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use dsa_host_core::window_manager::{Changed, Followed, NotStarted, WindowManagerHost};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTSActive, WTSConnected, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
-    WTSQueryUserToken, WTS_SESSION_INFOW,
+    ProcessIdToSessionId, WTSActive, WTSConnected, WTSDisconnected, WTSEnumerateSessionsW,
+    WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
+    CreateProcessAsUserW, GetProcessId, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
 };
 
-use crate::app_window::launch::{pipe_exists, run_in_background, window_manager_path};
+use crate::app_window::launch::{pipe_exists, window_manager_path, WINDOW_MANAGER_NAME};
 use crate::compositor::current_session;
 use crate::compositor::hosts::pipe_name;
 use crate::pipe::{current_user_sid, OwnedHandle};
+use crate::scm::SignIns;
 use dsx_base::user::sessions_of;
 
 /// Starts the window manager at `program` in every session someone is signed in to, as that
@@ -203,18 +207,30 @@ fn start_in_session(
 /// The window manager of the user with SID `sid`.
 pub struct UserWindowManager {
     sid: String,
+    /// Says when the one that runs ends.
+    followed: Followed,
+    /// Says when somebody signs in, while the user has not.
+    signs_in: Option<SignIns>,
 }
 
 impl UserWindowManager {
     pub fn new(sid: &str) -> UserWindowManager {
         UserWindowManager {
             sid: sid.to_string(),
+            followed: Followed::default(),
+            signs_in: None,
         }
     }
 
     /// Whether this process runs as the user, as `dsa-hostd serve` by hand does.
     fn is_own_user(&self) -> bool {
         current_user_sid().is_ok_and(|own| own == self.sid)
+    }
+
+    /// Hears of the end of `started`, which holds the process until then.
+    fn follow(&mut self, started: &OwnedHandle) {
+        // SAFETY: a process that is open.
+        self.followed.follow(unsafe { GetProcessId(started.0) });
     }
 
     fn program(&self) -> Result<PathBuf, String> {
@@ -226,25 +242,47 @@ impl UserWindowManager {
 
 impl WindowManagerHost for UserWindowManager {
     fn running(&mut self) -> bool {
-        match sessions_of(&self.sid) {
-            Ok(sessions) => sessions
-                .iter()
-                .any(|session| pipe_exists(&pipe_name(session.id))),
-            Err(_) => self.is_own_user() && pipe_exists(&pipe_name(current_session())),
+        let serves = |session: &u32| pipe_exists(&pipe_name(*session));
+        let session = match sessions_of(&self.sid) {
+            Ok(sessions) => sessions.iter().map(|session| session.id).find(serves),
+            Err(_) => self.is_own_user().then(current_session).filter(serves),
+        };
+        let Some(session) = session else {
+            return false;
+        };
+        self.signs_in = None;
+        // Whoever signs in has one that this service did not start.
+        if !self.followed.is_there() {
+            match process_in(session, WINDOW_MANAGER_NAME) {
+                Some(process) => self.followed.follow(process),
+                None => eprintln!("window manager: its process in session {session} is not found"),
+            }
         }
+        true
     }
 
-    fn start(&mut self) -> Result<(), String> {
-        let program = self.program()?;
+    fn tell(&mut self, changed: Changed) {
+        self.followed.tell(changed);
+    }
+
+    fn start(&mut self) -> Result<(), NotStarted> {
+        let program = self.program().map_err(NotStarted::Failed)?;
+        let not_run = |error: io::Error| {
+            NotStarted::Failed(format!("could not run {}: {error}", program.display()))
+        };
         let sessions = match sessions_of(&self.sid) {
             Ok(sessions) => sessions,
             // Not SYSTEM: it can start a program only as itself.
-            Err(_) if self.is_own_user() => return run_in_background(&program, ""),
+            Err(_) if self.is_own_user() => {
+                let started = start_own(&program, "").map_err(not_run)?;
+                self.follow(&started);
+                return Ok(());
+            }
             Err(error) => {
-                return Err(format!(
+                return Err(NotStarted::Failed(format!(
                     "this service may not start programs in another user's session ({error}); \
                      run it as the installed service"
-                ))
+                )))
             }
         };
         let Some(session) = sessions
@@ -252,13 +290,60 @@ impl WindowManagerHost for UserWindowManager {
             .find(|session| session.active)
             .or(sessions.first())
         else {
-            return Err(
+            if self.signs_in.is_none() {
+                self.signs_in = Some(crate::scm::on_sign_in(self.followed.changed()));
+            }
+            return Err(NotStarted::NobodySignedIn(
                 "you have no signed-in Windows session on this computer. Android waits until \
                  you sign in, or stop it with `dsa stop`"
                     .to_string(),
-            );
+            ));
         };
-        run_in_session(&session.token, &program)
-            .map_err(|error| format!("could not run {}: {error}", program.display()))
+        let started = start_in_session(&session.token, &program, "").map_err(not_run)?;
+        self.follow(&started);
+        Ok(())
+    }
+}
+
+/// The process of the program with the file name `name` in the session `session`, if one runs there.
+fn process_in(session: u32, name: &str) -> Option<u32> {
+    // SAFETY: a list of the processes of this moment, which is closed below.
+    let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if list == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let list = OwnedHandle(list);
+    // SAFETY: plain data, for which zero is a value.
+    let mut one: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    one.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: a list that is open and a record that says its size.
+    let mut more = unsafe { Process32FirstW(list.0, &mut one) } != 0;
+    while more {
+        let length = one.szExeFile.iter().position(|&unit| unit == 0);
+        let file = String::from_utf16_lossy(&one.szExeFile[..length.unwrap_or(0)]);
+        let mut its = 0u32;
+        if file.eq_ignore_ascii_case(name)
+            // SAFETY: writes the local.
+            && unsafe { ProcessIdToSessionId(one.th32ProcessID, &mut its) } != 0
+            && its == session
+        {
+            return Some(one.th32ProcessID);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(list.0, &mut one) } != 0;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr3_the_window_manager_of_a_session_is_found_by_its_program() {
+        let own = std::env::current_exe().unwrap();
+        let name = own.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(process_in(current_session(), &name).is_some());
+        assert_eq!(process_in(current_session(), "no such program.exe"), None);
     }
 }

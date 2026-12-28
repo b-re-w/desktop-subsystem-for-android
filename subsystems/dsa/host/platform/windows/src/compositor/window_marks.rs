@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::window_names::DSA_WINDOW_NAMES;
 
 pub use dsx_window::compositor::window_marks::*;
+use dsx_window::widget_windows::ScreenRect;
 
 /// The class of every DSA task window.
 pub const TASK_WINDOW_CLASS: &str = DSA_WINDOW_NAMES.task_window_class;
@@ -41,6 +42,11 @@ pub fn task_windows() -> Vec<(isize, i32)> {
 /// The DSA window of task `task_id`, when one is open.
 pub fn task_window(task_id: i32) -> Option<isize> {
     task_window_of(&DSA_WINDOW_NAMES, task_id)
+}
+
+/// Where the DSA window of task `task_id` is on the desktop, while the user can see it.
+pub fn seen_at(task_id: i32) -> Option<ScreenRect> {
+    seen_at_of(&DSA_WINDOW_NAMES, task_id)
 }
 
 /// Tells the DSA window of task `task_id` that a press is coming at `point` in guest pixels.

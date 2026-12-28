@@ -444,9 +444,8 @@ pub fn create_user_android(
         None => launcher,
     };
     let launcher = if config.keep_window_manager {
-        let mut keeper =
-            WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
-        launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
+        let keeper = WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
+        launcher.with_prerequisite(Box::new(keeper))
     } else {
         launcher
     };

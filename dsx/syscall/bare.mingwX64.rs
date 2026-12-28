@@ -86,6 +86,171 @@ impl Stopper {
     }
 }
 
+/// The same, for whoever interrupts its processor.
+#[derive(Clone)]
+pub struct Raiser(Stopper);
+
+impl Raiser {
+    pub fn raise(&self, vector: u8) -> Result<()> {
+        // Held until the call is over, as for a stop.
+        let partition = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(partition) = *partition else {
+            return Ok(());
+        };
+        // A fixed one, at an edge, for the processor whose controller has the number 0.
+        let interrupt = WHV_INTERRUPT_CONTROL {
+            _bitfield: 0,
+            Destination: 0,
+            Vector: vector.into(),
+        };
+        // SAFETY: the partition is there, any thread may ask for this, and the length is the structure's.
+        check("WHvRequestInterrupt", unsafe {
+            WHvRequestInterrupt(
+                partition,
+                &interrupt,
+                size_of::<WHV_INTERRUPT_CONTROL>() as u32,
+            )
+        })
+    }
+}
+
+/// What the platform's emulator of single instructions calls back with: whose instruction it is, and who answers.
+struct Emulated<'e, 'a> {
+    partition: WHV_PARTITION_HANDLE,
+    pool: &'a Pool,
+    page: u64,
+    registers: &'e mut crate::bare::Registers<'a>,
+}
+
+/// The platform's emulator, which does an instruction that reads or writes a device's registers.
+struct Emulator(*mut c_void);
+
+const DONE: i32 = 0;
+const NOT_DONE: i32 = 0x8000_4005_u32 as i32;
+
+impl Emulator {
+    fn new() -> Result<Self> {
+        let callbacks = WHV_EMULATOR_CALLBACKS {
+            Size: size_of::<WHV_EMULATOR_CALLBACKS>() as u32,
+            Reserved: 0,
+            WHvEmulatorIoPortCallback: Some(Self::port),
+            WHvEmulatorMemoryCallback: Some(Self::memory),
+            WHvEmulatorGetVirtualProcessorRegisters: Some(Self::get),
+            WHvEmulatorSetVirtualProcessorRegisters: Some(Self::set),
+            WHvEmulatorTranslateGvaPage: Some(Self::translate),
+        };
+        let mut emulator = std::ptr::null_mut();
+        // SAFETY: the callbacks are there for as long as the program is, and there is room for the handle.
+        check("WHvEmulatorCreateEmulator", unsafe {
+            WHvEmulatorCreateEmulator(&callbacks, &mut emulator)
+        })?;
+        Ok(Self(emulator))
+    }
+
+    /// No instruction does both, and one of a port never comes here.
+    unsafe extern "system" fn port(_: *const c_void, _: *mut WHV_EMULATOR_IO_ACCESS_INFO) -> i32 {
+        NOT_DONE
+    }
+
+    unsafe extern "system" fn memory(
+        context: *const c_void,
+        access: *mut WHV_EMULATOR_MEMORY_ACCESS_INFO,
+    ) -> i32 {
+        // SAFETY: the call that this one is in has nothing else use what it gave as the context, and the access is the
+        // emulator's own.
+        let (it, access) = unsafe { (&mut *context.cast_mut().cast::<Emulated>(), &mut *access) };
+        let is_write = access.Direction != 0;
+        let len = usize::from(access.AccessSize).min(8);
+        let place = access.GpaAddress.wrapping_sub(it.page);
+        if place < PAGE {
+            let [a, b, c, d, ..] = access.Data;
+            let value = is_write.then_some(u32::from_le_bytes([a, b, c, d]));
+            let answer = (it.registers)(place, value);
+            if !is_write {
+                access.Data = u64::from(answer).to_le_bytes();
+            }
+            return DONE;
+        }
+        let done = match is_write {
+            true => it.pool.write(access.GpaAddress, &access.Data[..len]),
+            false => it.pool.read(access.GpaAddress, &mut access.Data[..len]),
+        };
+        done.map_or(NOT_DONE, |()| DONE)
+    }
+
+    unsafe extern "system" fn get(
+        context: *const c_void,
+        names: *const WHV_REGISTER_NAME,
+        count: u32,
+        values: *mut WHV_REGISTER_VALUE,
+    ) -> i32 {
+        // SAFETY: as above, and the names and the room for the values are the emulator's.
+        unsafe {
+            let it = &*context.cast::<Emulated>();
+            WHvGetVirtualProcessorRegisters(it.partition, 0, names, count, values)
+        }
+    }
+
+    unsafe extern "system" fn set(
+        context: *const c_void,
+        names: *const WHV_REGISTER_NAME,
+        count: u32,
+        values: *const WHV_REGISTER_VALUE,
+    ) -> i32 {
+        // SAFETY: as above.
+        unsafe {
+            let it = &*context.cast::<Emulated>();
+            WHvSetVirtualProcessorRegisters(it.partition, 0, names, count, values)
+        }
+    }
+
+    unsafe extern "system" fn translate(
+        context: *const c_void,
+        address: u64,
+        flags: WHV_TRANSLATE_GVA_FLAGS,
+        result: *mut WHV_TRANSLATE_GVA_RESULT_CODE,
+        at: *mut u64,
+    ) -> i32 {
+        let mut found = WHV_TRANSLATE_GVA_RESULT::default();
+        // SAFETY: as above, with room for the two results.
+        unsafe {
+            let it = &*context.cast::<Emulated>();
+            let code = WHvTranslateGva(it.partition, 0, address, flags, &mut found, at);
+            *result = found.ResultCode;
+            code
+        }
+    }
+
+    /// Does the instruction that left for `access`. Whether it could.
+    fn does(
+        &self,
+        mut with: Emulated<'_, '_>,
+        stood: &WHV_VP_EXIT_CONTEXT,
+        access: &WHV_MEMORY_ACCESS_CONTEXT,
+    ) -> Result<bool> {
+        let mut status = WHV_EMULATOR_STATUS::default();
+        // SAFETY: the context is what the callbacks take it for, and all of it outlives the call.
+        check("WHvEmulatorTryMmioEmulation", unsafe {
+            WHvEmulatorTryMmioEmulation(
+                self.0,
+                (&raw mut with).cast_const().cast(),
+                stood,
+                access,
+                &mut status,
+            )
+        })?;
+        // SAFETY: any bits are a number. The lowest one says that it was done.
+        Ok(unsafe { status.AsUINT32 } & 1 != 0)
+    }
+}
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own.
+        unsafe { WHvEmulatorDestroyEmulator(self.0) };
+    }
+}
+
 impl Drop for Partition {
     fn drop(&mut self) {
         let stopper = &self.1 .0;
@@ -112,6 +277,8 @@ pub struct Bare<'a> {
     counts: Counts,
     /// The top of the stack as it was last asked for.
     seen: Cell<u64>,
+    /// The page of a device's registers, and who answers there.
+    registers: Option<(u64, crate::bare::Registers<'a>, Emulator)>,
 }
 
 /// A fault whose handler the processor was sent to, and where the code stood.
@@ -188,11 +355,25 @@ impl<'a> Bare<'a> {
             all: false,
             counts: Counts::default(),
             seen: Cell::new(0),
+            registers: None,
         })
     }
 
     pub fn stopper(&self) -> Result<Stopper> {
         Ok(self.partition.1.clone())
+    }
+
+    pub fn memory(&self) -> u64 {
+        self.pool.len()
+    }
+
+    pub fn answers(&mut self, page: u64, registers: crate::bare::Registers<'a>) -> Result<()> {
+        self.registers = Some((page, registers, Emulator::new()?));
+        Ok(())
+    }
+
+    pub fn raiser(&self) -> Raiser {
+        Raiser(self.partition.1.clone())
     }
 
     pub fn counts(&self) -> Counts {
@@ -544,6 +725,23 @@ impl<'a> Bare<'a> {
                         let write = access.AccessInfo.AsUINT32 & 3 == 1;
                         let (from, at) = (at, access.Gpa);
                         let page = at - at % PAGE;
+                        let device = self.registers.as_mut();
+                        if let Some((page, registers, emulator)) =
+                            device.filter(|(device, ..)| *device == page)
+                        {
+                            let with = Emulated {
+                                partition: self.partition.0,
+                                pool: self.pool,
+                                page: *page,
+                                registers,
+                            };
+                            if emulator.does(with, &context.VpContext, access)? {
+                                continue;
+                            }
+                            return Ok(Left::Broken(format!(
+                                "the code at {from:#x} uses a device's registers in a way that is not known here"
+                            )));
+                        }
                         let is_looked_at = match self.all {
                             true => page < self.pool.len(),
                             false => self.looked_at.contains(&page),

@@ -1036,6 +1036,32 @@ fn nfr5_what_a_process_is_with_is_told_without_waiting_for_it() {
     assert!(watch.wait().is_ok());
 }
 
+/// The kernel is done with a process that somebody waits for, such as whoever gives memory back that the process
+/// has. The wait ends with that and not with the process, which the host may still take apart.
+#[test]
+fn x_nfr2_a_wait_for_a_process_that_is_over_ends_before_the_host_took_it_apart() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    let input = child.stdin.take();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
+    let controls = Controls::new(channel.clone(), watch.child().clone());
+    std::thread::scope(|scope| {
+        let settles = scope.spawn(|| controls.settle());
+        assert_eq!(channel.request(Request::Spawned), Some(Reply::Apply));
+        controls.over();
+        // The process is there still: only its input ends it.
+        assert!(!settles.join().unwrap());
+        assert!(!controls.is_there());
+        assert!(
+            controls.is_over(),
+            "who waited cannot tell that it may still run"
+        );
+        assert!(!controls.settle(), "it is asked for nothing more");
+    });
+    drop(input);
+    assert!(watch.wait().is_ok());
+}
+
 /// The kernel gives memory back to the host, and a process whose queue is full is asked to apply what
 /// is there. While it is at that, the last user of its address space goes, and the kernel zeroes the
 /// queues that are its own again for the next process, as a fork does.

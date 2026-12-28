@@ -22,7 +22,12 @@ fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
     use dsa_host_linux::compositor::session;
+    use dsa_host_linux::interface_language::ui_language;
 
+    // A notification of the desktop's is over no window.
+    if let Some(answered) = dsa_host_core::notices::shown(ui_language, |_, _| None) {
+        return answered;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some(action @ ("--launch" | "--app-settings" | "--uninstall")) => {

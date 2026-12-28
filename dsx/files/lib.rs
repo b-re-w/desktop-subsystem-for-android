@@ -32,6 +32,8 @@ pub mod errno;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod feature_book;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod feature_store;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod features;
 pub mod file_names;
 pub mod file_share;

@@ -40,7 +40,7 @@ use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use dsa_host_core::boot_signs::BootSigns;
 use dsa_host_core::device_names as device;
@@ -142,7 +142,7 @@ pub struct KernelGuest {
 pub type BootconfigSource = Box<dyn FnMut(&KernelGuest) -> String + Send>;
 
 /// Checked before each start: the reason the guest cannot start yet, or `None`.
-pub type Prerequisite = Box<dyn FnMut() -> Option<String> + Send>;
+pub type Prerequisite = Box<dyn dsa_host_core::window_manager::Kept>;
 
 /// What one start boots: the guest, the folders of its disks, and what the bootconfig says of
 /// how the image was checked.
@@ -801,18 +801,18 @@ impl GuestLauncher for KernelLauncher {
         true
     }
 
-    /// The user's window manager is the only prerequisite, and the session hears its comings
-    /// and goings from the window manager itself.
-    fn notify_prerequisite(&mut self, _change: dsa_host_core::session::PrerequisiteChange) -> bool {
-        true
-    }
-
-    fn keeps_window_manager(&self) -> bool {
-        self.prerequisite.is_some()
+    fn notify_prerequisite(&mut self, change: dsa_host_core::session::PrerequisiteChange) {
+        if let Some(kept) = &mut self.prerequisite {
+            kept.tell(Arc::new(move || change.changed()));
+        }
     }
 
     fn prerequisite(&mut self) -> Option<String> {
-        self.prerequisite.as_mut().and_then(|check| check())
+        self.prerequisite.as_mut().and_then(|kept| kept.missing())
+    }
+
+    fn prerequisite_again(&self) -> Option<Instant> {
+        self.prerequisite.as_ref().and_then(|kept| kept.again())
     }
 
     fn can_power_off(&self) -> bool {

@@ -41,6 +41,7 @@
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`orders`]: what the service that started the kernel has it do while it runs.
+//! - [`process_end`]: hears of the end of a program of the host's.
 //! - [`priority`]: how the host treats the kernel's process and each guest process beside its other
 //!   programs, by what the process is to the user.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
@@ -260,6 +261,8 @@ pub mod orders;
 mod pieces;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod priority;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod process_end;
 pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

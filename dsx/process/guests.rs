@@ -410,8 +410,15 @@ pub trait Process: Send + Sync + 'static {
     fn thread(&self) -> std::io::Result<Arc<Channel>>;
 
     /// Has the process apply every change queued for it, also while its threads' code runs.
-    /// `false` when the process is gone.
+    /// `false` when the process is gone, or was told to end ([`Process::is_told_to_end`]).
     fn settle(&self) -> bool;
+
+    /// Whether the kernel is done with the process and the host was told to end it ([`Process::over`]), on a host
+    /// where [`Process::settle`] waits no longer from then on. A thread of the process may still be at what it was
+    /// asked for: the host stops each at its next interrupt, and takes the process's memory apart after.
+    fn is_told_to_end(&self) -> bool {
+        false
+    }
 
     /// [`Process::settle`] in place of a thread's own [`Reply::Apply`]. `None` on a host where the
     /// thread does it.
@@ -2287,7 +2294,7 @@ impl<H: Host> Guests<H> {
 
     /// Says where the time of every thread of the guest went since this was asked before, and
     /// asks none of them. `names` gives the guest's number and the name of the process of each
-    /// space, after the threads were looked at.
+    /// space, after the threads were looked at. It may take long, and holds nobody up.
     #[cfg(feature = "settle-dump")]
     pub fn say_spent(&self, names: impl FnOnce() -> BTreeMap<u64, (u32, String)>) {
         let spaces: Vec<_> = (self.held().spaces.iter())
@@ -2301,7 +2308,7 @@ impl<H: Host> Guests<H> {
                 threads.push((space, host, channel.counts()));
             }
         }
-        let said = locked(&self.spent).say(threads, names);
+        let said = crate::spent_since::SpentSince::say(&self.spent, threads, names);
         let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
         let table = self.owners.get().map(|owners| {
@@ -3181,12 +3188,22 @@ impl<H: Host> Guests<H> {
             || self.aways.has(guest)
     }
 
-    /// Has the process of `space` apply every change queued for it. `false` when it is gone.
+    /// Has the process of `space` apply every change queued for it. `false` when it is gone: none of its
+    /// threads reads or writes anything any more, so the pages it had are for whoever comes next.
     fn applied(&self, space: u64) -> bool {
         let Some(space) = self.space(space) else {
             return false;
         };
-        follow(&space, true, |_| true, |guest| guest.settle())
+        follow(&space, true, |_| true, settled)
+    }
+
+    /// As [`Guests::applied`], for pieces of the kernel's memory that went whole, which the process of `space` is to
+    /// let go of. Nobody waits for the end of one that was told to end: a piece that comes in their place has a
+    /// section of its own, and what the process still has is the old one, which goes with it.
+    fn lets_go(&self, space: u64) {
+        if let Some(space) = self.space(space) {
+            follow(&space, true, |_| true, |guest| guest.settle());
+        }
     }
 
     /// As [`Guests::applied`], by `thread`, which waits in the kernel. `false` when the thread is
@@ -4821,6 +4838,21 @@ impl<H: Host> Space<H> {
 /// The process has yet to take the files it was given before ([`Process::give_file`]).
 struct FilesFull;
 
+/// [`Process::settle`], and where the process was told to end meanwhile, returns only once it has ended: a thread
+/// of it may be writing a page's bytes to the kernel's memory just then, or reading them there, and whoever asked
+/// may give that page to somebody else next.
+fn settled<P: Process>(guest: &P) -> bool {
+    settled_or_ended(guest, guest.settle())
+}
+
+/// As [`settled`], where the process was asked already and `settled` is what came of it.
+fn settled_or_ended<P: Process>(guest: &P, settled: bool) -> bool {
+    if !settled && guest.is_told_to_end() {
+        End::of(guest).wait();
+    }
+    settled
+}
+
 /// Gets every late change of `space` into its queue, and with `all` has its process apply every
 /// change that is there. `ask` has the process apply what is in the queue, and says whether it did:
 /// that is what makes room when there is none. The space is not locked while the process is asked,
@@ -5374,14 +5406,21 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
+        // Behind the pool a piece only gets another number, and the kernel goes on with the memory it is.
+        let pool = self.memory.get().map_or(u64::MAX, |memory| memory.len());
+        let stays = gone.iter().any(|&(at, _)| at >= pool);
         let spaces: Vec<_> = (self.held().spaces.iter())
             .map(|(&number, space)| (number, space.clone()))
             .collect();
         for (number, space) in spaces {
+            #[cfg(feature = "settle-dump")]
+            let mut took = crate::spent_since::Letting::go();
             let mut space = locked(&space);
             let Some(guest) = space.guest.clone() else {
                 continue;
             };
+            #[cfg(feature = "settle-dump")]
+            took.has(guest.host_id());
             let (mut had, mut waits) = (false, false);
             for &(at, made) in gone {
                 // The process lets go of it once it has detached what it had of it: the host
@@ -5406,10 +5445,15 @@ impl<H: Host> Spaces for Guests<H> {
             // A process whose threads all wait would keep the memory for as long as they do.
             let queued = !owes || space.queue_late();
             drop(space);
+            #[cfg(feature = "settle-dump")]
+            took.taken();
             let full = owes && guest.let_go() && !queued;
             if full || waits {
                 // The process applies what is in its queue. There is room in it then.
-                self.applied(number);
+                match stays {
+                    true => _ = self.applied(number),
+                    false => self.lets_go(number),
+                }
             }
         }
     }
@@ -5838,15 +5882,16 @@ impl<H: Host> Spaces for Guests<H> {
                 .count();
             let away = (locked(&self.aways.held).threads.values()).any(|away| its(&away.guest));
             let process = guest.host_id();
-            guest.settle_noting(std::time::Duration::from_secs(10), &|doing| {
+            let settled = guest.settle_noting(std::time::Duration::from_secs(10), &|doing| {
                 eprintln!(
                     "settle: space {space_number} (host process {process}, {counted} thread(s) \
                      counted running, one let go: {away}) has not answered for 10 s: {doing}"
                 )
-            })
+            });
+            settled_or_ended(guest, settled)
         };
         #[cfg(not(feature = "settle-dump"))]
-        let ask = |guest: &H::Process| guest.settle();
+        let ask = |guest: &H::Process| settled(guest);
         follow(&space, true, runs, ask);
     }
 
@@ -6461,6 +6506,11 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some(guest) = self.process_of(space) {
             guest.halt();
         }
+    }
+
+    fn wakes(&self, task: u64) {
+        locked(&self.aways.held).woken.push_back(task);
+        self.aways.wake();
     }
 
     fn woken(&self, tasks: &mut [u64]) -> usize {
@@ -7798,6 +7848,9 @@ mod tests {
         beside: Mutex<bool>,
         /// Whether it applied its changes when it was asked to.
         applies: Mutex<bool>,
+        /// Whether it was told to end, and what is kept until it has.
+        ends: Mutex<bool>,
+        kept: Mutex<Vec<Box<dyn Send + Sync>>>,
     }
 
     #[cfg(windows)]
@@ -7861,7 +7914,16 @@ mod tests {
             *locked(&self.shut)
         }
 
-        fn keep(&self, _held: Box<dyn Send + Sync>) {}
+        fn is_told_to_end(&self) -> bool {
+            *locked(&self.ends)
+        }
+
+        fn keep(&self, held: Box<dyn Send + Sync>) {
+            // One that was not told to end is taken for one that ended by itself.
+            if *locked(&self.ends) {
+                locked(&self.kept).push(held);
+            }
+        }
 
         fn host_id(&self) -> u32 {
             0
@@ -8763,6 +8825,43 @@ mod tests {
         assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 1));
     }
 
+    /// The kernel is done with a process that had yet to let go of pieces, and to apply what else was queued. The
+    /// pieces that went are nobody's any more. What stays the kernel's is somebody else's next: whoever has that go
+    /// on waits until the process has ended, as a thread of it may still be at it.
+    #[test]
+    fn x_nfr2_who_uses_the_memory_again_waits_until_a_process_that_is_over_has_ended() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut one, has) = space_with_pieces();
+        let behind = one.memory.len();
+        one.change(pools(VIEW));
+        locked(&has.pieces).give(behind, 7);
+        let _ = guests.memory.set(one.memory.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(one)));
+        *locked(&has.shut) = Some(false);
+        *locked(&has.ends) = true;
+        guests.pieces_gone(&[(VIEW, 7)]);
+        assert_eq!(*locked(&has.asked), 1);
+        assert!(locked(&has.kept).is_empty(), "it was waited for");
+        let waits = |job: &(dyn Fn() + Sync)| {
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    job();
+                    done.store(true, Ordering::SeqCst);
+                });
+                while locked(&has.kept).is_empty() {
+                    assert!(!done.load(Ordering::SeqCst), "nobody waited for its end");
+                    std::thread::yield_now();
+                }
+                assert!(!done.load(Ordering::SeqCst), "it has not ended yet");
+                // It has now.
+                drop(std::mem::take(&mut *locked(&has.kept)));
+            });
+        };
+        waits(&|| assert!(!guests.applied(1)));
+        waits(&|| guests.pieces_gone(&[(behind, 7)]));
+    }
+
     /// A process applies what is queued at any time. Told before the piece is out of it, it would take the
     /// view away while the kernel's process does, and one of the two would find half of that done.
     #[test]
@@ -9018,6 +9117,21 @@ mod tests {
             // It holds the guests, which hold it.
             *locked(&holder.shuts) = None;
         }
+    }
+
+    #[test]
+    fn nfr4_a_task_that_waited_for_work_done_aside_is_woken_once() {
+        let guests = Guests::with_host(PieceHost);
+        let rung = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let rings = rung.clone();
+        guests.on_wake(Box::new(move || {
+            rings.fetch_add(1, Ordering::SeqCst);
+        }));
+        guests.wakes(7);
+        let mut tasks = [0; 4];
+        assert_eq!((guests.woken(&mut tasks), tasks[0]), (1, 7));
+        assert_eq!(rung.load(Ordering::SeqCst), 1);
+        assert_eq!(guests.woken(&mut tasks), 0);
     }
 
     #[test]

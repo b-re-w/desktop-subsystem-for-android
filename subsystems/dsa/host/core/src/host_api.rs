@@ -576,6 +576,10 @@ impl UserGuest for Session {
         Session::host_certificates(self)
     }
 
+    fn notices(&self) -> Option<Arc<dsx_window::notice_board::Board>> {
+        Some(Session::notices(self))
+    }
+
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         Some(Session::watch_print_jobs(self))
     }

@@ -481,6 +481,16 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
             log(&format!("a crash of Android will not be told: {why}"));
         }
     }
+    dsa_host_core::notices::follow_in_background(
+        Box::new(UnixLocalConnector {
+            path: places.host_api.clone(),
+        }),
+        Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+            places.host_api.clone(),
+        )),
+        format!("{BUILD} notices"),
+        Arc::new(|line: &str| log(line)),
+    );
     let side = DsaSide {
         launcher,
         syncing: Arc::default(),

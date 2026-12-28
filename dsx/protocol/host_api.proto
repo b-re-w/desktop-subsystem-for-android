@@ -904,6 +904,70 @@ message SharedFolderState {
   string state = 2;
 }
 
+// Turns the connection into a watch of what the service has the user told: it runs in no session
+// of the user's, so a program that does shows it. After the answer (Done), the service sends a
+// HostNotice for each there is and for each that comes, and a HostNoticeGone once one is not so
+// any more or was answered. The client shows each, and sends a HostNoticeAnswer with what the
+// user chose, on this connection. A client that connects again is told of those there still are.
+message WatchNotices {}
+
+// Something the user is told, with two answers to choose from, on a connection that watches the
+// notices (WatchNotices). The client has the words, in the user's language.
+message HostNotice {
+  // Names it in HostNoticeGone and HostNoticeAnswer.
+  uint64 notice_id = 1;
+  oneof about {
+    ProgramWaits waits = 2;
+    AppAbsent absent = 3;
+  }
+}
+
+// A program of the guest waits for a part of itself or of what it needs, which cannot come now.
+// The first answer tries again, and the second closes the program.
+message ProgramWaits {
+  // The program's name for the user.
+  string name = 1;
+  // Which of the user's guests it runs in. Empty where there is one alone.
+  string guest = 2;
+  // What the program's window is found by: the task it is of in an Android, and the program's
+  // number in the guest elsewhere. 0 for a program without a window.
+  uint64 number = 3;
+  // It was begun at a terminal, which a dialog would be in the way of.
+  bool at_terminal = 4;
+}
+
+// An app the user opens is not on this computer yet. The first answer opens it once there is a
+// connection, and the second cancels.
+message AppAbsent {
+  string name = 1;
+  // How much is to come.
+  uint64 bytes = 2;
+}
+
+// A notice is to be shown no more, on a connection that watches the notices (WatchNotices).
+message HostNoticeGone {
+  uint64 notice_id = 1;
+}
+
+// How the user answered a notice.
+enum HostNoticeChoice {
+  HOST_NOTICE_CHOICE_UNSPECIFIED = 0;
+  // The first of its two answers, and the second.
+  HOST_NOTICE_CHOICE_FIRST = 1;
+  HOST_NOTICE_CHOICE_SECOND = 2;
+  // It was closed without one.
+  HOST_NOTICE_CHOICE_CLOSED = 3;
+  // It could not be shown.
+  HOST_NOTICE_CHOICE_UNSEEN = 4;
+}
+
+// What the user chose, from a client that watches the notices (WatchNotices). One for a notice
+// that is gone changes nothing.
+message HostNoticeAnswer {
+  uint64 notice_id = 1;
+  HostNoticeChoice choice = 2;
+}
+
 // Asks whether the process with this number is the one the caller's guest's kernel runs in, so
 // a program of the user's answers no other. While a start is under way the answer waits for it.
 message IsKernelProcess {
@@ -4692,6 +4756,7 @@ message Request {
     IsKernelProcess is_kernel_process = 894;
     TakeScreenshot take_screenshot = 895;
     AnswerCaptureFrame answer_capture_frame = 896;
+    WatchNotices watch_notices = 897;
   }
 }
 
@@ -4822,5 +4887,8 @@ message Envelope {
     ShellInputTaken shell_input_taken = 875;
     SharedFoldersWanted shared_folders_wanted = 893;
     SharedFolderStates shared_folder_states = 894;
+    HostNotice host_notice = 897;
+    HostNoticeGone host_notice_gone = 898;
+    HostNoticeAnswer host_notice_answer = 899;
   }
 }
