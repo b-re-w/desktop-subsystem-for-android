@@ -180,7 +180,10 @@ mod windows_host {
                 use dsa_host_windows::paths::MachineRoot;
                 use dsa_host_windows::uninstall::{installer_folder, remove_machine_files};
                 let root = MachineRoot::at(installer_folder(path));
-                let task = dsa_host_windows::hosted_disks::maintenance(&root.kernel_disks());
+                let task = dsa_host_windows::hosted_disks::maintenance(
+                    &root.kernel_disks(),
+                    dsa_host_windows::host_config::DEFAULT_PIPE_NAME,
+                );
                 if let Err(why) = task.and_then(|task| task.clear()) {
                     eprintln!("Windows' task for what nobody uses stays: {why}");
                 }

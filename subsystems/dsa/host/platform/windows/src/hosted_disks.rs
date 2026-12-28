@@ -19,6 +19,9 @@ use std::sync::Arc;
 use dsa_host_core::direct_mapped_disk::{upkeep, worker::CurrentImage, DirectMappedImages, Store};
 use dsx_process::maintenance::{Maintenance, Whose};
 
+#[cfg(doc)]
+use crate::pipe::DEFAULT_PIPE_SDDL;
+
 /// The `kernel-disks` folder: SYSTEM writes; administrators read and may delete (an uninstall
 /// removes it); users read, since each user's kernel opens its system disk as that user, read
 /// only. Inherited by what the folder holds.
@@ -45,9 +48,14 @@ pub fn open(folder: &Path, log: &dyn Fn(&str)) -> Store {
 
 /// The task that Windows runs on the day on which something of Android's system goes that nobody
 /// uses, noted with the disks in `folder`. The uninstaller removes it (`dsa-hostd
-/// remove-machine-data`).
-pub fn maintenance(folder: &Path) -> Result<Maintenance, String> {
-    upkeep::run_of("DSA unused features", Whose::Computer, folder)
+/// remove-machine-data`). The service listens at `pipe`, which SYSTEM may open ([`DEFAULT_PIPE_SDDL`]).
+pub fn maintenance(folder: &Path, pipe: &str) -> Result<Maintenance, String> {
+    upkeep::run_of(
+        "DSA unused features",
+        Whose::Computer,
+        folder,
+        ["--pipe", pipe],
+    )
 }
 
 /// Starts the service's maker of the system disk copies over `folder`, made and closed to all

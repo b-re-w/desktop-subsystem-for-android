@@ -5781,6 +5781,22 @@ fn x_fr38_the_command_that_the_hosts_maintenance_runs_is_parsed() {
     let tidy = parse(&args("features tidy")).unwrap();
     assert_eq!(tidy.command, Cmd::FeaturesTidy);
     assert!(parse(&args("features")).is_err() && parse(&args("features all")).is_err());
+    // As the service has the host run it.
+    let run = parse(&args("--pipe other-host features tidy")).unwrap();
+    assert_eq!(run.command, Cmd::FeaturesTidy);
+    assert_eq!(run.endpoint.as_deref(), Some("other-host"));
+}
+
+/// A service that does not run lets go of what was due as it starts, so the run of the host's maintenance starts none.
+#[test]
+fn x_fr38_the_hosts_maintenance_starts_no_service() {
+    let ((listener, mut connector, _user), _endpoint) = local_pair();
+    drop(listener);
+    let starter = FakeStarter {
+        start: || panic!("the service was started"),
+    };
+    let tidy = parse(&args("features tidy")).unwrap();
+    assert!(dsa_cli::run_with_starter(&tidy, &mut *connector, Some(&starter)).is_err());
 }
 
 #[test]

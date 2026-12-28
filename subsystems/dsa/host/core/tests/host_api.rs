@@ -68,6 +68,39 @@ fn settings_service(
     )
 }
 
+/// The host's maintenance is no user with an Android: on Windows it is SYSTEM, on Linux root.
+#[test]
+fn x_fr38_whoever_the_hosts_maintenance_runs_as_has_the_service_tidy() {
+    use dsa_host_core::host_api::{ClientError, HostApiService};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for who in ["S-1-5-18", "uid:0"] {
+        let (listener, connector) = local::pair();
+        let times = Arc::new(AtomicUsize::new(0));
+        let tidies = Arc::clone(&times);
+        let guests = FakeAndroids {
+            refused: vec![who.into()],
+            ..FakeAndroids::default()
+        };
+        let service = HostApiService::new(Arc::new(guests), "test service")
+            .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+            .with_tidies(Arc::new(move || {
+                match tidies.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(()),
+                    _ => Err("a file is in use".into()),
+                }
+            }));
+        let _service = RunningService::start_service(Box::new(listener), service);
+        let mut client =
+            HostApiClient::connect(&mut AsAdmin(connector, who, true), "a", WAIT).unwrap();
+        client.tidy_system(WAIT).unwrap();
+        match client.tidy_system(WAIT) {
+            Err(ClientError::Service { detail, .. }) => assert_eq!(detail, "a file is in use"),
+            other => panic!("expected why nothing went, got {other:?}"),
+        }
+        assert_eq!(times.load(Ordering::SeqCst), 2);
+    }
+}
+
 #[test]
 fn fr17_only_an_administrator_changes_the_machines_update_settings() {
     use dsa_host_core::host_api::ClientError;

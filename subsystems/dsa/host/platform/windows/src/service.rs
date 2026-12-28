@@ -1203,7 +1203,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     if let Some(updates) = &updates {
         kernel_disks.keep_only_copies(&updates.store);
     }
-    match crate::hosted_disks::maintenance(kernel_disks.store().folder()) {
+    match crate::hosted_disks::maintenance(kernel_disks.store().folder(), &config.pipe_name) {
         Ok(run) => kernel_disks.keep_up_with(run),
         Err(why) => eprintln!("{build}: Windows' maintenance is not asked: {why}"),
     }

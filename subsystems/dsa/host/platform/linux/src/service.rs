@@ -235,7 +235,16 @@ fn maintenance(config: &HostConfig) -> Result<Maintenance, String> {
         .socket
         .parent()
         .ok_or("the service's socket is in no folder")?;
-    upkeep::run_of("dsa-unused-features", Whose::Computer, folder)
+    let socket = config
+        .socket
+        .to_str()
+        .ok_or("the path of the service's socket is no text")?;
+    upkeep::run_of(
+        "dsa-unused-features",
+        Whose::Computer,
+        folder,
+        ["--socket", socket],
+    )
 }
 
 /// Starts the maker of direct-mapped system disks, which every Android boots from: it keeps the

@@ -7530,9 +7530,13 @@ pub fn run_with_starter(
     if invocation.command == Command::Memory && invocation.watch {
         watch_memory(invocation, connector);
     }
-    // Stopping or freezing needs an Android that runs, so neither starts the service.
-    let can_start =
-        !invocation.no_start && !matches!(invocation.command, Command::Stop | Command::Freeze);
+    // Stopping or freezing needs an Android that runs, so neither starts the service. Nor does what
+    // the host's maintenance runs: a service that starts lets go of what was due by itself.
+    let can_start = !invocation.no_start
+        && !matches!(
+            invocation.command,
+            Command::Stop | Command::Freeze | Command::FeaturesTidy
+        );
     let mut client = connect(connector, starter, can_start, Duration::from_secs(10))?;
     let show = |status: &Status| {
         if invocation.json {

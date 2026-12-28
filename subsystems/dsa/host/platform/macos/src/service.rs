@@ -146,12 +146,16 @@ fn window_manager(config: &MacHostConfig) -> Option<ProgramWindowManager> {
 }
 
 /// The run that launchd makes on the day on which something of Android's system goes that nobody
-/// uses, noted with the disks in `folder`.
-pub fn maintenance(folder: &Path) -> Result<Maintenance, String> {
+/// uses, noted with the disks in `folder`. The agent listens at `socket`.
+pub fn maintenance(folder: &Path, socket: &Path) -> Result<Maintenance, String> {
+    let socket = socket
+        .to_str()
+        .ok_or("the path of the agent's socket is no text")?;
     upkeep::run_of(
         "io.github.thisisthepy.dsa.unused-features",
         Whose::User,
         folder,
+        ["--socket", socket],
     )
 }
 
@@ -189,7 +193,7 @@ impl Shared {
             if let Some(updates) = &self.updates {
                 images.keep_only_copies(&updates.store);
             }
-            match maintenance(&folder) {
+            match maintenance(&folder, &self.config.socket(&self.user)) {
                 Ok(run) => images.keep_up_with(run),
                 Err(why) => eprintln!("{}: macOS's maintenance is not asked: {why}", self.build),
             }

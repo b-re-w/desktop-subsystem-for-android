@@ -8,6 +8,7 @@ use std::io;
 use std::path::PathBuf;
 
 use dsx_files::feature_book::Day;
+use dsx_files::feature_store::today;
 use dsx_files::file_write::replace;
 
 #[cfg_attr(windows, path = "maintenance.mingw.rs")]
@@ -51,12 +52,13 @@ impl Maintenance {
         text.trim().parse().ok()
     }
 
-    /// Has the host run it on `next`, unless it does on an earlier day already, or never without one.
+    /// Has the host run it on `next`, unless it does on an earlier day already, or never without one. One whose day
+    /// came and that never reached who asked for it, as that did not run, is asked for anew.
     pub fn follow(&self, next: Option<Day>) -> Result<(), String> {
         let at = |why: io::Error| format!("{}: {why}", self.note.display());
         match (self.asked(), next) {
             (None, None) => Ok(()),
-            (Some(asked), Some(next)) if asked <= next => Ok(()),
+            (Some(asked), Some(next)) if is_to_come(asked, next, today()) => Ok(()),
             (_, Some(day)) => {
                 host::ask(&Run { of: self, day })?;
                 replace(&self.note, day.to_string().as_bytes(), "new").map_err(at)
@@ -83,6 +85,12 @@ impl Maintenance {
     }
 }
 
+/// Whether the run asked for on the day `asked` does for what is due on `next`, when it is `today`.
+fn is_to_come(asked: Day, next: Day, today: Day) -> bool {
+    // One of today that did not come yet has nothing to do any more where the next is later.
+    asked <= next && (asked > today || next <= today)
+}
+
 /// One for the tests of the hosts' forms.
 #[cfg(test)]
 fn for_a_test(program: &str, arguments: &[&str], whose: Whose) -> Maintenance {
@@ -93,5 +101,21 @@ fn for_a_test(program: &str, arguments: &[&str], whose: Whose) -> Maintenance {
         program: program.into(),
         arguments: arguments.iter().map(|word| (*word).into()).collect(),
         note: PathBuf::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_to_come;
+
+    #[test]
+    fn x_fr38_a_run_that_led_to_nothing_is_asked_for_anew() {
+        // An earlier one does for a later day.
+        assert!(is_to_come(12, 14, 10) && is_to_come(12, 12, 10));
+        assert!(!is_to_come(14, 12, 10), "it would come too late");
+        // It came on its day, or did not yet, and what was due then went another way.
+        assert!(!is_to_come(9, 14, 10) && !is_to_come(10, 14, 10));
+        // What is due today waits for the one of today.
+        assert!(is_to_come(10, 10, 10));
     }
 }

@@ -267,6 +267,14 @@ fn pr5_the_service_learns_the_clients_user_from_windows() {
     assert_eq!(peer.user, expected);
 }
 
+/// The host's maintenance runs `dsa` as the system itself, which is no user who signed in.
+#[test]
+fn x_fr38_the_system_itself_may_open_the_services_pipe() {
+    let entries = dsa_host_windows::pipe::DEFAULT_PIPE_SDDL;
+    assert!(entries.contains("(A;;GA;;;SY)"), "{entries}");
+    assert!(!entries.contains("(D;"), "nobody is kept out: {entries}");
+}
+
 #[test]
 fn pr1_the_service_learns_the_clients_process_from_windows() {
     let name = fresh_name();
