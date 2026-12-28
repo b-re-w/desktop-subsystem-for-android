@@ -510,6 +510,12 @@ const CLOSED: u32 = 4;
 /// whose side cannot ring a bell is never let go.
 pub const AWAY: u32 = 2;
 
+/// What it holds once a thread that hands over with a call of the host's ([`Shared::hands_over`]) found the
+/// kernel's side asleep, until that side says something else there. Such a thread makes that call once for each
+/// time, whatever else happens, and stays in it until the kernel's side has it go on. Somebody of the kernel's
+/// process who wakes that side writes 0.
+const FOUND: u32 = 3;
+
 /// How long a thread that was let go runs, in nanoseconds, before the host is asked again how much
 /// of it was its kernel's. The host itself finds that out at its ticks, which are no closer.
 const PARTED: u64 = 1_000_000;
@@ -1053,11 +1059,12 @@ impl Channel {
         } else {
             #[cfg(feature = "counts")]
             slot.counts.tells(counts::Way::Sees);
+            #[cfg(test)]
+            tests::finds();
             match self.finds_asleep(Side::Kernel) {
                 Ok(()) if host::HANDS_OVER || self.shared.hands_over() => {
                     #[cfg(feature = "counts")]
                     slot.counts.tells(counts::Way::Wakes);
-                    self.shared.goes_to_hand();
                     waits = Waits {
                         awake: false,
                         owes: true,
@@ -1373,10 +1380,19 @@ impl Channel {
 
     /// Answers the request [`Channel::next`] returned.
     pub fn reply(&self, reply: Reply) {
+        if !self.answers(reply) {
+            // This side may be elsewhere next.
+            self.shared.leaves_near();
+        }
+    }
+
+    /// Writes the answer and wakes the thread if it sleeps: whether it does.
+    fn answers(&self, reply: Reply) -> bool {
         let (asleep, _) = self.say(reply);
         if asleep {
             self.shared.wake(Side::Caller);
         }
+        asleep
     }
 
     /// [`Channel::reply`] and then [`Channel::next`], for a kernel's side that does nothing in between.
@@ -1546,7 +1562,8 @@ impl Channel {
     /// [`Channel::let_go`]. It may have asked just before without: whoever is to wait looks at
     /// [`Channel::asked`] first. One that is about to ask then sees this once it has.
     pub fn will_ring(&self) {
-        self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
+        self.says(Side::Kernel, AWAY);
+        self.shared.leaves_near();
     }
 
     /// Whether the kernel's side let the thread go while it was asking, and has not taken what it asked:
@@ -1560,19 +1577,17 @@ impl Channel {
     /// [`Channel::reply`], after which the kernel's side stays near while the thread runs on: it
     /// waits in [`Channel::stay`], and may let the thread go meanwhile ([`Channel::go`]).
     pub fn reply_near(&self, reply: Reply) {
-        self.reply(reply);
+        self.answers(reply);
     }
 
     /// Waits near a thread that runs on ([`Channel::reply_near`]) until it asks, until it waits in a
     /// call of the host's, or until `broken` says that something else wants the kernel's side, whose
     /// news [`Channel::break_off`] brings. It takes nothing and tells the thread nothing.
     pub fn stay(&self, broken: impl Fn() -> bool) -> Stayed {
-        let asleep = self.asleep(Side::Kernel);
-        let mut found = false;
-        asleep.store(1, Ordering::SeqCst);
         loop {
             // Whoever has news stores it first and then looks at this word, and this side does it
             // the other way round: one of the two always sees the other.
+            self.says(Side::Kernel, 1);
             fence(Ordering::SeqCst);
             let news = if self.asked() {
                 Some(Stayed::Asked)
@@ -1584,17 +1599,15 @@ impl Channel {
                 None
             };
             if let Some(news) = news {
-                // The thread may have found it asleep as it began to wait, and be about to say so.
-                found |= asleep.swap(0, Ordering::SeqCst) == 0;
-                let waits = self.slot().waits.load(Ordering::SeqCst);
-                if found && waits % 2 == 1 {
-                    self.shared.leaves_near(waits);
+                self.says(Side::Kernel, 0);
+                // The thread may have found it asleep, and be about to say so. The answer to one that asked
+                // has it go on.
+                if news != Stayed::Asked {
+                    self.shared.leaves_near();
                 }
                 return news;
             }
             self.shared.sleep(Side::Kernel, None);
-            // Somebody may have found it asleep before it was, and it did not hear why.
-            found |= asleep.swap(1, Ordering::SeqCst) == 0;
         }
     }
 
@@ -1756,7 +1769,7 @@ impl Channel {
     pub fn close(&self) {
         let slot = self.slot();
         slot.state.store(CLOSED, Ordering::SeqCst);
-        slot.kernel_asleep.store(0, Ordering::SeqCst);
+        self.says(Side::Kernel, 0);
         slot.caller_asleep.store(0, Ordering::SeqCst);
         self.shared.wake(Side::Kernel);
         self.shared.wake(Side::Caller);
@@ -1769,6 +1782,14 @@ impl Channel {
         }
     }
 
+    /// `side`, which is this one, says of its sleep what `word` stands for: 0 for awake, 1 for asleep, or
+    /// [`AWAY`].
+    fn says(&self, side: Side, word: u32) {
+        if self.asleep(side).swap(word, Ordering::SeqCst) == FOUND {
+            self.shared.was_found();
+        }
+    }
+
     /// Wakes `side` if it sleeps. It costs a call into the host only then. Any other word there
     /// stays ([`AWAY`]), and is returned: `side` may have gone on already and said something new.
     fn wake(&self, side: Side) -> Result<(), u32> {
@@ -1778,8 +1799,12 @@ impl Channel {
     /// Whether `side` sleeps, or is about to. It counts as awake from here on, and whoever finds it so
     /// wakes it.
     fn finds_asleep(&self, side: Side) -> Result<(), u32> {
+        let found = match side {
+            Side::Kernel if self.shared.is_the_threads() => FOUND,
+            _ => 0,
+        };
         (self.asleep(side))
-            .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(1, found, Ordering::SeqCst, Ordering::SeqCst)
             .map(drop)
     }
 
@@ -1827,12 +1852,9 @@ impl Channel {
 
     /// Gives the wake that `side` owes the other one, which it does not sleep for after all.
     fn pays(&self, side: Side) {
-        if self.shared.hands_over() {
-            // What it waited for is there, so the other side was awake and is told nothing.
-            self.shared.hands_nothing();
-        } else {
-            self.shared.wake(side.other());
-        }
+        // Also where what it waited for is there. The other side was awake then, and gave the answer, but it may
+        // have been asleep again by the time it was found so.
+        self.shared.wake(side.other());
     }
 
     /// Waits awake for a short time until the state is one `ready` accepts. `twice` as in [`Waits`].
@@ -1893,15 +1915,14 @@ impl Channel {
                 return (now, false);
             }
         }
-        let asleep = self.asleep(side);
         let mut slept = false;
         loop {
             // The other side stores the state and then reads this flag; this side stores the
             // flag and then reads the state. One of the two always sees the other.
-            asleep.store(1, Ordering::SeqCst);
+            self.says(side, 1);
             let now = state.load(Ordering::SeqCst);
             if ready(now) {
-                asleep.store(0, Ordering::SeqCst);
+                self.says(side, 0);
                 if owes {
                     self.pays(side);
                 }
@@ -1915,7 +1936,7 @@ impl Channel {
                 // this process gives it, in a moment.
                 if self.shared.hands_over() {
                     if let Some(now) = self.awake(false, &ready) {
-                        asleep.store(0, Ordering::SeqCst);
+                        self.says(side, 0);
                         return (now, true);
                     }
                 }
@@ -1946,6 +1967,23 @@ mod tests {
     thread_local! {
         /// What the calling thread does once its request has looked for [`super::AWAY`].
         static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// What the calling thread does once, when its next request is there and it is about to look whether
+        /// the kernel's side sleeps.
+        static FINDS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn finds() {
+        if let Some(hold) = FINDS.take() {
+            hold();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn before_it_finds(hold: impl FnOnce() + 'static) {
+        FINDS.set(Some(Box::new(hold)));
     }
 
     pub(super) fn looked() {

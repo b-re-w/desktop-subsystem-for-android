@@ -10,7 +10,9 @@
 //! So a call that is told of too late, or for nothing, changes nothing, and a thread that a call of its is not
 //! told of waits as it did before, by the futex.
 //!
-//! The thread must never be left in the call. It is let out by its answer, or, where another thread of its
+//! The thread must never be left in the call, nor the kernel's side asleep with nobody to wake it. So a thread that
+//! finds that side asleep makes the call once for it, always, and leaves a mark by which the kernel's side knows that
+//! one is to come, until it was heard of. The thread is let out by its answer, or, where another thread of its
 //! process gives that, before it. Where nobody waits near the thread when the call comes, the host says so on the
 //! loop that hears everything else ([`Later`]).
 
@@ -115,9 +117,8 @@ pub(crate) enum Stage {
     /// The thread asked, and nobody took it.
     Asked,
     Taken,
-    /// The thread waits for nothing. How often it said that it begins or ends a wait of its own
-    /// ([`crate::Channel::waits_in`]), as a number that the next such word changes.
-    None(u32),
+    /// The thread waits for nothing.
+    None,
 }
 
 #[derive(Default)]
@@ -126,13 +127,17 @@ struct Told {
     call: u64,
     /// The thread goes on without its answer as soon as its call is heard of.
     out: bool,
-    /// The number of [`Stage::None`] as a call that asked for nothing was heard of last: the thread is out of
-    /// that one.
-    let_on: Option<u32>,
+    /// The thread found the kernel's side asleep, and the call that it makes for that was not heard of yet. It
+    /// makes one at a time. Also when it may have, as when this side began to hear its calls.
+    owed: bool,
     /// [`Later`] was asked for, and has not come.
     later: bool,
     /// It was wanted again since. What comes may be about the call before, which somebody else heard of.
     again: bool,
+    /// How many calls were heard of, by whoever slept near the thread, later, and by who answered, and how many
+    /// were ended.
+    #[cfg(debug_assertions)]
+    counts: [u64; 4],
 }
 
 /// The kernel's side of it.
@@ -155,7 +160,10 @@ impl Listener {
         Ok(Self {
             fd,
             later,
-            told: Mutex::default(),
+            told: Mutex::new(Told {
+                owed: true,
+                ..Told::default()
+            }),
             shared: AtomicBool::new(false),
             sleeper: AtomicI32::new(-1),
             gone: AtomicBool::new(false),
@@ -207,8 +215,9 @@ impl Listener {
     }
 
     /// The listener can be read: the thread stays in its call when it waits for an answer, and goes on when not.
-    /// `late` says that [`Later`] brought this, and `true` that it is to wait for one more call.
-    pub(crate) fn hears(&self, late: bool, stage: impl Fn() -> Stage) -> bool {
+    /// `late` says that [`Later`] brought this, and `true` that it is to wait for one more call. `stage` is told
+    /// whether the kernel's side was not known to have been found asleep.
+    pub(crate) fn hears(&self, late: bool, stage: impl Fn(bool) -> Stage) -> bool {
         let mut told = self.told();
         told.later &= !late;
         if self.shared.load(Ordering::SeqCst) && !self.ready() {
@@ -224,15 +233,16 @@ impl Listener {
         }
         // Whoever answers says so before it takes the lock and looks for the call.
         let out = std::mem::take(&mut told.out);
-        match stage() {
+        #[cfg(debug_assertions)]
+        {
+            told.counts[usize::from(late)] += 1;
+        }
+        let known = std::mem::take(&mut told.owed);
+        match stage(!known) {
             Stage::Asked => told.call = call,
             Stage::Taken if !out => told.call = call,
-            Stage::Taken => {
-                self.end(call);
-            }
-            Stage::None(waits) => {
-                told.let_on = Some(waits);
-                self.end(call);
+            Stage::Taken | Stage::None => {
+                self.ends(&mut told, call);
             }
         }
         drop(told);
@@ -244,53 +254,100 @@ impl Listener {
         false
     }
 
-    /// The thread's answer is there. `hands` says that the thread is in its call or about to be. `false` when it
-    /// may sleep another way.
-    pub(crate) fn answers(&self, hands: bool) -> bool {
+    /// The thread found this side asleep, so a call comes, or came and was not heard of.
+    pub(crate) fn was_found(&self) {
+        self.told().owed = true;
+    }
+
+    /// The thread's answer is there. `false` when it may sleep another way.
+    pub(crate) fn answers(&self) -> bool {
         let mut told = self.told();
         let call = std::mem::take(&mut told.call);
         if call != 0 {
-            return self.end(call);
+            return self.ends(&mut told, call);
         }
-        self.ends_next(told, hands)
+        self.ends_next(told)
     }
 
     /// The thread is to go on now, though its answer comes later.
-    pub(crate) fn lets_out(&self, hands: bool) {
+    pub(crate) fn lets_out(&self) {
         let mut told = self.told();
         let call = std::mem::take(&mut told.call);
         if call != 0 {
-            self.end(call);
+            self.ends(&mut told, call);
             return;
         }
-        told.out = hands;
-        if self.ends_next(told, hands) {
-            self.told().out = false;
-        }
+        told.out = told.owed;
+        self.ends_next(told);
     }
 
-    /// Ends the call that nobody heard of yet, or has it ended once it comes.
-    fn ends_next(&self, told: MutexGuard<'_, Told>, hands: bool) -> bool {
-        if !hands {
+    /// The kernel's side leaves the thread: a call that comes is heard of all the same.
+    pub(crate) fn leaves_near(&self) {
+        self.ends_next(self.told());
+    }
+
+    /// Ends the call that is owed and that nobody heard of yet, or has it heard of once it comes. Whether it
+    /// ended one.
+    fn ends_next(&self, mut told: MutexGuard<'_, Told>) -> bool {
+        if !told.owed {
             return false;
         }
         // Who sleeps near the thread may have been told of the call too, and looks again before it hears.
         self.shared.store(true, Ordering::SeqCst);
         if self.ready() {
             let call = self.hear();
-            return self.end(call);
+            if call != 0 {
+                (told.owed, told.out) = (false, false);
+                #[cfg(debug_assertions)]
+                {
+                    told.counts[2] += 1;
+                }
+                return self.ends(&mut told, call);
+            }
         }
         self.wait_for_it(told);
         false
     }
 
-    /// The kernel's side leaves the thread, which found it asleep as it began to wait in a call of the host's:
-    /// the wait of number `waits`, as in [`Stage::None`].
-    pub(crate) fn leaves_near(&self, waits: u32) {
-        let told = self.told();
-        if told.let_on != Some(waits) {
-            self.ends_next(told, true);
+    /// Has the thread go on from `call`. `false` when it is not in it any more.
+    fn ends(&self, told: &mut Told, call: u64) -> bool {
+        let ended = self.end(call);
+        #[cfg(debug_assertions)]
+        {
+            told.counts[3] += u64::from(ended);
         }
+        let _ = told;
+        ended
+    }
+
+    /// Whether somebody sleeps near the thread.
+    #[cfg(test)]
+    pub(crate) fn is_slept_on(&self) -> bool {
+        self.sleeper.load(Ordering::SeqCst) >= 0
+    }
+
+    /// What this side knows, in words.
+    pub(crate) fn at(&self) -> String {
+        let told = self.told();
+        #[cfg(debug_assertions)]
+        let counts = format!(
+            "; heard near {}, later {}, by who answered {}, ended {}",
+            told.counts[0], told.counts[1], told.counts[2], told.counts[3]
+        );
+        #[cfg(not(debug_assertions))]
+        let counts = "";
+        format!(
+            "the thread is in call {:#x}, one is owed {}, and it goes out of it {}; waited for later {}, again {}; \
+             one waits to be heard of {}; who sleeps near it sleeps on {}, the thread is gone {}{counts}",
+            told.call,
+            told.owed,
+            told.out,
+            told.later,
+            told.again,
+            self.ready(),
+            self.sleeper.load(Ordering::SeqCst),
+            self.gone.load(Ordering::Relaxed)
+        )
     }
 
     /// The kernel's side, which sleeps near the thread, is to look up.
@@ -309,7 +366,7 @@ impl Listener {
         &self,
         most: Option<Duration>,
         sleeps: impl Fn() -> bool,
-        stage: impl Fn() -> Stage,
+        stage: impl Fn(bool) -> Stage,
     ) -> bool {
         let Some(news) = own_news() else {
             // Without one it looks again at once, and whoever waits for it does not wait in vain.

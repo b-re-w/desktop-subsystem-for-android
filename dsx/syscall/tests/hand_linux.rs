@@ -8,7 +8,7 @@
 use dsx_syscall::channel::{Channels, Order, Stayed};
 use dsx_syscall::{hand, Call, Channel, Reply, Request};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -61,6 +61,16 @@ fn later(channel: Arc<OnceLock<Weak<Channel>>>, times: mpsc::Sender<()>) -> hand
     })
 }
 
+/// What the host says that the thread `number` of this process waits in: the call and its arguments, and where
+/// in the host's kernel. Empty for one that ended.
+fn does(number: i32) -> String {
+    let says = |what: &str| {
+        let said = std::fs::read_to_string(format!("/proc/self/task/{number}/{what}"));
+        said.unwrap_or_else(|why| why.to_string())
+    };
+    format!("{} at {}", says("syscall").trim(), says("wchan").trim())
+}
+
 /// Runs `guest` on a thread that hands over, and `kernel` as its kernel's side once that hears it. `None` on a
 /// host that has no such call.
 fn both(
@@ -76,7 +86,12 @@ fn both(
     let at = mapped(channels.file().as_raw_fd());
     let (ended, ends) = mpsc::channel();
     let guests_end = ended.clone();
+    let seen = channel.clone();
+    let numbers: Arc<[AtomicI32; 2]> = Arc::default();
+    let (guests, kernels) = (numbers.clone(), numbers.clone());
     std::thread::spawn(move || {
+        // SAFETY: the call has no arguments.
+        guests[0].store(unsafe { libc::gettid() }, Ordering::SeqCst);
         // SAFETY: plain values, and a mapping that stays.
         let thread = unsafe {
             assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
@@ -92,6 +107,8 @@ fn both(
     });
     let (times, late) = mpsc::channel();
     std::thread::spawn(move || {
+        // SAFETY: the call has no arguments.
+        kernels[1].store(unsafe { libc::gettid() }, Ordering::SeqCst);
         assert_eq!(channel.next(), Some(Request::Start { place: 1 }));
         let number = channel.offered().expect("the thread offers");
         // SAFETY: the thread is of this process, and nobody else has the number.
@@ -107,7 +124,15 @@ fn both(
     let mut left = vec!["the guest's thread", "the kernel's side"];
     while !left.is_empty() {
         let Ok(one) = ends.recv_timeout(LONG) else {
-            panic!("{left:?} never came to the end");
+            let [thread, kernel] = [0, 1].map(|it| does(numbers[it].load(Ordering::SeqCst)));
+            // Whether it stands still or is only slow.
+            let first = seen.at();
+            std::thread::sleep(Duration::from_secs(1));
+            panic!(
+                "{left:?} never came to the end\n{first}\na second later: {}\nthe thread: {thread}\nthe \
+                 kernel's side: {kernel}",
+                seen.at()
+            );
         };
         left.retain(|it| *it != one);
     }

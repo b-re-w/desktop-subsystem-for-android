@@ -41,10 +41,8 @@ const LEFT: usize = LAST - 8;
 /// Before that one: how far the thread is with pages that it is to take away ([`super::Channel::empties`]),
 /// where they begin, and how many bytes they have, each in a word of 8 bytes.
 const EMPTIES: usize = LEFT - 24;
-/// Before those: whether the thread's calls can be handed over ([`crate::hand`]), and whether it is in one
-/// that hands over, or about to be.
+/// Before those: whether the thread's calls can be handed over ([`crate::hand`]).
 const LISTENER: usize = EMPTIES - 8;
-const HANDS: usize = EMPTIES - 4;
 /// None are to go, or they went.
 const NOTHING: u32 = 0;
 /// They go before the thread's code runs on.
@@ -491,39 +489,47 @@ impl Shared {
         }
     }
 
-    /// The thread is about to hand over. It is said before the thread says that it sleeps: who finds it asleep
-    /// finds this too.
-    pub(crate) fn goes_to_hand(&self) {
-        self.word_at(HANDS).store(1, Ordering::SeqCst);
+    /// Whether this is the thread's side of it, in the guest's process.
+    pub(crate) fn is_the_threads(&self) -> bool {
+        matches!(self.page, Page::Theirs)
     }
 
-    /// It does not after all, or did.
-    pub(crate) fn hands_nothing(&self) {
-        self.word_at(HANDS).store(0, Ordering::SeqCst);
-    }
-
-    /// The kernel's side goes away from the thread, which may be about to say that it waits: it is not left in
-    /// the call that says so.
-    pub(crate) fn leaves_near(&self, waits: u32) {
+    /// The thread found the kernel's side, which is this one, asleep: it is about to hand over, or did.
+    pub(crate) fn was_found(&self) {
         if let Some(listener) = self.hands.get() {
-            listener.leaves_near(waits);
+            listener.was_found();
+        }
+    }
+
+    /// The kernel's side goes away from the thread, which is not left in a call that nobody hears of.
+    pub(crate) fn leaves_near(&self) {
+        if let Some(listener) = self.hands.get() {
+            listener.leaves_near();
         }
     }
 
     /// The thread is to go on before its answer is there, which another thread of its process gives it.
     fn lets_out(&self) {
         if let Some(listener) = self.hands.get() {
-            let hands = self.word_at(HANDS).load(Ordering::SeqCst) != 0;
-            listener.lets_out(hands);
+            listener.lets_out();
         }
     }
 
-    /// What the listener asks: how far the thread's request is.
-    fn stage(&self) -> Stage {
+    /// What the listener asks as it heard of a call: how far the thread's request is. With `found` this side did
+    /// not say yet that the thread found it asleep, and has no more to: that was this call.
+    fn stage(&self, found: bool) -> Stage {
+        if found {
+            let _ = (self.word(Side::Kernel)).compare_exchange(
+                super::FOUND,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
         match self.slot().state.load(Ordering::SeqCst) {
             super::CALLED => Stage::Asked,
             super::TAKEN => Stage::Taken,
-            _ => Stage::None(self.slot().waits.load(Ordering::SeqCst)),
+            _ => Stage::None,
         }
     }
 
@@ -546,8 +552,7 @@ impl Shared {
                 (None, Side::Caller) => {}
                 (Some(listener), Side::Kernel) => return listener.news(),
                 (Some(listener), Side::Caller) => {
-                    let hands = self.word_at(HANDS).load(Ordering::SeqCst) != 0;
-                    if listener.answers(hands) {
+                    if listener.answers() {
                         return;
                     }
                 }
@@ -564,7 +569,6 @@ impl Shared {
     pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
         if matches!(side, Side::Caller) && self.hands_over() {
             hand::over();
-            self.hands_nothing();
             return true;
         }
         self.wake(side.other());
@@ -576,7 +580,7 @@ impl Shared {
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
         if let (Side::Kernel, Some(listener)) = (side, self.hands.get()) {
             let sleeps = || self.word(Side::Kernel).load(Ordering::SeqCst) == 1;
-            return listener.sleep(most, sleeps, || self.stage());
+            return listener.sleep(most, sleeps, |found| self.stage(found));
         }
         let time = most.map(|most| libc::timespec {
             tv_sec: most.as_secs() as libc::time_t,
@@ -814,7 +818,27 @@ impl super::Channel {
     /// time.
     pub fn hears_late(&self) -> bool {
         (self.shared.hands.get())
-            .is_some_and(|listener| listener.hears(true, || self.shared.stage()))
+            .is_some_and(|listener| listener.hears(true, |found| self.shared.stage(found)))
+    }
+
+    /// What both sides are at, in words: for a report of a thread that does not go on.
+    pub fn at(&self) -> String {
+        let slot = self.slot();
+        let word = |word: &AtomicU32| match word.load(Ordering::SeqCst) {
+            0 => "awake",
+            1 => "asleep",
+            super::AWAY => "away",
+            super::FOUND => "found asleep by the thread",
+            _ => "in no known state",
+        };
+        format!(
+            "{}; the kernel's side is {}, the thread {}, its waits {}; {}",
+            self.stage(),
+            word(&slot.kernel_asleep),
+            word(&slot.caller_asleep),
+            slot.waits.load(Ordering::SeqCst),
+            (self.shared.hands.get()).map_or_else(|| "it does not hand over".into(), Listener::at)
+        )
     }
 
     /// The word of [`Channel::left`] and the bell, for [`crate::own_call::leave`].
@@ -866,7 +890,90 @@ impl super::Channel {
 
 #[cfg(test)]
 mod tests {
-    use crate::Channel;
+    use super::super::tests::before_it_finds;
+    use super::Channels;
+    use crate::{hand, Call, Channel, Reply, Request};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    /// The kernel's side answers before the thread looked whether it sleeps, and sleeps near the thread by the
+    /// time that it does. The thread has its answer already, and wakes that side all the same: nobody else
+    /// does for the next request.
+    #[test]
+    fn nfr4_a_thread_that_finds_the_kernels_side_asleep_after_its_answer_wakes_it() {
+        if let Err(why) = hand::possible() {
+            println!("not on this host: {why}");
+            return;
+        }
+        let call = |number| Call {
+            number,
+            arguments: [0; 6],
+            next: 0,
+        };
+        let channels = Channels::new().unwrap();
+        let channel = Arc::new(channels.channel(Channel::SPIN).unwrap());
+        let both = libc::PROT_READ | libc::PROT_WRITE;
+        // SAFETY: a new shared mapping of a file that is longer. It stays.
+        let at = unsafe {
+            let file = channels.file().as_raw_fd();
+            let len = crate::pass::CHANNEL_LEN;
+            libc::mmap(std::ptr::null_mut(), len, both, libc::MAP_SHARED, file, 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        let at = at as u64;
+        let (go_on, goes_on) = mpsc::channel::<()>();
+        let (ended, ends) = mpsc::channel();
+        let guests_end = ended.clone();
+        std::thread::spawn(move || {
+            // SAFETY: plain values, and a mapping that stays.
+            let thread = unsafe {
+                assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                Channel::mapped(at, Channel::SPIN)
+            };
+            thread.offers_to_hand_over();
+            let begun = thread.request(Request::Start { place: 1 });
+            assert_eq!(begun, Some(Reply::Resume));
+            before_it_finds(move || goes_on.recv().unwrap());
+            assert_eq!(thread.call(call(1)), Some(10));
+            assert_eq!(thread.call(call(2)), Some(20));
+            let _ = guests_end.send(());
+        });
+        std::thread::spawn({
+            let channel = channel.clone();
+            move || {
+                assert_eq!(channel.next(), Some(Request::Start { place: 1 }));
+                let number = channel.offered().expect("the thread offers");
+                // SAFETY: the thread is of this process, and nobody else has the number.
+                let listener = unsafe { OwnedFd::from_raw_fd(number as i32) };
+                // This side is always near.
+                channel.hears(listener, Box::new(|_| {})).unwrap();
+                channel.reply_near(Reply::Resume);
+                while !channel.asked() {
+                    std::thread::yield_now();
+                }
+                assert_eq!(channel.next_asked(), Some(Request::Syscall(call(1))));
+                channel.reply_near(Reply::Return(10));
+                let sleeps = channel.clone();
+                std::thread::spawn(move || {
+                    let listener = sleeps.shared.hands.get().unwrap();
+                    while !listener.is_slept_on() {
+                        std::thread::yield_now();
+                    }
+                    go_on.send(()).unwrap();
+                });
+                channel.stay(|| false);
+                assert_eq!(channel.next_asked(), Some(Request::Syscall(call(2))));
+                channel.reply_near(Reply::Return(20));
+                // It goes on waiting near the thread, as after every answer.
+                channel.stay(|| false);
+            }
+        });
+        // Long enough for any computer.
+        let came = ends.recv_timeout(Duration::from_secs(60));
+        assert!(came.is_ok(), "{}", channel.at());
+        channel.close();
+    }
 
     /// A thread that cannot take its pages away says so: the kernel's side counts on nothing being there.
     #[test]
