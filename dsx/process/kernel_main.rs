@@ -917,12 +917,12 @@ fn take_orders(guests: &'static crate::guests::Guests) {
 }
 
 /// The whole life of the kernel's process that `program` names: the code it is to end with.
-pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
+/// `given` is what the program was started with, without its own name.
+pub fn run(program: &Kernel<'_>, given: Vec<OsString>, test_words: &str) -> u32 {
     use crate::guests::Guests;
     use dsx_kernel::start::{host_refused, run_image, Ended, Options, StartError};
     use std::io::Write;
 
-    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The video decoders and the cameras may ask a child of this program what this computer has.
     if let Some(answer) = host::child_answer(&given) {
         print!("{answer}");
