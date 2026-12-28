@@ -19,6 +19,8 @@ dsx-kernel.workspace = true
 # Starting the guest's kernel in its container, with its first files in a folder of a new name.
 dsa-protocol.workspace = true
 dsx-process.workspace = true
+# A connection that carries open files.
+dsx-files.workspace = true
 getrandom = "0.2"
 
 [dev-dependencies]

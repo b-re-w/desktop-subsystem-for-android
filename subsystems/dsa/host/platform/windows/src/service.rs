@@ -344,6 +344,7 @@ pub fn create_user_android(
     let image_restart = Arc::<ImageRestart>::default();
     let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
+        host_user: sid.to_string(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.configured_image_dir(),
@@ -525,6 +526,7 @@ impl HostedBoot {
             guest,
             folders: image.folders,
             bootconfig: image.bootconfig,
+            coming: image.coming,
             // The device identity, which the start fills in for its user.
             properties: None,
         })

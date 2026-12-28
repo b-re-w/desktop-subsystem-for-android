@@ -54,6 +54,7 @@ use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
+use crate::direct_mapped_disk::bundles::Published;
 use crate::direct_mapped_disk::SystemDisk;
 use crate::vhdx::ReadAt;
 use avb::{Descriptor, Vbmeta};
@@ -398,6 +399,14 @@ pub struct MappedCopy<'a> {
     pub disk: &'a SystemDisk,
 }
 
+/// The system disk of an image that comes in pieces ([`crate::direct_mapped_disk::coming`]), and what the boot takes
+/// it to be. Each piece of it is compared with the list that this vouches for before anything of it is used.
+#[derive(Debug, Clone, Copy)]
+pub struct ComingDisk<'a> {
+    pub path: &'a Path,
+    pub published: &'a Published,
+}
+
 /// The files of one boot, as the host hands them to the guest.
 #[derive(Debug, Clone, Copy)]
 pub struct BootImage<'a> {
@@ -409,6 +418,8 @@ pub struct BootImage<'a> {
     pub system_disk: &'a Path,
     /// The host's uncompressed copy of `system_disk`, when the guest boots from one.
     pub mapped_copy: Option<MappedCopy<'a>>,
+    /// The disk that the guest boots from, when that comes in pieces: then there is no other.
+    pub coming: Option<ComingDisk<'a>>,
 }
 
 /// Hashes kept with the identity of the file each was made from.
@@ -958,9 +969,9 @@ impl Verifier {
     }
 
     fn check(&self, image: &BootImage<'_>, cache: &mut HashCache) -> Result<VerifiedBoot, Failure> {
-        let attached = image
-            .mapped_copy
-            .map_or(image.system_disk, |copy| copy.path);
+        let copy = image.mapped_copy.map(|copy| copy.path);
+        let coming = image.coming.map(|disk| disk.path);
+        let attached = coming.or(copy).unwrap_or(image.system_disk);
         let key = match &self.key {
             Ok(key) => key,
             Err(why) => {
@@ -1004,7 +1015,7 @@ impl Verifier {
         let signature_path = image.image_dir.join(SIGNATURE_FILE);
         let signature = match std::fs::read(&signature_path) {
             Ok(signature) => signature,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && image.coming.is_none() => {
                 return Ok(VerifiedBoot {
                     state: BootState::Unverified,
                     vbmeta: Some(chain.facts),
@@ -1055,6 +1066,13 @@ impl Verifier {
         check_file("kernel", image.kernel)?;
         if let Some(initrd) = image.initrd {
             check_file("initrd", initrd)?;
+        }
+        if let Some(disk) = image.coming {
+            if Published::read(&manifest).as_ref() != Some(disk.published) {
+                return Err(
+                    "the pieces of its system disk are not those image.json records".into(),
+                );
+            }
         }
         if let Some(copy) = image.mapped_copy {
             let signed: Option<SystemDisk> =

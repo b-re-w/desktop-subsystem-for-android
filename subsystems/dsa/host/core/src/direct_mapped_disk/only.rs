@@ -36,7 +36,7 @@ struct Place {
 
 /// `path` as it is reached from the folder `from`: by its relative path when both begin at the
 /// same place, else as it is.
-fn from_folder(from: &Path, path: &Path) -> PathBuf {
+pub(super) fn from_folder(from: &Path, path: &Path) -> PathBuf {
     let (from, path) = (plain(from), plain(path));
     let shared = from
         .components()
@@ -54,6 +54,11 @@ fn from_folder(from: &Path, path: &Path) -> PathBuf {
     )
     .chain(path.components().skip(shared))
     .collect()
+}
+
+/// Where `said`, which [`from_folder`] gave for the folder `from`, is.
+pub(super) fn same_place(from: &Path, said: &Path) -> PathBuf {
+    from.join(said)
 }
 
 /// `path` in full, without links.

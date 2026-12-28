@@ -40,6 +40,7 @@ fn boot(dir: &Path) -> BootImage<'_> {
         initrd: Some(leak(dir.join("initrd.img"))),
         system_disk: leak(dir.join("system.img")),
         mapped_copy: None,
+        coming: None,
     }
 }
 
@@ -695,4 +696,41 @@ fn fr14_a_users_disk_that_cannot_be_read_as_a_disk_is_the_hosts_and_never_made_a
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&users);
+}
+
+/// A disk in pieces is started from only as the signed `image.json` says it: nothing else vouches for its pieces.
+#[test]
+fn x_fr36_a_disk_in_pieces_boots_only_as_the_signed_image_says() {
+    let good = fixture();
+    let sums = dsx_files::pieces::Sums::of(&mut &good.disk[..]).unwrap();
+    let published = Published::of(&sums, 4 << 20);
+    let mut signed = good.clone();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&good.manifest).unwrap();
+    manifest[crate::direct_mapped_disk::bundles::KEY] = serde_json::to_value(&published).unwrap();
+    signed.manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    signed.signature = key_a().sign(&Sha256::digest(&signed.manifest));
+    let dir = write("in-pieces", &signed);
+    let disk = dir.join("coming.img");
+    std::fs::rename(dir.join("system.img"), &disk).unwrap();
+    let from = |published| {
+        let mut image = boot(&dir);
+        let path = &disk;
+        image.coming = Some(ComingDisk { path, published });
+        verifier(key_a()).verify(&image)
+    };
+    assert_eq!(from(&published).unwrap().state, BootState::Verified);
+    // Another list than the signed one.
+    let mut other = published.clone();
+    other.super_bytes += 4096;
+    assert!(is_not_verified(&from(&other).unwrap_err()));
+    // The host reads the boot partitions itself, so what they hold is looked at.
+    let mut changed = good.disk.clone();
+    changed[start_of("boot_a") + 100] ^= 1;
+    std::fs::write(&disk, &changed).unwrap();
+    assert!(is_not_verified(&from(&published).unwrap_err()));
+    std::fs::write(&disk, &good.disk).unwrap();
+    // Nobody signed it: no such image is from before images were signed.
+    std::fs::remove_file(dir.join(SIGNATURE_FILE)).unwrap();
+    assert!(from(&published).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

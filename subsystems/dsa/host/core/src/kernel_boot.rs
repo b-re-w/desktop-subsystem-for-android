@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::addon_disk::{AddonDisk, AttachedAddons};
 use crate::backup::FileAccess;
+use crate::direct_mapped_disk::coming::{is_in_pieces, Coming};
 use crate::direct_mapped_disk::worker::DirectMappedImages;
 use crate::file_write::sync_folder;
 use crate::hosted_boot::{
@@ -21,8 +22,8 @@ use crate::hosted_boot::{
 };
 use crate::kernel_launch::KernelFolder;
 use crate::update::current::{image_to_boot, CurrentImage};
-use crate::verified_boot::{BootImage, MappedCopy, VerifiedBoot, Verifier};
-use dsx_files::folder::set_length;
+use crate::verified_boot::{BootImage, ComingDisk, MappedCopy, VerifiedBoot, Verifier};
+use dsx_files::folder::{set_length, Bringing};
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
 pub type MakeSparse = fn(&Path) -> Result<(), String>;
@@ -44,12 +45,34 @@ pub struct KernelImage {
     /// The add-ons this start attaches, for the bootconfig of the user's choices
     /// ([`crate::bootconfig::for_boot`]).
     pub addons: AttachedAddons,
+    /// What brings the system disk, when that comes in pieces: the host offers it to the kernel's process
+    /// ([`crate::kernel_shares::KernelSharing::bring`]). A start without that would read what is not there.
+    pub coming: Option<ComingFile>,
 }
+
+/// A file of a kernel's folder whose content comes a piece at a time.
+#[derive(Debug, Clone)]
+pub struct ComingFile {
+    /// The name of the folder, and the file's path in it.
+    pub folder: &'static str,
+    pub path: String,
+    pub by: Arc<Bringing>,
+}
+
+impl PartialEq for ComingFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.folder == other.folder && self.path == other.path && Arc::ptr_eq(&self.by, &other.by)
+    }
+}
+
+impl Eq for ComingFile {}
 
 /// Where each start's image and disks come from.
 pub struct HostedBoot {
     /// The user's name for their Android, which the log goes by.
     pub id: String,
+    /// The user's identifier on the host.
+    pub host_user: String,
     pub store: Option<Arc<crate::update::store::ImageStore>>,
     /// What this user's start was decided to boot, and where each boot says what it boots. It is
     /// the one their [`UpdatingAndroid`](crate::update::service::UpdatingAndroid) has.
@@ -94,7 +117,17 @@ impl HostedBoot {
             );
         }
         let files = self.rules.read(&current.dir)?;
-        let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
+        let mut coming = None;
+        let (copy, support) = match is_in_pieces(&current.dir) {
+            false => self.images.boot_disk_made(&version, &current.dir)?,
+            true => {
+                let (disk, support) =
+                    (self.images).boot_disk_come(&version, &current.dir, &self.host_user)?;
+                let ready = disk.ready.clone();
+                coming = Some(disk);
+                (ready, support)
+            }
+        };
         // The host is the guest's bootloader: it checks the image's first files and the copy of
         // its system disk it is about to boot, and tells the guest how it was booted. An image
         // that fails is not booted.
@@ -103,22 +136,30 @@ impl HostedBoot {
             kernel: &files.kernel,
             initrd: files.initrd.as_deref(),
             system_disk: &files.system_disk,
-            mapped_copy: Some(MappedCopy {
+            mapped_copy: coming.is_none().then_some(MappedCopy {
                 path: &copy.path,
                 disk: &support.system_disk,
             }),
+            coming: coming.as_ref().map(|disk| ComingDisk {
+                path: &disk.ready.path,
+                published: &disk.published,
+            }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let verified = self
-            .verifier
-            .verify_remaking(&image, &remake)
-            .map_err(|why| {
-                // When the image's one system disk is what is wrong, the image is downloaded again.
-                match self.images.check_refused(&version, &current.dir) {
-                    Some(lost) => crate::start_failure::not_verified(&lost),
-                    None => why,
-                }
-            })?;
+        let mut checked = self.verifier.verify_remaking(&image, &remake);
+        if checked.is_err() && coming.as_ref().is_some_and(Coming::mend) {
+            checked = self.verifier.verify_remaking(&image, &remake);
+        }
+        let verified = checked.map_err(|why| {
+            if coming.is_some() {
+                return why;
+            }
+            // When the image's one system disk is what is wrong, the image is downloaded again.
+            match self.images.check_refused(&version, &current.dir) {
+                Some(lost) => crate::start_failure::not_verified(&lost),
+                None => why,
+            }
+        })?;
         eprintln!("{}: {}", self.id, verified.describe());
         let mut prepared = None;
         let mut prepare =
@@ -141,6 +182,11 @@ impl HostedBoot {
             .parent()
             .ok_or_else(|| format!("{} is in no folder", copy.path.display()))?
             .to_path_buf();
+        let coming = coming.map(|disk| ComingFile {
+            folder: IMAGE_FOLDER,
+            path: format!("/{copy_name}"),
+            by: disk.by,
+        });
         let (addons, addons_folder, cmdline) = attach_addons(&self.addon_disk, cmdline)?;
         Ok(KernelImage {
             kernel: files.kernel,
@@ -164,6 +210,7 @@ impl HostedBoot {
             .collect(),
             bootconfig,
             addons,
+            coming,
         })
     }
 
@@ -433,6 +480,7 @@ mod tests {
         store.start_with(Arc::downgrade(&copies) as std::sync::Weak<dyn StartCopies>);
         let boot = HostedBoot {
             id: "test".into(),
+            host_user: String::new(),
             store: Some(Arc::new(store)),
             image_restart: Arc::default(),
             configured: None,

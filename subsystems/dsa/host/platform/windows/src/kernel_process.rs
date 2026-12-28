@@ -150,6 +150,8 @@ pub struct KernelBoot {
     pub guest: KernelGuest,
     pub folders: Vec<KernelFolder>,
     pub bootconfig: String,
+    /// What brings the system disk, when that comes in pieces.
+    pub coming: Option<dsa_host_core::kernel_boot::ComingFile>,
     /// Android's ramdisk property file (the user's device identity), when the start sets any.
     pub properties: Option<String>,
 }
@@ -562,6 +564,7 @@ impl KernelLauncher {
             guest: vm,
             folders,
             bootconfig: checked,
+            coming,
             properties,
         } = (self.config)()?;
         let id = new_id()?;
@@ -698,6 +701,14 @@ impl KernelLauncher {
             Some(shares) => Some(self.offer(shares, id, session)?),
             None => None,
         };
+        // The kernel's process asks the same program for the pieces of the system disk as for the user's folders.
+        match (&sharing, &coming) {
+            (Some(sharing), Some(file)) => sharing.bring(file),
+            (None, Some(_)) => {
+                return Err("nothing brings the pieces of this Android's system disk".into())
+            }
+            (_, None) => {}
+        }
         // The thread that reads what the kernel prints is there before the program runs, so
         // there is nothing after it that can fail and leave it running with nobody to end it.
         let run = self.record.started(console, data);

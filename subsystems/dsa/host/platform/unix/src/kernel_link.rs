@@ -27,6 +27,7 @@ use dsa_transport::stream::{
 };
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
+use dsx_files::folder::Passing;
 pub use dsx_process::link_listener::peer_process;
 
 use crate::user_link::Said;
@@ -183,8 +184,9 @@ impl Drop for KernelLinkListener {
     }
 }
 
-impl Listener for KernelLinkListener {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+impl KernelLinkListener {
+    /// The kernel's next connection.
+    fn stream(&mut self, timeout: Option<Duration>) -> Result<UnixStream, TransportError> {
         let fd = self.listener.as_raw_fd();
         let kernel = self.kernel.clone();
         let stream = accept_when_ready(
@@ -201,6 +203,18 @@ impl Listener for KernelLinkListener {
             |timeout| self.wake.wait(fd, timeout),
         )?;
         self.said.took_one();
+        Ok(stream)
+    }
+
+    /// Waits for the kernel to connect, and gives a connection that takes open files to it.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        self.stream(None).map(Passing::new)
+    }
+}
+
+impl Listener for KernelLinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let stream = self.stream(timeout)?;
         Ok(match self.form {
             Form::Messages => Box::new(FramedConnection::new(Socket(stream))),
             Form::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),

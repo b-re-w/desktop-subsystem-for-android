@@ -279,6 +279,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let image_restart = Arc::<ImageRestart>::default();
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
+        host_user: name.to_string(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
@@ -307,6 +308,10 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let boot_identity = Arc::clone(&identity);
     let boot = Box::new(move || {
         let image = next_boot.boot()?;
+        // The kernel takes files from one program, which is the window manager here ([`KernelLauncher::with_offers`]).
+        if image.coming.is_some() {
+            return Err("this host starts no Android yet whose system disk comes in pieces".into());
+        }
         let initrd = image
             .initrd
             .clone()
@@ -343,6 +348,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
             folders: image.folders,
             bootconfig,
+            coming: None,
             // The user's device identity on this Mac, read again at each start.
             properties: Some(
                 boot_identity.boot_properties(ImageBuild::from_image_dir(&dir).as_ref()),

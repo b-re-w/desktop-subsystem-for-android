@@ -628,6 +628,7 @@ name = "dsa-host-unix"
 version = "0.1.0"
 dependencies = [
  "dsa-host-core",
+ "dsx-files",
  "dsx-hal",
  "dsx-kernel",
  "dsx-process",

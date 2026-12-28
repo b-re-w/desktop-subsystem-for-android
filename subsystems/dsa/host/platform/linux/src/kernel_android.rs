@@ -38,7 +38,7 @@ use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::kernel_link::{place, KernelLinkListener};
 use dsa_host_unix::kernel_process::{
     links, names, with_rights, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-    KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
+    KERNEL_MEMORY, LISTENING_PORTS, PIECES, SERVICE_DEVICES,
 };
 use dsa_host_unix::log_reader::LogReaderPlace;
 use dsa_host_unix::paths::volume_bytes;
@@ -145,6 +145,7 @@ pub(crate) fn create(
     let image_restart = Arc::<ImageRestart>::default();
     let next_boot = HostedBoot {
         id: user.to_owned(),
+        host_user: uid.to_string(),
         store: updates.map(|updates| Arc::clone(&updates.store)),
         image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
@@ -225,6 +226,7 @@ pub(crate) fn create(
                 processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
                 folders: image.folders,
                 bootconfig,
+                coming: image.coming,
                 properties: Some(
                     identity.boot_properties(ImageBuild::from_image_dir(&dir).as_ref()),
                 ),
@@ -281,6 +283,7 @@ pub(crate) fn create(
         boot,
     )
     .with_shares(shares.clone())
+    .with_pieces(place(&served, PIECES), by_service)
     .with_data_disk_key({
         let keys = crate::host_services::root_keys(&config.settings_dir(), &account);
         Box::new(move || {

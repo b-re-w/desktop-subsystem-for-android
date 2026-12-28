@@ -35,6 +35,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use dsx_api::web::Remote;
+use dsx_files::folder::Bringing;
+
+use super::coming::{is_in_pieces, Coming, Remotes};
 use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
 use crate::queue::{Bell, Bells};
@@ -74,6 +78,9 @@ struct State {
     made_ahead: Option<String>,
     /// How many boots make a copy, or wait to: the thread leaves the store to them.
     boots: usize,
+    /// Who brings the disk of each image that comes in pieces, while a start of Android has it. Nobody else opens
+    /// that disk meanwhile.
+    coming: HashMap<String, Weak<Bringing>>,
 }
 
 /// Why the copy of an image could not be made.
@@ -109,6 +116,8 @@ pub struct DirectMappedImages {
     log: Log,
     /// The images whose copy is their one system disk.
     only: OnceLock<Weak<ImageStore>>,
+    /// Reads where an image's pieces are.
+    remotes: Remotes,
 }
 
 /// The version of the image in the folder `dir`: its `image.json`'s, else the folder's name.
@@ -149,6 +158,10 @@ impl DirectMappedImages {
             told: Mutex::default(),
             log,
             only: OnceLock::new(),
+            remotes: Arc::new(|from| {
+                let web = crate::update::web(env!("CARGO_PKG_VERSION"));
+                Arc::new(Remote::new(web, from.url.as_str(), from.size))
+            }),
         });
         let worker = Arc::clone(&images);
         let spawned = std::thread::Builder::new()
@@ -298,6 +311,11 @@ impl DirectMappedImages {
                     _ => return,
                 }
             };
+            if is_in_pieces(&dir) {
+                let is_there = self.come_ahead(&version, &dir);
+                self.end_ahead(&version, is_there);
+                continue;
+            }
             let result = match (ImageSupport::from_image_dir(&dir), image_system_disk(&dir)) {
                 (Some(support), Some(source)) => {
                     (self.log)(&format!(
@@ -418,6 +436,80 @@ impl DirectMappedImages {
                      being made in the background"
                         .into(),
                 )
+            }
+        }
+    }
+
+    /// The disk of the image `version` in `dir`, which comes in pieces, for a start of the Android of `user`, with
+    /// all that a start is known to read. What is missing of that comes now, as part of that start.
+    pub fn boot_disk_come(
+        &self,
+        version: &str,
+        dir: &Path,
+        user: &str,
+    ) -> Result<(Coming, ImageSupport), String> {
+        let mut support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
+            crate::start_failure::image_problem(&format!(
+                "the image {version} has no direct-mapped system disk this host makes"
+            ))
+        })?;
+        self.count_boot(true);
+        let disk = self.come(version, dir, user);
+        self.count_boot(false);
+        let disk = disk.map_err(|why| match why {
+            Failure::Stopped => {
+                format!("the service stopped while the system disk of {version} came")
+            }
+            Failure::Mismatch(why) => crate::start_failure::not_verified(&why),
+            why => format!("the system disk of {version} cannot be started from: {why}"),
+        })?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let by = Arc::downgrade(&disk.by);
+        state.coming.insert(version.to_string(), by);
+        drop(state);
+        // Its super partition is where its own files are.
+        support.system_disk.super_bytes = disk.published.super_bytes;
+        Ok((disk, support))
+    }
+
+    fn come(&self, version: &str, dir: &Path, user: &str) -> Result<Coming, Failure> {
+        let started = Instant::now();
+        let coming = self.store.come(
+            version,
+            dir,
+            &self.remotes,
+            dsx_api::web::reconnects(user),
+            &mut self.progress_log(version),
+            &|| self.stopping(),
+        )?;
+        (self.log)(&format!(
+            "direct-mapped: {} has what a start reads after {:.1} s; the rest comes as Android reads it",
+            coming.ready.path.display(),
+            started.elapsed().as_secs_f64()
+        ));
+        self.tell();
+        Ok(coming)
+    }
+
+    /// Has what a start reads come of the image `version` in `dir` before one needs it, on the thread. Whether it
+    /// is there.
+    fn come_ahead(&self, version: &str, dir: &Path) -> bool {
+        let is_used = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (state.coming.get(version)).is_some_and(|by| by.strong_count() > 0)
+        };
+        if is_used || self.store.has_come(version, dir) {
+            return true;
+        }
+        match self.come(version, dir, "") {
+            Ok(_) => true,
+            Err(why) => {
+                (self.log)(&format!(
+                    "direct-mapped: the system disk of {version} does not come ahead: {why}; the next start of \
+                     Android asks for it again"
+                ));
+                self.mark_failed(version, &why);
+                false
             }
         }
     }
@@ -627,6 +719,12 @@ impl DirectMappedImages {
                     }
                 }
             }
+            for removed in self.store.remove_gone_pieces() {
+                (self.log)(&format!(
+                    "direct-mapped: removed {}, the system disk of an image that is gone",
+                    removed.display()
+                ));
+            }
             for removed in self.store.remove_gone() {
                 (self.log)(&format!(
                     "direct-mapped: removed {}, the system disk of an image that is gone",
@@ -662,6 +760,17 @@ impl DirectMappedImages {
                 "direct-mapped: removed {}, the copy of an image that was replaced",
                 removed.display()
             ));
+        }
+        if is_in_pieces(dir) {
+            let is_done = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.failed.contains_key(version)
+            };
+            // A start that waits for it has it come itself.
+            if !is_done && !self.boot_waits() {
+                self.come_ahead(version, dir);
+            }
+            return;
         }
         let Some(support) = ImageSupport::from_image_dir(dir) else {
             // Nothing to make.
@@ -903,6 +1012,9 @@ impl DirectMappedImages {
 
 impl StartCopies for DirectMappedImages {
     fn is_there(&self, version: &str, dir: &Path) -> bool {
+        if is_in_pieces(dir) {
+            return self.store.has_come(version, dir);
+        }
         ImageSupport::from_image_dir(dir)
             .is_some_and(|support| self.store.ready(version, &support.system_disk).is_some())
     }

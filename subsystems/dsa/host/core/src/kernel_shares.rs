@@ -20,6 +20,7 @@ use dsx_files::folder::{Offered, Passing};
 
 use crate::file_share::{ShareHost, Sharing, FOLDERS};
 use crate::hosted_boot::shared_folder;
+use crate::kernel_boot::ComingFile;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -62,6 +63,12 @@ impl KernelSharing {
     /// already.
     pub fn when_followed(&self, tell: impl Fn() + Send + Sync + 'static) {
         self.run.offered.when_followed(tell);
+    }
+
+    /// Has the content of `file` brought as the kernel's process reads it, until its offers end. To be said before
+    /// that process starts.
+    pub fn bring(&self, file: &ComingFile) {
+        (self.run.offered).bring(file.folder, &file.path, Arc::clone(&file.by));
     }
 }
 

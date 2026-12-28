@@ -1618,6 +1618,7 @@ impl TestGuest for KeyedVerifiedBoot {
                 path: &copy.path,
                 disk: &copy.disk,
             }),
+            coming: None,
         };
         let Some(copy) = copy else {
             self.verifier.verify(&image)?;

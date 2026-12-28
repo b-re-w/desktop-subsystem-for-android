@@ -61,6 +61,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
                     writable: true,
                 }],
                 bootconfig: String::new(),
+                coming: None,
                 properties: None,
             })
         }),
@@ -174,6 +175,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
                     writable: true,
                 }],
                 bootconfig: String::new(),
+                coming: None,
                 properties: None,
             })
         }),

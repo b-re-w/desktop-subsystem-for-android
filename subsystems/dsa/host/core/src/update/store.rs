@@ -283,7 +283,9 @@ pub fn image_is_usable(dir: &Path) -> bool {
                     let path = dir.join(name);
                     let Ok(meta) = fs::metadata(&path) else {
                         return is_plain_name(name)
-                            && crate::direct_mapped_disk::is_elsewhere(dir, name);
+                            && (crate::direct_mapped_disk::is_elsewhere(dir, name)
+                                || name == "system.vhdx"
+                                    && crate::direct_mapped_disk::coming::is_in_pieces(dir));
                     };
                     is_plain_name(name)
                         && meta.is_file()

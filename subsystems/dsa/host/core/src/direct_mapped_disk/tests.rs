@@ -2288,3 +2288,190 @@ fn x_nfr11_a_wrong_piece_is_not_put_into_the_disk() {
     assert!(made[piece..2 * piece] == disk[piece..2 * piece]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Where bundles are, as a server that ends the connection after some answers.
+struct Server {
+    bundles: Vec<u8>,
+    asked: AtomicUsize,
+    answers: AtomicUsize,
+}
+
+impl dsx_files::bytes::Bytes for Server {
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        // One question at a time is asked here.
+        if self.answers.load(Ordering::SeqCst) == 0 {
+            return Err(io::ErrorKind::NetworkUnreachable.into());
+        }
+        self.answers.fetch_sub(1, Ordering::SeqCst);
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        dsx_files::bytes::Bytes::read(&self.bundles, at, into)
+    }
+}
+
+/// An image folder without a system disk, whose disk comes in pieces with those of `first` before the others.
+fn image_in_pieces(dir: &Path, first: &[usize]) -> (Vec<u8>, Arc<Server>) {
+    let disk = disk_in_pieces();
+    let (bundles, index) = packed(&disk, first);
+    let sums = dsx_files::pieces::Sums::of(&mut &disk[..]).unwrap();
+    let said = bundles::Published::of(&sums, 4 << 20);
+    fs::create_dir_all(dir).unwrap();
+    let manifest = serde_json::json!({ "version": "1", bundles::KEY: said });
+    fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
+    fs::write(dir.join(coming::INDEX_FILE), index).unwrap();
+    let from = coming::From {
+        url: "https://dsa.invalid/system.pieces".into(),
+        size: bundles.len() as u64,
+    };
+    let from = serde_json::to_string(&from).unwrap();
+    fs::write(dir.join(coming::FROM_FILE), from).unwrap();
+    let server = Arc::new(Server {
+        bundles,
+        asked: AtomicUsize::new(0),
+        answers: AtomicUsize::new(usize::MAX),
+    });
+    (disk, server)
+}
+
+fn come(store: &Store, dir: &Path, server: &Arc<Server>) -> Result<coming::Coming, Failure> {
+    let server = Arc::clone(server);
+    let remotes: coming::Remotes = Arc::new(move |_| Arc::clone(&server) as _);
+    let nobody: dsx_files::folder::Reconnects = Box::new(|_| Ok(Box::new(())));
+    store.come("1", dir, &remotes, nobody, &mut nothing, &|| false)
+}
+
+/// The pieces of the disk before its super partition, which begins at 2 MiB, that hold something.
+fn hosts(disk: &[u8]) -> Vec<usize> {
+    let pieces = disk.chunks(PIECE as usize).enumerate();
+    let pieces = pieces.filter(|(_, piece)| piece.iter().any(|byte| *byte != 0));
+    pieces.map(|(at, _)| at).filter(|at| *at < 32).collect()
+}
+
+#[test]
+fn x_fr36_a_start_from_pieces_gets_what_it_reads_and_the_rest_comes_later() {
+    // With what a start reads known, not known, and wrong.
+    for (name, first) in [
+        ("known", vec![48, 49]),
+        ("none", vec![]),
+        ("wrong", vec![5]),
+    ] {
+        let root = scratch(&format!("comes-{name}"));
+        let dir = root.join("image");
+        let (disk, server) = image_in_pieces(&dir, &first);
+        let store = Store::new(root.join("copies"));
+        assert!(!store.has_come("1", &dir));
+        let coming = come(&store, &dir, &server).unwrap();
+        assert!(store.has_come("1", &dir));
+        assert_eq!(coming.ready.disk_bytes, disk.len() as u64);
+        let is_there = |piece: usize| coming.by.pieces().has(piece as u64);
+        for piece in hosts(&disk) {
+            assert!(is_there(piece), "{name}: the host reads the piece {piece}");
+        }
+        assert_eq!(is_there(48), name == "known");
+        // What reads the file has the disk's own bytes, and the rest comes as it is asked for.
+        let file = fs::read(&coming.ready.path).unwrap();
+        assert_eq!(file.len(), disk.len());
+        assert!(file[..2 * MIB] == disk[..2 * MIB]);
+        let all: Vec<u64> = (0..coming.by.pieces().count()).collect();
+        coming.by.get_now(&all).unwrap();
+        assert!(fs::read(&coming.ready.path).unwrap() == disk);
+        // The next start asks nobody.
+        drop(coming);
+        let asked = server.asked.load(Ordering::SeqCst);
+        server.answers.store(0, Ordering::SeqCst);
+        come(&store, &dir, &server).unwrap();
+        assert_eq!(server.asked.load(Ordering::SeqCst), asked);
+        // The disk goes with its image.
+        assert!(store.remove_gone_pieces().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(store.remove_gone_pieces().len(), 1);
+        assert!(!store.has_come("1", &dir));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn x_fr36_a_start_whose_connection_ends_goes_on_where_it_was() {
+    let root = scratch("comes-cut");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &(32..60).collect::<Vec<_>>());
+    let store = Store::new(root.join("copies"));
+    server.answers.store(3, Ordering::SeqCst);
+    let why = come(&store, &dir, &server).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(&why, Failure::Failed(why) if why.contains("did not come")),
+        "{why}"
+    );
+    assert!(!store.has_come("1", &dir));
+    let before = server.asked.load(Ordering::SeqCst);
+    server.answers.store(usize::MAX, Ordering::SeqCst);
+    come(&store, &dir, &server).unwrap();
+    let went_on = server.asked.load(Ordering::SeqCst) - before;
+    // All of it anew, on another computer.
+    let other = Store::new(root.join("others"));
+    let before = server.asked.load(Ordering::SeqCst);
+    come(&other, &dir, &server).unwrap();
+    let anew = server.asked.load(Ordering::SeqCst) - before;
+    assert!(went_on < anew, "{went_on} of {anew}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn x_nfr11_a_disk_without_room_for_a_start_says_how_much_is_missing() {
+    let root = scratch("comes-no-room");
+    let dir = root.join("image");
+    let (_, server) = image_in_pieces(&dir, &[48]);
+    let store = Store::new(root.join("copies")).with_free_room(|_| Ok(PIECE - 1));
+    let why = come(&store, &dir, &server).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(&why, Failure::NoRoom(room) if room.bytes == 1),
+        "{why}"
+    );
+    assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn x_fr36_an_index_or_a_server_with_something_else_starts_nothing() {
+    let root = scratch("comes-wrong");
+    let dir = root.join("image");
+    let (disk, mut server) = image_in_pieces(&dir, &[48]);
+    let store = Store::new(root.join("copies"));
+    let index = fs::read(dir.join(coming::INDEX_FILE)).unwrap();
+    let mut others = disk.clone();
+    others[0] ^= 1;
+    fs::write(dir.join(coming::INDEX_FILE), packed(&others, &[]).1).unwrap();
+    let why = come(&store, &dir, &server).map(|_| ()).unwrap_err();
+    assert!(matches!(why, Failure::Mismatch(_)), "{why}");
+    fs::write(dir.join(coming::INDEX_FILE), index).unwrap();
+    // A server that has zeros where the bundles are.
+    let own = Arc::get_mut(&mut server).unwrap();
+    let zeros = vec![0; own.bundles.len()];
+    let right = std::mem::replace(&mut own.bundles, zeros);
+    assert!(come(&store, &dir, &server).is_err());
+    assert!(!store.has_come("1", &dir));
+    Arc::get_mut(&mut server).unwrap().bundles = right;
+    come(&store, &dir, &server).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The host reads the first partitions of the disk itself, before the kernel's process compares any piece.
+#[test]
+fn x_fr36_a_piece_that_changed_on_the_disk_comes_again_when_the_check_fails() {
+    let root = scratch("comes-mend");
+    let dir = root.join("image");
+    let (disk, server) = image_in_pieces(&dir, &[]);
+    let store = Store::new(root.join("copies"));
+    let coming = come(&store, &dir, &server).unwrap();
+    assert!(!coming.mend(), "nothing is wrong");
+    drop(coming);
+    let path = store.folder().join("pieces/1/system.img");
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let at = *hosts(&disk).last().unwrap() as u64 * PIECE;
+    file.seek(SeekFrom::Start(at)).unwrap();
+    file.write_all(&[0xa5; 100]).unwrap();
+    drop(file);
+    let coming = come(&store, &dir, &server).unwrap();
+    assert!(coming.mend());
+    assert!(fs::read(&path).unwrap()[..2 * MIB] == disk[..2 * MIB]);
+    let _ = fs::remove_dir_all(&root);
+}

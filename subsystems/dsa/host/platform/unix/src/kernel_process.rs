@@ -34,21 +34,23 @@ use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::crash_record::Records;
 use dsa_host_core::device_names as device;
-use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
+use dsa_host_core::file_share::{PlainShareHost, ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
+use dsa_host_core::kernel_boot::ComingFile;
 use dsa_host_core::kernel_launch::{
     KernelFolder, KernelLink, KernelOffers, KernelOrders, KernelStart,
 };
 use dsa_host_core::kernel_record::KernelRecord;
+use dsa_host_core::kernel_shares::KernelSharing;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;
 
-use crate::kernel_link::{place, Form, KernelProcess};
+use crate::kernel_link::{place, Form, KernelLinkListener, KernelProcess};
 use crate::log_reader::LogReaderPlace;
 
 /// The name of the container the kernel runs in.
@@ -77,6 +79,10 @@ pub const LISTENING_PORTS: &str = "listening-ports";
 /// The service's channel to the kernel's process that asks what Android's memory is, when the
 /// user's memory is counted.
 pub const KERNEL_MEMORY: &str = "kernel-memory";
+
+/// The service's channel to the kernel's process over which the pieces of a system disk are asked for that is
+/// not all there: a name it is given, not a device of the guest.
+pub const PIECES: &str = "pieces";
 
 /// Those of [`SERVICE_DEVICES`] that the kernel's process itself connects to: a name it is given,
 /// not a device of the guest.
@@ -188,6 +194,8 @@ pub struct KernelBoot {
     pub folders: Vec<KernelFolder>,
     /// What the bootconfig says of how the image was checked, and the rest of its lines.
     pub bootconfig: String,
+    /// What brings the system disk, when that comes in pieces.
+    pub coming: Option<ComingFile>,
     /// Android's ramdisk property file, when the start sets any.
     pub properties: Option<String>,
 }
@@ -252,6 +260,9 @@ pub struct KernelLauncher {
     /// Where a program of the user's offers the kernel their folders, on a host that lets only
     /// such a program into them.
     offers: Option<PathBuf>,
+    /// Where this process has the pieces of the system disk brought, and whether it is the host's service, which
+    /// runs as another account than the kernel.
+    pieces: Option<(PathBuf, bool)>,
     kernel: KernelProcess,
     /// What the kernel that runs is told.
     orders: KernelOrders,
@@ -266,6 +277,8 @@ struct Running {
     /// The address of this start's Android.
     address: String,
     kernel: Arc<Contained>,
+    /// Has the pieces of the system disk brought, for as long as the kernel runs.
+    _bringing: Option<KernelSharing>,
     /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
     #[cfg(target_os = "macos")]
     user_folder: Option<PathBuf>,
@@ -430,6 +443,7 @@ impl KernelLauncher {
                 named.spawn(read).map(drop)
             }),
             offers: None,
+            pieces: None,
             kernel: KernelProcess::default(),
             orders: KernelOrders::default(),
             running: None,
@@ -470,6 +484,47 @@ impl KernelLauncher {
     pub fn with_offers(mut self, place: PathBuf) -> KernelLauncher {
         self.offers = Some(place);
         self
+    }
+
+    /// Has this process answer beside `place` each kernel whose system disk comes in pieces. `by_service` says that it
+    /// is the host's service, which runs as another account than the kernel.
+    pub fn with_pieces(mut self, place: PathBuf, by_service: bool) -> KernelLauncher {
+        self.pieces = Some((place, by_service));
+        self
+    }
+
+    /// Answers the kernel of the start `start`, which is about to begin and asks for the pieces of `file`.
+    fn bring(
+        &self,
+        file: &ComingFile,
+        start: &str,
+    ) -> Result<(KernelSharing, KernelOffers), String> {
+        // The kernel takes files from one program.
+        let (Some((place, by_service)), None) = (&self.pieces, &self.offers) else {
+            return Err("this host starts no Android whose system disk comes in pieces".into());
+        };
+        // Its own, so that the listener of a start before, which goes as that ends, takes nothing of this one's.
+        let place = &place.with_file_name(format!("{PIECES}-{start}.sock"));
+        let failed = |why: String| format!("the system disk cannot come in pieces: {why}");
+        let listener = with_rights(self.setup.as_user.as_ref(), || {
+            KernelLinkListener::bind(place, Form::Bytes, self.kernel.clone())
+                .map_err(|why| why.to_string())
+        });
+        // The disk is this process's own, and nothing of the user's is offered here.
+        let nothing = PlainShareHost {
+            folders: Vec::new(),
+        };
+        let sharing = dsa_host_core::kernel_shares::KernelShares::new().begin(
+            Arc::new(nothing),
+            listener.map_err(failed)?,
+            KernelLinkListener::accept_passing,
+        )?;
+        sharing.bring(file);
+        let offers = KernelOffers {
+            place: place.display().to_string(),
+            by_service: *by_service,
+        };
+        Ok((sharing, offers))
     }
 
     /// Has the session ask `prerequisite` for what Android cannot run without.
@@ -531,6 +586,10 @@ impl KernelLauncher {
         };
         let last_lines = self.record.begin_lines(&kept);
         let shared = (self.shares.as_ref()).map_or_else(Vec::new, KernelShares::folders);
+        let (bringing, brings) = match &boot.coming {
+            Some(file) => Some(self.bring(file, &start)?).unzip(),
+            None => (None, None),
+        };
         let arguments = dsa_host_core::kernel_launch::arguments(&KernelStart {
             // The one beside the kernel program.
             guest_program: None,
@@ -541,9 +600,12 @@ impl KernelLauncher {
             first_files: &first_files,
             folders: &boot.folders,
             shared: &shared,
-            offered: self.offers.as_ref().map(|place| KernelOffers {
-                place: place.display().to_string(),
-                by_service: false,
+            offered: brings.or_else(|| {
+                let place = self.offers.as_ref()?.display().to_string();
+                Some(KernelOffers {
+                    place,
+                    by_service: false,
+                })
             }),
             links: &setup.links,
             // Who reads Android's log reads it from logd through the kernel, with nothing between.
@@ -649,6 +711,7 @@ impl KernelLauncher {
         Ok(Running {
             address: setup.log_reader.address(&start),
             kernel,
+            _bringing: bringing,
             #[cfg(target_os = "macos")]
             user_folder: user_folder(&boot.folders),
             #[cfg(target_os = "macos")]
@@ -973,6 +1036,7 @@ mod tests {
                         writable: true,
                     }],
                     bootconfig: String::new(),
+                    coming: None,
                     properties: None,
                 })
             }),
