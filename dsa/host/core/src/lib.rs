@@ -231,6 +231,7 @@ pub mod ui_language;
 pub mod ui_text;
 pub mod update;
 pub mod v2_carry;
+pub mod v2_keys;
 pub mod v2_move;
 pub mod v2_update;
 pub mod verified_boot;
