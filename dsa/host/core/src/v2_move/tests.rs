@@ -231,6 +231,9 @@ impl Computer {
                 Next::Fails => "failed",
                 Next::OpensAllBut(user) if name == user => "failed",
                 Next::IsUninstalled => continue,
+                // Who has no add-ons has not signed in to 2.0 yet: once it opened their data, this
+                // version could not come back.
+                Next::LosesAddons if name != WITH_ADDONS => continue,
                 _ if !has_key => "failed",
                 _ => "opened",
             };
@@ -605,7 +608,7 @@ fn fr56_the_vm_disks_go_only_after_2_0_opened_the_data() {
 
 #[test]
 fn fr56_a_2_0_that_started_without_the_users_add_ons_gives_way_to_this_version() {
-    every_cut("addons", Next::LosesAddons, is_as_before);
+    every_cut("loses-addons", Next::LosesAddons, is_as_before);
 }
 
 #[test]

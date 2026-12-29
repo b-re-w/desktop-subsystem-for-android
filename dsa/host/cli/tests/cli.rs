@@ -5104,6 +5104,13 @@ fn fr56_dsa_data_backup_writes_one_file_and_restores_it_only_with_yes() {
     );
     let service = HostApiService::new(androids, "test service").with_v2_update(Arc::new(update));
     let _service = RunningService::start_service(listener, service);
+    // The socket's path is relative to the folder of the test, and dsa runs in another one.
+    #[cfg(unix)]
+    let endpoint = {
+        let socket = std::fs::canonicalize(&endpoint).unwrap();
+        std::os::unix::fs::symlink(socket, dir.join("service.sock")).unwrap();
+        "service.sock".to_string()
+    };
     let run = |words: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dsa"))
             .args(words)
