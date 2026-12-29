@@ -73,7 +73,8 @@ pub enum Change {
     },
     /// As [`Change::MapOwn`] of new pages, which the kernel's code in the process's compartment attached
     /// itself, where the process had said that there is room ([`Change::Whole`]). All that is left is to know
-    /// of them, in their turn among the changes, so nobody waits for it.
+    /// of them, in their turn among the changes, so nobody waits for it. Or of pages that are attached there
+    /// already, which it has the program write to from now on.
     Noted {
         guest: u64,
         pages: u64,
@@ -84,13 +85,24 @@ pub enum Change {
     /// The process is to have room for the whole piece (64 KiB) of its own memory that the page at `own` is
     /// in, and to say so where that page is attached, at `guest` ([`crate::Attach::has_room`]). The kernel gives
     /// the others of the piece to nobody else. Room is what the host promises, and no memory.
-    Whole { guest: u64, at: u64, own: u64 },
+    ///
+    /// With `filled` the pages behind that one in the piece are to be in memory: the process touches them next, and
+    /// the kernel takes the piece back with what is left of it.
+    Whole {
+        guest: u64,
+        at: u64,
+        own: u64,
+        filled: bool,
+    },
     /// Nothing is at `guest` for `pages` pages any more.
     Unmap { guest: u64, pages: u64 },
     /// What the process has in `pages` pages from `guest` it may not write any more. Every page
     /// stays where it is, wherever it comes from, and nothing appears where none is: it is what
     /// a fork does to its maker, told once for a range however its pages lie in the pool.
     ReadOnly { guest: u64, pages: u64 },
+    /// As [`Change::ReadOnly`], which the kernel's code in the process's compartment did itself while no thread
+    /// but its own was in there. All that is left is to know of it, as with [`Change::Noted`].
+    Unwritten { guest: u64, pages: u64 },
     /// The process's own pages that the kernel has at `at` move into the pool, with what is in
     /// them. Those that are attached are at `guest`, and stay so, from the pool. The pool's
     /// pages are committed. This comes before anybody but the process uses them, and before
@@ -201,13 +213,15 @@ impl Change {
             } => {
                 guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
             }
-            Change::Whole { guest, at, own } => {
+            Change::Whole { guest, at, own, .. } => {
                 guest % PAGE == 0 && in_pool(at, 1) && in_pool(own, 1)
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
-            Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
+            Change::Unmap { guest, pages }
+            | Change::ReadOnly { guest, pages }
+            | Change::Unwritten { guest, pages } => {
                 guest % PAGE == 0 && pages > 0 && fits(guest, pages)
             }
         }

@@ -12,6 +12,8 @@
 #include <linux/spinlock.h>
 
 #include <asm/barrier.h>
+#include <asm/direct.h>
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/own.h>
@@ -42,6 +44,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		    beside.at >> HOSTED_WHOLE_SHIFT == at >> HOSTED_WHOLE_SHIFT &&
 		    beside.at >> HOSTED_WHOLE_SHIFT ==
 			    (at + (pages << PAGE_SHIFT) - 1) >> HOSTED_WHOLE_SHIFT;
+	bool written = access == (HOSTED_ACCESS_READ | HOSTED_ACCESS_WRITE);
 	bool lost = false;
 
 	if (!hosted_is_inside() || mm != current->mm)
@@ -57,15 +60,21 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
 		at_once = lost ? done - 1 : done;
 	}
+	/* One that it has and is to write now, as after a fork or an mprotect(). */
+	if (!done && written && hosted_page_stays(at, space, guest)) {
+		done = hosted_queue_written(queue, space, guest, pages, at, access);
+		at_once = done;
+	}
 	if (done < pages)
 		done += hosted_queue_new(queue, space, guest + (done << PAGE_SHIFT), pages - done,
 					 at + (done << PAGE_SHIFT), access);
 	/* The process hears of the piece with its first page, and once more where that one's entry changed. */
-	if (of_room && done && (lost || !told)) {
+	if (of_room && done > at_once && (lost || !told)) {
 		beside.at = at + ((done - 1) << PAGE_SHIFT);
 		beside.guest = guest + ((done - 1) << PAGE_SHIFT);
 		if (~beside.at & ((1UL << HOSTED_WHOLE_SHIFT) - PAGE_SIZE) &&
-		    hosted_queue_whole(queue, beside.guest, beside.at)) {
+		    hosted_queue_whole(queue, beside.guest, beside.at,
+				       READ_ONCE(mm->context.room_used))) {
 			mm->context.room_guest = beside.guest;
 			mm->context.room_at = beside.at;
 		}
@@ -80,7 +89,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	return done;
 }
 
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages)
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
@@ -92,7 +101,15 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_no_writes(queue, guest, pages);
+	done = hosted_queue_unwritten(queue, guest, pages);
+	*holds = done;
+#ifdef CONFIG_HOSTED_X86_64
+	/* The kernel's code goes by the same entries, and the program next. */
+	if (done)
+		hosted_direct_forget(HOSTED_DIRECT_TOLD);
+#endif
+	if (!done)
+		done = hosted_queue_no_writes(queue, guest, pages);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;
@@ -129,6 +146,37 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	done = hosted_queue_gone(queue, at, pages);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun)
+{
+	unsigned long beside = READ_ONCE(mm->context.room_at), guest = READ_ONCE(mm->context.room_guest);
+
+	*begun = false;
+	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
+		return false;
+	if (hosted_direct_fill(from, guest, at - beside, begun))
+		return true;
+	/* The process was told of the piece just before, with the page that this call filled first. */
+	return !*begun && hosted_queue_waits(mm) && hosted_ring(HOSTED_RINGS_CHANGES) &&
+	       hosted_direct_fill(from, guest, at - beside, begun);
+}
+
+bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags;
+	bool done;
+
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return false;
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_copied(queue, at, from);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;
