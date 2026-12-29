@@ -11,6 +11,7 @@
 //! turns is the same on every processor ([`crate::partition`]).
 
 use crate::channel::LEFT_WORDS;
+use crate::chosen::Chosen;
 use crate::door::{self, Door, Doorway, Slot};
 use crate::extended::{self, Layout};
 use crate::inside::{self, Cost, Inside, Kernel};
@@ -113,6 +114,9 @@ impl SyscallTrap {
     }
 }
 
+// What a change of a process's memory may name.
+const _: () = assert!(dsx_memory::USER_END == x86_64::USER_END);
+
 /// Why a thread left its compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -121,7 +125,7 @@ pub enum Exit {
     /// The code touched an address in a way the memory attached there does not allow, or where
     /// nothing is attached.
     Memory {
-        address: u64,
+        address: Chosen,
         write: bool,
         execute: bool,
     },
@@ -678,7 +682,7 @@ pub struct Thread<'a> {
     enters: bool,
     // Where its own code left it last and with which flags, as the hypervisor said it with the exit,
     // until something changes its registers: to ask for them costs a call of the hypervisor's.
-    stands: std::cell::Cell<Option<(u64, u64)>>,
+    stands: std::cell::Cell<Option<(Chosen, Chosen)>>,
     // Where it was as it left behind a page fault, until it runs again or something changes its
     // registers: the processor has it in ring 0 then, and these are in its slot.
     parked: std::cell::Cell<Option<Parked>>,
@@ -694,7 +698,7 @@ pub struct Thread<'a> {
     // of the hypervisor's takes as long for one register as for all, and a new thread is told of them in turns.
     owed: std::cell::RefCell<Option<Owed>>,
     // Where its own code was, and with which flags, as it was taken to the kernel's for an interrupt last.
-    taken_at: std::cell::Cell<(u64, u64)>,
+    taken_at: std::cell::Cell<(Chosen, Chosen)>,
     // The number of the last exception of the kernel's code.
     failed_by: std::cell::Cell<u8>,
     // Where in the compartment it reached for what is not there, as it could go on no more.
@@ -731,9 +735,9 @@ struct Parked {
     ring0: bool,
     /// Whether it is on the way back, in the kernel's page tables, and goes on to its own code by itself.
     leaving: bool,
-    ip: u64,
-    flags: u64,
-    sp: u64,
+    ip: Chosen,
+    flags: Chosen,
+    sp: Chosen,
 }
 
 impl Parked {
@@ -744,9 +748,9 @@ impl Parked {
             false => x86_64::RING3,
         };
         [
-            (Reg::Rip, Value::Word(self.ip)),
-            (Reg::Rflags, Value::Word(self.flags)),
-            (Reg::Rsp, Value::Word(self.sp)),
+            (Reg::Rip, Value::Word(self.ip.for_register())),
+            (Reg::Rflags, Value::Word(self.flags.for_register())),
+            (Reg::Rsp, Value::Word(self.sp.for_register())),
             (Reg::Cs, Value::Segment(segments[0])),
             (Reg::Ss, Value::Segment(segments[1])),
         ]
@@ -755,9 +759,9 @@ impl Parked {
     /// The value it has of `register`, where that is one of them.
     fn word(&self, register: Reg) -> Option<u64> {
         match register {
-            Reg::Rip => Some(self.ip),
-            Reg::Rflags => Some(self.flags),
-            Reg::Rsp => Some(self.sp),
+            Reg::Rip => Some(self.ip.for_register()),
+            Reg::Rflags => Some(self.flags.for_register()),
+            Reg::Rsp => Some(self.sp.for_register()),
             _ => None,
         }
     }
@@ -894,16 +898,16 @@ impl Thread<'_> {
         self.stays();
         wipes(&self.returns, [0; x86_64::FRAME.len()]);
         wipes(&self.bases, [0; 2]);
-        wipes(&self.stands, (0, 0));
+        wipes(&self.stands, Default::default());
         let nowhere = Parked {
             ring0: false,
             leaving: false,
-            ip: 0,
-            flags: 0,
-            sp: 0,
+            ip: Chosen::default(),
+            flags: Chosen::default(),
+            sp: Chosen::default(),
         };
         wipes(&self.parked, nowhere);
-        self.taken_at.set((0, 0));
+        self.taken_at.set(Default::default());
         self.missed.set(0);
         #[cfg(feature = "counts")]
         self.repeats.set(None);
@@ -1160,7 +1164,7 @@ impl Thread<'_> {
                     }
                     // SAFETY: as above.
                     unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
-                    if way.is_leaving(at) {
+                    if at.is_in(|at| way.is_leaving(at)) {
                         // It may be past where it looks for that.
                         // SAFETY: as above.
                         let stack = unsafe { (&raw const (*slot).stack).read_volatile() };
@@ -1182,7 +1186,7 @@ impl Thread<'_> {
                     return Ok(Exit::KernelFault {
                         vector,
                         code,
-                        address,
+                        address: address.for_kernel(),
                     });
                 }
                 Left::Memory { at, ring0, .. } if ring0 && self.compartment.is_kernels(at) => {
@@ -1210,7 +1214,7 @@ impl Thread<'_> {
             Some(stands) => stands,
             None => {
                 let was = self.get(&[Reg::Rip, Reg::Rflags])?;
-                (was[0], was[1])
+                (Chosen::of(was[0]), Chosen::of(was[1]))
             }
         };
         self.taken_at.set((ip, flags));
@@ -1223,8 +1227,8 @@ impl Thread<'_> {
         let (ip, flags) = self.taken_at.get();
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
         unsafe {
-            (&raw mut (*slot).ip).write_volatile(ip);
-            (&raw mut (*slot).flags).write_volatile(flags);
+            (&raw mut (*slot).ip).write_volatile(ip.for_register());
+            (&raw mut (*slot).flags).write_volatile(flags.for_register());
             (&raw mut (*slot).address).write_volatile(0);
             (&raw mut (*slot).code).write_volatile(door::INTERRUPTED);
         }
@@ -1288,15 +1292,15 @@ impl Thread<'_> {
             return self.finish_leaving(slot);
         }
         // Those that `iretq` finds in the slot are none but these, as the way out made them.
-        let flags = held.flags & door::USER_FLAGS | door::FLAGS_FIXED;
+        let flags = Chosen::of(held.flags & door::USER_FLAGS | door::FLAGS_FIXED);
         self.parked.set(Some(Parked {
             ring0: false,
             leaving: true,
-            ip: held.ip,
+            ip: Chosen::of(held.ip),
             flags,
-            sp: held.sp,
+            sp: Chosen::of(held.sp),
         }));
-        self.stands.set(Some((held.ip, flags)));
+        self.stands.set(Some((Chosen::of(held.ip), flags)));
         self.host.forgets_itself();
         Ok(())
     }
@@ -1426,7 +1430,8 @@ impl Thread<'_> {
                 // have done to the registers the kernel reads and steps over it. The resume
                 // flag is the exception's, which the code never sees.
                 let flags = self.get(&[Reg::Rflags])?[0] & !x86_64::RESUME_FLAG;
-                let next = at + x86_64::SYSCALL_INSTRUCTION.len() as u64;
+                let next = at.behind(x86_64::SYSCALL_INSTRUCTION.len() as u64);
+                let next = next.for_register();
                 self.set(&[
                     (Reg::Rcx, Value::Word(next)),
                     (Reg::R11, Value::Word(flags)),
@@ -1469,7 +1474,7 @@ impl Thread<'_> {
                 } else {
                     2
                 };
-                self.set(&[(Reg::Rip, Value::Word(at + length))])?;
+                self.set(&[(Reg::Rip, Value::Word(at.behind(length).for_register()))])?;
                 Ok(Exit::Fault { vector: 3 })
             }
             // A debug exception: the hypervisor says why in DR6's form, which the thread's
@@ -1573,7 +1578,7 @@ impl Thread<'_> {
         Ok(match left {
             // The next run may be on another processor, which does not know the address. So the fault is
             // taken back, and comes again as the instruction does.
-            Left::Stopped { at, .. } if (way.fault..way.heard).contains(&at) => {
+            Left::Stopped { at, .. } if at.is_in(|at| (way.fault..way.heard).contains(&at)) => {
                 // SAFETY: as above.
                 let held = unsafe { slot.read_volatile() };
                 self.park(slot, held.cs & 3 == 0);
@@ -1584,8 +1589,8 @@ impl Thread<'_> {
                     self.came_late(slot)?;
                 }
                 Some(Left::Stopped {
-                    at: held.ip,
-                    flags: held.flags,
+                    at: Chosen::of(held.ip),
+                    flags: Chosen::of(held.flags),
                 })
             }
             Left::Halted { at, .. } if at == way.failed && self.came_late(slot)? => None,
@@ -1601,26 +1606,26 @@ impl Thread<'_> {
                 }
                 Some(Left::Exception {
                     vector: door::PAGE_FAULT,
-                    at: held.ip,
-                    flags: held.flags,
+                    at: Chosen::of(held.ip),
+                    flags: Chosen::of(held.flags),
                     ring0,
                     #[cfg(feature = "counts")]
                     instruction: self.compartment.host.code_at(held.ip).unwrap_or_default(),
                     #[cfg(not(feature = "counts"))]
                     instruction: [0; 3],
                     code: held.code as u32,
-                    address: held.address,
+                    address: Chosen::of(held.address),
                 })
             }
             // Only its own code is left to go on.
-            Left::Stopped { at, .. } if way.is_told(at) => {
+            Left::Stopped { at, .. } if at.is_in(|at| way.is_told(at)) => {
                 let held = self.park(slot, false);
                 Some(Left::Stopped {
-                    at: held.ip,
-                    flags: held.flags,
+                    at: Chosen::of(held.ip),
+                    flags: Chosen::of(held.flags),
                 })
             }
-            Left::Stopped { at, .. } if way.is_faulting(at) => {
+            Left::Stopped { at, .. } if at.is_in(|at| way.is_faulting(at)) => {
                 // SAFETY: as above.
                 unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
                 None
@@ -1650,7 +1655,7 @@ impl Thread<'_> {
         else {
             return;
         };
-        if !(way.out..way.end).contains(&at) {
+        if !at.is_in(|at| (way.out..way.end).contains(&at)) {
             return;
         }
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
@@ -1660,7 +1665,7 @@ impl Thread<'_> {
             "the way in or out was refused at {:#x} of its code, exception {vector:#x} ({code:#x}, {address:#x}), \
              ring 0 {ring0}, flags {flags:#x}: place {}, \
              enters {}, tables {tables:x?}, {held:x?}",
-            at - way.out,
+            at.for_register() - way.out,
             self.place(),
             self.enters,
         );
@@ -1673,9 +1678,9 @@ impl Thread<'_> {
         self.parked.set(Some(Parked {
             ring0,
             leaving: false,
-            ip: held.ip,
-            flags: held.flags,
-            sp: held.sp,
+            ip: Chosen::of(held.ip),
+            flags: Chosen::of(held.flags),
+            sp: Chosen::of(held.sp),
         }));
         held
     }
@@ -1792,7 +1797,8 @@ impl Thread<'_> {
 
     /// Why the debug exception came, from what the hypervisor said of it. A hypervisor that
     /// said nothing has it in DR6 itself, which is then made ready for the next one.
-    fn debug_cause(&self, said: u64) -> Result<u64, Error> {
+    fn debug_cause(&self, said: Chosen) -> Result<u64, Error> {
+        let said = said.for_kernel();
         if said & x86_64::DR6_CAUSES != 0 {
             return Ok(said & x86_64::DR6_CAUSES);
         }

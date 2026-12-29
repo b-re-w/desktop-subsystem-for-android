@@ -14,6 +14,8 @@
 //!   compartment, which is how the call reaches the host, and `sysretq` goes back to the
 //!   caller when the host resumes the thread.
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+use crate::chosen::Chosen;
 use dsx_memory::Access;
 
 /// A register of an x86-64 processor, by the name every hypervisor's interface maps.
@@ -356,19 +358,19 @@ impl crate::tables::Format for X64 {
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) enum Left {
     Halted {
-        at: u64,
+        at: Chosen,
         /// Whether the code was in ring 0.
         ring0: bool,
     },
     Exception {
         vector: u8,
-        at: u64,
-        flags: u64,
+        at: Chosen,
+        flags: Chosen,
         /// Whether the code was in ring 0.
         ring0: bool,
         instruction: [u8; 3],
         code: u32,
-        address: u64,
+        address: Chosen,
     },
     /// The page tables led to `at`, where the host has no memory.
     Memory {
@@ -378,8 +380,8 @@ pub(crate) enum Left {
         ring0: bool,
     },
     Stopped {
-        at: u64,
-        flags: u64,
+        at: Chosen,
+        flags: Chosen,
     },
     Broken {
         reason: i32,

@@ -16,6 +16,8 @@
 //!   (ESR_EL1) says what the code did, as it tells a real kernel.
 //! - A few instructions beside them that have the processor forget where the page tables led.
 
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
+use crate::chosen::Chosen;
 use dsx_memory::Access;
 
 /// A register of an ARM64 processor that a thread has, by the name every hypervisor's interface
@@ -790,7 +792,7 @@ pub(crate) enum Left {
     Vector {
         entry: u8,
         syndrome: u64,
-        address: u64,
+        address: Chosen,
     },
     /// The hypervisor took an exception of the code itself (ESR_EL2's `syndrome`) and has no
     /// answer to it. The thread stands at the instruction, at EL0. The Windows Hypervisor
@@ -808,11 +810,11 @@ pub(crate) enum Left {
     /// host has no memory. `syndrome` is the hypervisor's abort.
     Memory {
         at: u64,
-        address: u64,
+        address: Chosen,
         syndrome: u64,
     },
     Stopped {
-        at: u64,
+        at: Chosen,
     },
     Broken {
         reason: i32,

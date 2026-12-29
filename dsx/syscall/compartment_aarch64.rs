@@ -19,6 +19,7 @@
 
 use crate::aarch64::{self, Left, Reg};
 use crate::channel::LEFT_WORDS;
+use crate::chosen::Chosen;
 use crate::door::{self, Door};
 use crate::inside::{self, Cost, Inside, Kernel};
 use crate::kernel_memory::{KernelMemory, NO_PLACE};
@@ -58,6 +59,9 @@ pub enum SyscallTrap {
     Target,
 }
 
+// What a change of a process's memory may name.
+const _: () = assert!(dsx_memory::USER_END == aarch64::USER_END);
+
 /// Why a thread left its compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -67,7 +71,7 @@ pub enum Exit {
     /// The code touched an address in a way the memory attached there does not allow, or where
     /// nothing is attached.
     Memory {
-        address: u64,
+        address: Chosen,
         write: bool,
         execute: bool,
     },
@@ -77,7 +81,7 @@ pub enum Exit {
     /// tells its kernel. The thread stands where the exception's return address is. The
     /// compartment has no handlers of its own, so every exception leaves it and the guest's
     /// kernel decides what the process gets for it.
-    Fault { syndrome: u64, address: u64 },
+    Fault { syndrome: u64, address: Chosen },
     /// The host asked the thread to stop running, with [`Compartment::stop`].
     Stopped,
     /// The kernel's code in the compartment left it in the middle of its work, by
@@ -701,7 +705,7 @@ impl Thread<'_> {
                 let at = self.get(&[Reg::Pc])?[0];
                 Ok(Exit::Fault {
                     syndrome,
-                    address: at,
+                    address: Chosen::of(at),
                 })
             }
             // The page tables themselves are not there.
@@ -722,19 +726,19 @@ impl Thread<'_> {
                     execute: abort.execute,
                 })
             }
-            Left::Stopped { at } if is_vector_entry(at) => {
+            Left::Stopped { at } if at.is_in(is_vector_entry) => {
                 // The code's exception came to EL1, and the vector's `hvc` did not run yet: the
                 // exception is told now, as the `hvc` would have, and the stop next.
-                let entry = ((at - aarch64::VECTORS) / aarch64::ENTRY) as u8;
+                let entry = ((at.for_register() - aarch64::VECTORS) / aarch64::ENTRY) as u8;
                 let [syndrome, address] = self.get(&[Reg::EsrEl1, Reg::FarEl1])?[..] else {
                     unreachable!("two registers")
                 };
-                self.set(&[(Reg::Pc, at + 4)])?;
+                self.set(&[(Reg::Pc, at.behind(4).for_register())])?;
                 self.stop_owed = true;
                 self.told(Left::Vector {
                     entry,
                     syndrome,
-                    address,
+                    address: Chosen::of(address),
                 })
             }
             Left::Stopped { .. } => Ok(Exit::Stopped),
@@ -950,7 +954,7 @@ impl Thread<'_> {
 }
 
 /// What an exception of the code at EL0 is for its kernel, from ESR_EL1 and FAR_EL1.
-fn exception(syndrome: u64, address: u64) -> Exit {
+fn exception(syndrome: u64, address: Chosen) -> Exit {
     if aarch64::class(syndrome) == aarch64::EC_SVC {
         return Exit::Syscall;
     }

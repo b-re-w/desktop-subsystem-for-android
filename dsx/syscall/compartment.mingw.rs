@@ -5,6 +5,7 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
+use crate::chosen::Chosen;
 use crate::counter::{host as counter, Unsure};
 use crate::host_calls::{self, Kind};
 use crate::packed::{bytes_of, bytes_of_mut, Packed};
@@ -89,6 +90,43 @@ pub(crate) mod trace {
 }
 /// The processor's exceptions, vectors 0 to 31, without the non-maskable interrupt (2).
 const EXCEPTIONS: u64 = 0xFFFF_FFFB;
+
+/// Every way out of the compartment that is known here. For any other the thread's process ends
+/// ([`Left::Broken`]), and no other process hears of it.
+///
+/// A program takes the first three by its own code, ring 0 the fourth, and the last is this process's doing. What each
+/// says of the program is numbers of a fixed size: a leaf of `cpuid`, and those that are [`Chosen`]. The
+/// address of [`Way::Missing`] is the hypervisor's, from page tables that no program writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// `cpuid`, which this process answers.
+    Identify,
+    /// An exception that no handler in the compartment has.
+    Exception,
+    /// The page tables lead to where the host has no memory.
+    Missing,
+    /// `hlt`, by which the way in and the kernel's code leave. A program's own is an exception.
+    Halt,
+    /// This process had the thread stop.
+    Canceled,
+}
+
+impl Way {
+    /// By the platform's numbers.
+    const ALL: [(WHV_RUN_VP_EXIT_REASON, Way); 5] = [
+        (WHvRunVpExitReasonX64Cpuid, Way::Identify),
+        (WHvRunVpExitReasonException, Way::Exception),
+        (WHvRunVpExitReasonMemoryAccess, Way::Missing),
+        (WHvRunVpExitReasonX64Halt, Way::Halt),
+        (WHvRunVpExitReasonCanceled, Way::Canceled),
+    ];
+
+    /// The one that the platform numbers `reason`.
+    fn of(reason: WHV_RUN_VP_EXIT_REASON) -> Option<Way> {
+        let known = Self::ALL.into_iter().find(|&(number, _)| number == reason);
+        known.map(|(_, way)| way)
+    }
+}
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 const WHV_E_INSUFFICIENT_BUFFER: i32 = 0x8037_0301u32 as i32;
 
@@ -922,11 +960,12 @@ unsafe impl partition::Hypervisor for Partition {
         if unsafe { context.VpContext.ExecutionState.AsUINT16 } & INTERRUPTION_PENDING != 0 {
             self.set_word(index, WHvRegisterPendingInterruption, 0)?;
         }
-        let (at, flags) = (context.VpContext.Rip, context.VpContext.Rflags);
+        let at = Chosen::of(context.VpContext.Rip);
+        let flags = Chosen::of(context.VpContext.Rflags);
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
-            match context.ExitReason {
-                WHvRunVpExitReasonX64Cpuid => {
+            match Way::of(context.ExitReason) {
+                Some(Way::Identify) => {
                     let asked = &context.Anonymous.CpuidAccess;
                     let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
                     self.answer_cpuid(index, leaf, subleaf, &context.VpContext)?;
@@ -934,7 +973,7 @@ unsafe impl partition::Hypervisor for Partition {
                 }
                 // The page tables lead to a page the host has nothing for (any more). The
                 // code's own address is known on Intel's processors only.
-                WHvRunVpExitReasonMemoryAccess => {
+                Some(Way::Missing) => {
                     let at = context.Anonymous.MemoryAccess.Gpa;
                     let reason = context.ExitReason;
                     Ran::Memory {
@@ -946,14 +985,14 @@ unsafe impl partition::Hypervisor for Partition {
                         },
                     }
                 }
-                WHvRunVpExitReasonCanceled => Ran::Canceled {
+                Some(Way::Canceled) => Ran::Canceled {
                     stopped: Left::Stopped { at, flags },
                 },
-                WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted {
+                Some(Way::Halt) => Ran::Left(Left::Halted {
                     at,
                     ring0: context.VpContext.Cs.Selector & 3 == 0,
                 }),
-                WHvRunVpExitReasonException => {
+                Some(Way::Exception) => {
                     let exception = &context.Anonymous.VpException;
                     Ran::Left(Left::Exception {
                         vector: exception.ExceptionType,
@@ -962,10 +1001,12 @@ unsafe impl partition::Hypervisor for Partition {
                         ring0: context.VpContext.Cs.Selector & 3 == 0,
                         instruction: std::array::from_fn(|at| exception.InstructionBytes[at]),
                         code: exception.ErrorCode,
-                        address: exception.ExceptionParameter,
+                        address: Chosen::of(exception.ExceptionParameter),
                     })
                 }
-                reason => Ran::Left(Left::Broken { reason }),
+                None => Ran::Left(Left::Broken {
+                    reason: context.ExitReason,
+                }),
             }
         })
     }
@@ -1059,8 +1100,8 @@ unsafe impl partition::Hypervisor for Partition {
     fn stopped(&self, index: u32) -> Result<Left, Error> {
         let stands = partition::Hypervisor::get(self, index, &[Reg::Rip, Reg::Rflags])?;
         Ok(Left::Stopped {
-            at: stands[0],
-            flags: stands[1],
+            at: Chosen::of(stands[0]),
+            flags: Chosen::of(stands[1]),
         })
     }
 
@@ -1447,6 +1488,44 @@ mod tests {
         }
         eprintln!("skipped: this computer's hypervisor is off");
         None
+    }
+
+    #[test]
+    fn x_fr2_no_other_way_out_is_known_than_those_in_the_list() {
+        let reasons = [
+            WHvRunVpExitReasonNone,
+            WHvRunVpExitReasonMemoryAccess,
+            WHvRunVpExitReasonX64IoPortAccess,
+            WHvRunVpExitReasonUnrecoverableException,
+            WHvRunVpExitReasonInvalidVpRegisterValue,
+            WHvRunVpExitReasonUnsupportedFeature,
+            WHvRunVpExitReasonX64InterruptWindow,
+            WHvRunVpExitReasonX64Halt,
+            WHvRunVpExitReasonX64ApicEoi,
+            WHvRunVpExitReasonSynicSintDeliverable,
+            WHvRunVpExitReasonX64MsrAccess,
+            WHvRunVpExitReasonX64Cpuid,
+            WHvRunVpExitReasonException,
+            WHvRunVpExitReasonX64Rdtsc,
+            WHvRunVpExitReasonX64ApicSmiTrap,
+            WHvRunVpExitReasonHypercall,
+            WHvRunVpExitReasonX64ApicInitSipiTrap,
+            WHvRunVpExitReasonX64ApicWriteTrap,
+            WHvRunVpExitReasonCanceled,
+        ];
+        let known = reasons.into_iter().filter_map(Way::of);
+        let all = [
+            Way::Missing,
+            Way::Halt,
+            Way::Identify,
+            Way::Exception,
+            Way::Canceled,
+        ];
+        assert!(known.eq(all));
+        // Nor is a number that the platform has not given yet.
+        assert!((-3..0)
+            .chain(1 << 16..1 << 17)
+            .all(|it| Way::of(it).is_none()));
     }
 
     /// How often the thread stopped because the hypervisor had no page for what its code
@@ -1953,7 +2032,7 @@ mod tests {
         assert_eq!(new(&before), [(crate::inside::SLOTS, PAGE)]);
         let before = attached();
         let refused = |piece: u64, write: bool| Exit::Memory {
-            address: DATA_AT + piece * PAGE + if write { 8 } else { 0 },
+            address: Chosen::of(DATA_AT + piece * PAGE + if write { 8 } else { 0 }),
             write,
             execute: false,
         };
@@ -2119,7 +2198,7 @@ mod tests {
         unsafe { compartment.attach(CODE_AT, memory, len, Access::READ_EXECUTE) }.unwrap();
 
         let refused = |address| Exit::Memory {
-            address,
+            address: Chosen::of(address),
             write: true,
             execute: false,
         };
@@ -2159,7 +2238,7 @@ mod tests {
         let mut data = Pages::new(4096);
         let len = data.len();
         let refused = |address, write| Exit::Memory {
-            address,
+            address: Chosen::of(address),
             write,
             execute: false,
         };
@@ -2412,7 +2491,7 @@ mod tests {
     const TOUCHES: &[u8] = &[0x48, 0x89, 0x18, 0x0F, 0x0B];
     const TOUCHED_AT: u64 = 0x50_0000;
     const TOUCH: Exit = Exit::Memory {
-        address: TOUCHED_AT + 8,
+        address: Chosen::of(TOUCHED_AT + 8),
         write: true,
         execute: false,
     };
@@ -2471,7 +2550,7 @@ mod tests {
         // mov rbx, [rax]; mov [rax], rbx; ud2
         const PROGRAM: &[u8] = &[0x48, 0x8B, 0x18, 0x48, 0x89, 0x18, 0x0F, 0x0B];
         let told = |write, execute| Exit::Memory {
-            address: TOUCHED_AT + 8,
+            address: Chosen::of(TOUCHED_AT + 8),
             write,
             execute,
         };
@@ -2564,7 +2643,11 @@ mod tests {
                 let mut there = before;
                 (there[0], there[4]) = (if at == way.seen { 0x77 } else { before[0] }, 0);
                 thread.set_frame(&there).unwrap();
-                let left = thread.at_fault(Left::Stopped { at, flags: 2 }).unwrap();
+                let stopped = Left::Stopped {
+                    at: Chosen::of(at),
+                    flags: Chosen::of(2),
+                };
+                let left = thread.at_fault(stopped).unwrap();
                 let (ip, flags) = (before[16], before[17]);
                 assert!(
                     matches!(left, Some(Left::Stopped { at, flags: held }) if at == ip && held == flags)
@@ -2599,7 +2682,7 @@ mod tests {
                 frame[0] = address;
                 thread.set_frame(&frame).unwrap();
                 let refused = Exit::Memory {
-                    address,
+                    address: Chosen::of(address),
                     write: true,
                     execute: false,
                 };
@@ -2824,7 +2907,7 @@ mod tests {
         with_door(&[0xC3], PROGRAM, |compartment, thread, _, _| {
             thread.set(&[(Reg::Rbx, Value::Word(TOUCHED_AT))]).unwrap();
             let touch = Exit::Memory {
-                address: TOUCHED_AT,
+                address: Chosen::of(TOUCHED_AT),
                 write: false,
                 execute: false,
             };
@@ -3069,7 +3152,7 @@ mod tests {
 
     const NO_CODE_AT: u64 = 0x20_3812;
     const NO_CODE: Exit = Exit::Memory {
-        address: NO_CODE_AT,
+        address: Chosen::of(NO_CODE_AT),
         write: false,
         execute: true,
     };

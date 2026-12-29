@@ -20,6 +20,7 @@
 mod whp;
 
 use crate::aarch64::{self, Arm64, Left, Reg};
+use crate::chosen::Chosen;
 use crate::compartment::Compartment;
 use crate::door::{self, Doorway};
 use crate::packed::{bytes_of, bytes_of_mut, Packed};
@@ -650,7 +651,8 @@ impl Vm {
     }
 }
 
-/// What one run of a processor came to, before the compartment's rules.
+/// What one run of a processor came to, before the compartment's rules: every way out that is known here.
+/// For any other ([`Run::Broken`]) the thread's process ends, and no other process hears of it.
 enum Run {
     Canceled,
     Hvc(u16),
@@ -803,7 +805,7 @@ unsafe impl partition::Hypervisor for Vm {
                 Ran::Left(Left::Vector {
                     entry: entry as u8,
                     syndrome: syndrome.0[0],
-                    address: address.0[0],
+                    address: Chosen::of(address.0[0]),
                 })
             }
             Run::Hvc(number) if door::is_call(number) => Ran::Left(Left::Called { number }),
@@ -818,7 +820,7 @@ unsafe impl partition::Hypervisor for Vm {
                 at: ipa,
                 unless: Left::Memory {
                     at: ipa,
-                    address,
+                    address: Chosen::of(address),
                     syndrome,
                 },
             },
@@ -843,7 +845,7 @@ unsafe impl partition::Hypervisor for Vm {
 
     fn stopped(&self, index: u32) -> Result<Left, Error> {
         let at = self.word(index, WHvArm64RegisterPc)?;
-        Ok(Left::Stopped { at })
+        Ok(Left::Stopped { at: Chosen::of(at) })
     }
 
     /// An ARM64 processor never keeps a translation that faulted, so one that is there now is

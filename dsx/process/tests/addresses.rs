@@ -9,7 +9,7 @@ use dsx_memory::{Access, Attach, Pool, PAGE, VIEW};
 use dsx_syscall::door::Door;
 use dsx_syscall::inside::Kernel;
 use dsx_syscall::x86_64::{Reg, Value};
-use dsx_syscall::{Compartment, Exit, Pages, Thread};
+use dsx_syscall::{Chosen, Compartment, Exit, Pages, Thread};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -97,7 +97,7 @@ fn x_fr33_only_the_kernels_code_reaches_a_piece_and_only_while_its_process_has_i
         for (from, write) in [(READS, false), (WRITES, true)] {
             goes(thread, from, address(at));
             let refused = Exit::Memory {
-                address: address(at),
+                address: Chosen::of(address(at)),
                 write,
                 execute: false,
             };

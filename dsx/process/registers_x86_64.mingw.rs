@@ -120,7 +120,7 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
             write,
             execute,
         } => Request::Memory {
-            address,
+            address: address.for_kernel(),
             write,
             execute,
         },

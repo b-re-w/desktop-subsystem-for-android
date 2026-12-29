@@ -129,11 +129,14 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
             write,
             execute,
         } => Request::Memory {
-            address,
+            address: address.for_kernel(),
             write,
             execute,
         },
-        Exit::Fault { syndrome, address } => Request::Exception { syndrome, address },
+        Exit::Fault { syndrome, address } => Request::Exception {
+            syndrome,
+            address: address.for_kernel(),
+        },
         Exit::Stopped => Request::Stopped,
         // A thread that has no way into the kernel's code does not leave for these.
         Exit::Outside

@@ -11,6 +11,7 @@
 //!   program's.
 //! - [`channel`]: the way a call takes from the guest process to the kernel's process and
 //!   back.
+//! - [`Chosen`]: a number that a program's code chose, which names no memory here.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
 //! - [`inside`]: the guest's kernel inside a compartment: where its memory is there, and its page
@@ -46,6 +47,11 @@ pub mod bare;
 mod blocks;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod channel;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod chosen;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
 #[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
@@ -126,6 +132,11 @@ pub mod x86_64;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub use chosen::Chosen;
 #[cfg(feature = "counts")]
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

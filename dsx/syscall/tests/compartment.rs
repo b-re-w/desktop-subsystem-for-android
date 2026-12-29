@@ -6,7 +6,7 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_syscall::x86_64::{self, Reg, Value};
-use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+use dsx_syscall::{Access, Chosen, Compartment, Exit, Pages, SyscallTrap};
 use std::time::Duration;
 
 const CODE_AT: u64 = 0x40_0000;
@@ -206,7 +206,7 @@ fn fr52_code_reads_no_memory_that_is_not_attached() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: 0x4000_0000,
+            address: Chosen::of(0x4000_0000),
             write: false,
             execute: false
         }
@@ -226,7 +226,7 @@ fn fr52_code_writes_no_memory_attached_for_reading() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: true,
             execute: false
         }
@@ -246,7 +246,7 @@ fn fr52_code_does_not_run_memory_attached_as_data() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: false,
             execute: true
         }
@@ -265,11 +265,64 @@ fn fr52_code_cannot_rewrite_the_system_call_target() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: 0x5000,
+            address: Chosen::of(0x5000),
             write: true,
             execute: false
         }
     );
+}
+
+/// Instructions that no program may run, or that a hypervisor or its host may want to hear of. Each is an
+/// exception of the program's own, or it does nothing and the code goes on to what is none. No other way out
+/// comes of any of them.
+#[test]
+fn x_fr2_a_programs_code_leaves_only_by_the_ways_that_are_known() {
+    let Some(_turn) = hypervisor() else { return };
+    const UNDEFINED: [u8; 2] = [0x0F, 0x0B];
+    let instructions: [(&str, &[u8], &[u8]); 24] = [
+        ("hlt", &[0xF4], &[13]),
+        ("cli", &[0xFA], &[13]),
+        ("in al, dx", &[0xEC], &[13]),
+        ("out dx, al", &[0xEE], &[13]),
+        ("rdmsr", &[0x0F, 0x32], &[13]),
+        ("wrmsr", &[0x0F, 0x30], &[13]),
+        ("mov rax, cr0", &[0x0F, 0x20, 0xC0], &[13]),
+        ("mov cr3, rax", &[0x0F, 0x22, 0xD8], &[13]),
+        ("mov rax, dr7", &[0x0F, 0x21, 0xF8], &[13]),
+        ("lidt [rsp - 16]", &[0x0F, 0x01, 0x5C, 0x24, 0xF0], &[13]),
+        ("invlpg [rsp]", &[0x0F, 0x01, 0x3C, 0x24], &[13]),
+        ("wbinvd", &[0x0F, 0x09], &[13]),
+        ("xsetbv", &[0x0F, 0x01, 0xD1], &[13]),
+        ("sysretq", &[0x48, 0x0F, 0x07], &[6, 13]),
+        ("vmcall", &[0x0F, 0x01, 0xC1], &[6, 13]),
+        ("vmmcall", &[0x0F, 0x01, 0xD9], &[6, 13]),
+        ("vmlaunch", &[0x0F, 0x01, 0xC2], &[6, 13]),
+        ("monitor", &[0x0F, 0x01, 0xC8], &[6]),
+        ("int 0x80", &[0xCD, 0x80], &[13]),
+        ("int 0xE", &[0xCD, 0x0E], &[13]),
+        ("int1", &[0xF1], &[1]),
+        ("int3", &[0xCC], &[3]),
+        ("xor ecx, ecx; div ecx", &[0x31, 0xC9, 0xF7, 0xF1], &[0]),
+        // The last leaf there is, and one behind it, with what the registers have.
+        (
+            "mov eax, -1; mov ecx, eax; cpuid",
+            &[0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x89, 0xC1, 0x0F, 0xA2],
+            &[6],
+        ),
+    ];
+    for trap in [SyscallTrap::Target, SyscallTrap::Undefined] {
+        for (name, instruction, vectors) in instructions {
+            let code = [instruction, &UNDEFINED].concat();
+            let (compartment, _text, _page) = with_code(trap, &code, Access::READ_WRITE);
+            let mut thread = compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread");
+            match thread.run().unwrap() {
+                Exit::Fault { vector } if vectors.contains(&vector) => {}
+                other => panic!("{name} left with {other:?} ({trap:?})"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -291,7 +344,7 @@ fn fr48_memory_detached_from_a_compartment_is_gone_for_its_code() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: false,
             execute: false
         }
@@ -986,7 +1039,7 @@ fn nfr1_what_changes_while_a_compartment_rests_is_so_when_it_runs_again() {
     assert!(compartment.rests(), "nobody ran");
 
     let gone = Exit::Memory {
-        address: DATA_AT,
+        address: Chosen::of(DATA_AT),
         write: false,
         execute: false,
     };

@@ -12,6 +12,7 @@
 use super::Exit;
 use crate::aarch64::{self, Left, Reg, FROM_EL0, FROM_EL1, GENERAL};
 use crate::channel::LEFT_WORDS;
+use crate::chosen::Chosen;
 use crate::door::{self, Door, Doorway, Slot, ASKED_CHANGES, ASKED_STOP, ASKED_TOUCH};
 use crate::inside::aarch64::KERNEL_SPACE;
 use crate::partition::Error;
@@ -32,7 +33,7 @@ pub(super) enum Came {
     /// To what the kernel is told.
     To(Exit),
     /// To an exception of the thread's own code, which is told as for every other thread.
-    Raised { syndrome: u64, address: u64 },
+    Raised { syndrome: u64, address: Chosen },
     /// To a page of the thread's own that the host has no memory for, or to nothing it can go on from.
     Other(Left),
 }
@@ -266,7 +267,10 @@ impl Visits {
                     entry: FROM_EL1,
                     syndrome,
                     address,
-                } => Came::To(Exit::KernelFault { syndrome, address }),
+                } => Came::To(Exit::KernelFault {
+                    syndrome,
+                    address: address.for_kernel(),
+                }),
                 Left::Memory {
                     at,
                     address,
@@ -276,7 +280,10 @@ impl Visits {
                     // that by an address of the program's.
                     Some(from) if !self.in_own(on)? => Came::To(Exit::KernelMemory { from }),
                     // A page of the program's that the kernel's code reached for: its process goes on.
-                    _ if self.in_kernel(on)? => Came::To(Exit::KernelFault { syndrome, address }),
+                    _ if self.in_kernel(on)? => Came::To(Exit::KernelFault {
+                        syndrome,
+                        address: address.for_kernel(),
+                    }),
                     _ => Came::Other(Left::Memory {
                         at,
                         address,
@@ -317,11 +324,11 @@ impl Visits {
     fn stopped(
         &self,
         on: &mut impl Processor,
-        at: u64,
+        at: Chosen,
         stop_owed: &mut bool,
     ) -> Result<Option<Came>, Error> {
         let state = on.get(&[Reg::Pstate])?[0];
-        match stands(at, state) {
+        match stands(at.for_register(), state) {
             Stands::Own | Stands::Returning => return Ok(Some(Came::To(Exit::Stopped))),
             Stands::Kernel | Stands::Faulted => return Ok(Some(Came::To(Exit::KernelStopped))),
             Stands::OnTheWay => {}
@@ -341,10 +348,11 @@ impl Visits {
             on.set(&[(Reg::Pc, way.told)])?;
             self.take(ASKED_STOP);
             *stop_owed = true;
+            let address = Chosen::of(address);
             return Ok(Some(Came::Raised { syndrome, address }));
         }
         self.ask_stop();
-        if way.is_leaving(at) {
+        if at.is_in(|at| way.is_leaving(at)) {
             // It may be past where it looks for that.
             let slot = self.read();
             on.set(&[
@@ -444,12 +452,16 @@ mod tests {
             loop {
                 if self.stop_in == Some(0) {
                     self.stop_in = None;
-                    return Left::Stopped { at: self.cpu.pc };
+                    return Left::Stopped {
+                        at: Chosen::of(self.cpu.pc),
+                    };
                 }
                 if !self.el1 {
                     self.own_runs += 1;
                     self.stop_in = None;
-                    return Left::Stopped { at: self.cpu.pc };
+                    return Left::Stopped {
+                        at: Chosen::of(self.cpu.pc),
+                    };
                 }
                 self.stop_in = self.stop_in.map(|left| left - 1);
                 if self.cpu.pc == way::ENTER {
@@ -474,7 +486,7 @@ mod tests {
                             return Left::Vector {
                                 entry: FROM_EL1,
                                 syndrome: way::WRITE,
-                                address: 5,
+                                address: Chosen::of(5),
                             };
                         }
                     }
@@ -493,7 +505,7 @@ mod tests {
                             8 => Left::Vector {
                                 entry: FROM_EL0,
                                 syndrome: system(way::ESR),
-                                address: system(way::FAR),
+                                address: Chosen::of(system(way::FAR)),
                             },
                             number => Left::Called { number },
                         };
@@ -651,7 +663,7 @@ mod tests {
         stopped_anywhere(way::WRITE, false, |thread, came, owed, early| {
             let raised = Came::Raised {
                 syndrome: way::WRITE,
-                address: 0x70_0008,
+                address: Chosen::of(0x70_0008),
             };
             assert_eq!((came, owed), (raised, !early));
             assert_eq!(
@@ -754,7 +766,7 @@ mod tests {
             fn run(&mut self) -> Result<Left, Error> {
                 Ok(Left::Memory {
                     at: self.1,
-                    address: 6,
+                    address: Chosen::of(6),
                     syndrome: way::WRITE,
                 })
             }
@@ -785,7 +797,7 @@ mod tests {
             let came = visits.run(&mut Reaches(thread, at), &mut false, kernels);
             let other = Came::Other(Left::Memory {
                 at,
-                address: 6,
+                address: Chosen::of(6),
                 syndrome: way::WRITE,
             });
             assert_eq!(came.unwrap(), expected.map_or(other, Came::To));

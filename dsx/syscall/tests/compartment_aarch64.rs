@@ -7,7 +7,7 @@
 #![cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 
 use dsx_syscall::aarch64::{self, Reg};
-use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+use dsx_syscall::{Access, Chosen, Compartment, Exit, Pages, SyscallTrap};
 use std::time::Duration;
 
 const CODE_AT: u64 = 0x40_0000;
@@ -143,7 +143,7 @@ fn fr52_code_reads_no_memory_that_is_not_attached() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: NOTHING_AT,
+            address: Chosen::of(NOTHING_AT),
             write: false,
             execute: false
         }
@@ -163,7 +163,7 @@ fn fr52_code_writes_no_memory_attached_for_reading() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: true,
             execute: false
         }
@@ -181,7 +181,7 @@ fn fr52_code_does_not_run_memory_attached_as_data() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: false,
             execute: true
         }
@@ -207,7 +207,7 @@ fn fr48_memory_detached_from_a_compartment_is_gone_for_its_code() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: false,
             execute: false
         }

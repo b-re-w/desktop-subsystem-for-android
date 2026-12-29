@@ -7,7 +7,7 @@
 
 use dsx_memory::{AddressSpace, Attach, Change, Pool, PAGE, VIEW};
 use dsx_syscall::x86_64::Reg;
-use dsx_syscall::{Access, Compartment, Exit, SyscallTrap};
+use dsx_syscall::{Access, Chosen, Compartment, Exit, SyscallTrap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,7 +74,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     assert_eq!(
         thread.run().unwrap(),
         Exit::Memory {
-            address: DATA_AT,
+            address: Chosen::of(DATA_AT),
             write: true,
             execute: false
         }
@@ -116,7 +116,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     let mut again = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
     let exit = again.run().unwrap();
     let gone = Exit::Memory {
-        address: DATA_AT,
+        address: Chosen::of(DATA_AT),
         write: false,
         execute: false,
     };

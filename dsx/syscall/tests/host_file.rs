@@ -5,7 +5,7 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_memory::{AddressSpace, Change, FileMemory, Pool, PAGE};
-use dsx_syscall::{Access, Compartment, Exit, SyscallTrap};
+use dsx_syscall::{Access, Chosen, Compartment, Exit, SyscallTrap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
@@ -81,7 +81,7 @@ fn fr51_a_mapped_file_is_the_hosts_own_pages_of_it() {
         thread.run().unwrap()
     };
     let refused = |page| Exit::Memory {
-        address: DATA_AT + page * PAGE,
+        address: Chosen::of(DATA_AT + page * PAGE),
         write: true,
         execute: false,
     };

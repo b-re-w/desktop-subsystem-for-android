@@ -7,7 +7,7 @@
 
 use dsx_memory::{AddressSpace, Change, Pool, PAGE};
 use dsx_syscall::x86_64::{self, Reg, Value};
-use dsx_syscall::{Access, Compartment, Exit, SyscallTrap};
+use dsx_syscall::{Access, Chosen, Compartment, Exit, SyscallTrap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const ANY: Access = Access {
@@ -81,7 +81,7 @@ fn fr54_a_touch_where_nothing_is_attached_says_the_process_s_address() {
         space.apply(&compartment, [map(code_at, 0)]).unwrap();
         let mut thread = compartment.thread(code_at, code_at).unwrap();
         let expected = Exit::Memory {
-            address,
+            address: Chosen::of(address),
             write: true,
             execute: false,
         };
@@ -195,7 +195,7 @@ fn fr48_the_kernel_is_told_which_address_had_no_memory_behind_it() {
     };
     for (address, write) in [(places[0] + 8, false), (places[1] + 16, true)] {
         let expected = Exit::Memory {
-            address,
+            address: Chosen::of(address),
             write,
             execute: false,
         };
@@ -254,7 +254,7 @@ fn fr48_a_thread_that_runs_is_out_of_a_page_once_the_page_was_taken_away() {
         };
         space.apply(&compartment, [gone]).unwrap();
         let expected = Exit::Memory {
-            address: data_at,
+            address: Chosen::of(data_at),
             write: true,
             execute: false,
         };
