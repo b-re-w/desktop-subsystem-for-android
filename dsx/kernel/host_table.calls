@@ -1166,3 +1166,8 @@ call kernel_empty(address: u64, length: u64) -> u64
 /// nothing of the kernel's after that. HOSTED_WAIT_ASKED: they are made already, and the task is not kept.
 value memory_waits u64
 call memory_aside(calls: words_out, count: u64, done: words_out, task: u64) -> u64
+/// A program of address space `space` asked that its loads wait for the stores before them (PR_SPEC_STORE_BYPASS).
+/// From the next time on that one of the space's threads is run its processor does that, for as long as the space
+/// is there. The space has a thread, and the caller may not be in a compartment. 1, or 0 when the host cannot have
+/// it so. For a `space` of 0 the host only says whether it could.
+call space_guard(space: u64) -> u64

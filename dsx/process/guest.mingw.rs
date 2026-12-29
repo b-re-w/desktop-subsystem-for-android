@@ -849,6 +849,10 @@ fn run(
         )
     };
     let _ = LINE.set(stops.clone());
+    #[cfg(target_arch = "x86_64")]
+    if let Some(line) = LINE.get() {
+        dsx_syscall::compartment::guarded_by(line);
+    }
     if SHORT.load(Ordering::SeqCst) {
         // It was before there was a line.
         stops.leave();

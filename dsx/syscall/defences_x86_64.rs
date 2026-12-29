@@ -170,7 +170,7 @@ mod tests {
 
     /// Each kind of processor has what its own Linux picks for it.
     #[test]
-    fn x_nfr5_each_processor_has_the_ways_of_branching_that_its_own_linux_picks() {
+    fn x_fr33_each_processor_has_the_ways_of_branching_that_its_own_linux_picks() {
         const SHORT: Way = Way::FillsHistory { rounds: 5, of: 5 };
         const LONG: Way = Way::FillsHistory { rounds: 12, of: 7 };
         for (what, processor, branches, way) in [
@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn x_nfr5_the_processor_is_named_as_its_maker_does() {
+    fn x_fr33_the_processor_is_named_as_its_maker_does() {
         // Meteor Lake, Zen 3, and an old one with no more than four bits of each.
         assert_eq!(named(0x000A_06A4), (6, 0xAA, 4));
         assert_eq!(named(0x00A2_0F12), (0x19, 0x21, 2));

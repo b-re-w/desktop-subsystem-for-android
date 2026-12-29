@@ -29,6 +29,7 @@
 #include <asm/answers.h>
 #include <asm/ending.h>
 #include <asm/door.h>
+#include <asm/guards.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
@@ -850,6 +851,7 @@ run:
 			thread->changed = false;
 			hosted_test_lends(current);
 		}
+		hosted_guards_run();
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		hosted_test_lends(NULL);
 		not_near();

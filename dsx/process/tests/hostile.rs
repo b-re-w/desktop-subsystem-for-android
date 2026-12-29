@@ -658,6 +658,14 @@ impl Process for FakeProcess {
         self.manner.stands.load(Ordering::SeqCst)
     }
 
+    fn guards() -> bool {
+        false
+    }
+
+    fn guard(&self) -> bool {
+        false
+    }
+
     fn settle(&self) -> bool {
         if self.halted() || self.dead() {
             return false;

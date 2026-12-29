@@ -1471,6 +1471,13 @@ struct hosted_host {
 	 */
 	unsigned long memory_waits;
 	unsigned long (*memory_aside)(unsigned long *calls, unsigned long count, unsigned long *done, unsigned long task);
+	/*
+	 * A program of address space `space` asked that its loads wait for the stores before them (PR_SPEC_STORE_BYPASS).
+	 * From the next time on that one of the space's threads is run its processor does that, for as long as the space
+	 * is there. The space has a thread, and the caller may not be in a compartment. 1, or 0 when the host cannot have
+	 * it so. For a `space` of 0 the host only says whether it could.
+	 */
+	unsigned long (*space_guard)(unsigned long space);
 };
 
 #endif

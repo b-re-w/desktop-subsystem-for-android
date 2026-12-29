@@ -44,6 +44,7 @@ pub(crate) struct Marks {
     apply: AtomicU32,
     leave: AtomicU32,
     lost: AtomicU32,
+    guard: AtomicU32,
 }
 
 /// What the kernel's side asked for since the last time ([`Stops::next`]).
@@ -114,6 +115,17 @@ impl Stops {
     pub fn leave(&self) {
         self.shared.marks().leave.store(1, Ordering::SeqCst);
         self.asked();
+    }
+
+    /// Has the loads of each thread's code wait for the stores before them from its next run on, or, for the
+    /// process's next program, not any more. Nobody is woken: the process looks before each run.
+    pub fn guard(&self, on: bool) {
+        self.shared.marks().guard.store(on.into(), Ordering::SeqCst);
+    }
+
+    /// Whether that is so now.
+    pub fn guarded(&self) -> bool {
+        self.shared.marks().guard.load(Ordering::Relaxed) != 0
     }
 
     /// Says that a thread of the process ended, which it may not know of.

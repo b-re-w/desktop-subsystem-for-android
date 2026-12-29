@@ -1303,6 +1303,15 @@ impl crate::guests::Process for Guest {
         debug::met(request, words, || debug::ask(place, &Ask::Status).ok())
     }
 
+    /// The threads are the host kernel's to run, which has this of each of them.
+    fn guards() -> bool {
+        false
+    }
+
+    fn guard(&self) -> bool {
+        false
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }

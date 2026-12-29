@@ -28,7 +28,7 @@ use std::sync::{MutexGuard, OnceLock};
 #[path = "compartment.mingw.rs"]
 mod host;
 #[cfg(windows)]
-pub use host::defences;
+pub use host::{defences, guarded_by, orders_loads};
 #[cfg(windows)]
 pub(crate) use host::{name as register_name, Aligned, Partition, BASE_ATTRIBUTES};
 

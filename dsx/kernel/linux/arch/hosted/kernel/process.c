@@ -19,6 +19,7 @@
 #include <linux/string.h>
 
 #include <asm/ending.h>
+#include <asm/guards.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/current.h>
@@ -190,6 +191,7 @@ void flush_thread(void)
 	flush_ptrace_hw_breakpoint(current);
 	exit_thread(current);
 	hosted_thread_flush(current);
+	hosted_guards_exec(current);
 }
 
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */

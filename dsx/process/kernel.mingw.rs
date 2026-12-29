@@ -862,6 +862,22 @@ impl crate::guests::Process for Guest {
         }
     }
 
+    /// An ARM64 thread has it in its state, which the kernel sets (`PSTATE.SSBS`).
+    fn guards() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return dsx_syscall::compartment::orders_loads();
+        #[cfg(not(target_arch = "x86_64"))]
+        false
+    }
+
+    fn guard(&self) -> bool {
+        let guards = <Self as crate::guests::Process>::guards();
+        if guards {
+            self.stops.guard(true);
+        }
+        guards
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }
@@ -1019,6 +1035,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn renewed(&self) {
+        self.stops.guard(false);
         self.pieces().renew()
     }
 

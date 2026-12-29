@@ -13,7 +13,7 @@ use crate::steps::Steps;
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -177,6 +177,28 @@ fn stays_on(controls: u64) -> u64 {
         | u64::from(controls & STIBP != 0) << 1
 }
 
+/// The control that has loads wait for the stores before them, in SPEC_CTRL.
+const LOADS_WAIT: u64 = 1 << 2;
+
+/// Whether a compartment's processors can have that control on ([`crate::Stops::guard`]).
+pub fn orders_loads() -> bool {
+    controls() & SSBD != 0
+}
+
+/// The line that says whether this process's compartment is to have it on.
+static GUARDED_BY: OnceLock<&'static crate::Stops> = OnceLock::new();
+
+/// This process has one compartment, and `line` is its line of stops.
+pub fn guarded_by(line: &'static crate::Stops) {
+    let _ = GUARDED_BY.set(line);
+}
+
+/// What SPEC_CTRL is to have on each processor now.
+fn wanted() -> u64 {
+    let waits = orders_loads() && GUARDED_BY.get().is_some_and(|line| line.guarded());
+    stays_on(controls()) | if waits { LOADS_WAIT } else { 0 }
+}
+
 /// What this computer's processors need of the kernel's code in a compartment.
 pub fn defences() -> crate::defences::Defences {
     static NEEDED: OnceLock<crate::defences::Defences> = OnceLock::new();
@@ -220,6 +242,8 @@ pub struct Partition {
     /// before had taught it of where code branches to. None where the hypervisor has no way to have it forget.
     programs: AtomicU32,
     forgot_at: Box<[AtomicU32]>,
+    /// What SPEC_CTRL has on each processor. None where there is no such register.
+    guards: Box<[AtomicU8]>,
     /// What making it took, in a build that says where the time goes.
     steps: Steps,
 }
@@ -321,6 +345,20 @@ impl Partition {
     /// branched to before it runs again. Nothing runs in the partition now.
     pub(crate) fn others_code_comes(&self) {
         self.programs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Has processor `index` have what [`wanted`] says, where it has something else.
+    fn guards(&self, index: u32) -> Result<(), Error> {
+        let Some(has) = self.guards.get(index as usize) else {
+            return Ok(());
+        };
+        // Only the thread that has the processor comes here.
+        let wanted = wanted();
+        if u64::from(has.load(Ordering::Relaxed)) != wanted {
+            self.set_word(index, WHvX64RegisterSpecCtrl, wanted)?;
+            has.store(wanted as u8, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// Has processor `index` do that, where it has not yet.
@@ -757,6 +795,9 @@ unsafe impl partition::Hypervisor for Partition {
                 forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
                     .map(|_| AtomicU32::new(0))
                     .collect(),
+                guards: (0..if controls() != 0 { MOST } else { 0 })
+                    .map(|_| AtomicU8::new(0))
+                    .collect(),
                 steps,
             };
             made.steps.time("processor count", || {
@@ -923,10 +964,10 @@ unsafe impl partition::Hypervisor for Partition {
                 }),
             )
         })?;
-        let on = stays_on(controls());
-        if on != 0 {
-            self.set_word(index, WHvX64RegisterSpecCtrl, on)?;
+        if let Some(has) = self.guards.get(index as usize) {
+            has.store(0, Ordering::Relaxed);
         }
+        self.guards(index)?;
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
         }
@@ -995,6 +1036,7 @@ unsafe impl partition::Hypervisor for Partition {
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
         self.forgets_branches(index)?;
+        self.guards(index)?;
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         self.steps.time("the first run, until the code left", || {
@@ -3627,7 +3669,7 @@ mod tests {
     /// Each processor has the controls that the kernel's code beside a program needs, from its first run on
     /// and after it left. What the program is told of the processor is what the host's programs are told.
     #[test]
-    fn x_nfr5_each_processor_of_a_partition_keeps_the_controls_on() {
+    fn x_fr33_each_processor_of_a_partition_keeps_the_controls_on() {
         const RETURNS: &[u8] = &[0xC3];
         assert_eq!(stays_on(0), 0);
         assert_eq!(stays_on(IBRS | STIBP), 2);
@@ -3656,9 +3698,46 @@ mod tests {
         });
     }
 
+    /// A program that asks for it has its loads wait from its next run on, and the next program does not.
+    #[test]
+    fn x_fr33_a_program_that_asks_has_its_loads_wait_for_its_stores() {
+        const RETURNS: &[u8] = &[0xC3];
+        with_door(RETURNS, CALLS, |_, thread, _, _| {
+            // This process's compartments, of which there is one at a time, all go by the one line.
+            let line = GUARDED_BY.get_or_init(|| {
+                Box::leak(Box::new(crate::Stops::create().expect("a line of stops")))
+            });
+            let mut has = |on: bool| {
+                line.guard(on);
+                let start = [
+                    (Reg::Rip, Value::Word(0x40_0000)),
+                    (Reg::Rax, Value::Word(0)),
+                ];
+                thread.set(&start).unwrap();
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                let held = thread.host().sit().unwrap();
+                let guards = &held.partition().hypervisor.guards;
+                guards
+                    .get(held.index as usize)
+                    .map(|it| u64::from(it.load(Ordering::Relaxed)))
+            };
+            let (off, on, after) = (has(false), has(true), has(false));
+            let stays = stays_on(controls());
+            if orders_loads() {
+                assert_eq!(
+                    [off, on, after],
+                    [stays, stays | LOADS_WAIT, stays].map(Some)
+                );
+            } else {
+                eprintln!("this computer's hypervisor has no such control for a partition");
+                assert_eq!((off, on), (after, after));
+            }
+        });
+    }
+
     /// The next program's code runs on no processor that remembers where the last one's branched to.
     #[test]
-    fn x_nfr5_a_processor_forgets_the_branches_of_the_program_before() {
+    fn x_fr33_a_processor_forgets_the_branches_of_the_program_before() {
         const RETURNS: &[u8] = &[0xC3];
         with_door(RETURNS, CALLS, |compartment, thread, _, _| {
             assert_eq!(thread.run().unwrap(), RETURNED);

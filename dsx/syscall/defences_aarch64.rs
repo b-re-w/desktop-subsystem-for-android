@@ -145,7 +145,7 @@ mod tests {
     /// Each kind of processor has what its own Linux picks for it, and a computer of several kinds what does
     /// for all of them.
     #[test]
-    fn x_nfr5_each_arm64_processor_has_what_its_own_linux_picks() {
+    fn x_fr33_each_arm64_processor_has_what_its_own_linux_picks() {
         let clears = Processor {
             isar2: 1 << 28,
             ..part(ARM, 0xD84)
