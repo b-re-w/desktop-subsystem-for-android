@@ -353,6 +353,15 @@ jobs:
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
 
+      # What a program or its kernel could say and nobody thought of: each of these tests runs for
+      # two seconds in every run of the tests, and for a minute here. One that fails says its round.
+      - name: Try changes, answers and registers that nobody thought of
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        env:
+          DSX_ANY_SECONDS: 60
+        run: cargo test -q -p dsx-memory -p dsx-syscall -- x_fr2_ --nocapture
+
       # What a host's kernel tells a thread of a page that was changed from outside is its own, and
       # each processor's. It is printed, also where the kernel has no such thing.
       - name: Change a process's memory from outside
@@ -1204,6 +1213,15 @@ jobs:
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
 
+      # What a program or its kernel could say and nobody thought of: each of these tests runs for
+      # two seconds in every run of the tests, and for a minute here. One that fails says its round.
+      - name: Try changes, answers and registers that nobody thought of
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        env:
+          DSX_ANY_SECONDS: 60
+        run: cargo test -q -p dsx-memory -p dsx-syscall -- x_fr2_ --nocapture
+
       # What a host's kernel tells a thread of a page that was changed from outside is its own, and
       # each processor's. It is printed, also where the kernel has no such thing.
       - name: Change a process's memory from outside
@@ -1449,6 +1467,15 @@ jobs:
       - name: Test the kernel and the packages around it
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
+      # What a program or its kernel could say and nobody thought of: each of these tests runs for
+      # two seconds in every run of the tests, and for a minute here. One that fails says its round.
+      - name: Try changes, answers and registers that nobody thought of
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        env:
+          DSX_ANY_SECONDS: 60
+        run: cargo test -q -p dsx-memory -p dsx-syscall -- x_fr2_ --nocapture
 
       - name: Enter the kernel in a host process
         working-directory: dsx
@@ -2026,6 +2053,15 @@ jobs:
       - name: Test the kernel and the packages around it
         working-directory: dsx
         run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
+      # What a program or its kernel could say and nobody thought of: each of these tests runs for
+      # two seconds in every run of the tests, and for a minute here. One that fails says its round.
+      - name: Try changes, answers and registers that nobody thought of
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        env:
+          DSX_ANY_SECONDS: 60
+        run: cargo test -q -p dsx-memory -p dsx-syscall -- x_fr2_ --nocapture
 
       # The kernel is the image the build job made, not one built here: the same bytes start
       # on every host, and only the host process around them differs.
