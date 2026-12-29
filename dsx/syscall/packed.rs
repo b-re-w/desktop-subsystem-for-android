@@ -91,6 +91,49 @@ pub(crate) unsafe fn bytes_of_mut<T>(values: &mut [T]) -> &mut [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::any::rounds;
+
+    #[test]
+    fn x_fr2_whatever_a_program_has_in_its_registers_comes_back_and_reaches_nothing_beside() {
+        rounds(|any| {
+            let parts: Vec<Vec<u8>> = (0..1 + any.below(3))
+                .map(|_| {
+                    let len = any.below(3000);
+                    // Mostly zeros, all of them or none.
+                    let zeros = any.one_of(&[1, 2, 40, u64::MAX]);
+                    (0..len)
+                        .map(|_| {
+                            if any.once_in(zeros) {
+                                any.number() as u8
+                            } else {
+                                0
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let given: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+            let packed = Packed::of(&given);
+            let words: usize = parts.iter().map(|part| part.len().div_ceil(WORD)).sum();
+            assert!(packed.bytes() <= packed.len() + words.div_ceil(8));
+            // Beside each part is something that is not its.
+            let mut there: Vec<Vec<u8>> = (parts.iter())
+                .map(|part| vec![0xA5; part.len() + 16])
+                .collect();
+            let mut into: Vec<&mut [u8]> = (there.iter_mut())
+                .map(|it| {
+                    let end = it.len() - 8;
+                    &mut it[8..end]
+                })
+                .collect();
+            packed.put_into(&mut into);
+            for (there, part) in there.iter().zip(&parts) {
+                let (before, rest) = there.split_at(8);
+                let (its, behind) = rest.split_at(part.len());
+                assert!(its == part && before == [0xA5; 8] && behind == [0xA5; 8]);
+            }
+        });
+    }
 
     #[test]
     fn nfr1_registers_come_back_as_they_were_and_their_zeros_take_no_memory() {

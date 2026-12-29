@@ -522,6 +522,46 @@ mod tests {
         assert_eq!(frame[24..28], SSE_CONTROL.to_le_bytes());
     }
 
+    /// The areas that a program's signal frame and a debugger bring, and those that come from the hypervisor
+    /// with whatever a program did to its registers.
+    #[test]
+    fn x_fr2_an_area_with_anything_in_it_is_taken_or_refused_whole() {
+        let layout = layout();
+        let standard = layout.to_standard(&compacted_area(), FEATURES).unwrap();
+        crate::any::rounds(|any| {
+            let mut broken = |area: &[u8]| {
+                let mut area = area.to_vec();
+                for _ in 0..any.below(6) {
+                    // The words that say something of the area, more often than the values.
+                    let word =
+                        any.one_of(&[MXCSR / 8, LEGACY / 8, LEGACY / 8 + 1, area.len() / 16]);
+                    let at = word * 8;
+                    let was = u64::from_le_bytes(area[at..at + 8].try_into().unwrap());
+                    area[at..at + 8].copy_from_slice(&any.broken(was).to_le_bytes());
+                }
+                if any.once_in(3) {
+                    area.truncate(any.below(area.len() as u64 + 1) as usize);
+                }
+                area
+            };
+            let (from, compacted) = (broken(&standard), broken(&compacted_area()));
+            let before = compacted_area();
+            let mut into = before.clone();
+            let took = layout.into_compacted(&from, FEATURES, 0xFFFF, &mut into);
+            assert_eq!(into.len(), before.len());
+            match took {
+                // It says no part that the thread does not have.
+                true => assert_eq!(header(&into).unwrap().1, header(&before).unwrap().1),
+                false => assert!(into == before),
+            }
+            if let Some(told) = layout.to_standard(&compacted, FEATURES) {
+                assert_eq!(told.len(), layout.standard_len(FEATURES));
+                assert_eq!(header(&told).unwrap().0 & !FEATURES, 0);
+            }
+            let _ = (described(&from), clear(&mut compacted.clone()));
+        });
+    }
+
     #[test]
     fn fr48_a_cleared_area_keeps_its_length_and_layout() {
         let mut area = compacted_area();

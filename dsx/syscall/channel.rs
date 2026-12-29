@@ -1892,6 +1892,51 @@ mod tests {
         HOLD.with_borrow_mut(|hold| hold.as_mut().map(|hold| hold()));
     }
 
+    /// Whatever the kernel's side writes as an answer is one of the answers or none, and what is left beside
+    /// it is read no further than it is long.
+    #[test]
+    fn x_fr2_an_answer_with_anything_in_it_is_read_as_one_or_not_at_all() {
+        let channel = Channel::create(Duration::from_secs(60)).unwrap();
+        let (mut read, mut none) = (0, 0);
+        crate::any::rounds(|any| {
+            let slot = channel.slot();
+            std::thread::scope(|scope| {
+                let asks = scope.spawn(|| channel.request(Request::Applied));
+                assert_eq!(channel.next(), Some(Request::Applied));
+                for word in &slot.words {
+                    let small = any.below(1 << 16);
+                    word.store(any.broken(small), Ordering::Relaxed);
+                }
+                let kind = any.below(40);
+                let kind = if any.once_in(8) {
+                    any.broken(kind)
+                } else {
+                    kind
+                };
+                slot.kind.store(kind as u32, Ordering::Relaxed);
+                slot.state.store(super::ANSWERED, Ordering::SeqCst);
+                channel.shared.wake(Side::Caller);
+                match asks.join().unwrap() {
+                    Some(reply) => {
+                        read += 1;
+                        if let Reply::SetState { len } = reply {
+                            let left = channel.state_left(len);
+                            assert_eq!(
+                                left.map(|it| it.len() as u64),
+                                (len <= STATE as u64).then_some(len)
+                            );
+                        }
+                    }
+                    None => {
+                        none += 1;
+                        slot.state.store(IDLE, Ordering::SeqCst);
+                    }
+                }
+            });
+        });
+        assert!(read > 0 && none > 0);
+    }
+
     /// What a program and the kernel said here is not there for the next program of the process, and the
     /// channel works on.
     #[test]
