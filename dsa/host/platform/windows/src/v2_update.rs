@@ -27,7 +27,7 @@ use dsa_transport::Stop;
 use crate::disk_return::Compactions;
 use crate::durable_files::{move_file, WindowsFiles};
 use crate::host_config::HostConfig;
-use crate::safe_fs::{as_user, guard_below, open_to_read, GuardedDir};
+use crate::safe_fs::{as_user, guard_below, hold_to_read, GuardedDir};
 use crate::v2_carry::open_vm_disk;
 use crate::v2_move::{move_folder, WindowsMove};
 
@@ -103,7 +103,7 @@ fn sources(files: &UserFiles) -> Result<Vec<Source>, String> {
                 .then(|| open_vm_disk(&path))
                 .transpose()?
         } else {
-            open_to_read(&path)?
+            hold_to_read(&path)?
         };
         if let Some(file) = file {
             let size = file

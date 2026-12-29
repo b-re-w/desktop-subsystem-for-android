@@ -307,7 +307,7 @@ pub fn open_existing(path: &Path) -> Result<Option<File>, String> {
 
 /// Opens the plain file at `path` to read it, checked as [`check_plain_file`] checks, and so
 /// that nobody writes, moves or removes it while it is open. `None` when it is not there.
-pub fn open_to_read(path: &Path) -> Result<Option<File>, String> {
+pub fn hold_to_read(path: &Path) -> Result<Option<File>, String> {
     match open_itself(path, GENERIC_READ | SYNCHRONIZE, FILE_SHARE_READ) {
         Ok(file) => {
             check(&file, path, false)?;
