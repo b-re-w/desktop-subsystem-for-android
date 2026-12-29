@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
@@ -56,6 +56,28 @@ const ENDED: i32 = 1;
 /// goes on for as long as it takes.
 const LONG: Duration = Duration::from_secs(30);
 
+/// The line of stops of this process, for [`falls_short`].
+static LINE: OnceLock<Arc<Stops>> = OnceLock::new();
+/// The host had no memory for a block of this process's.
+static SHORT: AtomicBool = AtomicBool::new(false);
+
+/// The host has no memory for a block of this process's, and what is kept for its end is all that is left
+/// ([`wiped_heap::keeps_spare`]). The process ends as if it was asked to: its threads finish the kernel's
+/// work, and the program is gone for the guest. Any thread may be here, with any lock.
+fn falls_short() {
+    SHORT.store(true, Ordering::SeqCst);
+    if let Some(line) = LINE.get() {
+        line.leave();
+    }
+}
+
+/// Does `work`, with a panic in it an error of the thread's as any other. The thread has let go of its locks
+/// then, which the others need to finish the kernel's work ([`Process::fails`]).
+fn guarded<T>(work: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    // What it was is said by then.
+    crate::crash::unwinds(work).unwrap_or_else(|_| Err("a thread of the process panicked".into()))
+}
+
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
 pub fn main(input: impl BufRead) -> i32 {
@@ -64,6 +86,8 @@ pub fn main(input: impl BufRead) -> i32 {
     std::hint::black_box(&CRT_STARTS);
     crate::crash::follow_kernel();
     crate::crash::end_with_panics();
+    // Without it such an end is as before: at once.
+    let _ = wiped_heap::keeps_spare(falls_short);
     let loaded = loaded_in().map(|loaded| Loaded {
         loaded,
         runtime: CRT_STARTED.get().map(|at| now.duration_since(*at)),
@@ -439,7 +463,8 @@ impl Process {
     }
 
     /// Ends the process for `error`, once the threads that did not fail finished the kernel's work. A panic
-    /// and an exception do not wait for that: whoever failed so may hold what the others need for it.
+    /// comes here too ([`guarded`]). An exception does not wait for that: whoever failed so may hold what the
+    /// others need for it.
     fn fails(&self, error: Failure) -> ! {
         cannot_run(&error);
         self.finish();
@@ -820,9 +845,14 @@ fn run(
         (
             Channel::open(start.channel, Channel::SPIN)?,
             Arc::new(Channel::open(start.control, Channel::SPIN)?),
-            Stops::open(start.stops)?,
+            Arc::new(Stops::open(start.stops)?),
         )
     };
+    let _ = LINE.set(stops.clone());
+    if SHORT.load(Ordering::SeqCst) {
+        // It was before there was a line.
+        stops.leave();
+    }
     // SAFETY: the kernel's process made the handle for this process, which never closes it.
     unsafe { channel.rings(start.bell) };
     let channels = step.elapsed();
@@ -875,6 +905,11 @@ fn run(
                     asked.lost();
                 }
                 if leave {
+                    if SHORT.load(Ordering::SeqCst) {
+                        eprintln!(
+                            "this computer has no memory left for a guest process, which ends"
+                        );
+                    }
                     asked.finish();
                     crate::ended::now(ENDED);
                 }
@@ -885,7 +920,7 @@ fn run(
                     }
                 }
                 if apply {
-                    let applied = asked.apply_as_it_is(clock());
+                    let applied = guarded(|| asked.apply_as_it_is(clock()));
                     asked.compartment.fold();
                     match applied {
                         Ok(passed) => {
@@ -911,7 +946,7 @@ fn run(
     // The process ends when the kernel says so, on whichever thread it says it, or lets go of
     // it. Until then the first thread is a thread like the others, and may end before them;
     // this thread then waits for the end.
-    ends(&process, thread(&process, channel, Some(steps)));
+    ends(&process, guarded(|| thread(&process, channel, Some(steps))));
     loop {
         std::thread::park();
     }
@@ -936,7 +971,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             Some(Reply::Spawn(handles)) => spawn(starts, handles),
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.
-            Some(Reply::Apply) => starts.apply().map(|passed| {
+            Some(Reply::Apply) => guarded(|| starts.apply()).map(|passed| {
                 spent::because(spent::For::Aside);
                 passed.tell(control);
                 control.request(Request::Applied);
@@ -1023,7 +1058,7 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)
-        .spawn(move || ends(&process, thread(&process, channel, None)))?;
+        .spawn(move || ends(&process, guarded(|| thread(&process, channel, None))))?;
     Ok(())
 }
 
@@ -1051,6 +1086,20 @@ struct Life<'a> {
     spent: Spent,
     /// It is there for a thread that the kernel may never begin, until it has its first answer.
     waits: bool,
+}
+
+impl Life<'_> {
+    /// The thread cannot go on: what it was at in the kernel's code is the kernel's process's from here on.
+    fn hands_over(&self) {
+        let (true, Some(thread)) = (self.place.within.is(), &self.running) else {
+            return;
+        };
+        let door = self.place.door.load(Ordering::Acquire);
+        if let Err(error) = inside::hands_over(self.process, thread, door) {
+            // The kernel's process sees what the thread was at.
+            eprintln!("a guest thread that failed cannot say what it was at: {error}");
+        }
+    }
 }
 
 /// One guest thread, from its first request to its end. `Some` is the status the whole
@@ -1104,7 +1153,14 @@ fn one(
         waits,
     };
     loop {
-        match program(&mut life, first)? {
+        let over = match guarded(|| program(&mut life, first)) {
+            Ok(over) => over,
+            Err(error) => {
+                life.hands_over();
+                return Err(error);
+            }
+        };
+        match over {
             Over::Program => {
                 let Some(thread) = life.running.as_mut() else {
                     return Err("the kernel asked a thread to empty itself that ran nothing".into());

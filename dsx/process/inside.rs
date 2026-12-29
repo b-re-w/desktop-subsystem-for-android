@@ -75,15 +75,32 @@ pub(super) fn takes_over(process: &Process, place: usize, door: u64) -> Result<b
         return Ok(false);
     }
     // It ran code of the compartment's, so it had no lock of this process.
+    hand_over(process, door, left);
+    Ok(true)
+}
+
+/// Hands over what `thread` was at in the kernel's code, as [`takes_over`] does it: the calling thread's own,
+/// which goes on no more and holds no lock. `door` as there.
+#[cfg(windows)]
+pub(super) fn hands_over(process: &Process, thread: &Thread, door: u64) -> Result<(), Failure> {
+    let words = thread.left_words(0, 0)?;
+    hand_over(process, door, words.map_or(LeftBy::OnTheWay, LeftBy::Code));
+    Ok(())
+}
+
+/// Says in the kernel's memory that the thread whose word is at `door` was at `left`, unless it had nothing of
+/// the kernel's to finish or said so itself.
+#[cfg(windows)]
+fn hand_over(process: &Process, door: u64, left: LeftBy) {
     let _memory = spent::stood(|| process.still());
     if !process.pool.has_given(door) {
         // Its calls enter no code of the kernel's.
-        return Ok(true);
+        return;
     }
     // SAFETY: the process has the piece while the lock is held, and the thread that wrote there is gone.
     let state = unsafe { &*process.pool.address(door).cast::<AtomicU32>() };
     if state.load(Ordering::Acquire) != INSIDE {
-        return Ok(true);
+        return;
     }
     match left {
         LeftBy::Code(words) => {
@@ -93,7 +110,6 @@ pub(super) fn takes_over(process: &Process, place: usize, door: u64) -> Result<b
         }
         _ => state.store(USER, Ordering::Release),
     }
-    Ok(true)
 }
 
 /// Writes the words of a thread that left the kernel's code behind the word at `at`, which says so after

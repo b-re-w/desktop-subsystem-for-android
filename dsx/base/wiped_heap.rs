@@ -13,6 +13,9 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(windows)]
+pub use crate::blocks_heap::keeps_spare;
+
 static ON: AtomicBool = AtomicBool::new(false);
 /// A block was overwritten, so the program's heap is this one.
 static WIPED: AtomicBool = AtomicBool::new(false);

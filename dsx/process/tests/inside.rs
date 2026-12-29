@@ -2054,6 +2054,28 @@ fn x_fr35_a_process_that_leaves_hands_over_what_it_did_of_the_kernels_work() {
     }
 }
 
+/// Another thread of the process panics, at a change that the kernel never made, while one is in the kernel's
+/// code. The process ends, and nothing of the kernel's work is cut by that.
+#[test]
+fn x_fr35_a_process_whose_thread_panics_hands_over_the_kernels_work_first() {
+    for _ in 0..20 {
+        let Some(spins) = Spins::start(false) else {
+            return;
+        };
+        let left = spins.runs(|_| {
+            // A queue as it begins, with one change whose record is all zeros.
+            spins.pool.write(0, &[0; PAGE as usize]).unwrap();
+            spins.pool.write(0, &1u64.to_le_bytes()).unwrap();
+            spins.guests.settle(spins.space);
+        });
+        assert_eq!(left, Left::Inside);
+        assert_eq!(spins.word(spins.door) as u32, OUTSIDE);
+        let base = spins.pool.address(0) as u64;
+        assert_eq!(spins.word(spins.door + 8 + 2 * 8), base + spins.rounds);
+        spins.guests.close(spins.space, false);
+    }
+}
+
 /// Something of the host's ends the one thread that is in the kernel's code, and the process stays. What
 /// the thread was at goes on in the kernel's process, at once.
 #[test]
