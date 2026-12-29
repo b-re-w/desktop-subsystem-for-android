@@ -13,6 +13,7 @@ struct Computer {
     free: AtomicU64,
     users: Vec<&'static str>,
     signed_out: Option<&'static str>,
+    locked_out: bool,
     refuses_backup: bool,
     did: Mutex<Vec<String>>,
     status: Arc<ProgramStatus>,
@@ -53,6 +54,19 @@ impl UpdateHost for Computer {
     }
     fn obstacle(&self, user: &MovingUser) -> Option<String> {
         (self.signed_out == Some(user.id.as_str())).then(|| format!("{} is signed out", user.id))
+    }
+    fn keys_ready(&self, _: &MovingUser) -> Result<(), String> {
+        match self.locked_out {
+            true => Err("the TPM is locked out".into()),
+            false => Ok(()),
+        }
+    }
+    fn addons_need(&self, _: &MovingUser) -> Result<Need, String> {
+        Ok(Need {
+            volume: "D:\\".into(),
+            needed: 1,
+            free: GIB,
+        })
     }
     fn carry_need(&self, _: &MovingUser) -> Result<Need, String> {
         Ok(Need {
@@ -130,6 +144,7 @@ fn computer(
         free: AtomicU64::new(100 * GIB),
         users: users.to_vec(),
         signed_out: None,
+        locked_out: false,
         refuses_backup: false,
         did: Mutex::default(),
         status: Arc::clone(&status),
@@ -175,6 +190,15 @@ fn fr56_going_on_without_a_backup_takes_the_users_word() {
         )
         .unwrap();
     assert_eq!(*computer.did.lock().unwrap(), ["move 1 to 2.0.0"]);
+}
+
+#[test]
+fn fr56_keys_that_cannot_be_sealed_for_2_0_start_nothing() {
+    let (computer, update) = computer("locked", &["ann"], |computer| computer.locked_out = true);
+    let why = update.start("ann", &with_backup()).unwrap_err();
+    assert_eq!(why, "the TPM is locked out");
+    nothing_happened(&computer);
+    assert_eq!(computer.androids.running().len(), 1, "Android goes on");
 }
 
 #[test]

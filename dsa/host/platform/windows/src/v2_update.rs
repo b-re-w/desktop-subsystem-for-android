@@ -221,6 +221,25 @@ impl UpdateHost for WindowsUpdate {
         })
     }
 
+    fn keys_ready(&self, user: &MovingUser) -> Result<(), String> {
+        crate::next_keys::ready(&user.id, &user.files().keys())
+            .map_err(|why| format!("{}: {why}; nothing was changed", self.name_of(user)))
+    }
+
+    fn addons_need(&self, user: &MovingUser) -> Result<Need, String> {
+        let machine = self.config.machine_root();
+        let disk = crate::v2_move::addon_places(&machine, &user.id).now;
+        let sizes: Vec<u64> = disk
+            .files()
+            .iter()
+            .filter_map(|file| fs::metadata(file).ok())
+            .map(|file| file.len())
+            .collect();
+        // The copy may have to be written once more, for a disk of an older DSA.
+        let again = sizes.iter().max().copied().unwrap_or(0);
+        need_at(&machine.config_file(), sizes.iter().sum::<u64>() + again)
+    }
+
     fn carry_need(&self, user: &MovingUser) -> Result<Need, String> {
         // While their Android runs the disk is not opened: what its file takes is close enough.
         let needed = match space_needed_for(&user.disk, open_vm_disk) {

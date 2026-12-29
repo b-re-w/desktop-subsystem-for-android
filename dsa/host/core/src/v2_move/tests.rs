@@ -4,8 +4,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::sync::OnceLock;
 
 use super::*;
+use crate::addon_disk::Format;
 use crate::data_backup::DISK;
 use crate::durable_files::faulty::FaultyFiles;
 use crate::update::next_version::{NextManifest, ReturnTo};
@@ -24,14 +26,40 @@ enum Next {
     ServiceFails,
     /// It opens the data of every user.
     Opens,
-    /// It says it cannot open the data of the users whose name ends in "2"; opens the others'.
-    OpensFirstOnly,
+    /// It says it cannot open the data of this user; opens the others'.
+    OpensAllBut(&'static str),
     /// It fails for everyone.
     Fails,
+    /// It opens the data, but its Android started once without the add-ons.
+    LosesAddons,
     /// It cannot mount the data, makes a new file system in its place, and opens that.
     MakesNewData,
     /// The user uninstalls it before it says anything.
     IsUninstalled,
+}
+
+/// The user who has Google's apps, and what is on their add-on disk: the disk and its digests.
+const WITH_ADDONS: &str = "user1";
+
+/// A whole add-on disk with Google's apps, and its digests.
+fn addon_disk() -> &'static [Vec<u8>; 2] {
+    static DISK: OnceLock<[Vec<u8>; 2]> = OnceLock::new();
+    DISK.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("dsa-move-addons-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut tree = crate::erofs::Builder::new();
+        tree.file("a.apk", 0o644, b"google".to_vec()).unwrap();
+        let mut image = Vec::new();
+        tree.write(&mut image).unwrap();
+        let disk = AddonDisk::new(dir.join("addons.vhd"), Format::Vhd);
+        disk.install(Addon::Gapps, image.len() as u64, None, &mut &image[..])
+            .unwrap();
+        assert_eq!(disk.prepare_for_boot(), [Addon::Gapps]);
+        let [digests, path, ..] = disk.files();
+        let whole = [fs::read(path).unwrap(), fs::read(digests).unwrap()];
+        fs::remove_dir_all(&dir).unwrap();
+        whole
+    })
 }
 
 struct Computer {
@@ -63,6 +91,11 @@ impl Computer {
             }
             fs::write(files.keymint_root_key(), format!("{user}'s key")).unwrap();
         }
+        let places = computer.places(WITH_ADDONS);
+        let [digests, disk, ..] = places.now.files();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(disk, &addon_disk()[0]).unwrap();
+        fs::write(digests, &addon_disk()[1]).unwrap();
         computer
     }
 
@@ -78,6 +111,22 @@ impl Computer {
 
     fn user(&self, name: &str) -> MovingUser {
         MovingUser::new(name, self.dir.join(name).join("DSA").join("android.vhdx"))
+    }
+
+    fn places(&self, name: &str) -> AddonPlaces {
+        let folder = self.dir.join("addons").join(name);
+        AddonPlaces {
+            now: AddonDisk::new(folder.join("addons.vhd"), Format::Vhd),
+            next: AddonDisk::new(folder.join("addons").join("addons.vhd"), Format::Vhd),
+        }
+    }
+
+    /// Whether the add-on disk and its digests are whole in `folder`.
+    fn addons_are_in(&self, folder: &Path) -> bool {
+        ["addons.vhd", "addons.vhd.sha256"]
+            .iter()
+            .zip(addon_disk())
+            .all(|(name, whole)| fs::read(folder.join(name)).is_ok_and(|found| &found == whole))
     }
 
     fn mover(&self) -> Move<'_> {
@@ -123,7 +172,15 @@ impl Computer {
     /// 2.0 has said it opened `name`'s data, and has it.
     fn opened(&self, name: &str) -> bool {
         let user = self.user(name);
-        read_report(fs::read(user.report()).ok().as_deref(), FILE_SYSTEM) == FirstBoot::Opened
+        let addons = match name {
+            WITH_ADDONS => vec!["gapps.img".to_string()],
+            _ => Vec::new(),
+        };
+        read_report(
+            fs::read(user.report()).ok().as_deref(),
+            FILE_SYSTEM,
+            &addons,
+        ) == FirstBoot::Opened
             && fs::read_to_string(kernel_disk_folder(&user.disk).join("data.img"))
                 .is_ok_and(|text| text == format!("{name}'s {DISK} carried"))
     }
@@ -148,23 +205,39 @@ impl Computer {
             if !name.starts_with("user") || !kernel_disk_folder(&user.disk).exists() {
                 continue;
             }
+            if user.report().exists() {
+                continue;
+            }
+            assert!(!user.next_keys().exists(), "the keys are in their place");
+            // It opens what was sealed for it alone.
+            let has_key = fs::read_to_string(user.files().keymint_root_key())
+                .is_ok_and(|text| text == format!("{name}'s key for 2.0"));
             // A data reset in 2.0, or its uninstallation, takes the key.
             let _ = fs::remove_file(user.files().keymint_root_key());
             let outcome = match self.next.get() {
                 Next::Fails => "failed",
-                Next::OpensFirstOnly if name.ends_with('2') => "failed",
-                Next::Opens | Next::OpensFirstOnly | Next::MakesNewData => "opened",
-                _ => continue,
+                Next::OpensAllBut(user) if name == user => "failed",
+                Next::IsUninstalled => continue,
+                _ if !has_key => "failed",
+                _ => "opened",
             };
+            let places = self.places(&name);
+            assert!(!places.now.path().exists(), "2.0 finds one add-on disk");
+            let addons = match self.next.get() {
+                Next::LosesAddons => Vec::new(),
+                _ => places.next.prepare_for_boot(),
+            };
+            let addons: Vec<_> = addons.into_iter().map(Addon::file_name).collect();
             fs::write(
                 user.report(),
                 format!(
-                    r#"{{"format":1,"attempts":1,"outcome":"{outcome}","detail":"no key","file_system":"{}"}}"#,
+                    r#"{{"format":1,"attempts":1,"outcome":"{outcome}","detail":"no key","file_system":"{}","addons":{}}}"#,
                     if self.next.get() == Next::MakesNewData {
                         "00000000000000ff"
                     } else {
                         FILE_SYSTEM
-                    }
+                    },
+                    serde_json::to_string(&addons).unwrap()
                 ),
             )
             .unwrap();
@@ -211,6 +284,34 @@ impl MoveHost for Computer {
             &[&bytes[..], b" carried"].concat(),
         )?;
         Ok(FILE_SYSTEM.to_string())
+    }
+    fn seal_keys(&self, user: &MovingUser, folder: &Path) -> Result<(), String> {
+        let key = user.files().keymint_root_key();
+        let own = fs::read_to_string(&key).map_err(|e| e.to_string())?;
+        self.files.create_folder(folder)?;
+        self.files.write(
+            &folder.join(key.file_name().unwrap()),
+            format!("{own} for 2.0").as_bytes(),
+        )
+    }
+    fn addon_places(&self, user: &MovingUser) -> AddonPlaces {
+        self.places(&user.id)
+    }
+    fn addons_in_use(&self, user: &MovingUser) -> Result<Vec<Addon>, String> {
+        Ok(match user.id.as_str() {
+            WITH_ADDONS => vec![Addon::Gapps],
+            _ => Vec::new(),
+        })
+    }
+    /// Cut in the middle, it leaves half a file.
+    fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let bytes = fs::read(from).map_err(|e| e.to_string())?;
+        assert!(!to.exists(), "{} is there already", to.display());
+        self.files.write(to, &bytes[..bytes.len() / 2])?;
+        self.files.write(to, &bytes)
+    }
+    fn flush(&self, _: &Path) -> Result<(), String> {
+        self.files.step()
     }
     fn files_in(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
         let Ok(entries) = fs::read_dir(path) else {
@@ -405,6 +506,16 @@ fn every_cut(name: &str, next: Next, check: impl Fn(&Computer, &str)) {
     );
 }
 
+/// The add-on disk is where this version reads it, whole.
+fn has_its_addons(computer: &Computer, case: &str) {
+    let places = computer.places(WITH_ADDONS);
+    let folder = places.now.path().parent().unwrap();
+    assert!(
+        computer.addons_are_in(folder),
+        "{case}: the add-ons are gone"
+    );
+}
+
 /// This version is back as it was: the VM's files, the key and the settings, and nothing else.
 fn is_as_before(computer: &Computer, case: &str) {
     assert_eq!(computer.version().as_deref(), Some(FROM), "{case}");
@@ -418,9 +529,14 @@ fn is_as_before(computer: &Computer, case: &str) {
         "configuration of v1",
         "{case}"
     );
+    has_its_addons(computer, case);
     for user in USERS {
         assert!(computer.whole_in(user, false), "{case}: {user}'s files");
         assert!(computer.key_is_there(user), "{case}: {user}'s key");
+        let places = computer.places(user);
+        assert!(!places.held().exists(), "{case}");
+        assert!(!places.next_folder().exists(), "{case}");
+        assert!(!computer.user(user).next_keys().exists(), "{case}");
         let moving = computer.user(user);
         assert!(!moving.held().exists(), "{case}");
         assert!(!kernel_disk_folder(&moving.disk).exists(), "{case}");
@@ -437,8 +553,51 @@ fn fr56_the_vm_disks_go_only_after_2_0_opened_the_data() {
         for user in USERS {
             assert!(computer.opened(user), "{case}");
             assert!(!computer.user(user).held().exists(), "{case}");
+            assert!(!computer.places(user).held().exists(), "{case}");
         }
+        let places = computer.places(WITH_ADDONS);
+        assert!(computer.addons_are_in(&places.next_folder()), "{case}");
     });
+}
+
+#[test]
+fn fr56_a_2_0_that_started_without_the_users_add_ons_gives_way_to_this_version() {
+    every_cut("addons", Next::LosesAddons, is_as_before);
+}
+
+#[test]
+fn fr56_add_ons_that_are_gone_before_the_switch_stop_the_move() {
+    let computer = Computer::new("addons-gone", Next::Opens, &USERS);
+    computer.prepare(&USERS).unwrap();
+    fs::remove_dir_all(computer.places(WITH_ADDONS).next_folder()).unwrap();
+    let found = switch_on(&computer).unwrap();
+    assert!(
+        matches!(&found, Some(AtStart::Returned { why, .. }) if why.contains("addons.vhd is not there")),
+        "{found:?}"
+    );
+    is_as_before(&computer, "add-ons gone");
+    let _ = fs::remove_dir_all(&computer.dir);
+}
+
+#[test]
+fn fr56_an_add_on_waiting_for_the_next_start_is_there_at_2_0s_first() {
+    let computer = Computer::new("addons-pending", Next::Opens, &USERS);
+    let places = computer.places(WITH_ADDONS);
+    let [digests, disk, new_digests, pending] = places.now.files();
+    fs::rename(&disk, &pending).unwrap();
+    fs::rename(&digests, &new_digests).unwrap();
+    // An earlier try of 2.0 left one of its own.
+    fs::create_dir_all(places.next_folder()).unwrap();
+    fs::write(places.next.path(), "another").unwrap();
+    computer.prepare(&USERS).unwrap();
+    assert!(
+        pending.exists() && !disk.exists(),
+        "this version's is only read"
+    );
+    assert!(computer.addons_are_in(&places.next_folder()));
+    switch_on(&computer).unwrap();
+    assert!(computer.opened(WITH_ADDONS));
+    let _ = fs::remove_dir_all(&computer.dir);
 }
 
 #[test]
@@ -464,12 +623,13 @@ fn fr56_a_2_0_uninstalled_before_it_opened_the_data_leaves_the_vm_disks() {
             assert!(computer.whole_in(user, false), "{case}: {user}'s files");
             assert!(computer.key_is_there(user), "{case}: {user}'s key");
         }
+        has_its_addons(computer, case);
     });
 }
 
 #[test]
 fn fr56_a_user_2_0_did_not_open_keeps_their_vm_disk_beside_one_it_did() {
-    let (computer, _, _) = run("both", Next::OpensFirstOnly, 1000, None);
+    let (computer, _, _) = run("both", Next::OpensAllBut("user2"), 1000, None);
     assert_eq!(computer.version().as_deref(), Some(NEXT));
     assert!(computer.opened("user1"));
     assert!(!computer.user("user1").held().exists());
@@ -481,6 +641,25 @@ fn fr56_a_user_2_0_did_not_open_keeps_their_vm_disk_beside_one_it_did() {
     let why = computer.prepare(&["user2"]).unwrap_err();
     assert!(why.contains("kept from an earlier update"), "{why}");
     let _ = fs::remove_dir_all(&computer.dir);
+}
+
+#[test]
+fn fr56_a_vm_disk_that_is_kept_has_its_add_ons_beside_it() {
+    for steps in 0..200 {
+        let (computer, cut, _) = run("both-addons", Next::OpensAllBut(WITH_ADDONS), steps, None);
+        if computer.version().as_deref() == Some(NEXT) {
+            let held = computer.user(WITH_ADDONS).held();
+            assert!(computer.whole_in(WITH_ADDONS, true), "cut after {steps}");
+            // This version takes them from there when the user moves the files back.
+            assert!(computer.addons_are_in(&held), "cut after {steps}");
+            assert!(!computer.places(WITH_ADDONS).held().exists());
+        }
+        let _ = fs::remove_dir_all(&computer.dir);
+        if !cut {
+            return;
+        }
+    }
+    panic!("the move never ends");
 }
 
 #[test]
@@ -523,8 +702,8 @@ fn fr56_a_2_0_without_the_carried_data_is_never_started() {
 
 #[test]
 fn fr56_what_2_0_reports_is_read_as_it_means() {
-    let read = |text: &str| read_report(Some(text.as_bytes()), FILE_SYSTEM);
-    assert_eq!(read_report(None, FILE_SYSTEM), FirstBoot::Unknown);
+    let read = |text: &str| read_report(Some(text.as_bytes()), FILE_SYSTEM, &[]);
+    assert_eq!(read_report(None, FILE_SYSTEM, &[]), FirstBoot::Unknown);
     assert_eq!(read(""), FirstBoot::Unknown);
     assert_eq!(
         read(r#"{"format":2,"outcome":"opened"}"#),
@@ -550,9 +729,30 @@ fn fr56_what_2_0_reports_is_read_as_it_means() {
         assert!(matches!(read(other), FirstBoot::Failed(_)), "{other}");
     }
     assert!(matches!(
-        read_report(Some(br#"{"format":1,"outcome":"opened"}"#), ""),
+        read_report(Some(br#"{"format":1,"outcome":"opened"}"#), "", &[]),
         FirstBoot::Failed(_)
     ));
+    // Opened, and with or without the add-ons the user has.
+    let with = |addons: &str| {
+        let report = format!(
+            r#"{{"format":1,"attempts":1,"outcome":"opened","file_system":"{FILE_SYSTEM}"{addons}}}"#
+        );
+        let has = ["gapps.img".to_string(), "widevine.img".to_string()];
+        read_report(Some(report.as_bytes()), FILE_SYSTEM, &has)
+    };
+    assert_eq!(
+        with(r#","addons":["arm-translation.img","widevine.img","gapps.img"]"#),
+        FirstBoot::Opened
+    );
+    assert_eq!(
+        with(r#","addons":["widevine.img"]"#),
+        FirstBoot::Failed(
+            "Android started without the Google apps image, and forgets its apps and their data \
+             then"
+                .into()
+        )
+    );
+    assert!(matches!(with(""), FirstBoot::Failed(_)));
     assert_eq!(
         read(r#"{"format":1,"attempts":1,"outcome":"failed","detail":"why"}"#),
         FirstBoot::Failed("why".into())

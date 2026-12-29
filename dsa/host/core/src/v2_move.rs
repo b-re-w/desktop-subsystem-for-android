@@ -28,13 +28,28 @@
 //!   anything;
 //! - a user's VM disk is removed only after the journal says 2.0 opened that user's data.
 //!
+//! # What the data does not work without
+//!
+//! Two things beside the disk belong to a user's data, and each follows the same rule: this
+//! version's own stay as they are until 2.0 has opened the data, and 2.0 gets others.
+//!
+//! - **The keys.** This version's service seals them as itself, and 2.0 opens them as the user.
+//!   While the move is prepared the same secrets are sealed again for the user, in
+//!   [`NEXT_KEYS`], and tried ([`MoveHost::seal_keys`]). The switch puts those in the folder of
+//!   the keys, which both versions read; this version's are in [`MovingUser::held`] by then.
+//! - **The add-ons**, such as Google's apps. Android forgets the apps of an add-on, with their
+//!   data, at the first start without it. 2.0 keeps the disk in another place, where it gets a
+//!   copy, and this version's is put aside in the switch ([`AddonPlaces`]). Which add-ons the
+//!   user has is in the journal, and data opened without one of them does not count as opened.
+//!
 //! # What 2.0 reports
 //!
 //! 2.0 says how a user's first start went in one small file in the folder it keeps the user's
 //! disk in, [`REPORT_FILE`]:
 //!
 //! ```json
-//! {"format": 1, "attempts": 1, "outcome": "opened", "detail": "", "file_system": "9d1f0c6e5a7b2384"}
+//! {"format": 1, "attempts": 1, "outcome": "opened", "detail": "",
+//!  "file_system": "9d1f0c6e5a7b2384", "addons": ["gapps.img"]}
 //! ```
 //!
 //! `attempts` counts the starts begun with this data, written before each. `outcome` is `opened`
@@ -47,6 +62,10 @@
 //! user's: an Android that made an empty file system in place of one it could not mount opens
 //! that as well.
 //!
+//! `addons` names the add-ons ([`Addon::file_name`]) that Android had in every start with this
+//! data, not only in the last: one start without Google's apps is enough for Android to forget
+//! them.
+//!
 //! When 2.0 opened one user's data and cannot open another's on the same computer, 2.0 stays for
 //! the first, whose VM disk is gone, and the other's VM disk is kept where the helper put it,
 //! with a note beside it ([`KEPT_NOTE`]).
@@ -56,6 +75,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::addon_disk::{Addon, AddonDisk};
 use crate::data_backup::UserFiles;
 use crate::durable_files::DurableFiles;
 use crate::host_api::ProgramPhase;
@@ -73,6 +93,8 @@ pub const BACK_SETUP: &str = "back-setup.exe";
 pub const SETTINGS: &str = "settings";
 /// The service's configuration, kept for a return.
 pub const CONFIGURATION: &str = "configuration.json";
+/// The folder in a user's own that holds their keys sealed for 2.0, until the switch.
+pub const NEXT_KEYS: &str = "keys.next";
 /// What 2.0 says about a user's first start, in the folder of their disk.
 pub const REPORT_FILE: &str = "first-boot.json";
 /// The note beside a VM disk that is kept because 2.0 did not open its data.
@@ -94,6 +116,32 @@ pub struct MovingUser {
     /// The ID of the file system their data was carried on; empty until it was.
     #[serde(default)]
     pub file_system: String,
+    /// The add-ons their Android runs with, by [`Addon::file_name`]; none until they are
+    /// carried.
+    #[serde(default)]
+    pub addons: Vec<String>,
+}
+
+/// Where the two versions keep a user's add-on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddonPlaces {
+    /// This version's.
+    pub now: AddonDisk,
+    /// 2.0's, in a folder that holds nothing else.
+    pub next: AddonDisk,
+}
+
+impl AddonPlaces {
+    /// 2.0's folder.
+    fn next_folder(&self) -> PathBuf {
+        let path = self.next.path();
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Where this version's are kept while 2.0 is on trial, on the same volume.
+    pub fn held(&self) -> PathBuf {
+        self.now.path().with_file_name("addons.v1")
+    }
 }
 
 impl MovingUser {
@@ -102,6 +150,7 @@ impl MovingUser {
             id: id.to_string(),
             disk,
             file_system: String::new(),
+            addons: Vec::new(),
         }
     }
 
@@ -116,6 +165,11 @@ impl MovingUser {
         let mut name = root.file_name().unwrap_or_default().to_os_string();
         name.push(".v1");
         root.with_file_name(name)
+    }
+
+    /// Where their keys sealed for 2.0 wait for the switch.
+    pub fn next_keys(&self) -> PathBuf {
+        self.files().root.join(NEXT_KEYS)
     }
 
     /// 2.0's report of this user's first start.
@@ -192,9 +246,9 @@ pub enum FirstBoot {
     Failed(String),
 }
 
-/// Reads 2.0's report of the data that was carried on the file system `carried`. A file that
-/// cannot be read says nothing: 2.0 writes it again.
-pub fn read_report(bytes: Option<&[u8]>, carried: &str) -> FirstBoot {
+/// Reads 2.0's report of the data that was carried on the file system `carried`, whose Android
+/// had `addons`. A file that cannot be read says nothing: 2.0 writes it again.
+pub fn read_report(bytes: Option<&[u8]>, carried: &str, addons: &[String]) -> FirstBoot {
     #[derive(Deserialize)]
     struct Report {
         format: u32,
@@ -206,6 +260,8 @@ pub fn read_report(bytes: Option<&[u8]>, carried: &str) -> FirstBoot {
         detail: String,
         #[serde(default)]
         file_system: String,
+        #[serde(default)]
+        addons: Vec<String>,
     }
     let Some(report) = bytes
         .and_then(|bytes| serde_json::from_slice::<Report>(bytes).ok())
@@ -214,10 +270,27 @@ pub fn read_report(bytes: Option<&[u8]>, carried: &str) -> FirstBoot {
         return FirstBoot::Unknown;
     };
     match report.outcome.as_deref() {
-        Some("opened") if !carried.is_empty() && report.file_system == carried => FirstBoot::Opened,
-        Some("opened") => FirstBoot::Failed(
+        Some("opened") if carried.is_empty() || report.file_system != carried => FirstBoot::Failed(
             "Android started with new, empty data instead of the data that was moved".to_string(),
         ),
+        Some("opened") => {
+            let missing: Vec<&str> = addons
+                .iter()
+                .filter(|addon| !report.addons.contains(addon))
+                .map(|addon| {
+                    Addon::of_file_name(addon.as_bytes())
+                        .map_or(addon.as_str(), |known| known.what())
+                })
+                .collect();
+            if missing.is_empty() {
+                FirstBoot::Opened
+            } else {
+                FirstBoot::Failed(format!(
+                    "Android started without {}, and forgets its apps and their data then",
+                    missing.join(" and ")
+                ))
+            }
+        }
         Some("failed") => FirstBoot::Failed(report.detail),
         _ if report.attempts > MAX_SILENT_ATTEMPTS => FirstBoot::Failed(format!(
             "{MAX_SILENT_ATTEMPTS} starts of Android ended without opening the data"
@@ -297,6 +370,20 @@ pub trait MoveHost: DurableFiles {
     /// disk when it returns. The ID of the file system it is on, as [`MovingUser::file_system`]
     /// has it.
     fn carry(&self, user: &MovingUser, android_major: u32) -> Result<String, String>;
+    /// Seals `user`'s keys again into `folder` as 2.0 opens them, with the user's rights, and
+    /// makes sure that a program of the user's opens them. This version's own are only read. An
+    /// error says why it cannot be done, and what to do about it.
+    fn seal_keys(&self, user: &MovingUser, folder: &Path) -> Result<(), String>;
+    /// Where `user`'s add-on disk is.
+    fn addon_places(&self, user: &MovingUser) -> AddonPlaces;
+    /// The add-ons `user`'s settings have Android start with, whether or not they are on the
+    /// disk.
+    fn addons_in_use(&self, user: &MovingUser) -> Result<Vec<Addon>, String>;
+    /// Copies the file `from`, of any size, to `to`, where there is none. On the disk when it
+    /// returns.
+    fn copy(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Puts the names of what is in `folder` on the disk.
+    fn flush(&self, folder: &Path) -> Result<(), String>;
     /// The files directly in the folder `path`; none when there is no such folder.
     fn files_in(&self, path: &Path) -> Result<Vec<PathBuf>, String>;
     /// The folder of the machine's settings.
@@ -417,17 +504,26 @@ impl<'a> Move<'a> {
         };
         // A VM disk kept from an earlier move is somebody's data: never mixed with this one's.
         for user in &journal.users {
-            let kept = user.held_path(&user.disk);
-            if self.host.exists(&kept) {
-                return Err(format!(
-                    "{} is kept from an earlier update; move it elsewhere first",
-                    kept.display()
-                ));
+            for kept in [
+                user.held_path(&user.disk),
+                self.host.addon_places(user).held(),
+            ] {
+                if self.host.exists(&kept) {
+                    return Err(format!(
+                        "{} is kept from an earlier update; move it elsewhere first",
+                        kept.display()
+                    ));
+                }
             }
         }
         self.host.create_folder(&self.folder)?;
         self.write(&journal)?;
         let prepared = (|| {
+            // First, as it takes a moment and is what a computer may refuse.
+            for user in &journal.users {
+                self.host.remove_folder(&user.next_keys())?;
+                self.host.seal_keys(user, &user.next_keys())?;
+            }
             phase(ProgramPhase::Downloading);
             self.host
                 .download(&next.setup, &self.folder.join(NEXT_SETUP))?;
@@ -437,6 +533,7 @@ impl<'a> Move<'a> {
             self.copy_files(&self.host.settings(), &self.folder.join(SETTINGS))?;
             self.copy_file(&self.host.configuration(), &self.folder.join(CONFIGURATION))?;
             for user in &mut journal.users {
+                user.addons = self.carry_addons(user)?;
                 user.file_system = self.host.carry(user, next.android_major)?;
                 self.host.create_folder(&user.held())?;
                 self.copy_files(&user.files().keys(), &user.held().join("keys"))?;
@@ -488,10 +585,49 @@ impl<'a> Move<'a> {
         Ok(())
     }
 
+    /// Copies `user`'s add-on disk to where 2.0 reads it, ready to be attached: 2.0 may not be
+    /// let to write there. Returns the add-ons on it that their Android runs with.
+    fn carry_addons(&self, user: &MovingUser) -> Result<Vec<String>, String> {
+        let wanted = self.host.addons_in_use(user)?;
+        let places = self.host.addon_places(user);
+        let folder = places.next_folder();
+        // One left there is not the user's any more.
+        self.host.remove_folder(&folder)?;
+        let there: Vec<PathBuf> = places
+            .now
+            .files()
+            .into_iter()
+            .filter(|file| self.host.exists(file))
+            .collect();
+        if there.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.host.create_folder(&folder)?;
+        for file in there {
+            self.host
+                .copy(&file, &folder.join(file.file_name().unwrap_or_default()))?;
+        }
+        // What this version's next start would do with it.
+        let mut addons = places.next.prepare_for_boot();
+        places
+            .next
+            .bring_to_mappable_layout()
+            .map_err(|why| format!("readying {}: {why}", places.next.path().display()))?;
+        self.host.flush(&folder)?;
+        addons.retain(|addon| wanted.contains(addon));
+        Ok(addons
+            .into_iter()
+            .map(|addon| addon.file_name().to_string())
+            .collect())
+    }
+
     /// Throws away what was made while the VM's files were only read. The journal goes last.
     fn undo_prepare(&self, journal: &Journal) -> Result<(), String> {
         for user in &journal.users {
             self.host.remove_folder(&kernel_disk_folder(&user.disk))?;
+            self.host.remove_folder(&user.next_keys())?;
+            self.host
+                .remove_folder(&self.host.addon_places(user).next_folder())?;
             self.host.remove_folder(&user.held())?;
         }
         self.forget()?;
@@ -591,7 +727,15 @@ impl<'a> Move<'a> {
                 if !self.host.exists(&data) {
                     return Err(format!("{} is not there any more", data.display()));
                 }
+                // Android would forget the apps on it.
+                let addons = self.host.addon_places(user).next.path().to_path_buf();
+                if !user.addons.is_empty() && !self.host.exists(&addons) {
+                    return Err(format!("{} is not there any more", addons.display()));
+                }
                 self.hold(user)?;
+                // This version's keys are in the held folder since the move was prepared.
+                self.copy_files(&user.next_keys(), &user.files().keys())?;
+                self.host.remove_folder(&user.next_keys())?;
             }
             if !Self::is_next(&journal, &self.host.installed()) {
                 self.host.run_setup(&self.folder.join(NEXT_SETUP), false)?;
@@ -624,7 +768,33 @@ impl<'a> Move<'a> {
                 self.host.rename(&path, &user.held_path(&path))?;
             }
         }
+        let places = self.host.addon_places(user);
+        for path in places.now.files() {
+            if self.host.exists(&path) {
+                self.host.create_folder(&places.held())?;
+                self.host.rename(
+                    &path,
+                    &places.held().join(path.file_name().unwrap_or_default()),
+                )?;
+            }
+        }
         Ok(())
+    }
+
+    /// Leaves with the VM disk of `user`, which 2.0 did not open, everything this version needs to
+    /// use it again.
+    fn keep(&self, journal: &Journal, user: &MovingUser) -> Result<(), String> {
+        let held = user.held();
+        // This version takes an add-on disk it finds beside the VM's into its own place.
+        let addons = self.host.addon_places(user).held();
+        for file in self.host.files_in(&addons)? {
+            let to = held.join(file.file_name().unwrap_or_default());
+            self.host.remove_file(&to)?;
+            self.host.copy(&file, &to)?;
+        }
+        self.host.remove_folder(&addons)?;
+        self.host
+            .write(&held.join(KEPT_NOTE), kept_note(journal).as_bytes())
     }
 
     /// Follows 2.0's reports. `None` when the stage changed.
@@ -635,10 +805,12 @@ impl<'a> Move<'a> {
             // Whatever the journal says is not needed goes, also what a cut left.
             for user in &journal.users {
                 match journal.stage_of(user) {
-                    UserStage::Opened => self.host.remove_folder(&user.held())?,
-                    UserStage::Kept => self
-                        .host
-                        .write(&user.held().join(KEPT_NOTE), kept_note(&journal).as_bytes())?,
+                    UserStage::Opened => {
+                        self.host
+                            .remove_folder(&self.host.addon_places(user).held())?;
+                        self.host.remove_folder(&user.held())?;
+                    }
+                    UserStage::Kept => self.keep(&journal, user)?,
                     UserStage::Moving => {}
                 }
             }
@@ -653,7 +825,7 @@ impl<'a> Move<'a> {
                     continue;
                 }
                 let report = self.host.read(&user.report())?;
-                match read_report(report.as_deref(), &user.file_system) {
+                match read_report(report.as_deref(), &user.file_system, &user.addons) {
                     FirstBoot::Unknown => {}
                     FirstBoot::Opened => {
                         self.host.log(&format!(
@@ -740,25 +912,41 @@ impl<'a> Move<'a> {
             if !self.host.exists(&kept) {
                 continue;
             }
-            // Nothing of this version ran meanwhile; what is there is not the user's data, but
-            // nothing here removes a disk it does not know.
-            if self.host.exists(&path) {
-                let aside = (1..)
-                    .map(|n| {
-                        let mut name = path.as_os_str().to_os_string();
-                        name.push(format!(".found-{n}"));
-                        PathBuf::from(name)
-                    })
-                    .find(|aside| !self.host.exists(aside))
-                    .expect("a name that is free");
-                self.host.rename(&path, &aside)?;
-            }
+            self.set_aside(&path)?;
             self.host.rename(&kept, &path)?;
         }
+        let places = self.host.addon_places(user);
+        for path in places.now.files() {
+            let kept = places.held().join(path.file_name().unwrap_or_default());
+            if self.host.exists(&kept) {
+                self.set_aside(&path)?;
+                self.host.rename(&kept, &path)?;
+            }
+        }
+        self.host.remove_folder(&places.held())?;
+        self.host.remove_folder(&places.next_folder())?;
         // The keys the data opens with, as they were: 2.0 may have made new ones.
         self.copy_files(&held.join("keys"), &files.keys())?;
+        self.host.remove_folder(&user.next_keys())?;
         self.host.remove_folder(&kernel_disk_folder(&user.disk))?;
         self.host.remove_folder(&held)
+    }
+
+    /// Gives what is at `path` another name. Nothing of this version ran meanwhile, so it is not
+    /// the user's, but nothing here removes a disk it does not know.
+    fn set_aside(&self, path: &Path) -> Result<(), String> {
+        if !self.host.exists(path) {
+            return Ok(());
+        }
+        let aside = (1..)
+            .map(|n| {
+                let mut name = path.as_os_str().to_os_string();
+                name.push(format!(".found-{n}"));
+                PathBuf::from(name)
+            })
+            .find(|aside| !self.host.exists(aside))
+            .expect("a name that is free");
+        self.host.rename(path, &aside)
     }
 
     /// Installs this version again unless it is there, and has its service start.
@@ -779,7 +967,8 @@ fn kept_note(journal: &Journal) -> String {
         "This folder holds the Android data of DSA {}. DSA {} could not open its copy of it ({}), \
          and stays installed because it opened another account's data on this computer.\r\n\r\n\
          Nothing here is used or removed by DSA. To use this data again, uninstall DSA {}, move \
-         the files in this folder into the DSA folder beside it, and install DSA {}.\r\n",
+         the files in this folder and its keys folder into the DSA folder beside it, and \
+         install DSA {}.\r\n",
         journal.from, journal.next, journal.why, journal.next, journal.from
     )
 }

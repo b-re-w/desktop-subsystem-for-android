@@ -5005,16 +5005,25 @@ struct DiskOf(std::path::PathBuf, String);
 
 impl dsa_host_core::v2_update::UpdateHost for DiskOf {
     fn users(&self) -> Result<Vec<dsa_host_core::v2_move::MovingUser>, String> {
-        Ok(vec![dsa_host_core::v2_move::MovingUser {
-            id: self.1.clone(),
-            disk: self.0.clone(),
-        }])
+        Ok(vec![dsa_host_core::v2_move::MovingUser::new(
+            &self.1,
+            self.0.clone(),
+        )])
     }
     fn name_of(&self, user: &dsa_host_core::v2_move::MovingUser) -> String {
         user.id.clone()
     }
     fn obstacle(&self, _: &dsa_host_core::v2_move::MovingUser) -> Option<String> {
         None
+    }
+    fn keys_ready(&self, _: &dsa_host_core::v2_move::MovingUser) -> Result<(), String> {
+        Ok(())
+    }
+    fn addons_need(
+        &self,
+        user: &dsa_host_core::v2_move::MovingUser,
+    ) -> Result<dsa_host_core::v2_move::Need, String> {
+        self.backup_need(user, &self.0)
     }
     fn carry_need(
         &self,

@@ -18,11 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_host_core::addon_disk::{Addon, AddonDisk, Format};
 use dsa_host_core::durable_files::DurableFiles;
+use dsa_host_core::settings::FileSettings;
 use dsa_host_core::update::program::SetupFile;
 use dsa_host_core::update::store::download_setup;
 use dsa_host_core::v2_carry::{kernel_disk_folder, Carry};
-use dsa_host_core::v2_move::{ChangeWatch, HelperEnd, Installed, Move, MoveHost, MovingUser};
+use dsa_host_core::v2_move::{
+    AddonPlaces, ChangeWatch, HelperEnd, Installed, Move, MoveHost, MovingUser,
+};
 use dsa_transport::Stop;
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INSTALL_ALREADY_RUNNING, HANDLE, INVALID_HANDLE_VALUE,
@@ -198,20 +202,47 @@ impl MoveHost for WindowsMove {
         }
     }
 
+    fn seal_keys(&self, user: &MovingUser, folder: &Path) -> Result<(), String> {
+        crate::next_keys::seal(&user.id, &user.files().keys(), folder)
+    }
+
+    fn addon_places(&self, user: &MovingUser) -> AddonPlaces {
+        addon_places(&self.machine, &user.id)
+    }
+
+    fn addons_in_use(&self, user: &MovingUser) -> Result<Vec<Addon>, String> {
+        dsa_host_core::bootconfig::addons_in_use(
+            &FileSettings::new(self.machine.settings()),
+            &user.id,
+        )
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let mut source = crate::safe_fs::hold_to_read(from)?
+            .ok_or_else(|| format!("{} is not there any more", from.display()))?;
+        let failed = |e: io::Error| format!("copying {} to {}: {e}", from.display(), to.display());
+        let folder = to
+            .parent()
+            .ok_or_else(|| format!("{} has no folder", to.display()))?;
+        let _guard = crate::safe_fs::GuardedDir::open(folder)?;
+        // Never through something that is there already.
+        let mut copy = File::options()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .map_err(failed)?;
+        io::copy(&mut source, &mut copy)
+            .and_then(|_| copy.sync_all())
+            .map_err(failed)?;
+        crate::safe_fs::flush_folder(folder)
+    }
+
+    fn flush(&self, folder: &Path) -> Result<(), String> {
+        flush_folders(folder)
+    }
+
     fn files_in(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
-        let read = |e: io::Error| format!("reading {}: {e}", path.display());
-        let entries = match fs::read_dir(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries.map_err(read)?,
-        };
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(read)?;
-            if entry.file_type().map_err(read)?.is_file() {
-                files.push(entry.path());
-            }
-        }
-        Ok(files)
+        entries_in(path, |kind| kind.is_file())
     }
 
     fn settings(&self) -> PathBuf {
@@ -312,6 +343,35 @@ impl MoveHost for WindowsMove {
     fn log(&self, line: &str) {
         (self.log)(line);
     }
+}
+
+/// Where the add-on disk of the user `sid` is, in the machine's folder `machine`. 2.0 reads it in
+/// a folder of its own, which only the service may write.
+pub fn addon_places(machine: &MachineRoot, sid: &str) -> AddonPlaces {
+    AddonPlaces {
+        now: AddonDisk::new(machine.user_addon_disk(sid), Format::Vhd),
+        next: AddonDisk::new(
+            machine.user_dir(sid).join("addons").join("addons.vhd"),
+            Format::Vhd,
+        ),
+    }
+}
+
+/// What is directly in the folder `path` and of a kind `wanted` takes.
+fn entries_in(path: &Path, wanted: impl Fn(&fs::FileType) -> bool) -> Result<Vec<PathBuf>, String> {
+    let read = |e: io::Error| format!("reading {}: {e}", path.display());
+    let entries = match fs::read_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(read)?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(read)?;
+        if wanted(&entry.file_type().map_err(read)?) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// Has Windows remove `folder` and what is in it when the computer starts next.
@@ -612,4 +672,19 @@ fn open_company_key() -> Result<Key, String> {
         }
     }
     Err("the registry key DSA is installed under cannot be watched".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr56_2_0_reads_the_add_ons_in_a_folder_of_their_own() {
+        let machine = MachineRoot::at(r"C:\ProgramData\DSA");
+        let places = addon_places(&machine, "S-1-5-21-1-2-3-1001");
+        let folder = machine.user_dir("S-1-5-21-1-2-3-1001");
+        assert_eq!(places.now.path(), folder.join("addons.vhd"));
+        assert_eq!(places.next.path(), folder.join("addons").join("addons.vhd"));
+        assert_eq!(places.held(), folder.join("addons.v1"));
+    }
 }

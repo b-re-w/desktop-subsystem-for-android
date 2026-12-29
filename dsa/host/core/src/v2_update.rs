@@ -36,6 +36,11 @@ pub trait UpdateHost: Send + Sync {
     fn name_of(&self, user: &MovingUser) -> String;
     /// Why the data of `user` cannot move now, in words that say what to do about it.
     fn obstacle(&self, user: &MovingUser) -> Option<String>;
+    /// Whether `user`'s keys open now and can be sealed for the next version, which both change
+    /// nothing. The text says what to do about it when they cannot.
+    fn keys_ready(&self, user: &MovingUser) -> Result<(), String>;
+    /// The room a copy of `user`'s add-ons takes on the volume they are on.
+    fn addons_need(&self, user: &MovingUser) -> Result<Need, String>;
     /// The room carrying `user`'s data takes, on the volume of their VM disk. An estimate while
     /// their Android runs.
     fn carry_need(&self, user: &MovingUser) -> Result<Need, String>;
@@ -160,10 +165,12 @@ impl V2Update {
     }
 
     fn carry_needs(&self, users: &[MovingUser]) -> Result<Vec<Need>, String> {
-        users
-            .iter()
-            .map(|user| self.host.carry_need(user))
-            .collect()
+        let mut each = Vec::new();
+        for user in users {
+            each.push(self.host.carry_need(user)?);
+            each.push(self.host.addons_need(user)?);
+        }
+        Ok(each)
     }
 
     /// Keeps `user`'s answer to the offer.
@@ -203,6 +210,10 @@ impl V2Update {
         }
         if let Some(why) = users.iter().find_map(|user| self.host.obstacle(user)) {
             return Err(why);
+        }
+        // Before a backup that may take hours, and before anything stops.
+        for moving in &users {
+            self.host.keys_ready(moving)?;
         }
         // No Android starts and no other update of DSA begins from here on.
         if !self.status.hold(&offer.version) {
