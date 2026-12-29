@@ -2956,6 +2956,10 @@ fn memory_free(at: u64, len: u64) -> u64 {
         // that went: no piece is behind those.
         if let Some(spaces) = spaces() {
             spaces.pieces_gone(&gone);
+            // The pages of a piece that stays went from this process alone.
+            if at % dsx_memory::VIEW != 0 || len % dsx_memory::VIEW != 0 {
+                spaces.pages_gone(at, len);
+            }
         }
         #[cfg(feature = "counts")]
         crate::pressure::trial::memory_given_back(&mapped.memory, at, len);
@@ -2973,7 +2977,12 @@ fn memory_free(at: u64, len: u64) -> u64 {
 kernel_abi! {
 /// 1 when the host has the memory of the kernel's `len` bytes from byte `at`, which the kernel goes on
 /// using. It is called under a spinlock: nothing here waits for a guest process.
+///
+/// So on Windows the kernel keeps the memory once the guest has processes ([`mapped_elsewhere`]).
 fn memory_empty(at: u64, len: u64) -> u64 {
+    if mapped_elsewhere() {
+        return 0;
+    }
     mapped().map_or(0, |mapped| u64::from(mapped.memory.empty(at, len).is_ok()))
 }
 }
@@ -3175,8 +3184,19 @@ fn kernel_free(address: u64, length: u64) -> u64 {
 }
 }
 
+/// Whether memory of the kernel's that goes back under a lock of the kernel's may be mapped in a process of the
+/// guest's, and stay so. Where nobody can take it out of those before it is used again, it is not given back: what
+/// such a process writes there then may be lost when the computer's memory is short.
+fn mapped_elsewhere() -> bool {
+    cfg!(windows) && spaces().is_some_and(|spaces| spaces.may_map_kernel())
+}
+
 kernel_abi! {
+/// 0 where [`kernel_empty`] would not take the memory after it: the processes keep the pieces then.
 fn kernel_apart(address: u64, length: u64) -> u64 {
+    if mapped_elsewhere() {
+        return 0;
+    }
     #[cfg(windows)]
     return own_memory(address, length, |window, at, len| {
         let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
@@ -3198,8 +3218,12 @@ fn kernel_apart(address: u64, length: u64) -> u64 {
 }
 
 kernel_abi! {
-/// It is called under a spinlock: nothing here waits for a guest process or takes a lock.
+/// It is called under a spinlock: nothing here waits for a guest process or takes a lock. As for [`memory_empty`],
+/// the kernel keeps the memory where a process may have it mapped.
 fn kernel_empty(address: u64, length: u64) -> u64 {
+    if mapped_elsewhere() {
+        return 0;
+    }
     #[cfg(windows)]
     return own_memory(address, length, |window, at, len| {
         window.empty(at, len)?;

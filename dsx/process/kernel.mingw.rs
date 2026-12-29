@@ -1010,6 +1010,23 @@ impl crate::guests::Process for Guest {
         (self.pool_at != 0).then(|| self.peer.take_piece(self.pool_at + piece))
     }
 
+    fn rest_pages(&self, at: u64, len: u64) {
+        if self.pool_at == 0 {
+            return;
+        }
+        // One piece at a time, each of which is one view. A process that was not given one yet has nothing there,
+        // and maps the pages as they are now when it is.
+        let (mut from, end) = (at, at + len);
+        while from < end {
+            let piece = from - from % VIEW;
+            let until = end.min(piece + VIEW);
+            if self.pieces().made(piece).is_some() {
+                self.peer.rest(self.pool_at + from, until - from);
+            }
+            from = until;
+        }
+    }
+
     fn rest_pieces(&self) -> usize {
         let worked = self.peer.worked();
         if self.pool_at == 0 || worked.is_some_and(|it| it == self.rested.load(Ordering::Relaxed)) {

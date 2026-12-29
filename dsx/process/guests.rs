@@ -773,6 +773,11 @@ pub trait Process: Send + Sync + 'static {
         None
     }
 
+    /// Has the process map none of the pages in the `len` bytes from `at` of the kernel's memory until it touches
+    /// them again, whatever its threads do. It keeps the pieces they are in. For a host that leaves pages
+    /// mapped in other processes when one gives their memory back.
+    fn rest_pages(&self, _at: u64, _len: u64) {}
+
     /// Has the process apply what is queued for it as soon as it can, also when all its threads
     /// wait, and returns at once. `false` on a host where a process does so only as a thread of it
     /// goes on or the kernel waits for it ([`Process::settle`]).
@@ -2134,6 +2139,8 @@ pub struct Guests<H: Host = ThisHost> {
     not_found: AtomicU64,
     /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
     inside: AtomicBool,
+    /// The kernel opened a space, whose process may have pages of the kernel's memory mapped.
+    any_opened: AtomicBool,
     /// What each process may use of the host, by its space. `None` where nothing is refused by app.
     allowed: Option<Arc<Allowed>>,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
@@ -2219,6 +2226,7 @@ impl<H: Host> Guests<H> {
             cold: Mutex::default(),
             not_found: AtomicU64::new(0),
             inside: AtomicBool::new(false),
+            any_opened: AtomicBool::new(false),
             allowed: None,
             #[cfg(feature = "settle-dump")]
             spent: Arc::default(),
@@ -4979,6 +4987,8 @@ impl<H: Host> Spaces for Guests<H> {
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
         let memory = self.memory.get()?.clone();
         let places = self.places.get().cloned();
+        // Before any process of the guest's is there.
+        self.any_opened.store(true, Ordering::Release);
         let mut held = self.held();
         held.made += 1;
         let space = held.made;
@@ -5454,6 +5464,21 @@ impl<H: Host> Spaces for Guests<H> {
                 }
             }
         }
+    }
+
+    fn pages_gone(&self, at: u64, len: u64) {
+        let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
+        for space in spaces {
+            // Not under the space's lock: the process keeps its pieces, and nothing is queued for it.
+            let guest = locked(&space).guest.clone();
+            if let Some(guest) = guest {
+                guest.rest_pages(at, len);
+            }
+        }
+    }
+
+    fn may_map_kernel(&self) -> bool {
+        self.any_opened.load(Ordering::Acquire)
     }
 
     fn pieces_away(
@@ -7194,6 +7219,12 @@ mod tests {
             Ok(own.min(most))
         }
 
+        fn rest_pages(&self, at: u64, len: u64) {
+            if let Some(rests) = self.rests {
+                rests.fetch_add(at + len, Ordering::Relaxed);
+            }
+        }
+
         fn rest_pieces(&self) -> usize {
             if let Some(rests) = self.rests {
                 rests.fetch_add(1, Ordering::Relaxed);
@@ -7685,6 +7716,27 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(BEFORE.load(Ordering::Relaxed), 3);
+    }
+
+    /// A page that a process keeps mapped as its memory goes back may lose what the process writes there next.
+    #[test]
+    fn nfr5_no_process_has_pages_mapped_whose_memory_went_back() {
+        static RESTS: AtomicU64 = AtomicU64::new(0);
+        let guests = Guests::with_host(NoHost);
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        assert!(!guests.may_map_kernel(), "there is no process");
+        for _ in 0..3 {
+            let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+            locked(&space).guest = Some(Arc::new(NoProcess {
+                rests: Some(&RESTS),
+                ..NoProcess::default()
+            }));
+        }
+        // A space whose program has not started yet has no process.
+        guests.open(0, 1).unwrap();
+        assert!(guests.may_map_kernel());
+        guests.pages_gone(VIEW + PAGE, 2 * PAGE);
+        assert_eq!(RESTS.load(Ordering::Relaxed), 3 * (VIEW + 3 * PAGE));
     }
 
     #[test]

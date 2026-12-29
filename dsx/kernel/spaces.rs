@@ -314,6 +314,19 @@ pub trait Spaces: Sync {
     /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
+    /// The host has back the memory of the `len` bytes from `at`, inside pieces of the kernel's memory that stay,
+    /// and nobody uses them before this returns. Once it did no process has those pages mapped: each finds them
+    /// again as it touches them, and the host hears of the first write after they went.
+    ///
+    /// By default there is nothing to do: only Windows leaves the pages mapped in the other processes.
+    fn pages_gone(&self, _at: u64, _len: u64) {}
+
+    /// Whether a process of the guest's may have pages of the kernel's memory mapped. It takes no lock. A host
+    /// of no processes has none.
+    fn may_map_kernel(&self) -> bool {
+        false
+    }
+
     /// Has `close` take away each of `pieces` of the kernel's memory that holds nothing. Each is where
     /// it is, and a bit for each of its pages whose bytes are elsewhere: the kernel holds those pages,
     /// and has the piece's others, which are free, to itself. `close` is called where the bytes of none
