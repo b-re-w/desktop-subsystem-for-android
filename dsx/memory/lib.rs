@@ -33,6 +33,10 @@
 //!   must be able to do to take them.
 
 mod access;
+/// Numbers that nobody thought of, for tests.
+#[cfg(test)]
+#[path = "tests/any/mod.rs"]
+mod any;
 mod attach;
 #[cfg(target_os = "linux")]
 #[path = "calls.linux.rs"]
@@ -128,7 +132,7 @@ pub use space::OwnPages;
 #[cfg(target_os = "linux")]
 pub use space::Room;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use space::{AddressSpace, Change};
+pub use space::{AddressSpace, Change, USER_END};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use window::Window;
 

@@ -138,9 +138,15 @@ pub enum Change {
     Take { at: u64 },
 }
 
+/// Where the addresses end that a program may have on this processor.
+pub const USER_END: u64 = match cfg!(target_arch = "aarch64") {
+    true => 1 << 48,
+    false => 0x7FFF_FFFF_F000,
+};
+
 impl Change {
-    /// Refuses a change that is not in whole pages or names pages outside a pool of `pool_len`
-    /// bytes. The kernel's process sends neither, so the queue it came from is broken and the
+    /// Refuses a change that is not in whole pages, names pages outside a pool of `pool_len`
+    /// bytes, or puts any where no program has addresses ([`USER_END`]). The kernel's process sends neither, so the queue it came from is broken and the
     /// process cannot go on.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn check(&self, pool_len: u64) {
@@ -150,8 +156,8 @@ impl Change {
         );
     }
 
-    /// Whether the change is in whole pages and names only pages inside a pool of `pool_len`
-    /// bytes, as every change the kernel's process sends is.
+    /// Whether the change is in whole pages, names only pages inside a pool of `pool_len` bytes, and is of
+    /// addresses that a program has, as every change the kernel's process sends is.
     pub(crate) fn valid(&self, pool_len: u64) -> bool {
         let in_pool = |at: u64, pages: u64| {
             let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
@@ -160,19 +166,20 @@ impl Change {
         let fits = |guest: u64, pages: u64| {
             (pages.checked_mul(PAGE)).is_some_and(|len| guest.checked_add(len).is_some())
         };
+        // What is behind these leads to the kernel's own tables in a compartment.
+        let user = |guest: u64, pages: u64| {
+            let end = pages
+                .checked_mul(PAGE)
+                .and_then(|len| guest.checked_add(len));
+            guest % PAGE == 0 && pages > 0 && end.is_some_and(|end| end <= USER_END)
+        };
         match *self {
             Change::Map {
                 guest, pages, at, ..
-            } => guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages),
+            } => user(guest, pages) && in_pool(at, pages),
             Change::MapFile {
                 guest, pages, at, ..
-            } => {
-                guest % PAGE == 0
-                    && at % PAGE == 0
-                    && pages > 0
-                    && fits(guest, pages)
-                    && fits(at, pages)
-            }
+            } => user(guest, pages) && at % PAGE == 0 && fits(at, pages),
             Change::MapOwn {
                 guest,
                 pages,
@@ -198,17 +205,13 @@ impl Change {
                 pages,
                 at,
                 own,
-            } => {
-                guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
-            }
-            Change::Whole { guest, at, own } => {
-                guest % PAGE == 0 && in_pool(at, 1) && in_pool(own, 1)
-            }
+            } => user(guest, pages) && in_pool(at, pages) && in_pool(own, pages),
+            Change::Whole { guest, at, own } => user(guest, 1) && in_pool(at, 1) && in_pool(own, 1),
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
             Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
-                guest % PAGE == 0 && pages > 0 && fits(guest, pages)
+                user(guest, pages)
             }
         }
     }
@@ -471,5 +474,78 @@ impl Runs {
             pieces.push((start, piece));
         }
         pieces
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::any::rounds;
+
+    /// What each change names, worked out in numbers that do not wrap: the bytes of the program's addresses, and
+    /// those of the pool and of the process's own memory.
+    #[test]
+    fn x_fr2_a_change_that_is_taken_names_whole_pages_that_are_there() {
+        const LEN: u64 = 64 * PAGE;
+        let mut taken = 0;
+        rounds(|any| {
+            let mut number = |end: u64| {
+                let number = any.below(end / PAGE) * PAGE;
+                if any.once_in(4) {
+                    any.broken(number)
+                } else {
+                    number
+                }
+            };
+            let (guest, at, own) = (number(1 << 40), number(LEN), number(LEN));
+            let pages = any.below(5);
+            let pages = if any.once_in(4) {
+                any.broken(pages)
+            } else {
+                pages
+            };
+            let access = Access::READ;
+            let bytes = |from: u64, end: u64| (from, u128::from(pages) * u128::from(PAGE), end);
+            let (user, pool, its) = (bytes(guest, USER_END), bytes(at, LEN), bytes(own, LEN));
+            let (change, named) = match any.below(6) {
+                0 => (
+                    Change::Map {
+                        guest,
+                        pages,
+                        at,
+                        access,
+                    },
+                    vec![user, pool],
+                ),
+                1 => (
+                    Change::MapOwn {
+                        guest,
+                        pages,
+                        at,
+                        own,
+                        access,
+                    },
+                    vec![user, pool, its],
+                ),
+                2 => (Change::Unmap { guest, pages }, vec![user]),
+                3 => (Change::ReadOnly { guest, pages }, vec![user]),
+                4 => (
+                    Change::Bring {
+                        guest,
+                        pages,
+                        at,
+                        own,
+                    },
+                    vec![user, pool, its],
+                ),
+                _ => (Change::Drop { pages, at, own }, vec![pool, its]),
+            };
+            let there = named.iter().all(|&(from, len, end)| {
+                from % PAGE == 0 && len > 0 && u128::from(from) + len <= u128::from(end)
+            });
+            assert_eq!(change.valid(LEN), there, "{change:x?}");
+            taken += u64::from(there);
+        });
+        assert!(taken > 0);
     }
 }
