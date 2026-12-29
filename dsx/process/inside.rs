@@ -41,6 +41,8 @@ const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
 /// went on, and behind it when the thread last left its compartment.
 #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
 const RESUMED_AT: u64 = CLOCK_AT + 16;
+/// How many bytes from that word on are written here for the thread.
+const WRITTEN: u64 = CLOCK_AT + 32;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
 /// ([`crate::Start::kernel`]) and the processor has the addresses.
@@ -192,6 +194,22 @@ unsafe fn attach_piece(
     }
 }
 
+/// Whether `state`, an address of the kernel's process, is where the words of a thread may be ([`WRITTEN`]): in
+/// the memory of `kernel` ([`crate::Start::kernel`]), as words, and in one piece of it.
+fn is_in_one_piece(kernel: &[u64; crate::start::KERNEL], state: u64) -> bool {
+    let [base, len, ..] = *kernel;
+    state.checked_sub(base).is_some_and(|at| {
+        at < len && at % 8 == 0 && at % dsx_memory::VIEW <= dsx_memory::VIEW - WRITTEN
+    })
+}
+
+/// Whether this process has all of the `pages` pages from byte `at` of the kernel's memory: a queue of changes
+/// that the kernel says is there is read from then on.
+pub(super) fn has_queue(pool: &dsx_memory::Pool, at: u64, pages: u64) -> bool {
+    let end = (pages.checked_mul(dsx_memory::PAGE)).and_then(|len| at.checked_add(len));
+    end.is_some_and(|end| at < end && pool.has_given(at) && pool.has_given(end - 1))
+}
+
 /// Whether byte `from` of the kernel's addresses is in the room behind its memory where its own process
 /// alone has pages of the host's files. Behind that room is what it maps, which others are given.
 fn of_files(process: &Process, from: u64) -> bool {
@@ -213,6 +231,11 @@ impl Inside {
                 0 => no_way::NOT_TOLD,
                 _ => no_way::NO_ROOM,
             });
+        }
+        // What is written here for the thread is reached by this for as long as it lives, so it is looked at
+        // once, now.
+        if !is_in_one_piece(kernel, door.state) {
+            return Err(format!("the kernel has no words of a thread at {:#x}", door.state).into());
         }
         thread.open(door)?;
         *self = Self {
@@ -489,8 +512,11 @@ impl Inside {
         // before it is there.
         let _memory = spent::stood(|| process.still());
         registers::goes_back(thread, frame, |stack, words| {
-            let at = stack - base;
-            let last = at + (words.len() as u64 - 1) * 8;
+            // The stack is what the thread's slot says, which the code in the compartment writes too.
+            let Some(at) = stack.checked_sub(base).filter(|at| at % 8 == 0) else {
+                return false;
+            };
+            let last = at.saturating_add((words.len() as u64 - 1) * 8);
             if !process.pool.has_given(at) || !process.pool.has_given(last) {
                 return false;
             }
@@ -524,4 +550,30 @@ impl Inside {
     }
 }
 
-const _: () = assert!(CLOCK_AT + 32 <= door::TOGETHER);
+const _: () = assert!(WRITTEN <= door::TOGETHER);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsx_memory::VIEW;
+
+    #[test]
+    fn x_fr2_the_words_of_a_thread_are_inside_one_piece_of_the_kernels_memory() {
+        const BASE: u64 = 0x7000_0000;
+        let kernel = [BASE, 4 * VIEW, 0, 0, 0, 0, 0, 0, 0];
+        let last = VIEW - WRITTEN;
+        for at in [0, 8, last, VIEW, 3 * VIEW + last] {
+            assert!(is_in_one_piece(&kernel, BASE + at), "{at:#x}");
+        }
+        for state in [
+            0,
+            BASE - 8,
+            BASE + 4,
+            BASE + last + 8,
+            BASE + 4 * VIEW,
+            u64::MAX - 7,
+        ] {
+            assert!(!is_in_one_piece(&kernel, state), "{state:#x}");
+        }
+    }
+}

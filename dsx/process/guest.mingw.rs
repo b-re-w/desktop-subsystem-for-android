@@ -1320,6 +1320,9 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                     // nothing of the kernel's memory since it emptied itself.
                     unsafe { process.pool.give(at, piece as usize)? };
                 }
+                if !inside::has_queue(&process.pool, changes_at, changes_pages) {
+                    return Err("the kernel has no queue of changes there".into());
+                }
                 // The old queue's pages are the kernel's again once this is answered.
                 let changes = Changes::new(process.pool.clone(), changes_at, changes_pages);
                 memory.1 = Arc::new(changes);

@@ -1439,6 +1439,131 @@ fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
     assert_eq!(guest.wait().unwrap().code(), Some(0));
 }
 
+/// What the kernel's side never says: changes and answers that name something the process does not have. The
+/// process that is told one ends, or says that it did nothing, and what is not its own is as it was.
+#[test]
+fn x_fr2_a_process_that_is_told_what_it_does_not_have_ends_and_reaches_nothing() {
+    use dsx_memory::{USER_END, VIEW};
+    if !hypervisor() {
+        return;
+    }
+    const LEN: u64 = 4 * VIEW;
+    let pool = Arc::new(Pool::create(LEN).unwrap());
+    pool.commit(0, LEN).unwrap();
+    let marks = vec![0xA5; (LEN - VIEW) as usize];
+    pool.write(VIEW, &marks).unwrap();
+    // The kernel's memory is the pool, whose first piece is all that the process has.
+    let base = pool.address(0) as u64;
+    let kernel = [base, LEN, VIEW, VIEW + PAGE, 0, 0, 0, 0, 0];
+    let told = |change: Option<Change>, reply: Reply| {
+        pool.write(0, &[0; 2 * PAGE as usize]).unwrap();
+        let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+        let channel = guest.channel.clone();
+        started(channel.next());
+        if let Some(change) = change {
+            assert!(guest.changes.push(change));
+        }
+        channel.reply(reply);
+        let said = channel.next();
+        let unhurt = |at: u64| {
+            let mut now = vec![0; (LEN - VIEW) as usize];
+            pool.read(VIEW, &mut now).unwrap();
+            assert!(now == marks, "{at}");
+        };
+        unhurt(guest.host_id().into());
+        if said.is_some() {
+            channel.reply(Reply::Exit(3));
+        }
+        (said, guest.wait().unwrap())
+    };
+    let run = Reply::SetFrame(entry());
+    let own = |guest, at, own| Change::MapOwn {
+        guest,
+        pages: 1,
+        at,
+        own,
+        access: Access::READ_WRITE,
+    };
+    for change in [
+        map(USER_END, 0, Access::READ_WRITE),
+        map(u64::MAX - PAGE + 1, 0, Access::READ),
+        map(CODE_AT + 1, 0, Access::READ),
+        map(CODE_AT, LEN, Access::READ),
+        own(USER_END, 0, 0),
+        own(CODE_AT, 0, LEN),
+        Change::Unmap {
+            guest: 0,
+            pages: u64::MAX / PAGE,
+        },
+        Change::Take { at: LEN },
+        Change::Give {
+            at: VIEW,
+            handle: 0x4000_0004,
+            stays: false,
+            there: 0,
+        },
+        // Pages of a piece that it was not given.
+        Change::Bring {
+            guest: CODE_AT,
+            pages: 1,
+            at: 2 * VIEW,
+            own: 0,
+        },
+    ] {
+        let (said, ended) = told(Some(change), run.clone());
+        assert_eq!(said, None, "{change:?}");
+        assert!(!ended.success() && ended.code() != Some(3), "{change:?}");
+    }
+    let enter = |stack, door| Reply::Enter {
+        stack: base + stack,
+        door,
+        enter: base + VIEW,
+    };
+    let renew = |changes_at, changes_pages| Reply::Renew {
+        changes_at,
+        changes_pages,
+        piece: 0,
+    };
+    for reply in [
+        enter(VIEW + 8, base - 8),
+        enter(VIEW + 8, base + LEN),
+        enter(VIEW + 8, base + 2 * VIEW - 8),
+        enter(VIEW + 8, u64::MAX - 7),
+        renew(LEN, 1),
+        renew(VIEW, 1),
+        renew(0, u64::MAX / PAGE),
+        renew(0, 0),
+        Reply::Files(0),
+    ] {
+        match told(None, reply.clone()) {
+            (None, ended) => assert!(!ended.success(), "{reply:?}"),
+            // A processor with too few addresses has no place for the kernel, and so no way in.
+            (Some(Request::Done(why)), _) => {
+                assert!(
+                    dsx_syscall::channel::no_way::says(why).is_some(),
+                    "{reply:?}"
+                );
+            }
+            (Some(other), _) => panic!("{reply:?} is answered with {other:?}"),
+        }
+    }
+    // These it can answer.
+    let word = |address| Reply::Word {
+        address,
+        op: dsx_kernel::spaces::WORD_SET,
+        operand: 7,
+        expected: 0,
+    };
+    for reply in [word(0), word(CODE_AT), word(USER_END), word(u64::MAX - 3)] {
+        let said = told(None, reply.clone()).0;
+        assert_eq!(said, Some(Request::Word(None)), "{reply:?}");
+    }
+    for len in [0, STATE as u64 + 1, u64::MAX] {
+        let taken = Some(Request::ExtendedSet { taken: false });
+        assert_eq!(told(None, Reply::SetState { len }).0, taken, "{len}");
+    }
+}
+
 /// A process that can empty itself, or without `empties` one that cannot.
 fn for_children(pool: &Arc<Pool>, empties: bool) -> Guest {
     Waiting::start(

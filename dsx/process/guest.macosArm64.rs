@@ -524,6 +524,9 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                     .lock()
                     .unwrap_or_else(|held| held.into_inner());
                 memory.0.clear(compartment)?;
+                if !inside::has_queue(&process.pool, changes_at, changes_pages) {
+                    return Err("the kernel has no queue of changes there".into());
+                }
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
                 request = Request::Renewed;
