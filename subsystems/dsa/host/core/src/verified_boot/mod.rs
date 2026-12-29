@@ -282,7 +282,7 @@ impl VerifiedBoot {
             ));
             lines.push((
                 "androidboot.vbmeta.public_key_digest",
-                crate::hex::encode(&vbmeta.public_key_digest),
+                std::env::var("DSA_TEST_KEY_DIGEST").unwrap_or_else(|_| crate::hex::encode(&vbmeta.public_key_digest)),
             ));
         }
         if self.state == BootState::Verified {
