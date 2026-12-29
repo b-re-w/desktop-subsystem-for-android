@@ -179,7 +179,6 @@ up to date, from a second signed list that the same `trusted_keys` sign:
   "list_url": "https://.../images.json",
   "program_list_url": "https://.../program-stable.json",
   "prerelease_program_list_url": "https://.../program-prerelease.json",
-  "next_program_list_url": "https://.../program-next.json",
   "channel": "prerelease",
   "program_dir": "C:\\ProgramData\\DSA\\updates",
   "trusted_keys": ["<public key from dsa-release keygen>"]
@@ -197,7 +196,9 @@ up to date, from a second signed list that the same `trusted_keys` sign:
   channel its installer was published on (below 1.0 every release is a pre-release), and
   upgrades keep the channel it has. Moving back to the stable channel never installs a
   lower version: DSA waits until the stable list offers a newer one.
-- `next_program_list_url` is the list of the next major version. That version keeps Android's
+- `next_program_list_url` is the list of the next major version. It is in the `update` section
+  of `installed-package.json` alone, which every installation writes anew: the next major
+  version keeps `dsa-hostd.json` and refuses a key it does not know. It also keeps Android's
   data in another shape, so it is never installed by itself and never named on the lists
   above: DSA shows one notification, and the user updates, is asked again later, or stays on
   this version. Before the data is moved the user is offered a backup of it as one file, and

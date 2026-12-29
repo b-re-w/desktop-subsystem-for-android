@@ -281,10 +281,6 @@ if ($PrereleaseProgramListUrl) {
     if (-not $ProgramListUrl) { throw "-PrereleaseProgramListUrl needs -ProgramListUrl" }
     $config.update.prerelease_program_list_url = $PrereleaseProgramListUrl
 }
-if ($NextProgramListUrl) {
-    if (-not $ProgramListUrl) { throw "-NextProgramListUrl needs -ProgramListUrl" }
-    $config.update.next_program_list_url = $NextProgramListUrl
-}
 if ($Channel) {
     if (-not $ProgramListUrl) { throw "-Channel needs -ProgramListUrl" }
     $config.update.channel = $Channel
@@ -297,6 +293,12 @@ $config | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $
 $package = [ordered]@{ first_image = $first }
 if ($testPackage) { $package.test_package = $true }
 if ($config.Contains("update")) { $package.update = $config.update }
+if ($NextProgramListUrl) {
+    if (-not $ProgramListUrl) { throw "-NextProgramListUrl needs -ProgramListUrl" }
+    # Here and not in dsa-hostd.json, which is written by now: the next major version keeps that
+    # file, does not know this key, and its service refuses a file with a key it does not know.
+    $package.update.next_program_list_url = $NextProgramListUrl
+}
 $package | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $stage "installed-package.json")
 
 # The setup screens: a .NET Framework 4.7.2 program that setup.exe carries and starts.
