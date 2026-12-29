@@ -111,7 +111,8 @@ fn found(changed: &Changed, img: &[u8]) -> Vec<Extent> {
     for (n, bytes) in &changed.blocks {
         img[*n as usize * BS..][..BS].copy_from_slice(bytes);
     }
-    files::extents(&layout(), Inode(&changed.inode), &mut device(&img)).unwrap()
+    let extents = files::extents(&layout(), Inode(&changed.inode), &mut device(&img)).unwrap();
+    extents
 }
 
 #[test]
