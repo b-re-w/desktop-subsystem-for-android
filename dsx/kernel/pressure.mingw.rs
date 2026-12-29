@@ -366,6 +366,10 @@ unsafe fn next(context: *mut c_void, what: For) {
 }
 
 unsafe extern "system" fn ran_low(context: *mut c_void, _: bool) {
+    // Test build only: the guest is not told that the host is short.
+    if std::env::var_os("DSX_TEST_NEVER_SHORT").is_none_or(|it| it != "0") {
+        return;
+    }
     // SAFETY: registered with this context by `register`.
     unsafe { next(context, For::Low) }
 }
