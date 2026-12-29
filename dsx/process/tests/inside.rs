@@ -14,7 +14,7 @@ use dsx_kernel::spaces::{
 use dsx_memory::pool::Block;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::ahead::Mode;
-use dsx_process::guests::Guests;
+use dsx_process::guests::{Guests, Process};
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::{no_way, LEFT_WORDS};
 use dsx_syscall::door::{Doorway, OUTSIDE, REGISTERS_LEN, RINGS_CHANGES};
@@ -828,8 +828,114 @@ fn x_fr33_the_kernels_code_and_constants_come_with_one_request() {
     };
     assert_eq!(word(stack - REGISTERS_LEN + 10 * 8), 0xC0DE);
     assert_eq!(word(there), 0xC0DE);
+    nobody_writes(guest.host_id(), 3 * VIEW as usize, (there - code) as usize);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// Looks at process `process`, which has memory of `len` bytes that begins with a piece of the kernel's code and
+/// has 0xC0DE at byte `mark`: with every right there is, as nothing in the process itself has, no view of that
+/// memory becomes one that writes, and no handle there makes another.
+fn nobody_writes(process: u32, len: usize, mark: usize) {
+    use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Memory::{
+        MapViewOfFile, UnmapViewOfFile, VirtualProtectEx, VirtualQueryEx, FILE_MAP_READ,
+        FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED, PAGE_EXECUTE_READ,
+        PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE,
+    };
+    use windows_sys::Win32::System::Threading::PROCESS_ALL_ACCESS;
+    const MARK: u64 = 0xC0DE;
+    // SAFETY: a plain call. The handle is this function's.
+    let process = unsafe {
+        let process = OpenProcess(PROCESS_ALL_ACCESS, 0, process);
+        assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+        OwnedHandle::from_raw_handle(process.cast())
+    };
+    let raw: HANDLE = process.as_raw_handle().cast();
+    let marked = |at: usize| {
+        let mut word = 0u64;
+        // SAFETY: the call writes one word of this frame's.
+        let read = unsafe {
+            let to = (&raw mut word).cast();
+            ReadProcessMemory(raw, at as _, to, 8, std::ptr::null_mut())
+        };
+        read != 0 && word == MARK
+    };
+    let (mut at, mut views) = (0usize, 0);
+    loop {
+        let mut about = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the call writes one structure of the size it is told.
+        let told = unsafe { VirtualQueryEx(raw, at as _, &mut about, size_of_val(&about)) };
+        if told == 0 {
+            break;
+        }
+        let base = about.BaseAddress as usize;
+        at = base + about.RegionSize;
+        let its = about.State == MEM_COMMIT && about.Type == MEM_MAPPED;
+        if !its || base != about.AllocationBase as usize || !marked(base + mark) {
+            continue;
+        }
+        views += 1;
+        assert_eq!(about.RegionSize, len);
+        let is = (about.AllocationProtect, about.Protect);
+        assert_eq!(is, (PAGE_READONLY, PAGE_READONLY));
+        for more in [PAGE_READWRITE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE] {
+            let mut before = 0;
+            // SAFETY: the pages are the other process's, and what they allow is all that may change.
+            let changed = unsafe { VirtualProtectEx(raw, base as _, len, more, &mut before) };
+            assert_eq!(changed, 0, "it became {more:#x}");
+        }
+    }
+    assert!(views > 0, "the process has the kernel's code and constants");
+
+    // Every handle that the process has, as Windows lists them: how many, and for each its value, two counts,
+    // and its rights and kind.
+    const HANDLES: i32 = 51;
+    const EACH: usize = 5;
+    let mut listed = vec![0usize; 1 << 16];
+    // SAFETY: the call writes at most as much as it is told.
+    let status = unsafe {
+        let room = size_of_val(&listed[..]) as u32;
+        let to = listed.as_mut_ptr().cast();
+        NtQueryInformationProcess(raw, HANDLES, to, room, std::ptr::null_mut())
+    };
+    assert_eq!(status, 0, "{status:#x}");
+    let handles = listed[2..].chunks_exact(EACH).take(listed[0]);
+    assert!(handles.len() > 0);
+    for handle in handles.map(|one| one[0]) {
+        let mut own: HANDLE = std::ptr::null_mut();
+        // SAFETY: the copy is this function's, closed below, and a view is taken away again.
+        unsafe {
+            let this = GetCurrentProcess();
+            if DuplicateHandle(
+                raw,
+                handle as _,
+                this,
+                &mut own,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            ) == 0
+            {
+                continue;
+            }
+            let own = OwnedHandle::from_raw_handle(own.cast());
+            let maps = |access| {
+                let view = MapViewOfFile(own.as_raw_handle().cast(), access, 0, 0, len);
+                let base = view.Value.cast::<u8>();
+                let its = !base.is_null() && base.add(mark).cast::<u64>().read_volatile() == MARK;
+                if !base.is_null() {
+                    UnmapViewOfFile(view);
+                }
+                its
+            };
+            if maps(FILE_MAP_READ) {
+                assert!(!maps(FILE_MAP_WRITE), "handle {handle:#x} writes there");
+            }
+        }
+    }
 }
 
 /// The program writes to a page it does not have. The kernel's code hears of it in the compartment, the

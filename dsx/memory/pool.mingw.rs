@@ -947,11 +947,9 @@ impl Section {
             return Ok(());
         }
         let piece = make_reserved(self.part_len(part))?;
-        let access = match self.code {
-            true => PAGE_EXECUTE_READWRITE,
-            false => PAGE_READWRITE,
-        };
-        if let Err(error) = self.map(part, piece, 0, access) {
+        // Never to be run here: a page that somebody else commits is there with what the view was made
+        // with, and no code of the image is in a piece like this.
+        if let Err(error) = self.map(part, piece, 0, PAGE_READWRITE) {
             // SAFETY: the handle was made above, and nothing else has it.
             unsafe { CloseHandle(piece.section) };
             return Err(error);
