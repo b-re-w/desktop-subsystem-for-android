@@ -968,6 +968,21 @@ impl Thread<'_> {
         }
     }
 
+    /// The thread, which is outside of its code, is another one of the guest's from its next run on, as the kernel
+    /// sees it: its calls take the kernel's stack at `stack`, and say where they are in the word at `state`. The
+    /// rest of its way in ([`Thread::open`]) stays. Nothing for a thread whose calls do not go there.
+    pub fn trades(&mut self, stack: u64, state: u64) {
+        let Some(slot) = self.slot.filter(|_| self.enters) else {
+            return;
+        };
+        assert_eq!(stack % 16, 8, "the kernel's functions need it");
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        unsafe {
+            (&raw mut (*slot).stack).write_volatile(stack);
+            (&raw mut (*slot).state).write_volatile(state);
+        }
+    }
+
     /// Whether the kernel's code in the compartment hears of the thread's writes to pages that are not
     /// there, from its next run on. The thread does not leave for such a touch then: its run ends with
     /// [`Exit::Touched`] once that code is done with it. Without it, and for every other touch, the run

@@ -1228,6 +1228,13 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         let Some(thread) = running.as_mut() else {
             return Err("a thread lost its place".into());
         };
+        // Before anything is done for whose thread it is now.
+        if let Some([stack, state]) = channel.takes_door() {
+            registers::trades(thread, stack, state);
+            inside.trades(state);
+            let at = state.wrapping_sub(process.kernel[0]);
+            place.door.store(at, Ordering::Release);
+        }
         // No code runs after these. The kernel closes the address space of a process that ends
         // before its threads, so there may be no queue of changes to read any more.
         match reply {

@@ -29,9 +29,15 @@
 
 struct task_struct;
 struct hosted_door;
+struct hosted_left;
 
 #if defined(CONFIG_HOSTED_X86_64) && defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
 #define HOSTED_CARRIES
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+/* Says how often all of this was done. */
+void hosted_carries_say(void);
+#endif
 
 /*
  * Whether the processor goes from `from` to `to` without leaving the compartment: to its idle task, as the
@@ -53,10 +59,35 @@ struct task_struct *hosted_carrier(unsigned int cpu);
 bool hosted_wakes_carrier(unsigned int cpu);
 /*
  * The current task's thread left the kernel's code while it carried the processor, at `ip` with its stack at
- * `sp`. True when that was still or again the task's own work. Otherwise the processor goes on as its idle task,
- * and this returns false in the task once its call is over, on whichever processor that is.
+ * `sp`. True when that was still or again the task's own work. Otherwise the processor goes on as whoever ran on
+ * the thread, its idle task or another task of the program, and this returns false in the task once its call is
+ * over, on whichever processor that is.
  */
 bool hosted_carried_own(unsigned long ip, unsigned long sp);
+
+/*
+ * Whether a thread that carries its processor runs other tasks of its program, too: the processor switches from
+ * one to the other in the compartment, with nobody of the host's woken. Then the pairs of tasks and threads of the
+ * host's change, which happens only as such a task leaves the compartment.
+ */
+extern bool hosted_switching;
+/*
+ * The current task's thread carried the processor and left the program of another task, for `left`. That task goes
+ * on with it on this processor (hosted_lent_left()), and this returns in the current one once its call is over.
+ */
+void hosted_lent_leaves(const struct hosted_left *left);
+/* What the thread that is the current task's now left its program for, while it was another's. Called right after. */
+bool hosted_lent_left(struct hosted_left *left);
+/* Whether the current task runs on the thread of another one, which somebody waits for (hosted_carried_home()). */
+bool hosted_wanted_back(void);
+/* The current task waits for the lock of its queue of changes or has it (`turn` in struct hosted_door). */
+void hosted_has_turn(bool has);
+/* Gives the thread of `task` the extended state of its program that is on the task's stack alone. False: it did not. */
+bool hosted_state_home(struct task_struct *task);
+/* The same for the current task in hosted_guest(), whose own frames are where that state is. Interrupts come on. */
+bool hosted_state_home_here(void);
+/* The part of a kernel stack above where hosted_inside() begins that has that state (HOSTED_DOOR_STACK). */
+#define HOSTED_STATE_ROOM	896
 #else
 static inline bool hosted_switches_inside(struct task_struct *from, struct task_struct *to)
 {
@@ -80,6 +111,25 @@ static inline bool hosted_carried_own(unsigned long ip, unsigned long sp)
 {
 	return true;
 }
+static inline void hosted_lent_leaves(const struct hosted_left *left) { }
+static inline bool hosted_lent_left(struct hosted_left *left)
+{
+	return false;
+}
+static inline bool hosted_state_home(struct task_struct *task)
+{
+	return true;
+}
+static inline bool hosted_state_home_here(void)
+{
+	return true;
+}
+#define hosted_switching	false
+static inline bool hosted_wanted_back(void)
+{
+	return false;
+}
+#define hosted_has_turn(has)	WRITE_ONCE(current->thread.door.turn, has)
 #define hosted_door_here()	(&current->thread.door)
 #endif
 

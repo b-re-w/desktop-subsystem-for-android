@@ -51,6 +51,10 @@ static int copy_extended(struct thread_struct *thread)
 	area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return -ENOMEM;
+	if (!hosted_state_home(current)) {
+		free_pages(area, HOSTED_EXTENDED_ORDER);
+		return -EAGAIN;
+	}
 	length = hosted_host->guest_extended(current->thread.guest, __pa(area),
 					     HOSTED_EXTENDED_MOST, &parts);
 	if (!length) {
@@ -135,6 +139,10 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
 		memset(&thread->door, 0, sizeof(thread->door));
 		thread->carried = HOSTED_CARRIED_NOT;
+		thread->kept = false;
+		thread->stale = false;
+		thread->doubted = 0;
+		thread->stayed = 0;
 #ifdef CONFIG_HOSTED_TEST_SPENT
 		thread->asks = 0;
 		thread->asks_since = 0;
@@ -221,6 +229,9 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;
+	/* Nor is anything of the program kept for the next one. */
+	task->thread.kept = false;
+	task->thread.stale = false;
 	if (task->thread.guest_mm)
 		hosted_space_let_go(task->thread.guest_mm);
 	task->thread.guest_mm = NULL;

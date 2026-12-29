@@ -239,6 +239,15 @@ impl Inside {
         Ok(host::this_thread())
     }
 
+    /// The thread is another one of the kernel's from here on, which has `state` in the place of the word that said
+    /// where the last one was.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn trades(&mut self, state: u64) {
+        if let Some((_, was)) = &mut self.door {
+            *was = state;
+        }
+    }
+
     /// Before `thread` runs. The kernel's code there hears of its touches, unless the host had no memory
     /// for a page of the process's: only the kernel's process has the host find some
     /// ([`dsx_syscall::Request::Refused`]), and it is told of the next touch.

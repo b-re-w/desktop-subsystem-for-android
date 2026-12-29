@@ -21,6 +21,7 @@
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
 
+#include <asm/carries.h>
 #include <asm/cpu_x86_64.h>
 #include <asm/direct.h>
 #include <asm/door.h>
@@ -199,7 +200,7 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	if (!area)
 		return -ENOMEM;
 	length = extended_here(area, &features);
-	if (!length)
+	if (!length && hosted_state_home(current))
 		length = hosted_host->guest_extended(thread->guest, __pa(area),
 						     HOSTED_EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE,
 						     &features);
@@ -330,8 +331,12 @@ static bool extended_back(unsigned long from)
 		taken = hosted_direct_load((void *)area);
 	}
 	/* Also when the thread left before it had them all. */
-	if (!taken)
+	if (!taken) {
 		taken = hosted_host->guest_set_extended(thread->guest, __pa(area), length);
+		/* What was kept of the program before is over. */
+		thread->kept = false;
+		thread->stale = false;
+	}
 out:
 	free_pages(area, HOSTED_EXTENDED_ORDER);
 	return taken;

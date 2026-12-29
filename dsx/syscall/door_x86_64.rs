@@ -158,6 +158,10 @@ const _: () = assert!(
     "the kernel writes elsewhere that a thread is to leave"
 );
 const _: () = assert!(
+    std::mem::offset_of!(Slot, stack) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_STACK"),
+    "the kernel writes elsewhere where a thread's calls begin"
+);
+const _: () = assert!(
     std::mem::offset_of!(Slot, code) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_RINGS"),
     "the kernel writes elsewhere which processor it wakes"
 );

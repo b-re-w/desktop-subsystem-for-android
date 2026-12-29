@@ -71,6 +71,14 @@ void hosted_direct_out(unsigned long *words);
  */
 bool hosted_direct_waits(unsigned long *words);
 /*
+ * What the program has of the processor, for another task of it to have it meanwhile (kernel/carries.c): the
+ * extended state at a multiple of 64 bytes and the bases of FS and GS, out of it and back. And where the kernel's
+ * stack is that the thread's calls take from now on. Each is false outside, or when it was not done.
+ */
+bool hosted_direct_keep(void *state, unsigned long parts, unsigned long *bases);
+bool hosted_direct_give(const void *state, const unsigned long *bases);
+bool hosted_direct_stack(unsigned long stack);
+/*
  * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
  */
 unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,

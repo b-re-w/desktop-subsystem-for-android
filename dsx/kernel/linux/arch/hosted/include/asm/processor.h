@@ -212,6 +212,16 @@ struct thread_struct {
 	 * (kernel/carries.c).
 	 */
 	u32 carried, carried_on;
+	/*
+	 * For a thread that another one's of its program may stand in for (kernel/carries.c): its program's extended
+	 * state is on its kernel stack as well (`kept`), and nowhere else, as the thread that is its own now has
+	 * another's (`stale`).
+	 */
+	bool kept, stale;
+	/* How many of the wakes that say that the task is about to sleep are not taken at their word. */
+	u8 doubted;
+	/* When the task last woke one that was to go on in its place, or 0. */
+	u64 stayed;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/*
@@ -374,6 +384,20 @@ void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long except
 			  unsigned long about);
 
 #define INIT_THREAD	{ }
+
+#if defined(CONFIG_HOSTED_X86_64) && defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+/*
+ * While this processor wakes a task that it is to go on with itself, no other one counts as there at once for the
+ * scheduler (kernel/carries.c).
+ */
+extern bool hosted_switching;
+bool hosted_cpu_is_far(void);
+static inline bool vcpu_is_preempted(int cpu)
+{
+	return unlikely(READ_ONCE(hosted_switching)) && hosted_cpu_is_far();
+}
+#define vcpu_is_preempted vcpu_is_preempted
+#endif
 
 #define task_pt_regs(task)	(&(task)->thread.regs)
 #define KSTK_EIP(task)		instruction_pointer(task_pt_regs(task))

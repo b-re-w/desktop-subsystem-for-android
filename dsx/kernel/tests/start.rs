@@ -1625,6 +1625,9 @@ impl OneCall {
 }
 
 impl Spaces for OneCall {
+    // Its one thread has none to trade with.
+    fn trade(&self, _traded: [(u64, dsx_kernel::spaces::Entrance); 2]) {}
+
     fn begin(&self, _memory: &Arc<Pool>) {}
     fn runs_kernel(&self) -> bool {
         self.inside

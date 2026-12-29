@@ -40,6 +40,11 @@ pub(crate) fn goes_back(
     thread.goes_back(&registers, write)
 }
 
+/// The thread enters the kernel's code by another one's door from its next run on.
+pub(crate) fn trades(thread: &mut Thread, stack: u64, state: u64) {
+    thread.trades(stack, state);
+}
+
 /// Has the thread go on where it left the kernel's code to wait. `false` when it did not leave so.
 pub(crate) fn goes_on(thread: &mut Thread) -> bool {
     thread.goes_on()

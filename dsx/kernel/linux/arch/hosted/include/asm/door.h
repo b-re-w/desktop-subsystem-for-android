@@ -55,6 +55,8 @@
 #define HOSTED_DOOR_OUT		18446743523953750528
 /* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
 #define HOSTED_SLOT_RINGS	0
+/* Where a thread's calls begin on the kernel's stack, on x86-64 (Slot::stack). */
+#define HOSTED_SLOT_STACK	72
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */

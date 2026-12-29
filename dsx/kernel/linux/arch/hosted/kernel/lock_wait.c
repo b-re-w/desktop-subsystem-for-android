@@ -19,6 +19,7 @@
 #include <linux/spinlock.h>
 #include <trace/events/lock.h>
 
+#include <asm/carries.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/lock_wait.h>
@@ -278,7 +279,10 @@ static inline void slept_for(const struct task_struct *sleeper, struct task_stru
 static void have_run(struct task_struct *task, unsigned int cpu)
 {
 #ifdef CONFIG_HOSTED_DOOR
-	if (READ_ONCE(task->thread.door.state) != HOSTED_DOOR_INSIDE)
+	/* A thread that carries its processor says where it is in its own task's door, whoever runs on it. */
+	struct task_struct *carrier = hosted_carrier(cpu);
+
+	if (READ_ONCE((carrier ?: task)->thread.door.state) != HOSTED_DOOR_INSIDE)
 		return;
 	/* Said first, for a thread that is just about to be through with its call. */
 	WRITE_ONCE(task->thread.wanted, true);

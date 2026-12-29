@@ -136,6 +136,11 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The kernel's tasks of two threads traded them. Each of the two, which waits for the kernel's answer or is
+    /// gone, is given with the door that it has from its next answer on. [`Entrance::enter`] stays what it was.
+    /// Only a kernel that switches from one thread to the other in their compartment says so.
+    fn trade(&self, traded: [(u64, Entrance); 2]);
+
     /// The addresses a guest process has on this host, from the first to the one after the
     /// last: what its compartments give. The kernel hands out nothing outside them.
     fn addresses(&self) -> (u64, u64);
@@ -1119,6 +1124,9 @@ pub const WHOLE: (u64, u64) = (0, 0x7fff_ffff_f000);
 pub const WHOLE: (u64, u64) = (0, 1 << 48);
 
 impl Spaces for NoSpaces {
+    // No thread is in it that could be another's.
+    fn trade(&self, _traded: [(u64, Entrance); 2]) {}
+
     fn begin(&self, _memory: &Arc<Pool>) {}
 
     /// No process of a host's runs, and none ends.
@@ -1257,6 +1265,9 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
+    // No thread is in it that could be another's.
+    fn trade(&self, _traded: [(u64, Entrance); 2]) {}
+
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
             let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));

@@ -1171,3 +1171,8 @@ call memory_aside(calls: words_out, count: u64, done: words_out, task: u64) -> u
 /// hosted_ring takes as many numbers more, for the threads that carry the processors, and one behind those for
 /// who keeps the timers' time: with a time in a word of timer_asks that is before the first word's.
 value carries u64
+/// 1 where such a thread may also run other tasks of its program (kernel/carries.c). guest_trade says that the tasks of
+/// two threads traded them, which wait for the kernel's answer or are gone: from its next answer on `first` enters
+/// the kernel's code by `first_door` with its stack at `first_stack`, as guest_inside has them, and so `second`.
+value switches u64
+call guest_trade(first: u64, first_door: u64, first_stack: u64, second: u64, second_door: u64, second_stack: u64)

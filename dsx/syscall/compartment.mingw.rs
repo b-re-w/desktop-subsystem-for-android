@@ -3407,6 +3407,31 @@ mod tests {
         });
     }
 
+    /// A thread that is another one of the guest's from now on takes that one's kernel stack for its next call, and
+    /// says in that one's word where it is.
+    #[test]
+    fn x_fr33_a_thread_enters_by_the_door_of_whom_it_is() {
+        const OTHER_STACK: u64 = STACK + 0x800;
+        const OTHER_STATE: u64 = STATE + 0x800;
+        // mov rax, [rdi + 80]; add rax, [rdi + 112]; mov [rdi + 80], rax; ret
+        const ADDS: &[u8] = &[
+            0x48, 0x8B, 0x47, 0x50, 0x48, 0x03, 0x47, 0x70, 0x48, 0x89, 0x47, 0x50, 0xC3,
+        ];
+        with_door(ADDS, CALLS, |_, thread, kernel, data| {
+            let mut frame = thread.frame().unwrap();
+            (frame[0], frame[7]) = (3, 4);
+            thread.set_frame(&frame).unwrap();
+            let base = kernel.base + DATA;
+            thread.trades(base + OTHER_STACK, base + OTHER_STATE);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(thread.frame().unwrap()[0], 7);
+            // The registers were on that stack, and none on the one before.
+            assert_eq!(word(data, OTHER_STACK as usize - 8), 0x1B);
+            assert_eq!(word(data, STACK as usize - 8), 0);
+            assert_eq!(word(data, OTHER_STATE as usize) as u32, crate::door::USER);
+        });
+    }
+
     /// A thread that left goes on in the kernel's code of the compartment when nobody took its work over, with
     /// the registers that a function keeps. When somebody does, its own code goes on after that as ever.
     #[test]

@@ -1478,6 +1478,13 @@ struct hosted_host {
 	 * who keeps the timers' time: with a time in a word of timer_asks that is before the first word's.
 	 */
 	unsigned long carries;
+	/*
+	 * 1 where such a thread may also run other tasks of its program (kernel/carries.c). guest_trade says that the tasks of
+	 * two threads traded them, which wait for the kernel's answer or are gone: from its next answer on `first` enters
+	 * the kernel's code by `first_door` with its stack at `first_stack`, as guest_inside has them, and so `second`.
+	 */
+	unsigned long switches;
+	void (*guest_trade)(unsigned long first, unsigned long first_door, unsigned long first_stack, unsigned long second, unsigned long second_door, unsigned long second_stack);
 };
 
 #endif

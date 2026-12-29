@@ -150,9 +150,14 @@ void hosted_door_open(void)
 
 	if (!hosted_host->inside)
 		return;
-	/* The registers that hosted_take_over() keeps go below this, above the thread's. */
+	/*
+	 * The registers that hosted_take_over() keeps go below this, above the thread's, and above what is kept of a
+	 * program while its task sleeps.
+	 */
 	if (WARN_ON_ONCE(hosted_stack_pointer < door_stack() + 512))
 		return;
+	if (hosted_switching)
+		WARN_ON_ONCE(hosted_stack_pointer < door_stack() + HOSTED_STATE_ROOM + 128);
 	memset(&thread->door, 0, sizeof(thread->door));
 	/* Whatever its processor remembers is another's. */
 	thread->door.forgot = -1;
@@ -373,11 +378,17 @@ static struct hosted_door *ends(struct pt_regs *at)
 			local_irq_enable();
 			resume_user_mode_work(&thread->regs);
 			local_irq_disable();
+		} else if (hosted_switching && (work & (WORK | WATCHED | _TIF_NOTIFY_RESUME)) == _TIF_NEED_RESCHED &&
+			   hosted_is_inside()) {
+			/* Another task of the program may go on right here. For any other it leaves as it switches. */
+			local_irq_enable();
+			schedule();
+			local_irq_disable();
 		} else {
 			break;
 		}
 	}
-	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
+	if ((read_thread_flags() & WORK) || hosted_wanted_back() || thread->changed || READ_ONCE(thread->home_left) ||
 	    READ_ONCE(thread->wanted) || hosted_debug_owed(current))
 		hosted_go_outside();
 	else

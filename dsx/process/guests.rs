@@ -5041,6 +5041,18 @@ impl<H: Host> Spaces for Guests<H> {
         })
     }
 
+    fn trade(&self, traded: [(u64, spaces::Entrance); 2]) {
+        for (thread, door) in traded {
+            let Some((_, known)) = self.thread(thread) else {
+                continue;
+            };
+            let mut known = locked(&known);
+            // One whose process ended is asked where it was all the same ([`Thread::left_behind`]).
+            known.door = door.door;
+            known.channel.says_door(door.stack, door.door);
+        }
+    }
+
     fn addresses(&self) -> (u64, u64) {
         let (from, to) = registers::addresses();
         (from.max(self.host.lowest()), to)

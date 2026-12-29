@@ -66,6 +66,11 @@ pub(crate) fn goes_back(
     false
 }
 
+/// No ARM64 thread runs another one's task: the kernel's code there switches to none in a compartment, and so never
+/// says this.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn trades(_thread: &mut Thread, _stack: u64, _state: u64) {}
+
 /// No ARM64 thread waits in its processor's place, so none has to: the kernel's code there never says so
 /// (`asm/carries.h`), as it has no way back behind the one that leaves the compartment.
 #[cfg_attr(target_os = "macos", allow(dead_code))]

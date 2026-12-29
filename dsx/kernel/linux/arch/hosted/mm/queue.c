@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <linux/spinlock.h>
 
+#include <asm/carries.h>
 #include <asm/barrier.h>
 #include <asm/host.h>
 #include <asm/inside.h>
@@ -29,7 +30,6 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 			       unsigned long at, unsigned int access)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
-	struct hosted_door *door = &current->thread.door;
 	/* The host counts from 0, and the kernel's numbers for the same spaces are one higher. */
 	unsigned long space = mm->context.space - 1;
 	unsigned long flags, done = 0, at_once = 0;
@@ -52,7 +52,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		return 0;
 	}
 	local_irq_save(flags);
-	WRITE_ONCE(door->turn, 1);
+	hosted_has_turn(true);
 	if (told) {
 		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
 		at_once = lost ? done - 1 : done;
@@ -70,7 +70,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 			mm->context.room_at = beside.at;
 		}
 	}
-	WRITE_ONCE(door->turn, 0);
+	hosted_has_turn(false);
 	local_irq_restore(flags);
 	hosted_spent_queued(queue, space, guest, pages, at, done);
 	hosted_spent_at_once(at_once);
@@ -83,7 +83,6 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
-	struct hosted_door *door = &current->thread.door;
 	unsigned long flags;
 	bool done;
 
@@ -91,9 +90,9 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
 		return false;
 	local_irq_save(flags);
-	WRITE_ONCE(door->turn, 1);
+	hosted_has_turn(true);
 	done = hosted_queue_no_writes(queue, guest, pages);
-	WRITE_ONCE(door->turn, 0);
+	hosted_has_turn(false);
 	local_irq_restore(flags);
 	return done;
 }
@@ -109,9 +108,9 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
 	    guest + (pages << PAGE_SHIFT) > door->takes_to || !READ_ONCE(queue->open))
 		return false;
 	local_irq_save(flags);
-	WRITE_ONCE(door->turn, 1);
+	hosted_has_turn(true);
 	done = hosted_queue_nothing(queue, guest, pages);
-	WRITE_ONCE(door->turn, 0);
+	hosted_has_turn(false);
 	local_irq_restore(flags);
 	return done;
 }
@@ -119,7 +118,6 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
 bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
-	struct hosted_door *door = &current->thread.door;
 	unsigned long flags;
 	bool done;
 
@@ -127,9 +125,9 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
 		return false;
 	local_irq_save(flags);
-	WRITE_ONCE(door->turn, 1);
+	hosted_has_turn(true);
 	done = hosted_queue_gone(queue, at, pages);
-	WRITE_ONCE(door->turn, 0);
+	hosted_has_turn(false);
 	local_irq_restore(flags);
 	return done;
 }

@@ -729,7 +729,7 @@ void hosted_guest(void)
 	struct pt_regs *regs = &thread->regs;
 	struct hosted_spent_began began;
 	struct hosted_left left;
-	bool asked = false, runs_on = false, over;
+	bool asked = false, runs_on = false, over, inside;
 	unsigned long answered = 0;
 
 	for (;;) {
@@ -847,6 +847,8 @@ run:
 			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
 					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
+		/* The program changes from here on what its task's stack may still have of it. */
+		thread->kept = false;
 		/* The kernel's code in the compartment may begin a call before this returns. */
 		if (hosted_host->inside) {
 			thread->whole = false;
@@ -859,11 +861,24 @@ run:
 		 * The task sleeps if its thread carried the processor, and nothing here is to be done for it before it
 		 * is woken: the call goes on at once.
 		 */
-		over = left.reason == HOSTED_LEFT_INSIDE && hosted_went_outside(left.detail);
+		inside = left.reason == HOSTED_LEFT_INSIDE;
+		over = true;
+		if (inside) {
+			over = hosted_went_outside(left.detail);
+		} else if (unlikely(READ_ONCE(thread->carried))) {
+			/* It was another task of the program that its thread left. That one goes on with it. */
+			hosted_lent_leaves(&left);
+			inside = true;
+		}
+		/* Whoever ran on another's thread, which is its own now, hears here what that left its program for. */
+		if (unlikely(hosted_lent_left(&left)))
+			inside = false;
+		else if (unlikely(thread->stale) && !hosted_state_home_here())
+			over = false;
 		not_near();
 		hosted_spent_stopped();
 		hosted_pages_behind();
-		if (left.reason == HOSTED_LEFT_INSIDE) {
+		if (inside) {
 			/* The call went on to its end, and what it leaves to do is the loop's. */
 			local_irq_enable();
 			if (!over)

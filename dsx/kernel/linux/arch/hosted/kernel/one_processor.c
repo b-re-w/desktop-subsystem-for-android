@@ -59,11 +59,11 @@ void notrace hosted_test_one(const unsigned int *word)
 	inside = hosted_is_inside();
 	waits = READ_ONCE(per_cpu(lent, cpu));
 	runs = hosted_irqs_on ? READ_ONCE(per_cpu(hosted_runs, cpu)) : NULL;
-	state = READ_ONCE(current->thread.door.state);
+	state = READ_ONCE(hosted_door_here()->state);
 	/* Each of these may have had it go on in the kernel's process, and then what was read is of both. */
 	if (inside == hosted_is_inside()) {
-		/* The thread that the processor waits for runs its idle task, too. */
-		if (inside && waits != current && !(is_idle_task(current) && hosted_carrier(cpu) == waits))
+		/* The thread that the processor waits for runs its idle task, too, and others of its program. */
+		if (inside && waits != current && (!waits || hosted_carrier(cpu) != waits))
 			two("is in its compartment, and the processor does not wait for it", waits);
 		else if (inside && state != HOSTED_DOOR_INSIDE)
 			two("goes on in its compartment with what was taken over", current);

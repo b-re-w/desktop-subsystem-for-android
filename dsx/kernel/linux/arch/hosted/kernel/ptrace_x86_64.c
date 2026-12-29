@@ -19,6 +19,7 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/carries.h>
 #include <asm/host.h>
 #include <asm/prctl.h>
 #include <asm/processor.h>
@@ -152,7 +153,7 @@ static unsigned long extended_read(struct task_struct *task, unsigned long *leng
 	unsigned long area, parts, held;
 	struct user_i387_struct *first;
 
-	if (!task->thread.guest)
+	if (!task->thread.guest || !hosted_state_home(task))
 		return 0;
 	area = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_EXTENDED_ORDER);
 	if (!area)
@@ -209,6 +210,7 @@ static int extended_set(struct task_struct *task, const struct user_regset *regs
 			*parts_of(area) |= PART_X87 | PART_SSE;
 		if (!hosted_host->guest_set_extended(task->thread.guest, __pa(area), length))
 			error = -EINVAL;
+		task->thread.kept = false;
 	}
 	free_pages(area, HOSTED_EXTENDED_ORDER);
 	return error;

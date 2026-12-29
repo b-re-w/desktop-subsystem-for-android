@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	14
+#define WAYS	17
 #define TOLD	true
 #define AC	0x40000
 
@@ -150,6 +150,10 @@ static const char *wrong_fixups(void)
 #ifndef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_out)), 9, 5, &old, &open, 0) != 9)
 		return "code that was about to leave does not go on as it was";
+	if (goes_on(goes_to(way_in(hosted_direct_keep)), 9, 5, &old, &open, 0) ||
+	    goes_on(goes_to(way_in(hosted_direct_give)), 9, 5, &old, &open, 0) ||
+	    goes_on(goes_to(way_in(hosted_direct_stack)), 9, 5, &old, &open, 0))
+		return "a program's registers that were not all kept or given are said to be";
 	if (goes_on(goes_to(way_in(hosted_direct_waits)), 9, 5, &old, &open, 0))
 		return "a thread that did not wait is said to be woken";
 	if (goes_on(goes_to(way_in(hosted_direct_entry)), 0, 0, &old, &open, 0) != 1)
@@ -191,6 +195,8 @@ static const char *wrong_outside(void)
 	if (hosted_direct_save(registers, TOLD) || hosted_direct_load(registers, TOLD) ||
 #else
 	if (hosted_direct_save(registers) || hosted_direct_load(registers) ||
+	    hosted_direct_keep(registers, 3, words) || hosted_direct_give(registers, words) ||
+	    hosted_direct_stack(0) ||
 #endif
 	    memchr_inv(registers, 0x5a, sizeof(registers)))
 		return "the registers of the host's thread are taken for a program's";

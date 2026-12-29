@@ -117,3 +117,43 @@ SYM_FUNC_START(hosted_take_over_idle)
 	movq	%r12, %rdx
 	jmp	.Lgoes_on
 SYM_FUNC_END(hosted_take_over_idle)
+
+/*
+ * void hosted_takes_back(struct hosted_door *door, unsigned long back, struct task_struct *task)
+ *
+ * As hosted_take_over_idle(), where the processor goes on with a task that is in its program: at `back`, the
+ * end of its call that somebody took over, as if that was over just now.
+ */
+SYM_FUNC_START(hosted_takes_back)
+	pushq	%rbp
+	pushq	%rbx
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, HOSTED_DOOR_BACK(%rdi)
+	movq	%rsi, %rsp
+	movq	%rdx, %rdi
+	/* A function begins with its stack at a multiple of 16, less 8, and six words are on it. */
+	subq	$8, %rsp
+	call	hosted_carried_over
+	addq	$8, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbx
+	popq	%rbp
+	ret
+SYM_FUNC_END(hosted_takes_back)
+
+/* bool hosted_call_below(bool (*work)(void), unsigned long sp): calls it with the stack from there down. */
+SYM_FUNC_START(hosted_call_below)
+	pushq	%rbp
+	movq	%rsp, %rbp
+	movq	%rsi, %rsp
+	call	*%rdi
+	movq	%rbp, %rsp
+	popq	%rbp
+	ret
+SYM_FUNC_END(hosted_call_below)

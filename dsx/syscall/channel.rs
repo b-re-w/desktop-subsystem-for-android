@@ -568,6 +568,10 @@ pub(crate) struct Slot {
     expects_long: AtomicU32,
     // The kernel's side was rung beside the channel, and found nothing asked ([`Channel::reply_and_next_beside`]).
     rung: AtomicU32,
+    // Whether the thread is another one of the guest's from its next answer on, and by what door it enters the
+    // kernel's code then ([`Channel::says_door`]).
+    door_there: AtomicU32,
+    door: [AtomicU64; 2],
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -1013,6 +1017,25 @@ impl Channel {
             true => Err(Back),
             false => Ok(reply),
         }
+    }
+
+    /// From its next answer on the thread enters the kernel's code with its stack at `stack`, and says where it is
+    /// in the word at `state`. Before that answer.
+    pub fn says_door(&self, stack: u64, state: u64) {
+        let slot = self.slot();
+        slot.door[0].store(stack, Ordering::Relaxed);
+        slot.door[1].store(state, Ordering::Relaxed);
+        slot.door_there.store(1, Ordering::Release);
+    }
+
+    /// What [`Channel::says_door`] said since this was last asked, for the thread that just had an answer.
+    pub fn takes_door(&self) -> Option<[u64; 2]> {
+        let slot = self.slot();
+        if slot.door_there.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        slot.door_there.store(0, Ordering::Relaxed);
+        Some((slot.door.each_ref()).map(|word| word.load(Ordering::Relaxed)))
     }
 
     /// Whether the thread runs, or is about to: it waits for nothing of the kernel's side's. One that wrote what
@@ -2445,6 +2468,16 @@ mod tests {
         assert!(channel.closed());
         assert_eq!(channel.next(), None);
         assert!(!channel.withdraws());
+    }
+
+    #[test]
+    fn nfr4_a_thread_hears_once_by_which_door_it_enters() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        assert_eq!(channel.takes_door(), None);
+        channel.says_door(1, 2);
+        channel.says_door(3, 4);
+        assert_eq!(channel.takes_door(), Some([3, 4]));
+        assert_eq!(channel.takes_door(), None);
     }
 
     /// What a side knows of the last time decides, for each thing that is said on its own.

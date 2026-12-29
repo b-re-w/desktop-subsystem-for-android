@@ -3698,6 +3698,29 @@ fn guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64 {
 }
 
 kernel_abi! {
+fn guest_trade(
+    first: u64,
+    first_door: u64,
+    first_stack: u64,
+    second: u64,
+    second_door: u64,
+    second_stack: u64,
+) {
+    let way = |thread: u64, door: u64, stack: u64| {
+        let entrance = crate::spaces::Entrance { stack, door, enter: 0 };
+        thread.checked_sub(1).map(|thread| (thread, entrance))
+    };
+    if let (Some(spaces), Some(first), Some(second)) = (
+        spaces(),
+        way(first, first_door, first_stack),
+        way(second, second_door, second_stack),
+    ) {
+        spaces.trade([first, second]);
+    }
+}
+}
+
+kernel_abi! {
 fn guest_close(thread: u64) {
     if let Some((spaces, thread)) = spaces().zip(thread.checked_sub(1)) {
         spaces.thread_close(thread);
@@ -4323,6 +4346,15 @@ pub const IDLE_CARRIED: &str = "DSX_IDLE_CARRIED";
 fn idle_carried() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
         && std::env::var_os(IDLE_CARRIED).is_none_or(|said| said != "off")
+}
+
+/// The variable of the kernel's process that has a program's tasks switched in its compartment, with `on`. It is
+/// off until somebody has measured what it brings.
+pub const SWITCH_INSIDE: &str = "DSX_SWITCH_INSIDE";
+
+/// Whether a program's thread that carries its processor runs other tasks of the program as well.
+fn switches_inside() -> bool {
+    std::env::var_os(SWITCH_INSIDE).is_some_and(|said| said == "on")
 }
 
 /// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that
@@ -5132,6 +5164,7 @@ fn run_from(
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
         carries: time.shared().carries().into(),
+        switches: (time.shared().carries() && switches_inside()).into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

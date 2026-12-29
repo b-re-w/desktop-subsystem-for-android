@@ -8,6 +8,9 @@
  * says how long a wake and its answer take, with nobody else at work.
  *
  * - Two threads hand a word to and fro, each on a processor of its own, and both on one.
+ * - Threads hand a byte to and fro through sockets, whose writer says that it is about to sleep, and one
+ *   processor may go from one to the other in their compartment. Meanwhile they touch new memory, make calls that
+ *   leave the compartment, and have a base of FS of their own.
  * - One is made another processor's while it sleeps, and then woken.
  * - One is woken by its time, and not by anybody.
  * - One is looked at by another while it sleeps (/proc/<pid>/syscall).
@@ -25,6 +28,9 @@ typedef unsigned long word;
 #define LOOKS 100
 #define KILLS 20
 #define SLEEPERS 4
+#define BYTES 5000
+#define TALKERS 6
+#define TOUCHES 200
 #define SECOND 1000000000L
 #define MILLISECOND 1000000L
 #define STACK 65536
@@ -54,7 +60,8 @@ long kept(long number, const long *arguments, word value, word *wrong);
 #if defined(__x86_64__)
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, MMAP = 9, YIELD = 24, GETPID = 39, EXIT = 60, WAIT = 61, KILL = 62, MOUNT = 165,
-       REBOOT = 169, GETTID = 186, FUTEX = 202, SETAFFINITY = 203, CLOCK_GETTIME = 228, EXIT_ALL = 231, OPENAT = 257 };
+       REBOOT = 169, GETTID = 186, FUTEX = 202, SETAFFINITY = 203, CLOCK_GETTIME = 228, EXIT_ALL = 231, OPENAT = 257,
+       SOCKETPAIR = 53, SET_BASE = 158 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -67,6 +74,21 @@ static long call(long number, long a, long b, long c, long d, long e, long f)
 			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
 			 : "rcx", "r11", "memory");
 	return result;
+}
+
+/* The base of FS is the thread's own: whether the word there is `value`, which it was made at `at`. */
+static void has_base(word *at)
+{
+	*at = (word)at;
+	call(SET_BASE, 0x1002, (long)at, 0, 0, 0, 0);
+}
+
+static int base_is(word *at)
+{
+	word found;
+
+	__asm__ volatile("movq %%fs:0, %0" : "=r" (found));
+	return found == (word)at;
 }
 
 __asm__(
@@ -153,7 +175,22 @@ __asm__(
 
 enum { MOUNT = 40, OPENAT = 56, CLOSE = 57, READ = 63, WRITE = 64, EXIT = 93, EXIT_ALL = 94, FUTEX = 98,
        CLOCK_GETTIME = 113, SETAFFINITY = 122, YIELD = 124, KILL = 129, REBOOT = 142, GETPID = 172, GETTID = 178,
-       MMAP = 222, WAIT = 260 };
+       MMAP = 222, WAIT = 260, SOCKETPAIR = 199 };
+
+/* The same with the thread pointer. */
+static void has_base(word *at)
+{
+	*at = (word)at;
+	__asm__ volatile("msr tpidr_el0, %0" : : "r" (at));
+}
+
+static int base_is(word *at)
+{
+	word *found;
+
+	__asm__ volatile("mrs %0, tpidr_el0" : "=r" (found));
+	return found == at;
+}
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -400,6 +437,110 @@ static void to_and_fro(void)
 	over();
 }
 
+/* One end of a pair of sockets for each two threads, and when all have begun and are done. */
+static int talks[TALKERS][2];
+static volatile int talking, done;
+
+/* One byte, with all registers as they were. */
+static void moves(long number, long file, char *byte)
+{
+	static volatile word values;
+	long arguments[4] = { file, (long)byte, 1, 0 };
+	word wrong;
+
+	if (kept(number, arguments, 0x5e4e7db700000000UL + __atomic_add_fetch(&values, 16, __ATOMIC_RELAXED), &wrong) != 1)
+		fail("a byte");
+	if (wrong)
+		fail("a thread that waited for a byte has another's registers");
+}
+
+/* Answers each byte with the next number. Every so often it does what leaves the compartment. */
+static void talks_back(long file)
+{
+	volatile char *fresh = memory(TOUCHES * 4096L, OWN);
+	word base;
+	char byte;
+	int at;
+
+	has_base(&base);
+	__atomic_add_fetch(&talking, 1, __ATOMIC_SEQ_CST);
+	call(FUTEX, (long)&talking, FUTEX_WAKE, ALL, 0, 0, 0);
+	for (at = 0; at < BYTES; at++) {
+		moves(READ, file, &byte);
+		if (byte != (char)at || !base_is(&base))
+			fail("a thread heard another's byte, or has another's base");
+		if (at % 25 == 0) {
+			/* One page that is only read, and then written once its turn comes. */
+			if (at / 25 + 1 < TOUCHES && fresh[(at / 25 + 1) * 4096L])
+				fail("new memory is not zeros");
+			fresh[at / 25 * 4096L] = byte;
+		}
+		if (at % 40 == 0)
+			call(YIELD, 0, 0, 0, 0, 0, 0);
+		byte++;
+		moves(WRITE, file, &byte);
+	}
+	__atomic_add_fetch(&done, 1, __ATOMIC_SEQ_CST);
+	call(FUTEX, (long)&done, FUTEX_WAKE, ALL, 0, 0, 0);
+	ends();
+}
+
+static void asks(long file)
+{
+	word base;
+	char byte, said;
+	int at;
+
+	has_base(&base);
+	for (at = 0; at < BYTES; at++) {
+		byte = (char)at;
+		moves(WRITE, file, &byte);
+		moves(READ, file, &said);
+		if (said != (char)(at + 1) || !base_is(&base))
+			fail("a thread has another's answer, or another's base");
+	}
+}
+
+static void asks_and_ends(long file)
+{
+	asks(file);
+	__atomic_add_fetch(&done, 1, __ATOMIC_SEQ_CST);
+	call(FUTEX, (long)&done, FUTEX_WAKE, ALL, 0, 0, 0);
+	ends();
+}
+
+static void pair(int *files)
+{
+	if (call(SOCKETPAIR, 1, 1, 0, (long)files, 0, 0))
+		fail("no sockets");
+}
+
+static void bytes(void)
+{
+	long began;
+	int at;
+
+	runs_on(0, ~0UL);
+	pair(talks[0]);
+	thread(talks_back, talks[0][1]);
+	until(&talking, 1);
+	began = now();
+	asks(talks[0][0]);
+	say_number("wakes: a round of bytes takes ", (now() - began) / BYTES, " ns\n");
+	until(&done, 1);
+	/* Many at once, which come between each other. */
+	talking = done = 0;
+	began = now();
+	for (at = 0; at < TALKERS; at++) {
+		pair(talks[at]);
+		thread(talks_back, talks[at][1]);
+		thread(asks_and_ends, talks[at][0]);
+	}
+	until(&done, 2 * TALKERS);
+	say_number("wakes: a round of bytes among others takes ", (now() - began) / BYTES, " ns\n");
+	talking = done = 0;
+}
+
 /* The other thread is another processor's each time, and mostly sleeps as it is moved. */
 static void moved(void)
 {
@@ -510,12 +651,14 @@ void begin(void)
 {
 	call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0);
 	to_and_fro();
+	bytes();
 	moved();
 	times_out();
 	looked_at();
 	killed();
 	/* The same once more: what the ones before left does not count. */
 	to_and_fro();
+	bytes();
 	say("wakes: every thread went on where it was\n");
 	call(REBOOT, 0xfee1dead, 672274793, 0x4321fedc, 0, 0, 0);
 	fail("the end");

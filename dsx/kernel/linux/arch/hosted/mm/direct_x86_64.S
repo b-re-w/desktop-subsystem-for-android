@@ -197,6 +197,90 @@ SYM_INNER_LABEL(hosted_direct_is_out, SYM_L_LOCAL)
 	ret
 SYM_CODE_END(hosted_direct_pushed)
 
+#define FS_BASE		0xc0000100
+/* Of the two that `swapgs` changes: what the program has, while the kernel's code runs. */
+#define OWN_GS_BASE	0xc0000102
+
+/*
+ * bool hosted_direct_keep(void *state, unsigned long parts, unsigned long *bases)
+ *
+ * The parts of the thread's extended state that `parts` names into `state`, in the form that has no room for
+ * the others, and the bases of FS and GS that its program has.
+ */
+SYM_FUNC_START(hosted_direct_keep)
+	movq	%rdx, %r8
+.Lkeep_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lkeep_not
+	movl	%esi, %eax
+	xorl	%edx, %edx
+	xsavec64 (%rdi)
+	movl	$FS_BASE, %ecx
+	rdmsr
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, (%r8)
+	movl	$OWN_GS_BASE, %ecx
+	rdmsr
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, 8(%r8)
+.Lkeep_end:
+	movl	$1, %eax
+	ret
+.Lkeep_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_keep)
+	WAY	.Lkeep_begin, .Lkeep_end, hosted_direct_not
+
+/*
+ * bool hosted_direct_give(const void *state, const unsigned long *bases)
+ *
+ * The other way. The state is as hosted_direct_keep() wrote it: ring 0 has no handler for a refusal.
+ */
+SYM_FUNC_START(hosted_direct_give)
+.Lgive_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lgive_not
+	movl	(%rsi), %eax
+	movl	4(%rsi), %edx
+	movl	$FS_BASE, %ecx
+	wrmsr
+	movl	8(%rsi), %eax
+	movl	12(%rsi), %edx
+	movl	$OWN_GS_BASE, %ecx
+	wrmsr
+	movl	$-1, %eax
+	movl	%eax, %edx
+	xrstor64 (%rdi)
+.Lgive_end:
+	movl	$1, %eax
+	ret
+.Lgive_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_give)
+	WAY	.Lgive_begin, .Lgive_end, hosted_direct_not
+
+/* bool hosted_direct_stack(unsigned long stack): where the thread's next call or touch begins. */
+SYM_FUNC_START(hosted_direct_stack)
+.Lstack_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lstack_not
+	movq	%rdi, %gs:HOSTED_SLOT_STACK
+.Lstack_end:
+	movl	$1, %eax
+	ret
+.Lstack_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_stack)
+	WAY	.Lstack_begin, .Lstack_end, hosted_direct_not
+
 /*
  * bool hosted_direct_waits(unsigned long *words)
  *
