@@ -11,6 +11,7 @@
 //! - 2.0's setup, and this version's for the way back, are bundles that install and uninstall
 //!   quietly, as DSA's own updates run them.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -245,6 +246,21 @@ impl MoveHost for WindowsMove {
         entries_in(path, |kind| kind.is_file())
     }
 
+    fn folders_in(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
+        entries_in(path, |kind| kind.is_dir())
+    }
+
+    fn chosen_folders(&self) -> BTreeMap<String, String> {
+        INSTALLER_FOLDERS
+            .iter()
+            .filter_map(|name| {
+                let folder = crate::paths::read_dsa_value(name)?;
+                let folder = folder.trim_end_matches('\\');
+                (!folder.is_empty()).then(|| (name.to_string(), folder.to_string()))
+            })
+            .collect()
+    }
+
     fn settings(&self) -> PathBuf {
         self.machine.settings()
     }
@@ -302,16 +318,16 @@ impl MoveHost for WindowsMove {
             .map_or(Installed::Nothing, Installed::Version)
     }
 
-    fn run_setup(&self, setup: &Path, remove: bool) -> Result<(), String> {
+    fn run_setup(
+        &self,
+        setup: &Path,
+        remove: bool,
+        folders: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
         let log = self
             .folder
             .join(if remove { "uninstall.log" } else { "setup.log" });
-        let line = format!(
-            "\"{}\" {}/quiet /norestart /log {}",
-            setup.display(),
-            if remove { "/uninstall " } else { "" },
-            quote_argument(&log.to_string_lossy())
-        );
+        let line = setup_line(setup, remove, &log, folders);
         loop {
             self.wait_for_installer()?;
             let code = spawn_detached(setup, &line)?.wait()?;
@@ -345,6 +361,17 @@ impl MoveHost for WindowsMove {
     }
 }
 
+/// What the installer records of where it was told to put things, each under the name its command
+/// line takes.
+const INSTALLER_FOLDERS: [&str; 6] = [
+    "InstallFolder",
+    "DataFolder",
+    "UserDataFolder",
+    "PortableFolder",
+    "AppShortcutsFolder",
+    "ImagesFolder",
+];
+
 /// Where the add-on disk of the user `sid` is, in the machine's folder `machine`. 2.0 reads it in
 /// a folder of its own, which only the service may write.
 pub fn addon_places(machine: &MachineRoot, sid: &str) -> AddonPlaces {
@@ -355,6 +382,26 @@ pub fn addon_places(machine: &MachineRoot, sid: &str) -> AddonPlaces {
             Format::Vhd,
         ),
     }
+}
+
+/// The command line that runs `setup` quietly.
+fn setup_line(
+    setup: &Path,
+    remove: bool,
+    log: &Path,
+    folders: &BTreeMap<String, String>,
+) -> String {
+    let mut line = format!(
+        "\"{}\" {}/quiet /norestart /log {}",
+        setup.display(),
+        if remove { "/uninstall " } else { "" },
+        quote_argument(&log.to_string_lossy())
+    );
+    for (name, folder) in folders {
+        line.push(' ');
+        line.push_str(&quote_argument(&format!("{name}={folder}")));
+    }
+    line
 }
 
 /// What is directly in the folder `path` and of a kind `wanted` takes.
@@ -677,6 +724,28 @@ fn open_company_key() -> Result<Key, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr56_the_return_installs_this_version_where_it_was() {
+        let folders = [
+            ("DataFolder".to_string(), r"D:\My data\DSA".to_string()),
+            (
+                "UserDataFolder".to_string(),
+                r"%LOCALAPPDATA%\DSA".to_string(),
+            ),
+        ];
+        let line = setup_line(
+            Path::new(r"C:\Program Files\DSA.v1-move\back-setup.exe"),
+            false,
+            Path::new(r"C:\setup.log"),
+            &folders.into(),
+        );
+        assert_eq!(
+            line,
+            "\"C:\\Program Files\\DSA.v1-move\\back-setup.exe\" /quiet /norestart /log C:\\setup.log \
+             \"DataFolder=D:\\My data\\DSA\" UserDataFolder=%LOCALAPPDATA%\\DSA"
+        );
+    }
 
     #[test]
     fn fr56_2_0_reads_the_add_ons_in_a_folder_of_their_own() {

@@ -40,6 +40,8 @@ enum Next {
 
 /// The user who has Google's apps, and what is on their add-on disk: the disk and its digests.
 const WITH_ADDONS: &str = "user1";
+/// Where the user had the installer put DSA.
+const FOLDER: (&str, &str) = ("InstallFolder", r"E:\DSA");
 
 /// A whole add-on disk with Google's apps, and its digests.
 fn addon_disk() -> &'static [Vec<u8>; 2] {
@@ -79,7 +81,8 @@ impl Computer {
             next: Cell::new(next),
             log: RefCell::default(),
         };
-        fs::create_dir_all(computer.settings()).unwrap();
+        fs::create_dir_all(computer.settings().join("users")).unwrap();
+        fs::write(computer.folders_file(), FOLDER.1).unwrap();
         fs::write(computer.settings().join("machine.json"), "settings of v1").unwrap();
         fs::write(computer.configuration(), "configuration of v1").unwrap();
         fs::write(computer.dir.join("installed"), FROM).unwrap();
@@ -90,6 +93,7 @@ impl Computer {
                 fs::write(path, format!("{user}'s {name}")).unwrap();
             }
             fs::write(files.keymint_root_key(), format!("{user}'s key")).unwrap();
+            fs::write(computer.settings_of(user), format!("{user}'s settings")).unwrap();
         }
         let places = computer.places(WITH_ADDONS);
         let [digests, disk, ..] = places.now.files();
@@ -111,6 +115,15 @@ impl Computer {
 
     fn user(&self, name: &str) -> MovingUser {
         MovingUser::new(name, self.dir.join(name).join("DSA").join("android.vhdx"))
+    }
+
+    fn settings_of(&self, name: &str) -> PathBuf {
+        self.settings().join("users").join(format!("{name}.json"))
+    }
+
+    /// Where the installer of the version that is installed was told to put it.
+    fn folders_file(&self) -> PathBuf {
+        self.dir.join("folders")
     }
 
     fn places(&self, name: &str) -> AddonPlaces {
@@ -313,6 +326,19 @@ impl MoveHost for Computer {
     fn flush(&self, _: &Path) -> Result<(), String> {
         self.files.step()
     }
+    fn folders_in(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
+        let Ok(entries) = fs::read_dir(path) else {
+            return Ok(Vec::new());
+        };
+        Ok(entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect())
+    }
+    fn chosen_folders(&self) -> BTreeMap<String, String> {
+        [(FOLDER.0.to_string(), FOLDER.1.to_string())].into()
+    }
     fn files_in(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
         let Ok(entries) = fs::read_dir(path) else {
             return Ok(Vec::new());
@@ -340,7 +366,12 @@ impl MoveHost for Computer {
         self.version()
             .map_or(Installed::Nothing, Installed::Version)
     }
-    fn run_setup(&self, setup: &Path, remove: bool) -> Result<(), String> {
+    fn run_setup(
+        &self,
+        setup: &Path,
+        remove: bool,
+        folders: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
         let installed = self.dir.join("installed");
         let is_next = fs::read_to_string(setup).unwrap().contains(NEXT);
         // No VM disk may be where 2.0 or its uninstaller reaches it.
@@ -364,9 +395,11 @@ impl MoveHost for Computer {
                 fs::remove_file(&installed).unwrap();
                 fs::remove_dir_all(self.settings()).unwrap();
                 fs::create_dir_all(self.settings()).unwrap();
+                fs::remove_file(self.folders_file()).unwrap();
             }
             (false, false) => {
                 assert_eq!(self.version(), None, "v1 does not install over 2.0");
+                fs::write(self.folders_file(), &folders[FOLDER.0]).unwrap();
                 fs::write(&installed, FROM).unwrap();
             }
             (false, true) => panic!("v1 is never uninstalled by the move"),
@@ -529,10 +562,20 @@ fn is_as_before(computer: &Computer, case: &str) {
         "configuration of v1",
         "{case}"
     );
+    assert_eq!(
+        fs::read_to_string(computer.folders_file()).unwrap(),
+        FOLDER.1,
+        "{case}"
+    );
     has_its_addons(computer, case);
     for user in USERS {
         assert!(computer.whole_in(user, false), "{case}: {user}'s files");
         assert!(computer.key_is_there(user), "{case}: {user}'s key");
+        assert_eq!(
+            fs::read_to_string(computer.settings_of(user)).unwrap(),
+            format!("{user}'s settings"),
+            "{case}"
+        );
         let places = computer.places(user);
         assert!(!places.held().exists(), "{case}");
         assert!(!places.next_folder().exists(), "{case}");
@@ -636,6 +679,12 @@ fn fr56_a_user_2_0_did_not_open_keeps_their_vm_disk_beside_one_it_did() {
     assert!(computer.whole_in("user2", true));
     let note = fs::read_to_string(computer.user("user2").held().join(KEPT_NOTE)).unwrap();
     assert!(note.contains("no key") && note.contains(FROM), "{note}");
+    let settings = computer.user("user2").held().join(SETTINGS);
+    assert_eq!(
+        fs::read_to_string(settings.join("user2.json")).unwrap(),
+        "user2's settings"
+    );
+    assert!(!settings.join("user1.json").exists());
     // Another move does not mix with it.
     fs::write(computer.dir.join("installed"), FROM).unwrap();
     let why = computer.prepare(&["user2"]).unwrap_err();
@@ -652,6 +701,7 @@ fn fr56_a_vm_disk_that_is_kept_has_its_add_ons_beside_it() {
             assert!(computer.whole_in(WITH_ADDONS, true), "cut after {steps}");
             // This version takes them from there when the user moves the files back.
             assert!(computer.addons_are_in(&held), "cut after {steps}");
+            assert!(held.join(SETTINGS).join("user1.json").exists());
             assert!(!computer.places(WITH_ADDONS).held().exists());
         }
         let _ = fs::remove_dir_all(&computer.dir);

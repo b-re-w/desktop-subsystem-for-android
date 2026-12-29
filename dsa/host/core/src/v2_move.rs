@@ -30,7 +30,7 @@
 //!
 //! # What the data does not work without
 //!
-//! Two things beside the disk belong to a user's data, and each follows the same rule: this
+//! Three things beside the disk belong to a user's data, and each follows the same rule: this
 //! version's own stay as they are until 2.0 has opened the data, and 2.0 gets others.
 //!
 //! - **The keys.** This version's service seals them as itself, and 2.0 opens them as the user.
@@ -41,6 +41,8 @@
 //!   data, at the first start without it. 2.0 keeps the disk in another place, where it gets a
 //!   copy, and this version's is put aside in the switch ([`AddonPlaces`]). Which add-ons the
 //!   user has is in the journal, and data opened without one of them does not count as opened.
+//! - **The settings** of the machine and of every user, which are copied whole and put back on
+//!   a return, since removing 2.0 removes them. So are the folders the installer was given.
 //!
 //! # What 2.0 reports
 //!
@@ -216,6 +218,9 @@ struct Journal {
     next: String,
     users: Vec<MovingUser>,
     stages: BTreeMap<String, UserStage>,
+    /// The folders the installer was given, by the name its command line takes.
+    #[serde(default)]
+    folders: BTreeMap<String, String>,
     /// Why the move is undone.
     #[serde(default)]
     why: String,
@@ -386,6 +391,11 @@ pub trait MoveHost: DurableFiles {
     fn flush(&self, folder: &Path) -> Result<(), String>;
     /// The files directly in the folder `path`; none when there is no such folder.
     fn files_in(&self, path: &Path) -> Result<Vec<PathBuf>, String>;
+    /// The folders directly in the folder `path`, no link among them; none when there is no such
+    /// folder.
+    fn folders_in(&self, path: &Path) -> Result<Vec<PathBuf>, String>;
+    /// The folders the installer was given, by the name its command line takes.
+    fn chosen_folders(&self) -> BTreeMap<String, String>;
     /// The folder of the machine's settings.
     fn settings(&self) -> PathBuf;
     /// The service's configuration file, which the user may have changed.
@@ -400,8 +410,13 @@ pub trait MoveHost: DurableFiles {
     /// Which DSA is installed, once no installation is running.
     fn installed(&self) -> Installed;
     /// Runs the setup file `setup` until it ended: installs, or with `remove` uninstalls, what it
-    /// carries. The text says what went wrong.
-    fn run_setup(&self, setup: &Path, remove: bool) -> Result<(), String>;
+    /// carries, with `folders` on its command line. The text says what went wrong.
+    fn run_setup(
+        &self,
+        setup: &Path,
+        remove: bool,
+        folders: &BTreeMap<String, String>,
+    ) -> Result<(), String>;
     /// Starts the installed service, or starts it again with `again`, and waits until it runs.
     fn start_service(&self, again: bool) -> Result<(), String>;
     /// Starts to watch 2.0's reports of `users`, and the installation: what changes after this
@@ -499,6 +514,7 @@ impl<'a> Move<'a> {
                 .map(|user| (user.id.clone(), UserStage::Moving))
                 .collect(),
             users,
+            folders: self.host.chosen_folders(),
             why: String::new(),
             uninstalled: false,
         };
@@ -530,7 +546,7 @@ impl<'a> Move<'a> {
             self.host
                 .download(&next.return_to.setup, &self.folder.join(BACK_SETUP))?;
             phase(ProgramPhase::MovingData);
-            self.copy_files(&self.host.settings(), &self.folder.join(SETTINGS))?;
+            self.copy_tree(&self.host.settings(), &self.folder.join(SETTINGS))?;
             self.copy_file(&self.host.configuration(), &self.folder.join(CONFIGURATION))?;
             for user in &mut journal.users {
                 user.addons = self.carry_addons(user)?;
@@ -580,6 +596,17 @@ impl<'a> Move<'a> {
         for file in self.host.files_in(from)? {
             if let Some(name) = file.file_name() {
                 self.copy_file(&file, &to.join(name))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies the folder `from`, with the folders in it, to `to`.
+    fn copy_tree(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.copy_files(from, to)?;
+        for folder in self.host.folders_in(from)? {
+            if let Some(name) = folder.file_name() {
+                self.copy_tree(&folder, &to.join(name))?;
             }
         }
         Ok(())
@@ -701,7 +728,7 @@ impl<'a> Move<'a> {
                 }
                 Stage::Returning => self.put_v1_back(journal)?,
                 Stage::Returned => {
-                    self.install_v1()?;
+                    self.install_v1(&journal)?;
                     // The service tells the user and has the rest removed.
                     return Ok(HelperEnd::Done);
                 }
@@ -738,7 +765,8 @@ impl<'a> Move<'a> {
                 self.host.remove_folder(&user.next_keys())?;
             }
             if !Self::is_next(&journal, &self.host.installed()) {
-                self.host.run_setup(&self.folder.join(NEXT_SETUP), false)?;
+                self.host
+                    .run_setup(&self.folder.join(NEXT_SETUP), false, &BTreeMap::new())?;
             }
             if !Self::is_next(&journal, &self.host.installed()) {
                 return Err("setup ended, and the version before is still installed".into());
@@ -793,8 +821,21 @@ impl<'a> Move<'a> {
             self.host.copy(&file, &to)?;
         }
         self.host.remove_folder(&addons)?;
+        let own = format!("{}.", user.id);
+        let settings = held.join(SETTINGS);
+        self.host.create_folder(&settings)?;
+        for file in self
+            .host
+            .files_in(&self.folder.join(SETTINGS).join("users"))?
+        {
+            let name = file.file_name().unwrap_or_default();
+            if name.to_string_lossy().starts_with(&own) {
+                self.copy_file(&file, &settings.join(name))?;
+            }
+        }
+        let place = self.host.settings().join("users");
         self.host
-            .write(&held.join(KEPT_NOTE), kept_note(journal).as_bytes())
+            .write(&held.join(KEPT_NOTE), kept_note(journal, &place).as_bytes())
     }
 
     /// Follows 2.0's reports. `None` when the stage changed.
@@ -873,7 +914,8 @@ impl<'a> Move<'a> {
     /// Removes 2.0 and puts each VM disk back, except those of users whose data 2.0 opened.
     fn put_v1_back(&self, mut journal: Journal) -> Result<(), String> {
         if Self::is_next(&journal, &self.host.installed()) {
-            self.host.run_setup(&self.folder.join(NEXT_SETUP), true)?;
+            self.host
+                .run_setup(&self.folder.join(NEXT_SETUP), true, &BTreeMap::new())?;
             if Self::is_next(&journal, &self.host.installed()) {
                 return Err(format!(
                     "DSA {} is still installed after its uninstallation ended",
@@ -896,7 +938,7 @@ impl<'a> Move<'a> {
             }
             return Ok(());
         }
-        self.copy_files(&self.folder.join(SETTINGS), &self.host.settings())?;
+        self.copy_tree(&self.folder.join(SETTINGS), &self.host.settings())?;
         self.copy_file(&self.folder.join(CONFIGURATION), &self.host.configuration())?;
         journal.stage = Stage::Returned;
         self.write(&journal)
@@ -950,9 +992,12 @@ impl<'a> Move<'a> {
     }
 
     /// Installs this version again unless it is there, and has its service start.
-    fn install_v1(&self) -> Result<(), String> {
+    fn install_v1(&self, journal: &Journal) -> Result<(), String> {
         if self.host.installed() == Installed::Nothing {
-            self.host.run_setup(&self.folder.join(BACK_SETUP), false)?;
+            // Removing 2.0 took the record of the folders with it, and the users' disks are in
+            // one of them.
+            self.host
+                .run_setup(&self.folder.join(BACK_SETUP), false, &journal.folders)?;
             return self.host.start_service(false);
         }
         // It was never replaced. The service that runs holds back every Android because of the
@@ -962,14 +1007,20 @@ impl<'a> Move<'a> {
 }
 
 /// What a user finds beside a VM disk that 2.0 did not open.
-fn kept_note(journal: &Journal) -> String {
+fn kept_note(journal: &Journal, settings: &Path) -> String {
     format!(
         "This folder holds the Android data of DSA {}. DSA {} could not open its copy of it ({}), \
          and stays installed because it opened another account's data on this computer.\r\n\r\n\
          Nothing here is used or removed by DSA. To use this data again, uninstall DSA {}, move \
-         the files in this folder and its keys folder into the DSA folder beside it, and \
-         install DSA {}.\r\n",
-        journal.from, journal.next, journal.why, journal.next, journal.from
+         the files in this folder and its keys folder into the DSA folder beside it, copy the \
+         files in its settings folder to {}, and install DSA {}. Without those settings Android \
+         starts without Google Play and removes its apps' data.\r\n",
+        journal.from,
+        journal.next,
+        journal.why,
+        journal.next,
+        settings.display(),
+        journal.from
     )
 }
 
