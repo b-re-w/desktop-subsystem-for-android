@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.HandlerThread
 import android.os.Process
 import io.github.thisisthepy.dsa.agent.Agent
+import io.github.thisisthepy.dsa.agent.OnFirstUse
 import io.github.thisisthepy.dsa.agent.R
 import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.trace.FrameStatsTrace
@@ -128,13 +129,18 @@ class AgentApplication : Application() {
             widgetStore = AndroidWidgetStore(this),
             accessibility = AndroidAccessibilitySource(this, log),
             // Reading an app's accessibility tree waits on the app's UI thread for each node,
-            // so it has a thread of its own and never holds up the host's requests.
-            accessibilityReader = HandlerScheduler(HandlerThread("dsa-accessibility").apply { start() }.looper),
+            // so it has a thread of its own and never holds up the host's requests. Nothing is read
+            // until a program of the host's reads an app, and the threads are made then.
+            accessibilityReader = OnFirstUse {
+                HandlerScheduler(HandlerThread("dsa-accessibility").apply { start() }.looper)
+            },
             // What a screen reader waits for (which node the focus moved to) is asked on a
             // thread of its own, so it never waits behind a tree read on the reader's.
-            accessibilityFocusReader = HandlerScheduler(
-                HandlerThread("dsa-accessibility-focus", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper,
-            ),
+            accessibilityFocusReader = OnFirstUse {
+                HandlerScheduler(
+                    HandlerThread("dsa-accessibility-focus", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper,
+                )
+            },
             diagnostics = AndroidDiagnostics(this),
             deviceNetwork = AndroidDeviceNetwork(this, mainLooper),
             privateDns = AndroidPrivateDns(this),

@@ -1,0 +1,45 @@
+Subject: TaskSnapshotController: take no picture of home as the screen goes off
+
+As the screen goes off, the window manager takes a picture of what is on it. It leaves home out,
+except when the user has a screen lock: the picture then covers the way from the lock screen to
+home. DSA gives Android the host's sign-in as its screen lock, so home counted. Its picture is as
+large as the guest's display, which holds all monitors together: 66 MiB for 4097 by 4097 pixels. It
+stayed for as long as home did, which is until Android stops. Taking it held the window manager's
+lock, and the screen, for 2 to 5 seconds, and had the graphics renderer start again after that.
+
+It was taken in about one start of three. The picture is taken on another thread than the one that
+turns the screen off, and only if that thread comes first.
+
+Android shows no lock screen here, the host does, and home is a window nobody sees. So home is left
+out whether or not the user has a screen lock. The tasks of apps have their picture as before.
+
+Applies to frameworks/base of Android 16, after 0042.
+---
+--- a/services/core/java/com/android/server/wm/TaskSnapshotController.java
++++ b/services/core/java/com/android/server/wm/TaskSnapshotController.java
+@@ -32,7 +32,6 @@ import android.os.Handler;
+ import android.os.Trace;
+ import android.util.ArraySet;
+ import android.util.Slog;
+-import android.view.Display;
+ import android.window.ScreenCapture.ScreenCaptureParams;
+ import android.window.ScreenCaptureInternal;
+ import android.window.TaskSnapshot;
+@@ -491,13 +490,12 @@ class TaskSnapshotController extends AbsAppSnapshotController<Task, TaskSnapshot
+         if (displayContent == null) {
+             return;
+         }
+-        // Allow taking snapshot of home when turning screen off to reduce the delay of waking from
+-        // secure lock to home.
+-        final boolean allowSnapshotHome = displayId == Display.DEFAULT_DISPLAY
+-                && mService.mPolicy.isKeyguardSecure(mService.mCurrentUserId);
+         mTmpTasks.clear();
+         displayContent.forAllLeafTasks(task -> {
+-            if (!allowSnapshotHome && task.isActivityTypeHome()) {
++            // DSA: AOSP takes one of home too when the user has a screen lock, for the way from the
++            // lock screen to home. The host has the lock screen here and nobody sees home, which is
++            // as large as all monitors together.
++            if (task.isActivityTypeHome()) {
+                 return;
+             }
+             // Since RecentsAnimation will handle task snapshot while switching apps with the best

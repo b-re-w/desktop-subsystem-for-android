@@ -193,6 +193,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   The overlay also turns off the fade of the screen as it goes off
   (`config_displayColorFadeDisabled`): Android keeps a picture of the whole guest display for it,
   65 MiB at 4097 by 4097 pixels, and no host shows that display.
+  For the same reason the Framework build's window manager takes no picture of home then
+  (`../framework/patches`, frameworks/base 0043), which it did for a user with a screen lock.
   This overlay and the build's own two static overlays of the framework are not in the image as
   overlays: `fold_overlays.py` writes what they say into `framework-res.apk`. The zygote starts
   `idmap2` and waits for it at every start of Android as long as there is one static overlay of the
