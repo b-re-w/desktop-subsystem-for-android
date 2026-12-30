@@ -2085,7 +2085,6 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 {
 	/* As mremap() moved them. */
 	hosted_walks_gone(vma->vm_mm, start, end);
-	hosted_links_gone(vma->vm_mm, start, end);
 	take_away(vma->vm_mm, start, end, HOSTED_SPENT_FLUSH_RANGE);
 }
 

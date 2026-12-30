@@ -59,6 +59,7 @@
 #include <linux/workqueue.h>
 
 #include <asm/host.h>
+#include <asm/links.h>
 #include <asm/own.h>
 #include <asm/processor.h>
 #include <asm/report.h>
@@ -123,13 +124,14 @@ static struct hosted_walk *walk_to(struct hosted_walks *walks, unsigned long add
 
 /*
  * A walk is what the program wrote and still has: one whose end went is none any more, and one that lost a
- * part before that is as long as what is left behind it.
+ * part before that is as long as what is left behind it. What a linker writes to is told of it as well.
  */
 void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
 	unsigned int at;
 
+	hosted_links_gone(mm, start, end);
 	if (!walks)
 		return;
 	spin_lock(&walks->lock);

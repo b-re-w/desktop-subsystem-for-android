@@ -13,7 +13,6 @@
  * each says where it is as it changes an entry, and that is what a flush of all goes through.
  */
 
-#include <asm/links.h>
 #include <asm/page.h>
 #include <asm/tlbflush.h>
 #include <asm/walks.h>
@@ -89,7 +88,6 @@ static inline void tlb_flush(struct mmu_gather *tlb)
 		return;
 	}
 	hosted_walks_gone(tlb->mm, tlb->start, tlb->end);
-	hosted_links_gone(tlb->mm, tlb->start, tlb->end);
 	hosted_gather_flush(tlb, tlb->start, tlb->end);
 	if (tlb->active && tlb->active->nr)
 		hosted_pages_go();
