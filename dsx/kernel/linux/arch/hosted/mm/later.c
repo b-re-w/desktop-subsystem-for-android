@@ -9,7 +9,9 @@
  * page gone a moment earlier.
  */
 
+#include <linux/cache.h>
 #include <linux/errno.h>
+#include <linux/init.h>
 #include <linux/percpu.h>
 #include <linux/preempt.h>
 #include <linux/printk.h>
@@ -44,8 +46,20 @@ void hosted_later_say(void)
 #define COUNT(what)	do { } while (0)
 #endif
 
+static bool together __ro_after_init = true;
+
+/* hosted_writes=apart has each write go to its program by itself, for whoever measures what this brings. */
+static int __init writes_go(char *how)
+{
+	together = strcmp(how, "apart");
+	return 1;
+}
+__setup("hosted_writes=", writes_go);
+
 bool hosted_later_begins(struct hosted_later *later, long number, const unsigned long *arguments)
 {
+	if (!together)
+		return false;
 	switch (number) {
 	case __NR_ioctl:
 		if ((unsigned int)arguments[1] != BINDER_WRITE_READ)
@@ -64,7 +78,6 @@ bool hosted_later_begins(struct hosted_later *later, long number, const unsigned
 	}
 	later->count = 0;
 	later->lost = false;
-	later->waits = false;
 	current->thread.later = later;
 	return true;
 }

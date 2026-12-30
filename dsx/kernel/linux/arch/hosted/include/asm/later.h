@@ -21,11 +21,6 @@ struct hosted_later {
 	unsigned int count;
 	/* The program did not get all of it. */
 	bool lost;
-	/*
-	 * The call is one of binder's whose task sent a request and has nothing to do before the answer, so that
-	 * it sleeps next (kernel/carries.c).
-	 */
-	bool waits;
 	struct hosted_later_piece {
 		unsigned long at;
 		unsigned int length;
