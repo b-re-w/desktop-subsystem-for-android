@@ -112,6 +112,8 @@ static const char *const names[USES] = {
 #define KIB(pages)	((unsigned long)(pages) << (PAGE_SHIFT - 10))
 #define PIECE		(1UL << (HOSTED_READY_SHIFT - PAGE_SHIFT))
 #define CACHES		256
+/* How full the slabs of a cache are is told where so many KiB of them have no object. */
+#define LOOSE		64
 #define AREAS		64
 /* Pieces with at most so many pages that keep them are told by what those pages are. */
 #define FEW		4
@@ -139,6 +141,8 @@ struct resident {
 	struct {
 		const struct kmem_cache *cache;
 		unsigned long pages, in, objects;
+		/* The pages of its slabs by how many quarters of their objects are used, and the objects there. */
+		unsigned long quarters[4], in_quarters[4];
 	} caches[CACHES];
 
 	struct {
@@ -274,8 +278,14 @@ static void note_slab(struct resident *it, struct page *page, bool in)
 	it->caches[i].cache = cache;
 	it->caches[i].pages++;
 	it->caches[i].in += in;
-	if (slab && page == slab_page(slab))
-		it->caches[i].objects += slab->inuse;
+	if (slab && page == slab_page(slab)) {
+		unsigned int used = slab->inuse, room = slab->objects, quarter;
+
+		it->caches[i].objects += used;
+		quarter = room && used ? min((used * 4 - 1) / room, 3U) : 0;
+		it->caches[i].quarters[quarter] += folio_nr_pages(folio);
+		it->caches[i].in_quarters[quarter] += used;
+	}
 }
 
 /* The piece that was looked at is over. */
@@ -517,6 +527,13 @@ static void say_names(const struct resident *it)
 			KIB(it->caches[i].pages), KIB(it->caches[i].in), it->caches[i].objects,
 			cache ? cache->size : 0,
 			cache ? it->caches[i].objects * cache->size >> 10 : 0);
+		/* A slab stays for one object in it, so these say what would go with how many of them. */
+		if (cache && KIB(it->caches[i].pages) >= LOOSE + (it->caches[i].objects * cache->size >> 10))
+			pr_info("resident: slab %-26s quarters used: 1 of 4 %lu KiB for %lu objects, 2 %lu KiB for %lu, 3 %lu KiB for %lu, 4 %lu KiB for %lu\n",
+				cache->name, KIB(it->caches[i].quarters[0]), it->caches[i].in_quarters[0],
+				KIB(it->caches[i].quarters[1]), it->caches[i].in_quarters[1],
+				KIB(it->caches[i].quarters[2]), it->caches[i].in_quarters[2],
+				KIB(it->caches[i].quarters[3]), it->caches[i].in_quarters[3]);
 	}
 	for (i = 0; i < AREAS && it->areas[i].pages; i++)
 		pr_info("resident: vmalloc %8lu KiB by %pS\n", KIB(it->areas[i].pages),
