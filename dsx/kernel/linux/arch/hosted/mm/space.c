@@ -641,6 +641,58 @@ static void run_entry(struct run *run, unsigned long address, pte_t *pte, bool a
 		cmpxchg_relaxed(&pte->pte, pte_val(entry), pte_val(entry) | _PAGE_TOLD);
 }
 
+bool hosted_table_moves(void)
+{
+	current->thread.moves_table = true;
+	return true;
+}
+
+static void table_moved(pte_t *table)
+{
+	pte_t *pte;
+
+	for (pte = table; pte < table + PTRS_PER_PTE; pte++) {
+		pte_t entry = ptep_get(pte);
+
+		/* It is written without the mark. */
+		if (pte_present(entry))
+			set_pte(pte, move_pte(entry, 0, 0));
+	}
+}
+
+/*
+ * The host has the pages of a table that moves at the old addresses, until mremap() has it take them away. At the new
+ * ones it has none, and was told of none: each entry says so, as after move_pte().
+ *
+ * mremap() holds the locks by which others find a page's entries, and the address space for itself. That leaves
+ * those who tell the host: one may have found the table at its old place, and marks its entries with
+ * mm->context.lock held. The old place is empty by now, so once this has that lock nobody comes by it any more, and
+ * the table gets its new one only after this.
+ */
+void hosted_table_moved(struct mm_struct *mm, pte_t *table)
+{
+	current->thread.moves_table = false;
+	spin_lock(&mm->context.lock);
+	table_moved(table);
+	spin_unlock(&mm->context.lock);
+}
+
+void hosted_tables_moved(struct mm_struct *mm, pmd_t *tables)
+{
+	pmd_t *pmd;
+
+	current->thread.moves_table = false;
+	spin_lock(&mm->context.lock);
+	for (pmd = tables; pmd < tables + PTRS_PER_PMD; pmd++) {
+		pmd_t entry = pmdp_get(pmd);
+
+		/* A huge page's entry has no mark, and moves as it does alone. */
+		if (!pmd_none(entry) && !pmd_bad(entry))
+			table_moved((pte_t *)pmd_page_vaddr(entry));
+	}
+	spin_unlock(&mm->context.lock);
+}
+
 /*
  * What the table at `pmd` holds from `address` to `end`, which is in it. The caller holds
  * mm->context.lock, and by the time it lets go of it the host was told of every page that is there.

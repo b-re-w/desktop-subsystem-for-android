@@ -161,6 +161,8 @@ struct thread_struct {
 	bool walks;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/* The next table that the task gives a place may have had another one (hosted_table_moves()). */
+	bool moves_table;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
 	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */

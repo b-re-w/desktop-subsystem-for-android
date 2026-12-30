@@ -51,13 +51,24 @@ static inline void pmd_populate_kernel(struct mm_struct *mm, pmd_t *pmd, pte_t *
 	pmd_set_table(pmd, pte);
 }
 
+/*
+ * mremap() moves a table of entries of pages, or one of such tables, which nobody has a way to right now. What its
+ * entries say of the old addresses is taken out of them (mm/space.c).
+ */
+void hosted_table_moved(struct mm_struct *mm, pte_t *table);
+void hosted_tables_moved(struct mm_struct *mm, pmd_t *tables);
+
 static inline void pmd_populate(struct mm_struct *mm, pmd_t *pmd, pgtable_t pte)
 {
+	if (unlikely(current->thread.moves_table))
+		hosted_table_moved(mm, pte);
 	pmd_set_table(pmd, pte);
 }
 
 static inline void pud_populate(struct mm_struct *mm, pud_t *pud, pmd_t *pmd)
 {
+	if (unlikely(current->thread.moves_table))
+		hosted_tables_moved(mm, pmd);
 	pud_set_table(pud, pmd);
 }
 

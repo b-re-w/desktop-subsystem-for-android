@@ -166,6 +166,12 @@ static inline pte_t pte_mkold(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_AC
  */
 #define __HAVE_ARCH_MOVE_PTE
 #define move_pte(pte, old_addr, new_addr)	(pte_present(pte) ? pte_mkold(pte) : (pte))
+/*
+ * mremap() asks right before it gives a whole table its new place, and nobody else does. The entries of the next
+ * table that the task gives a place are changed as move_pte() does (hosted_table_moved()).
+ */
+#define arch_supports_page_table_move		hosted_table_moves
+bool hosted_table_moves(void);
 static inline pte_t pte_mkwrite_novma(pte_t pte) { return __pte(pte_val(pte) | _PAGE_WRITE); }
 static inline pte_t pte_mkdirty(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_DIRTY); }
 static inline pte_t pte_mkyoung(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_ACCESSED); }
