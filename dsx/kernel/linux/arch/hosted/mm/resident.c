@@ -172,6 +172,15 @@ struct resident {
 	unsigned int own_seen_count;
 	/* How many each has, by the lowest bits of the host's number for its space. */
 	unsigned int own_of[OWNERS];
+
+	/*
+	 * Blocks of 2 MiB that the allocator keeps for what cannot be moved, as the kernel's own is, and the block that
+	 * is looked at: which of its pieces are ready, which have a page that is used, and whether a page is a program's.
+	 */
+	unsigned long own_only, own_only_ready, own_only_used, mixed_blocks, mixed[USES];
+	unsigned long block;
+	u32 ready_parts, used_parts;
+	bool unmovable, is_mixed;
 };
 
 static bool is_ready(unsigned long pfn)
@@ -329,6 +338,62 @@ static void note_own(struct resident *it, unsigned long pfn)
 		it->own_seen[it->own_seen_count++] = space;
 }
 
+/* What programs have, or may be given. */
+static bool is_programs(enum use use, struct page *page)
+{
+	switch (use) {
+	case USE_ANONYMOUS:
+	case USE_ANONYMOUS_FORKED:
+	case USE_AWAY:
+	case USE_SHMEM:
+	case USE_FILES:
+	case USE_DRIVERS:
+		return true;
+	default:
+		return use < USE_FREE && !folio_test_slab(page_folio(page)) && folio_mapped(page_folio(page));
+	}
+}
+
+/* The block of 2 MiB that was looked at is over. */
+static void end_block(struct resident *it)
+{
+	if (it->unmovable && it->used_parts) {
+		it->own_only++;
+		it->own_only_ready += hweight32(it->ready_parts);
+		it->own_only_used += hweight32(it->used_parts);
+		it->mixed_blocks += it->is_mixed;
+	}
+	it->ready_parts = it->used_parts = 0;
+	it->is_mixed = false;
+}
+
+static void note_block(struct resident *it, enum use use, unsigned long pfn, struct page *page)
+{
+	unsigned long block = pfn >> pageblock_order;
+	u32 part = BIT((pfn & (pageblock_nr_pages - 1)) / PIECE);
+
+	BUILD_BUG_ON(pageblock_nr_pages / PIECE != 32);
+	if (block != it->block) {
+		end_block(it);
+		it->block = block;
+		it->unmovable = false;
+		if (pfn_to_online_page(pfn)) {
+			int type = get_pageblock_migratetype(pfn_to_page(pfn));
+
+			it->unmovable = type == MIGRATE_UNMOVABLE || type == MIGRATE_RECLAIMABLE;
+		}
+	}
+	if (is_ready(pfn))
+		it->ready_parts |= part;
+	if (use == USE_FREE)
+		return;
+	it->used_parts |= part;
+	if (it->unmovable && is_programs(use, page)) {
+		it->is_mixed = true;
+		it->mixed[use]++;
+	}
+}
+
 static void note(struct resident *it, enum use use, unsigned long pfn, struct page *page)
 {
 	unsigned long piece = ALIGN_DOWN(pfn, PIECE);
@@ -338,6 +403,7 @@ static void note(struct resident *it, enum use use, unsigned long pfn, struct pa
 		end_piece(it);
 		it->piece = piece;
 	}
+	note_block(it, use, pfn, page);
 	if (pfn / RECORDS != it->record) {
 		end_record(it);
 		it->record = pfn / RECORDS;
@@ -396,6 +462,7 @@ static void look(struct resident *it)
 	}
 	end_piece(it);
 	end_record(it);
+	end_block(it);
 }
 
 /* How many free pages the processors keep on lists of their own. */
@@ -506,6 +573,21 @@ static void say_own(const struct resident *it)
 	}
 	pr_info("resident: own memory: %lu KiB of %lu processes, in %lu pieces of 2 MiB that a process has a page in; side by side they would be in %lu\n",
 		KIB(it->own), processes, it->own_blocks, least);
+}
+
+/*
+ * What it would take for the kernel's own memory to come in pieces of 2 MiB: how much of those blocks the host
+ * would have promised for nothing at most, and what programs have in them.
+ */
+static void say_blocks(const struct resident *it)
+{
+	enum use use;
+
+	pr_info("resident: blocks: %lu of 2 MiB are for what cannot be moved and in use: %lu pieces of 64 KiB of them are used and %lu ready, of %lu; %lu blocks have pages of programs too\n",
+		it->own_only, it->own_only_used, it->own_only_ready, it->own_only * 32, it->mixed_blocks);
+	for (use = 0; use < USES; use++)
+		if (it->mixed[use])
+			pr_info("resident: blocks: %6lu pages of programs in those are %s\n", it->mixed[use], names[use]);
 }
 
 /* What a mapping of a process is, as far as its file or its name says. */
@@ -966,7 +1048,7 @@ static void say(struct work_struct *work)
 	if (!it)
 		return;
 	it->pages = PFN_DOWN(hosted_host->memory_size);
-	it->asked = it->piece = it->record = it->own_block = ULONG_MAX;
+	it->asked = it->piece = it->record = it->own_block = it->block = ULONG_MAX;
 	it->mapped = kvcalloc(BITS_TO_LONGS(it->pages), sizeof(long), GFP_KERNEL);
 	it->there = kmalloc(pageblock_nr_pages, GFP_KERNEL);
 	if (it->mapped && it->there) {
@@ -982,6 +1064,7 @@ static void say(struct work_struct *work)
 		say_pieces(it);
 		say_records(it);
 		say_own(it);
+		say_blocks(it);
 		say_awake();
 		say_shared();
 		say_sites();
