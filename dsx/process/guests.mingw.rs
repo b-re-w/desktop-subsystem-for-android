@@ -126,6 +126,10 @@ impl Host for ThisHost {
         0
     }
 
+    fn piece_number(pool: &Pool, piece: u64) -> Option<u64> {
+        pool.piece(piece).map(|(_, made)| made)
+    }
+
     fn piece_there(pool: &Pool, piece: u64) -> u16 {
         // What is given as a whole to be read alone is none of what the kernel's code writes.
         match pool.block().is_some_and(|block| block.all.contains(&piece)) {

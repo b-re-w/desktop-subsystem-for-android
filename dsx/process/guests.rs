@@ -50,6 +50,7 @@ use self::moves::{Claim, Moves};
 use crate::ahead::{Ahead, Counts, Mode};
 use crate::cold;
 use crate::ending::{self, Unexpected, Work};
+use crate::first_pieces::{self, FirstPieces};
 use crate::kernel::wait_of;
 use crate::named::{Named, Program};
 use crate::orders::Quiet;
@@ -134,6 +135,12 @@ pub trait Host: Send + Sync + 'static {
     /// where each would cost much more as that code first touches it. 0 on a host where nothing is gained.
     fn piece_there(_pool: &Pool, _piece: u64) -> u16 {
         0
+    }
+
+    /// The number of the piece of `pool` at `piece` ([`Process::give_piece`]), where there is one. A host
+    /// whose processes are given no pieces has none.
+    fn piece_number(_pool: &Pool, _piece: u64) -> Option<u64> {
+        None
     }
 
     /// As [`Spaces::kernel_inside`]. The processes started from here on are told where it is.
@@ -1163,6 +1170,9 @@ struct Space<H: Host> {
     renewed: Option<Arc<Mutex<Thread<H::Process>>>>,
     /// The program of the host's that the process is a run of, when it has one of its own.
     runs_from: Option<Arc<crate::named::Running>>,
+    /// How many more pieces of the kernel's memory count as those that its new process began with
+    /// ([`FirstPieces`]). None where the process was another program's before.
+    begins_with: usize,
     /// Something asks the process for something that may outlive the program in it: it answers whoever wants
     /// sockets of its. It is no other child's then ([`Spaces::leaves`]). Its threads do not count: it waits
     /// for each to be over before it says that it is empty.
@@ -2290,6 +2300,8 @@ pub struct Guests<H: Host = ThisHost> {
     not_found: AtomicU64,
     /// [`Guests::pieces_asked_for`].
     asked_for: AtomicU64,
+    /// What the next new process is given of the kernel's memory. Taken after a space.
+    first_pieces: Mutex<FirstPieces>,
     /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
     inside: AtomicBool,
     /// What each process may use of the host, by its space. `None` where nothing is refused by app.
@@ -2377,6 +2389,7 @@ impl<H: Host> Guests<H> {
             cold: Mutex::default(),
             not_found: AtomicU64::new(0),
             asked_for: AtomicU64::new(0),
+            first_pieces: Mutex::default(),
             inside: AtomicBool::new(false),
             allowed: None,
             #[cfg(feature = "settle-dump")]
@@ -3295,6 +3308,7 @@ impl<H: Host> Guests<H> {
                 .flatten()
                 .map(|(_, made)| made)
         };
+        let number = space;
         let Some(space) = self.space(space) else {
             return false;
         };
@@ -3305,9 +3319,13 @@ impl<H: Host> Guests<H> {
                 return false;
             }
             {
-                let mut space = locked(&space);
-                space.wants(from, true);
-                space.wants_beside(from);
+                let mut its = locked(&space);
+                if its.begins_with > 0 {
+                    its.begins_with -= 1;
+                    locked(&self.first_pieces).reached(number, from, piece);
+                }
+                its.wants(from, true);
+                its.wants_beside(from);
             }
             if !follow(&space, false, |_| true, |_| apply()) {
                 return false;
@@ -4459,6 +4477,7 @@ impl<H: Host> Space<H> {
             keeps_thread: false,
             renewed: None,
             runs_from: None,
+            begins_with: 0,
             outlived: false,
             leaves: None,
             state: State::Front,
@@ -4906,6 +4925,40 @@ impl<H: Host> Space<H> {
                 guest.piece_kept(at);
             }
         }
+    }
+
+    /// Has a new process be given those of `pieces`, each by where it is and its number, that are still there,
+    /// for the kernel's code in its compartment. Returns how many. Nothing is made for it, and nothing waits:
+    /// what is left out is asked for as it is wanted.
+    fn begins_with_pieces(&mut self, pieces: &[(u64, u64)]) -> usize {
+        self.in_turn(|its| {
+            let (Some(guest), Some(queue)) = (&its.guest, &its.queue) else {
+                return 0;
+            };
+            let mut given = 0;
+            for &(at, made) in pieces {
+                // The rest is for what the program does.
+                if queue.room() <= queue.capacity() / 2 {
+                    break;
+                }
+                let there = H::piece_number(&its.memory, at) == Some(made);
+                if !there || guest.has_any_piece(at) {
+                    continue;
+                }
+                if let Some(theirs) = guest.give_beside(&its.memory, at) {
+                    queue.push(Change::Give {
+                        at,
+                        handle: theirs,
+                        stays: true,
+                        there: H::piece_there(&its.memory, at),
+                    });
+                    guest.piece_named(at, queue.written());
+                    guest.piece_kept(at);
+                    given += 1;
+                }
+            }
+            given
+        })
     }
 
     /// Undoes one [`Space::wants`] of the same piece.
@@ -5674,6 +5727,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
+        {
+            let mut first = locked(&self.first_pieces);
+            gone.iter().for_each(|&(at, _)| first.gone(at));
+        }
         // Behind the pool a piece only gets another number, and the kernel goes on with the memory it is.
         let pool = self.memory.get().map_or(u64::MAX, |memory| memory.len());
         let stays = gone.iter().any(|&(at, _)| at >= pool);
@@ -6453,6 +6510,18 @@ impl<H: Host> Spaces for Guests<H> {
                         known.lets_go_of_old(&memory, freed);
                         thread
                     });
+                    if emptied.is_none() && known.inside {
+                        let pieces = locked(&self.first_pieces).next();
+                        known.begins_with = first_pieces::MOST;
+                        let given = known.begins_with_pieces(&pieces);
+                        if cfg!(feature = "settle-dump") {
+                            eprintln!(
+                                "spent: a new process begins with {given} of the kernel's pieces; {} were \
+                                 asked for so far",
+                                self.pieces_asked_for()
+                            );
+                        }
+                    }
                     let homed = self.adopt(space, &mut known, claim.as_ref());
                     let first = match emptied {
                         Some(emptied) => First::Emptied(emptied),
@@ -8254,6 +8323,11 @@ mod tests {
             THERE
         }
 
+        #[cfg(windows)]
+        fn piece_number(pool: &Pool, piece: u64) -> Option<u64> {
+            pool.piece(piece).map(|(_, made)| made)
+        }
+
         /// A file is behind the memory.
         fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
             Some((FILE, at.checked_sub(pool.len())?))
@@ -9155,6 +9229,48 @@ mod tests {
             "only the last program had it"
         );
         assert_eq!(guest.given(), [VIEW]);
+    }
+
+    /// A new process has the pieces that two before it reached for, and none that one of them alone did,
+    /// or that the kernel freed since.
+    #[test]
+    #[cfg(windows)]
+    fn x_fr33_a_new_process_has_the_pieces_that_two_before_it_began_with() {
+        let guests = Guests::with_host(PieceHost);
+        let pool = Arc::new(Pool::create(64 * VIEW).unwrap());
+        for piece in [0, 8, 16, 24, 32] {
+            pool.commit(piece * VIEW, VIEW).unwrap();
+        }
+        let _ = guests.memory.set(pool.clone());
+        let begins = |number: u64| {
+            let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+            space.queue = Some(Changes::new(pool.clone(), 0, 1));
+            space.begins_with = first_pieces::MOST;
+            let guest = Arc::new(Holder::default());
+            *locked(&guest.beside) = true;
+            space.guest = Some(guest.clone());
+            let pieces = locked(&guests.first_pieces).next();
+            let given = space.begins_with_pieces(&pieces);
+            (guests.held().spaces).insert(number, Arc::new(Mutex::new(space)));
+            (guest, given)
+        };
+        let reaches = |number, piece| {
+            // What the one before had queued is not looked at.
+            Changes::new(pool.clone(), 0, 1).take();
+            assert!(guests.gives_piece(number, piece * VIEW, &mut BTreeMap::new(), || true));
+        };
+        assert_eq!(begins(1).1, 0);
+        [8, 16, 24].into_iter().for_each(|piece| reaches(1, piece));
+        assert_eq!(begins(2).1, 0);
+        [8, 24, 32].into_iter().for_each(|piece| reaches(2, piece));
+        let (third, given) = begins(3);
+        assert_eq!((third.given(), given), (vec![8 * VIEW, 24 * VIEW], 2));
+        // They stay, as those that are asked for do.
+        third.renewed();
+        assert!(!third.piece_idle(8 * VIEW, 0));
+        let gone = pool.piece(24 * VIEW).unwrap().1;
+        guests.pieces_gone(&[(24 * VIEW, gone)]);
+        assert_eq!(begins(4).0.given(), [8 * VIEW]);
     }
 
     /// A thread reaches for one piece, and its process has those beside it with it. Nothing is made for

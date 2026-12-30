@@ -320,6 +320,8 @@ struct Process {
     /// What it lets go of in its heap is overwritten since before it had anything of a guest's
     /// ([`Start::empties`]).
     empties: bool,
+    /// One of its threads had a processor, so there was a partition.
+    ran: AtomicBool,
     /// The stacks of the threads that stay when the program is another one, but for the program's own.
     stay: Mutex<Vec<stack::Whose>>,
     /// Where the time went in which it emptied itself, in a build that says so.
@@ -782,11 +784,24 @@ impl Process {
 
     /// Has the compartment take up what came of the kernel's memory for its code, for which the lock of
     /// `space` is held: the thread that asked for it touches it next.
+    ///
+    /// Before the process's first thread had a processor there may be no partition to take it up in yet.
+    /// It is kept until then.
     fn take_up(&self, space: &mut AddressSpace) {
+        if !self.ran.load(Ordering::Acquire) && self.compartment.rests() {
+            return;
+        }
         let came = space.came();
         if !came.is_empty() && self.compartment.has_place_for_kernel() {
             // SAFETY: the lock is held, and the process was given the pieces just now.
             unsafe { inside::host::take_up(&self.compartment, &self.pool, &came) };
+        }
+    }
+
+    /// A thread of the process has a processor. What came before that is taken up, if it was not yet.
+    fn has_processor(&self) {
+        if !self.ran.swap(true, Ordering::AcqRel) {
+            self.take_up(&mut self.memory.first().0);
         }
     }
 
@@ -963,6 +978,7 @@ fn run(
         applying: Mutex::default(),
         spent: Mutex::default(),
         empties,
+        ran: AtomicBool::new(false),
         stay: Mutex::default(),
         emptyings: Mutex::default(),
         began: Mutex::default(),
@@ -1355,8 +1371,13 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             _ => {}
         }
         if let Some(seat) = seat.take() {
+            // The partition takes the host longer than this, and this needs none.
+            if matches!(reply, Reply::Enter { .. }) && !process.caught_up() {
+                process.apply_as_it_is(clock())?.tell(channel);
+            }
             let step = Instant::now();
             *running = Some(seat.thread(registers::START, registers::START)?);
+            process.has_processor();
             if let Some(steps) = steps.take() {
                 steps.say(*seated, step.elapsed());
             }
