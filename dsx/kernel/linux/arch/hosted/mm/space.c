@@ -1121,10 +1121,18 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 	return true;
 }
 
+/* The page of the file at `address`, if a program had it before. With the lock by which none is taken away. */
+static struct page *page_had(struct vm_area_struct *vma, unsigned long address)
+{
+	pgoff_t index = linear_page_index(vma, address);
+
+	return vma_is_dax(vma) ? hosted_file_page(vma->vm_file->f_mapping, index) : hosted_shown_page(vma, index);
+}
+
 /* Maps the page of the file at `address`, if a program had it before, where nothing is mapped. */
 static enum hosted_file_touch enter_cached(struct vm_area_struct *vma, unsigned long address)
 {
-	struct page *page = hosted_file_page(vma->vm_file->f_mapping, linear_page_index(vma, address));
+	struct page *page = page_had(vma, address);
 	struct vm_fault fault = { .vma = vma, .address = address };
 	vm_fault_t answer;
 
@@ -1155,9 +1163,9 @@ static unsigned long cached_down(struct vm_area_struct *vma, unsigned long at, u
 }
 
 /*
- * The pages of a system's libraries and programs are the host's own, and once a program had one the kernel knows
- * where it is without the file system: the next program's fault puts that into its tables, and into the queue of what
- * its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
+ * The pages of a system's libraries and programs are the host's own, as are those of the files that a distribution's
+ * user has (fs/pages.c). Once a program had one the kernel knows where it is without the file system: the next
+ * program's fault puts that into its tables, and into the queue of what its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
  * asked for with the program's rights as it was mapped.
  *
  * Whoever takes a page away from a file has the lock of its pages for that (file_leaves() in fs/pieces.c). A piece
@@ -1171,7 +1179,8 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	enum hosted_file_touch how;
 	struct page *page;
 
-	if (!vma->vm_file || !vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
+	if (!vma->vm_file ||
+	    (vma_is_dax(vma) ? !sb_rdonly(file_inode(vma->vm_file)->i_sb) : !hosted_shown_reads(vma)))
 		return HOSTED_FILE_NONE;
 	address &= PAGE_MASK;
 	if (userfaultfd_armed(vma) || !hosted_page_none(mm, address))
@@ -1179,7 +1188,7 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	mapping = vma->vm_file->f_mapping;
 	if (!filemap_invalidate_trylock_shared(mapping))
 		return HOSTED_FILE_REST;
-	page = hosted_file_page(mapping, linear_page_index(vma, address));
+	page = page_had(vma, address);
 	if (!page)
 		how = HOSTED_FILE_FIRST;
 	else if (!hosted_place_file(page_to_pfn(page) << PAGE_SHIFT, &name, &at) ||
