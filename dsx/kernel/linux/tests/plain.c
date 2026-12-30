@@ -739,6 +739,52 @@ static long starts(const char *path, long pieces, char letter)
 	return took + micros();
 }
 
+/* How many of the `pages` pages from `at` on, 512 at the most, are in the program's tables. */
+static long mapped_pages(const char *at, long pages)
+{
+	static word entries[512];
+	long file = MUST(open_file("/proc/self/pagemap", 0)), page, sum = 0;
+
+	CHECK(pages <= 512);
+	GIVES(call(PREAD, file, (long)entries, pages * 8, (long)at / PAGE * 8, 0, 0), pages * 8);
+	for (page = 0; page < pages; page++)
+		sum += entries[page] >> 63;
+	close_file(file);
+	return sum;
+}
+
+/*
+ * nfr4_a_program_that_goes_about_in_its_file_has_all_of_it: one that looks at a place or two of 2 MiB has the 64 KiB
+ * around each and no more. One that looks everywhere may have the rest of it at once, and finds its bytes there.
+ */
+static void goes_about(void)
+{
+	long file = MUST(open_file("/data/runc", 0)), turn, at;
+	char *whole = map(file, RUNC * PIECE, PRIVATE);
+	/* The first page of 2 MiB that are in one table. */
+	long first = (2 * MIB - ((long)whole & (2 * MIB - 1))) % (2 * MIB) / PAGE;
+	volatile char *part = whole + first * PAGE;
+
+#define HAS(page)	(part[(page) * PAGE + 9] == (char)('a' + (first + (page)) / 16 % 20))
+	CHECK(HAS(3 * 16));
+	CHECK(mapped_pages((char *)part, 512) <= 16);
+	CHECK(HAS(20 * 16));
+	CHECK(mapped_pages((char *)part, 512) <= 32);
+	for (turn = 0; turn < 32; turn++) {
+		CHECK(HAS((turn * 13 + 3) % 32 * 16));
+		if (turn == 9)
+			say_number("plain: a program looked at 10 of 32 pieces of a file, and has pages: ",
+				   mapped_pages((char *)part, 512));
+	}
+	say("\n");
+	for (at = 0; at < 512; at++)
+		CHECK(HAS(at));
+	CHECK(mapped_pages((char *)part, 512) == 512);
+#undef HAS
+	MUST(call(MUNMAP, (long)whole, RUNC * PIECE, 0, 0, 0, 0));
+	close_file(file);
+}
+
 static void make_program(const char *path, long pieces, char letter)
 {
 	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), at;
@@ -776,6 +822,7 @@ static void starts_again(void)
 	say_number("plain: runc four times and the shim three, each a process of its own, in ", first);
 	say_number(" us the first time and in ", least);
 	say(" us after that\n");
+	goes_about();
 
 	/* A write is there for the next one, and so is an end that moved. */
 	file = MUST(open_file("/data/shim", READ_WRITE));

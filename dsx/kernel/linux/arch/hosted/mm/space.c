@@ -1163,10 +1163,48 @@ static unsigned long cached_down(struct vm_area_struct *vma, unsigned long at, u
 }
 
 /*
+ * Whether the program uses the file from `low` to `high`, in one table, all over: it has a page of one in four of the
+ * pieces there that the host shows, or more. Then at most three times as much is mapped for nothing as is used.
+ */
+static bool goes_about(struct vm_area_struct *vma, unsigned long low, unsigned long high)
+{
+	unsigned int has = 0, shown = 0;
+	unsigned long at;
+
+	for (at = low; at < high; at = ALIGN(at + 1, AROUND)) {
+		has += !hosted_page_none(vma->vm_mm, at);
+		shown += page_had(vma, at) != NULL;
+	}
+	return has * 4 >= shown;
+}
+
+/* Maps all that some program had from `low` to `high`, and has the host told of each part without a gap. */
+static void enter_all(struct vm_area_struct *vma, unsigned long low, unsigned long high)
+{
+	unsigned long from, bytes = 0;
+
+	while (low < high) {
+		from = low;
+		low = cached_up(vma, from, high);
+		if (low > from)
+			sync(vma->vm_mm, from, low, HOSTED_SPENT_FAULT, false);
+		bytes += low - from;
+		/* No program had this piece. */
+		if (low < high)
+			low = ALIGN(low + 1, AROUND);
+	}
+	hosted_spent_further(bytes);
+}
+
+/*
  * The pages of a system's libraries and programs are the host's own, as are those of the files that a distribution's
  * user has (fs/pages.c). Once a program had one the kernel knows where it is without the file system: the next
  * program's fault puts that into its tables, and into the queue of what its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
  * asked for with the program's rights as it was mapped.
+ *
+ * A plain file's program that goes about in it has the rest of the 2 MiB with it, as each piece would be a way out of the
+ * compartment. That takes no memory: the table is there, and so is the piece. Not so for a system's files, whose pieces
+ * go when no program has a page of them: what is mapped for nothing would keep them.
  *
  * Whoever takes a page away from a file has the lock of its pages for that (file_leaves() in fs/pieces.c). A piece
  * that the file has a page of does not go, so nothing else has to be held.
@@ -1203,6 +1241,15 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	/* Without a gap, so that the host is told of nothing that is not there. */
 	high = cached_up(vma, address + PAGE_SIZE, end);
 	low = cached_down(vma, address, start);
+	if (!vma_is_dax(vma) && low == start && high == end) {
+		from = max(ALIGN_DOWN(address, TOGETHER), vma->vm_start);
+		to = min3(ALIGN_DOWN(address, TOGETHER) + TOGETHER, vma->vm_end,
+			  vma->vm_start + (vma_data_pages(vma) << PAGE_SHIFT));
+		if (goes_about(vma, from, to)) {
+			enter_all(vma, from, to);
+			goto out;
+		}
+	}
 	if (low == start && high == end) {
 		further(vma, address, &from, &to);
 		if (to > end)
