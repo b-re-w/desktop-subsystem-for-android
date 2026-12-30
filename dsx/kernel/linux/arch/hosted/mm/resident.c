@@ -56,7 +56,6 @@
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
-#include <asm/change_queue.h>
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
@@ -64,6 +63,9 @@
 #include <asm/processor.h>
 #include <asm/sections.h>
 #include <asm/tlbflush.h>
+
+#define HOSTED_OWNERS_CODE
+#include <asm/change_queue.h>
 
 #include "../fs/places.h"
 #include "../../../fs/kernfs/kernfs-internal.h"
