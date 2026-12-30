@@ -238,6 +238,12 @@ endif
 # The kernel's own threads share one record of what signals do, in kernel/handlers.c.
 LDFLAGS_vmlinux += --wrap=kernel_thread --wrap=kernel_sigaction
 
+# The files of SELinux's permissions are made as somebody asks for one, in security/permissions.c.
+ifdef CONFIG_SECURITY_SELINUX
+LDFLAGS_vmlinux += --wrap=security_get_classes --wrap=security_get_permissions --wrap=d_exchange \
+		   --wrap=simple_recursive_removal
+endif
+
 # The memory programs are told of is the host's, which counts the memory of every guest process:
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
