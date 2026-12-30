@@ -156,9 +156,13 @@ fn controls() -> u64 {
     offered() & CONTROLS
 }
 
-/// The first word of the features that the hypervisor has for a partition, or none.
-fn offered() -> u64 {
-    static HAS: OnceLock<u64> = OnceLock::new();
+/// What a processor says of its buffers when they hand on nothing (MDS_NO and TAA_NO, and SBDR_SSDP_NO,
+/// FBSDP_NO and PSDP_NO in the second word), as a partition has it without asking.
+const BUFFERS_APART: [u64; 2] = [1 << 59 | 1 << 61, 1 << 25 | 1 << 26 | 1 << 27];
+
+/// The features that the hypervisor has for a partition, or none.
+fn features_offered() -> [u64; 2] {
+    static HAS: OnceLock<[u64; 2]> = OnceLock::new();
     *HAS.get_or_init(|| {
         let mut has = Features::default();
         let mut written = 0u32;
@@ -172,11 +176,16 @@ fn offered() -> u64 {
             )
         };
         if code < 0 {
-            0
+            [0; 2]
         } else {
-            has.features[0]
+            has.features
         }
     })
+}
+
+/// The first word of them.
+fn offered() -> u64 {
+    features_offered()[0]
 }
 
 /// What SPEC_CTRL has on each processor of a partition for as long as there is one: the control that may
@@ -239,6 +248,7 @@ pub fn defences() -> crate::defences::Defences {
             keeps_apart,
             has & IBRS != 0,
             offered() & REFUSES_FIRST != 0,
+            (features_offered().iter().zip(BUFFERS_APART)).all(|(has, all)| has & all == all),
         ])
     })
 }
