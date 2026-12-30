@@ -83,10 +83,10 @@ struct hosted_links {
 	/* What is added to an address in the file for where it is. */
 	unsigned long moved;
 	struct place tables[TABLES];
-	/* Where they begin. */
-	unsigned long starts[TABLES];
 	/* How many writes were as the tables say. */
 	unsigned int followed;
+	/* Something of it went from the program's memory since: what is there now may be another file, or the same anew. */
+	bool gone;
 };
 
 /* Pages that came with another one, and with how many. */
@@ -229,8 +229,6 @@ static void tables(struct hosted_links *links, unsigned long at, unsigned long c
 	}
 	links->tables[PACKED] = table(links, packed, packed_length, sizeof(u64));
 	links->tables[PLAIN] = table(links, plain, plain_length, sizeof(Elf64_Rela));
-	links->starts[PACKED] = links->tables[PACKED].at;
-	links->starts[PLAIN] = links->tables[PLAIN].at;
 }
 
 /*
@@ -243,11 +241,12 @@ static void begin(struct hosted_links *links, struct vm_area_struct *vma, unsign
 	Elf64_Ehdr head;
 	unsigned int at;
 
+	/* First: what goes from here on is told of again. */
+	WRITE_ONCE(links->gone, false);
 	WRITE_ONCE(links->low, low ?: vma->vm_start);
 	WRITE_ONCE(links->high, vma->vm_end);
 	WRITE_ONCE(links->inode, file_inode(vma->vm_file));
 	memset(links->tables, 0, sizeof(links->tables));
-	memset(links->starts, 0, sizeof(links->starts));
 	links->moved = 0;
 	links->followed = 0;
 	if (!low || !reads(&head, low, sizeof(head)) || memcmp(head.e_ident, ELFMAG, SELFMAG) ||
@@ -388,29 +387,10 @@ static unsigned int more(struct hosted_links *links, struct part *part, unsigned
 	return 0;
 }
 
-/*
- * Whether the file was mapped again where it was: the first page that a table has written is none of the program's
- * own, though the linker had come past it.
- */
-static bool is_anew(const struct hosted_links *links, struct part *part, struct mm_struct *mm)
-{
-	int which;
-
-	for (which = 0; which < TABLES; which++) {
-		struct place place = { .at = links->starts[which], .end = links->tables[which].end };
-		unsigned long address;
-
-		if (place.at != links->tables[which].at && next(links, &place, which == PACKED, part, &address) &&
-		    !is_copied(mm, address))
-			return true;
-	}
-	return false;
-}
-
 /* Whether `page` is one of what is written to now. */
 static bool is_there(const struct hosted_links *links, const struct vm_area_struct *vma, unsigned long page)
 {
-	return page >= READ_ONCE(links->low) && page < READ_ONCE(links->high) &&
+	return !READ_ONCE(links->gone) && page >= READ_ONCE(links->low) && page < READ_ONCE(links->high) &&
 	       READ_ONCE(links->inode) == file_inode(vma->vm_file);
 }
 
@@ -437,20 +417,34 @@ void hosted_links_end(struct mm_struct *mm)
 	mm->context.links = NULL;
 }
 
+/*
+ * No lock is taken, as the caller may have that of a table. Whoever unmaps something has the address space for itself,
+ * so no write is looked at meanwhile. Where only the pages go, a write beside that has a page copied less or more.
+ */
+void hosted_links_gone(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct hosted_links *links = READ_ONCE(mm->context.links);
+
+	if (links && start < READ_ONCE(links->high) && end > READ_ONCE(links->low))
+		WRITE_ONCE(links->gone, true);
+}
+
 void hosted_links_written(struct vm_area_struct *vma, unsigned long address)
 {
 	unsigned long page = address & PAGE_MASK, pages[HOSTED_LINKS_MOST], low = 0;
 	struct mm_struct *mm = vma->vm_mm;
 	struct part part = {};
 	struct hosted_links *links;
-	unsigned int found;
+	unsigned int found = 0;
+	bool looked;
 
 	if (mm != current->mm || !is_own(vma))
 		return;
 	links = links_of(mm);
 	if (!links)
 		return;
-	if (!is_there(links, vma, page)) {
+	looked = !is_there(links, vma, page);
+	if (looked) {
 		low = begins(vma);
 		/* A linker read the first page by a call, and may not have touched it where it is in memory. */
 		if (low && hosted_page_none(mm, low)) {
@@ -461,15 +455,11 @@ void hosted_links_written(struct vm_area_struct *vma, unsigned long address)
 		}
 	}
 	spin_lock(&links->lock);
-	/* Another thread may have begun with one meanwhile, and this one's is another. */
-	if (!is_there(links, vma, page))
+	/* Another thread may have begun with another one meanwhile. This one's begins with its next write then. */
+	if (looked && !is_there(links, vma, page))
 		begin(links, vma, low);
-	found = more(links, &part, page, mm, pages);
-	if (!found && links->followed && is_anew(links, &part, mm)) {
-		part = (struct part){};
-		begin(links, vma, links->low);
+	if (is_there(links, vma, page))
 		found = more(links, &part, page, mm, pages);
-	}
 	spin_unlock(&links->lock);
 	if (!found)
 		return;

@@ -536,6 +536,8 @@ static void is_misled(unsigned int wrong)
 /*
  * nfr4_the_pages_that_a_linker_writes_come_before_it_writes_there: with a table that the kernel knows, pages are
  * there before they are written, and none that is not written. A file without one has a page copied for each write.
+ * All of them are one file that is made anew and mapped where it was before, so what the kernel knew of the one there,
+ * also that it had no table, is not to be taken for what it is now. Each is loaded twice for that.
  */
 static void is_loaded(void)
 {
@@ -552,12 +554,17 @@ static void is_loaded(void)
 
 			/* Without a table, with one, with a packed one, and with one that has Android's number. */
 			file = make_loaded("/data/loaded", count, packed, turn != 0);
-			took[turn] = loads(file, count, packed, &early);
-			took[turn] = loads(file, count, packed, &early);
-			if (!turn)
-				GIVES(early, 0);
-			else
-				CHECK(early > 0);
+			for (int again = 0; again < 2; again++) {
+				took[turn] = loads(file, count, packed, &early);
+				if ((early > 0) == (turn > 0))
+					continue;
+				say_number("plain: pages that came early: ", early);
+				say_number(", of ", count);
+				say_number(", file ", turn);
+				say_number(", loaded before ", again);
+				say(" times\n");
+				CHECK(0);
+			}
 			close_file(file);
 		}
 		say_number("plain: a linker writes to ", count);
