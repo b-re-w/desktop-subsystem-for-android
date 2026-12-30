@@ -25,6 +25,7 @@
  * pipe.
  */
 
+#include <linux/bitmap.h>
 #include <linux/cacheflush.h>
 #include <linux/compiler.h>
 #include <linux/file.h>
@@ -582,12 +583,50 @@ static bool left_alone(struct page *page, int order, unsigned long at, unsigned 
  * (hosted_apart()). Nothing is set apart: a block is the kernel's for as long as it uses any of it.
  */
 bool hosted_wide __read_mostly;
+/* Which blocks the host has as one piece, a bit each. One stays set until all of the block went back. */
+static unsigned long *wide_blocks __read_mostly;
+static bool wide_asked __initdata;
 
 static int __init wide_ask(char *what)
 {
-	return !kstrtobool(what, &hosted_wide);
+	return !kstrtobool(what, &wide_asked);
 }
 __setup("hosted_wide=", wide_ask);
+
+static int __init wide_begins(void)
+{
+	/* A host that has all memory there gives no pieces. */
+	if (!wide_asked || !hosted_host->memory_ready)
+		return 0;
+	wide_blocks = bitmap_zalloc(DIV_ROUND_UP(hosted_host->memory_size, SZ_2M), GFP_KERNEL);
+	if (!wide_blocks)
+		return -ENOMEM;
+	/* Whoever sees it on finds the bits. */
+	smp_store_release(&hosted_wide, true);
+	return 0;
+}
+early_initcall(wide_begins);
+
+/*
+ * Whether a process that is given the page's 64 KiB may get the 2 MiB around it with them. Who maps such a page in a
+ * program has the host do it (hosted_space_mapped()), and does not in the process alone: the host takes the piece
+ * from every process then.
+ */
+bool hosted_is_wide(const struct page *page)
+{
+	return smp_load_acquire(&hosted_wide) && wide_blocks &&
+	       test_bit(page_to_phys(page) / SZ_2M, wide_blocks);
+}
+
+void hosted_wide_goes(unsigned long at, unsigned long length)
+{
+	unsigned long block;
+
+	if (!wide_blocks)
+		return;
+	for (block = ALIGN(at, SZ_2M); block + SZ_2M <= at + length; block += SZ_2M)
+		clear_bit(block / SZ_2M, wide_blocks);
+}
 
 static void ask_wide(const struct page *page, unsigned long at, unsigned long length)
 {
@@ -599,9 +638,14 @@ static void ask_wide(const struct page *page, unsigned long at, unsigned long le
 	BUILD_BUG_ON(SZ_2M >> HOSTED_READY_SHIFT != 32);
 	if (get_pageblock_migratetype(page) != MIGRATE_UNMOVABLE)
 		return;
-	for (block = ALIGN_DOWN(at, SZ_2M); block < at + length; block += SZ_2M)
-		if (!READ_ONCE(ready[block / SZ_2M]))
-			hosted_host->memory_wide(block);
+	for (block = ALIGN_DOWN(at, SZ_2M); block < at + length; block += SZ_2M) {
+		if (READ_ONCE(ready[block / SZ_2M]))
+			continue;
+		/* Before the host has it as one, so that nobody finds it one and unmarked. */
+		set_bit(block / SZ_2M, wide_blocks);
+		if (!hosted_host->memory_wide(block))
+			clear_bit(block / SZ_2M, wide_blocks);
+	}
 }
 
 /*
@@ -630,7 +674,7 @@ void arch_alloc_page(struct page *page, int order)
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
 		if (!test_bit(part, ready) || hosted_test_refuses()) {
-			if (READ_ONCE(hosted_wide))
+			if (smp_load_acquire(&hosted_wide) && wide_blocks)
 				ask_wide(page, at, length);
 			if (!hosted_commit(at, length))
 				set_page_private(page, HOSTED_REFUSED);

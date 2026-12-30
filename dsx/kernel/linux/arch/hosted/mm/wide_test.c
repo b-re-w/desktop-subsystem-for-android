@@ -33,6 +33,8 @@ static const char *__init blocks(void)
 	for (at = 0; at < PAGES; at++) {
 		if (get_pageblock_migratetype(mine[at]) == MIGRATE_MOVABLE)
 			return "the kernel's own page is in a block of programs'";
+		if (hosted_is_wide(theirs[at]))
+			return "a page for a program is in a piece of 2 MiB";
 		if (get_pageblock_migratetype(theirs[at]) != MIGRATE_MOVABLE)
 			return "a page for a program is in a block of the kernel's own";
 	}

@@ -36,6 +36,12 @@ static inline gfp_t hosted_apart(gfp_t gfp)
 	return gfp;
 }
 
+struct page;
+/* Whether the page is in memory that guest processes are given 2 MiB of at a time (mm/own.c). */
+bool hosted_is_wide(const struct page *page);
+/* The host has the `length` bytes from byte `at` back. */
+void hosted_wide_goes(unsigned long at, unsigned long length);
+
 /* Has the memory of the pages of records from `address` be there, for mm/records.c, the same way. */
 bool hosted_commit_records(unsigned long address, unsigned long length);
 

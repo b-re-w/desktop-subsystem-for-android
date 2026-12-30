@@ -157,6 +157,7 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	for_each_sg(list, one, count, at) {
 		if (!free[at].result)
 			break;
+		hosted_wide_goes(sg_phys(one), one->length);
 		hosted_records_give_back(sg_page(one), get_order(one->length));
 		atomic_long_inc(&calls);
 		atomic_long_add(one->length >> PAGE_SHIFT, &given);
