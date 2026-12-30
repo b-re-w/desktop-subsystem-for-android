@@ -277,6 +277,50 @@ static bool __init gives_up(void)
 	return only_looks && waits;
 }
 
+/*
+ * nfr4_who_stands_in_a_row_waits_awake_while_the_one_before_does
+ *
+ * Another processor waits awake itself. Who waits behind it does so for as long as that one does.
+ */
+static int looks_on(void *looks)
+{
+	while (!kthread_should_stop()) {
+		/* It never waits for this one: nobody but this task looks at it. */
+		(void)vcpu_is_preempted(raw_smp_processor_id());
+		WRITE_ONCE(*(bool *)looks, true);
+		cpu_relax();
+		cond_resched();
+	}
+	return 0;
+}
+
+static bool __init waits_in_a_row(void)
+{
+	unsigned int cpu, looks, tries;
+	struct task_struct *before;
+	bool stays = false, begun = false;
+
+	cpu = cpumask_any_but(cpu_online_mask, raw_smp_processor_id());
+	if (cpu >= nr_cpu_ids)
+		return true;
+	before = kthread_create_on_cpu(looks_on, &begun, cpu, "hosted_looks/%u");
+	if (IS_ERR(before))
+		return false;
+	wake_up_process(before);
+	while (!READ_ONCE(begun))
+		cond_resched();
+	/* The host may keep the other one from running for a while. */
+	for (tries = 0; tries < 20 && !stays; tries++) {
+		preempt_disable();
+		for (looks = 0; !vcpu_is_preempted(cpu) && looks < 4 * HOSTED_OWNER_LOOKS; looks++)
+			cpu_relax();
+		stays = looks == 4 * HOSTED_OWNER_LOOKS;
+		preempt_enable();
+	}
+	kthread_stop(before);
+	return stays;
+}
+
 static int __init lock_wait_test(void)
 {
 	bool found = finds_the_holder();
@@ -319,6 +363,8 @@ static int __init lock_wait_test(void)
 		wrong = "who slept for a lock of tasks did not find who has it";
 	else if (!gives_up())
 		wrong = "who waits awake for a holder gives up at once, or never";
+	else if (!waits_in_a_row())
+		wrong = "who waits behind one that waits awake goes to sleep all the same";
 	cost();
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
 		wrong ? "FAILED" : "PASSED", wrong ?: "each had its turns", turns,
