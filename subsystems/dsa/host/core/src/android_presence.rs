@@ -727,9 +727,40 @@ pub fn follow_in_background(
         })
 }
 
+/// Says when Android begins to rest: once for each rest, however often its state is seen.
+///
+/// What a program filled while Android was used (its start, its windows) is then given back, and stays
+/// away until something happens again.
+#[derive(Debug, Default)]
+pub struct RestBegins {
+    rests: bool,
+}
+
+impl RestBegins {
+    /// Whether `state` is the first of a rest.
+    pub fn seen(&mut self, state: SessionState) -> bool {
+        let rests = matches!(state, SessionState::Dozing | SessionState::Frozen);
+        !std::mem::replace(&mut self.rests, rests) && rests
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr1_a_rest_begins_once_until_android_is_used_again() {
+        use SessionState::{Active, Dozing, Frozen, Starting, Stopped};
+        let mut begins = RestBegins::default();
+        let states = [
+            Starting, Active, Dozing, Dozing, Frozen, Active, Dozing, Stopped, Stopped,
+        ];
+        let said: Vec<bool> = states.map(|state| begins.seen(state)).into();
+        assert_eq!(
+            said,
+            [false, false, true, false, false, false, true, false, false]
+        );
+    }
 
     const LINGER: Duration = Duration::from_secs(10);
 
