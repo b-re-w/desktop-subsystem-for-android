@@ -144,10 +144,16 @@ struct hosted_queue {
 	 * How often a thread of the process began to run in the compartment, and how often one was done with that:
 	 * the host counts both. And how often the kernel's code took something from the process's tables there by
 	 * itself, for a thread that was not in there then: its processor forgets the tables before it runs again. The
-	 * host counts nobody where the kernel's code has no way to the tables. The last word is the kernel's: how many
+	 * host counts nobody where the kernel's code has no way to the tables. The next is the kernel's: how many
 	 * pages the process is to give back that no thread leaves the compartment for (hosted_queue_gone()).
 	 */
-	unsigned long entered, left, took, owed;
+	unsigned long entered, left, took;
+	unsigned int owed;
+	/*
+	 * How many calls may have filled a new page in the process that its tables do not have yet: it gives no page
+	 * back meanwhile that it only had memory ready for (HOSTED_CHANGE_FILLED).
+	 */
+	unsigned int fills;
 	/*
 	 * Files of the host's that the process has a handle of, to read them: what the kernel called each as it had
 	 * the host show it (file_show), and the process's handle. A place with no name is free. The host writes them
@@ -232,6 +238,11 @@ bool hosted_entry_written(unsigned long guest);
 bool hosted_entry_unwritten(unsigned long guest);
 /* As that: has the program's tables have nothing for `guest`. */
 bool hosted_entry_taken(unsigned long guest);
+/*
+ * In the compartment: has every processor of it forget the tables, wherever it runs, and returns once each has. False
+ * where that cannot be done here. With `asks` it only says whether it can.
+ */
+bool hosted_entries_forgotten(bool asks);
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
@@ -722,49 +733,71 @@ HOSTED_INLINE bool hosted_queue_range(struct hosted_queue *queue, unsigned long 
 #define HOSTED_QUEUE_ENTRIES	512
 
 /*
- * Whether no thread is in the compartment but this one. One that begins to run after this looked finds what was
- * counted in `took` before, and its processor forgets the tables first.
+ * How many threads are in the compartment, this one among them. The host's thread that has some entries out of the
+ * tables for a while counts as more than a processor's number: nobody may take entries then.
  */
-HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
+#define HOSTED_QUEUE_HIDES	(1UL << 32)
+HOSTED_STATIC unsigned long hosted_queue_there(const struct hosted_queue *queue)
 {
 	unsigned long left = __atomic_load_n(&queue->left, __ATOMIC_ACQUIRE);
 
-	return __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) - left == 1;
+	return __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) - left;
 }
 
 /*
- * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(), where this thread is the only one in the
- * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this
- * processor forget them before anybody uses the program's memory. False when the process has to do it. Where some
- * entries were changed all the same, it finds in `took` that its processors have to forget them, and it hears of
- * those that are gone: it counts what is in its tables.
+ * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(): the kernel's code changes the entries
+ * itself, and the process notes that later. Once for all of them each processor of the compartment forgets the
+ * tables.
+ *
+ * Where this thread is the only one in there, no other is told: one that begins to run after this looked finds what
+ * was counted in `took` before, and its processor forgets the tables first. This one's is the caller's to have
+ * forget (`alone`), before anybody uses the program's memory.
+ *
+ * False when the process has to do it. It takes the entries that are left, and finds in `took` that its processors
+ * have to forget.
  */
 HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
-				      unsigned long pages, bool all)
+				      unsigned long pages, bool all, bool *alone)
 {
-	unsigned long written, applied, at = 0;
+	unsigned long written, applied, there, hides, at = 0;
 	bool done = 0;
 
+	*alone = 0;
 	if (pages > HOSTED_QUEUE_ENTRIES)
 		return 0;
 	hosted_lock_take(&queue->turn, hosted_lock_me);
 	written = HOSTED_LOAD(queue->written);
 	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
-	/* As in hosted_queue_at_once(). */
+	hides = __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) / HOSTED_QUEUE_HIDES;
+	there = hosted_queue_there(queue);
+	/* As in hosted_queue_at_once(). Where the host counts nobody, not even this one is there. */
 	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
 	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
-	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && hosted_queue_alone(queue)) {
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && there && there < HOSTED_QUEUE_HIDES &&
+	    (there == 1 || hosted_entries_forgotten(1))) {
 		while (at < pages && (all ? hosted_entry_taken(guest + (at << PAGE_SHIFT)) :
 					    hosted_entry_unwritten(guest + (at << PAGE_SHIFT))))
 			at++;
-		/* Written as a value, by whoever has the lock alone. */
-		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
-		hosted_lock_barrier();
-		done = at == pages && hosted_queue_alone(queue);
-		if (done || (all && at))
-			hosted_queue_put(queue, written, guest, at, 0,
+		if (at == pages && there == 1) {
+			/* Written as a value, by whoever has the lock alone. */
+			HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
+			hosted_lock_barrier();
+			there = hosted_queue_there(queue);
+			*alone = there == 1;
+			done = there == 1;
+		}
+		/* One that came is told as those that were there. */
+		if (!done && at == pages && there < HOSTED_QUEUE_HIDES)
+			done = hosted_entries_forgotten(0);
+		/* What was out of the tables for a while looked as if it was gone, and came back. */
+		if (__atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) / HOSTED_QUEUE_HIDES != hides)
+			done = *alone = 0;
+		if (done)
+			hosted_queue_put(queue, written, guest, pages, 0,
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
 						 HOSTED_CHANGE_NOTED);
+		else
+			HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
 	}
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;

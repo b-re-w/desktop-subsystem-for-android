@@ -934,7 +934,7 @@ struct hosted_host {
 	void (*census_done)(const unsigned long *figures, unsigned long count);
 	/*
 	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
-	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * begins, or another HOSTED_STATE_*. The host gives its process the priority
 	 * that goes with it. The kernel calls it once for each change, also before the process has a
 	 * thread, and holds locks meanwhile: the host only sets it.
 	 */
@@ -1471,6 +1471,13 @@ struct hosted_host {
 	 */
 	unsigned long memory_waits;
 	unsigned long (*memory_aside)(unsigned long *calls, unsigned long count, unsigned long *done, unsigned long task);
+	/*
+	 * 1 where the thread of a program that sleeps in its compartment may wait there in the place of its processor. In
+	 * the words of timer_asks where a processor says that it sleeps it writes 2 then, and who rings that thread writes 3.
+	 * hosted_ring takes as many numbers more, for the threads that carry the processors, and one behind those for
+	 * who keeps the timers' time: with a time in a word of timer_asks that is before the first word's.
+	 */
+	unsigned long carries;
 };
 
 #endif

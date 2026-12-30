@@ -61,6 +61,7 @@
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/processor.h>
+#include <asm/report.h>
 #include <asm/state.h>
 #include <asm/tlb.h>
 #include <asm/tlbflush.h>
@@ -817,20 +818,22 @@ void __wrap_zap_page_range_single_batched(struct mmu_gather *tlb, struct vm_area
 	left_behind(tlb, left, count);
 }
 
-/* How many pages of its walks the process of `mm` may not have used, at most. */
+/* How many pages of its walks and of its piece the process of `mm` may not have used, at most. */
 static unsigned long not_known(struct mm_struct *mm)
 {
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
+	/* The host has memory for what is left of a piece where the process used up one before (mm/own.c). */
+	unsigned long room = READ_ONCE(mm->context.room_used) ? READ_ONCE(mm->context.room_left) : 0;
 	unsigned long bytes = 0;
 	unsigned int at;
 
 	if (!walks)
-		return 0;
+		return room;
 	spin_lock(&walks->lock);
 	for (at = 0; at < ARRAY_SIZE(walks->walks); at++)
 		bytes += walks->walks[at].next - walks->walks[at].unused;
 	spin_unlock(&walks->lock);
-	return bytes >> PAGE_SHIFT;
+	return (bytes >> PAGE_SHIFT) + room;
 }
 
 /* Calls `act` for the address space of each process of the guest that has walks, and adds what it says. */
@@ -868,8 +871,8 @@ static unsigned long each_process(unsigned long (*act)(struct mm_struct *mm))
 	}
 }
 
-/* Whether the processes in front are to let go too. */
-static bool of_all;
+/* Who is to let go: all processes, those that are not in front, and all if they have enough of it. */
+static bool of_all, of_behind, of_enough;
 
 static unsigned long rests(struct mm_struct *mm)
 {
@@ -886,10 +889,17 @@ static unsigned long lets_go(struct mm_struct *mm)
 
 static void rest(struct work_struct *work)
 {
+	bool all = xchg(&of_all, false), behind = xchg(&of_behind, false);
+	unsigned long unused = each_process(not_known);
+
+	if (xchg(&of_enough, false) && unused >= hosted_shortage_worth())
+		all = true;
+	if (!all && !behind)
+		return;
 	/* New pages are held by the lists of the processors that brought them, and one that is held stays. */
-	if (each_process(not_known))
+	if (unused)
 		lru_add_drain_all();
-	each_process(xchg(&of_all, false) ? lets_go : rests);
+	each_process(all ? lets_go : rests);
 }
 
 static DECLARE_WORK(resting, rest);
@@ -900,12 +910,14 @@ void hosted_walks_rest(struct mm_struct *mm)
 	unsigned int at;
 
 	if (READ_ONCE(mm->context.room_left)) {
+		WRITE_ONCE(of_behind, true);
 		queue_work(system_unbound_wq, &resting);
 		return;
 	}
 	/* Most have nothing to let go of. What is about to come is the next word's. */
 	for (at = 0; walks && at < ARRAY_SIZE(walks->walks); at++) {
 		if (READ_ONCE(walks->walks[at].next) != READ_ONCE(walks->walks[at].unused)) {
+			WRITE_ONCE(of_behind, true);
 			queue_work(system_unbound_wq, &resting);
 			return;
 		}
@@ -915,6 +927,12 @@ void hosted_walks_rest(struct mm_struct *mm)
 void hosted_walks_let_go(void)
 {
 	WRITE_ONCE(of_all, true);
+	queue_work(system_unbound_wq, &resting);
+}
+
+void hosted_walks_shortage(void)
+{
+	WRITE_ONCE(of_enough, true);
 	queue_work(system_unbound_wq, &resting);
 }
 

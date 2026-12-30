@@ -116,6 +116,8 @@ pub struct AddressSpace {
     runs: Runs,
     // The views of files that pages are attached from, each with how many.
     views: BTreeMap<ViewKey, (View, u64)>,
+    /// The piece of the process's own memory that has memory ready for pages the kernel's code attaches next.
+    filled: Option<u64>,
     // What was attached went, or may be written no more, and no thread was told yet either.
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
@@ -136,6 +138,11 @@ pub struct AddressSpace {
     // ([`AddressSpace::came`]).
     #[cfg(windows)]
     came: Vec<(u64, u16)>,
+    // The pieces that the program had a page of that it might write, or that a page of its own was brought
+    // to: something of the program's may be there also once nothing is attached, and once the process goes on
+    // with another program. Until the piece goes ([`AddressSpace::empty`]).
+    #[cfg(windows)]
+    wrote: BTreeSet<u64>,
 }
 
 /// The places for a process's own pages, made before its address space (macOS).
@@ -176,10 +183,13 @@ impl AddressSpace {
             stay: BTreeSet::new(),
             #[cfg(windows)]
             came: Vec::new(),
+            #[cfg(windows)]
+            wrote: BTreeSet::new(),
             pool,
             own,
             runs: Runs::default(),
             views: BTreeMap::new(),
+            filled: None,
             left: false,
             refused: false,
             copied: None,
@@ -284,6 +294,14 @@ impl AddressSpace {
     fn look_at(&mut self, at: u64, len: u64) {
         let pieces = (at - at % VIEW..at + len).step_by(VIEW as usize);
         self.changed.extend(pieces);
+    }
+
+    /// Notes that the `len` bytes of the pool from `at` have something of the program's from here on.
+    #[cfg(windows)]
+    fn writes(&mut self, at: u64, len: u64) {
+        for piece in (at - at % VIEW..at + len).step_by(VIEW as usize) {
+            self.wrote.insert(piece);
+        }
     }
 
     /// Attaches `run`, whose views are there.
@@ -664,6 +682,8 @@ impl AddressSpace {
                     #[cfg(windows)]
                     self.stay.remove(&at);
                     #[cfg(windows)]
+                    self.wrote.remove(&at);
+                    #[cfg(windows)]
                     self.came.retain(|one| one.0 != at);
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
@@ -751,7 +771,10 @@ impl AddressSpace {
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
             match one.whole {
-                Some(fill) if there => to.has_room(one.guest, fill),
+                Some(fill) if there => {
+                    self.fills(one.run.at, fill);
+                    to.has_room(one.guest, fill);
+                }
                 Some(fill) => self.make_whole(to, one.guest, one.run.at, fill)?,
                 None => {}
             }
@@ -882,7 +905,10 @@ impl AddressSpace {
         }
         // A piece may have been given for the copy alone.
         #[cfg(windows)]
-        self.look_at(at, len);
+        {
+            self.look_at(at, len);
+            self.writes(at, len);
+        }
         Ok(())
     }
 
@@ -968,7 +994,13 @@ impl AddressSpace {
         }
         for (start, run) in differing {
             match run.from {
-                Source::Pool => {}
+                Source::Pool =>
+                {
+                    #[cfg(windows)]
+                    if run.access.write {
+                        self.writes(run.at, run.pages * PAGE);
+                    }
+                }
                 Source::Own => {
                     // A page may be there again at a place where one went: every thread forgot the
                     // way to that one before it went ([`AddressSpace::drop_own`]).
@@ -1080,8 +1112,55 @@ impl AddressSpace {
             Err(why) if is_refusal(&why) => {}
             done => {
                 done?;
+                self.fills(at, fill);
                 to.has_room(guest, fill);
             }
+        }
+        Ok(())
+    }
+
+    /// The process has memory ready for the pages behind the one at `at` of its own memory, with `fill`.
+    fn fills(&mut self, at: u64, fill: bool) {
+        if fill {
+            self.filled = Some(at - at % WHOLE);
+        }
+    }
+
+    /// Gives the host back what the process has memory ready for and nothing attached from, and has it promise that
+    /// anew: the kernel's code goes on to attach these pages. For a process whose code does not run and cannot begin
+    /// to meanwhile, that applied all `changes`. Those pages are zeros, before and after.
+    ///
+    /// The host could give the promise to somebody else in between, if it has none left. Then this fails, and the
+    /// process cannot go on.
+    #[cfg(windows)]
+    pub fn unfill(&mut self, changes: &Changes) -> std::io::Result<()> {
+        if changes.applied() != changes.written() || changes.fills() {
+            return Ok(());
+        }
+        let (Some(first), Some(own)) = (self.filled.take(), &self.own) else {
+            return Ok(());
+        };
+        let end = (first + WHOLE).min(self.pool.len());
+        if !crate::refusal::has_room(end - first) {
+            return Ok(());
+        }
+        let mut there = [false; (WHOLE / PAGE) as usize];
+        for (_, run) in self.runs.all().filter(|(_, run)| run.from == Source::Own) {
+            for at in (run.at..run.at + run.pages * PAGE).step_by(PAGE as usize) {
+                if (first..end).contains(&at) {
+                    there[((at - first) / PAGE) as usize] = true;
+                }
+            }
+        }
+        let mut unused = Gone::default();
+        for at in (first..end).step_by(PAGE as usize) {
+            if !there[((at - first) / PAGE) as usize] {
+                unused.add(at, PAGE);
+            }
+        }
+        for (at, len) in unused.all() {
+            own.drop_pages(at, len)?;
+            own.have(at, len)?;
         }
         Ok(())
     }
@@ -1197,6 +1276,7 @@ impl AddressSpace {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
         self.in_pieces.clear();
+        self.filled = None;
         self.idle(to, &of_pool)?;
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]
@@ -1204,7 +1284,11 @@ impl AddressSpace {
         let views = std::mem::take(&mut self.views).into_iter();
         unview(to, views.map(|(key, (view, _))| (key, view)))?;
         if let Some(own) = &self.own {
+            // On macOS other memory comes to the same addresses.
+            #[cfg(target_os = "macos")]
             to.release(own.memory())?;
+            #[cfg(not(target_os = "macos"))]
+            to.empties(own.memory())?;
             own.empty()?;
         }
         Ok(())
@@ -1219,26 +1303,57 @@ impl AddressSpace {
         self.clear(to)
     }
 
-    /// As [`AddressSpace::clear`], and lets go of every piece of the pool that this process was given:
-    /// nothing of the kernel's memory is left here either, and the address space is as a new one. No
-    /// queue is read in a piece any more. Until a piece is given again ([`Pool::give`]) nothing can be
-    /// attached from the pool.
+    /// As [`AddressSpace::clear`], and lets go of every piece of the pool that this process was given and
+    /// that may have something of the program's: each that the kernel's code does not use here
+    /// ([`Change::Give`]), each that the program had a page of that it might write, and those that hold a
+    /// byte of `also`. Returns where they were.
+    ///
+    /// The others are the kernel's memory as every process has it, which no program reaches. The next
+    /// program's calls use nearly all of them again, and to let go of one and be given it takes the host
+    /// longer than most calls. Nothing is attached from them for the process's code.
+    ///
+    /// No queue is read in a piece any more.
     #[cfg(windows)]
-    pub fn empty<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
+    pub fn empty<T: Attach>(&mut self, to: &T, also: &[u64]) -> Result<Vec<u64>, T::Error> {
+        for &at in also {
+            self.wrote.insert(self.pool.start_of(at));
+        }
+        let wrote = std::mem::take(&mut self.wrote);
         self.clear(to)?;
-        for piece in self.pool.given() {
-            to.release(Memory {
-                base: self.pool.address(piece),
-                len: self.pool.piece_len(piece),
-                write: true,
-            })?;
-            to.host(Step::Take, || self.pool.take(piece))?;
+        let mut gone = self.pool.given();
+        gone.retain(|piece| wrote.contains(piece) || !self.stay.contains(piece));
+        for &piece in &gone {
+            self.lets_go(to, piece)?;
         }
         self.changed.clear();
-        self.stay.clear();
         self.came.clear();
         self.refused = false;
-        self.settle(to)
+        self.settle(to)?;
+        Ok(gone)
+    }
+
+    /// Lets go of the piece of the pool from byte `at`, if the process has it. Nothing is attached from it
+    /// for the process's code.
+    #[cfg(windows)]
+    pub fn lets_go<T: Attach>(&mut self, to: &T, at: u64) -> Result<(), T::Error> {
+        self.stay.remove(&at);
+        self.wrote.remove(&at);
+        to.release(Memory {
+            base: self.pool.address(at),
+            len: self.pool.piece_len(at),
+            write: true,
+        })?;
+        to.host(Step::Take, || self.pool.take(at))?;
+        Ok(())
+    }
+
+    /// [`AddressSpace::lets_go`] of every piece that the process has.
+    #[cfg(windows)]
+    pub fn lets_go_of_all<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
+        for piece in self.pool.given() {
+            self.lets_go(to, piece)?;
+        }
+        Ok(())
     }
 
     /// What is attached in `pages` pages from `guest`, cut at the ends.

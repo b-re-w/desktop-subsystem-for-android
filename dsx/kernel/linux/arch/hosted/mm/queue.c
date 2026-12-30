@@ -100,9 +100,12 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 static bool takes(struct hosted_queue *queue, unsigned long guest, unsigned long pages, bool all)
 {
 #ifdef CONFIG_HOSTED_X86_64
-	if (!hosted_queue_takes(queue, guest, pages, all))
+	bool alone;
+
+	if (!hosted_queue_takes(queue, guest, pages, all, &alone))
 		return false;
-	hosted_direct_forget(HOSTED_DIRECT_TOLD);
+	if (alone)
+		hosted_direct_forget(HOSTED_DIRECT_TOLD);
 	return true;
 #else
 	return false;

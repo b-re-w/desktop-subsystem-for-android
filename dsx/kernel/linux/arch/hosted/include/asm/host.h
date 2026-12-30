@@ -370,13 +370,15 @@ struct hosted_network {
 #define HOSTED_WAITS_ENDS	4UL
 
 /*
- * What a process is to the user (space_state): one they notice, one that works out of sight, one
- * that does nothing and is only kept, and one that works for every other and shows nothing itself.
+ * What a process is to the user (space_state): the one they work with, one that works out of sight, one
+ * that does nothing and is only kept, one that works for every other and shows nothing itself, and one
+ * they notice beside the first.
  */
 #define HOSTED_STATE_FRONT	0UL
 #define HOSTED_STATE_BACKGROUND	1UL
 #define HOSTED_STATE_CACHED	2UL
 #define HOSTED_STATE_UNSEEN	3UL
+#define HOSTED_STATE_NOTICED	4UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)
@@ -539,6 +541,11 @@ bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *fro
  * as long as the caller has the lock of `mapping` by which none is taken away.
  */
 struct page *hosted_file_page(struct address_space *mapping, pgoff_t index);
+/*
+ * Nobody looks at the guest any more: the pieces go of files of the host that no program has a page of, and the
+ * records of their pages. Says how many went. May wait.
+ */
+unsigned long hosted_pieces_rest(void);
 
 /*
  * As the host's calls of these names. When its volume is full, pieces of files that can come again go first, and
@@ -573,6 +580,11 @@ static inline bool hosted_place_file(unsigned long at, unsigned long *name, unsi
 static inline struct page *hosted_file_page(struct address_space *mapping, pgoff_t index)
 {
 	return NULL;
+}
+
+static inline unsigned long hosted_pieces_rest(void)
+{
+	return 0;
 }
 
 #define hosted_file_write	hosted_host->file_write

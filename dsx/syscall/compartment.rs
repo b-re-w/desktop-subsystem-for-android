@@ -28,6 +28,8 @@ use std::sync::OnceLock;
 #[path = "compartment.mingw.rs"]
 mod host;
 #[cfg(windows)]
+pub use host::defences;
+#[cfg(windows)]
 pub(crate) use host::{name as register_name, Aligned, Partition, BASE_ATTRIBUTES};
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
@@ -46,11 +48,28 @@ fn left_registers() -> Vec<Reg> {
 
 /// What [`Thread::left_words`] says of a thread with these registers.
 fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WORDS]> {
-    let mut at = registers[x86_64::FRAME_RIP];
-    if Doorway::get().is_going_out(at) {
-        const RSI: usize = 6;
-        const _: () = assert!(matches!(x86_64::FRAME[RSI], Reg::Rsi));
+    const RSP: usize = 4;
+    const RSI: usize = 6;
+    const RDI: usize = 7;
+    const _: () = assert!(
+        matches!(x86_64::FRAME[RSP], Reg::Rsp)
+            && matches!(x86_64::FRAME[RSI], Reg::Rsi)
+            && matches!(x86_64::FRAME[RDI], Reg::Rdi)
+    );
+    let (mut at, mut stack) = (registers[x86_64::FRAME_RIP], registers[RSP]);
+    let way = Doorway::get();
+    if way.is_going_out(at) {
+        if way.has_stack_apart(at) {
+            stack = registers[RDI];
+        }
         at = registers[RSI];
+    }
+    // It goes on as if the call was back, with what rax has: the answer, or that there was none.
+    let calls = Doorway::is_calling(at);
+    if calls {
+        const R9: usize = 9;
+        const _: () = assert!(matches!(x86_64::FRAME[R9], Reg::R9));
+        at = registers[R9];
     }
     if at >= x86_64::RING0_BASE {
         return None;
@@ -58,6 +77,7 @@ fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WOR
     let mut words = [0; LEFT_WORDS];
     words[..LEFT_OWN].copy_from_slice(&registers[..LEFT_OWN]);
     words[x86_64::FRAME_RIP] = at;
+    words[RSP] = if calls { stack + 8 } else { stack };
     (words[LEFT_OWN], words[LEFT_OWN + 1]) = (address, code);
     // The bases that the thread's own code has, while it is in the kernel's.
     words[LEFT_OWN + 2..].copy_from_slice(&registers[LEFT_OWN..]);
@@ -270,12 +290,19 @@ impl Compartment {
     /// What [`Compartment::around`] wrote into the fixed pages for the way of a thread to the kernel's code and
     /// back: where each part goes, and its bytes.
     fn way_in(inside: &Inside) -> Vec<(u64, Vec<u8>)> {
-        let (at, code) = door::instructions();
+        let (at, code) = door::instructions(host::defences().way);
         let (segments_at, segments) = door::segments();
         let (gate_at, gate) = door::gate();
         let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
         vec![
-            (x86_64::ENTRY_PAGE + at as u64, code.to_vec()),
+            (x86_64::ENTRY_PAGE + at as u64, code),
+            (
+                door::FLUSHES_AT,
+                door::FLUSHES
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .collect(),
+            ),
             (x86_64::ENTRY_PAGE + segments_at as u64, segments),
             (x86_64::ENTRY_PAGE + gate_at as u64, gate.to_vec()),
             (x86_64::RING0_TABLE + 8, entry.to_vec()),
@@ -374,6 +401,13 @@ impl Compartment {
             // SAFETY: the caller's contract is this method's own.
             unsafe { kernel.shares(base) };
         }
+    }
+
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg(windows)]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        self.host.as_it_rests(work)
     }
 
     /// Counts at `visits` ([`dsx_memory::Changes::visits`]) who is in the compartment, for the kernel's code there.
@@ -529,6 +563,20 @@ impl Compartment {
     /// compartment rests now and did not before.
     pub fn rest(&self, quiet: std::time::Duration) -> Result<bool, Error> {
         self.host.rest(quiet)
+    }
+
+    /// Rests although a thread used the compartment within the last `long`, when a handful of its virtual
+    /// processors were not used for that long and none was within the last `still`. The hypervisor gives
+    /// back their memory only with the partition, and the next one gets as many as are needed then. The
+    /// thread that needs it first has it made, as after [`Compartment::rest`]. Returns whether the compartment
+    /// rests now and did not before. Never where a processor answers only the host thread that made it: there
+    /// each goes by itself.
+    pub fn rest_with_many(
+        &self,
+        long: std::time::Duration,
+        still: std::time::Duration,
+    ) -> Result<bool, Error> {
+        self.host.rest_with_many(long, still)
     }
 
     /// Gives the host back what the page tables have room for beside their entries, if the
@@ -802,6 +850,13 @@ fn repeats(instruction: [u8; 3]) -> Option<Repeats> {
 }
 
 impl Thread<'_> {
+    /// Has this thread and `other` have a processor each, as two that run at once do.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn sits_beside(&self, other: &Thread<'_>) {
+        let used = self.host.sit().unwrap();
+        drop((other.host.sit().unwrap(), used));
+    }
+
     /// After [`Exit::Memory`] and [`Exit::Touched`]: how many bytes the instruction that touched is
     /// still to write, and whether it copies them, where it is one that repeats.
     #[cfg(feature = "counts")]
@@ -913,6 +968,7 @@ impl Thread<'_> {
         self.missed.set(0);
         #[cfg(feature = "counts")]
         self.repeats.set(None);
+        (self.compartment.host).where_it_stands(host::Partition::others_code_comes);
         self.begin(entry, stack)?;
         self.set(&[
             (Reg::KernelGsBase, Value::Word(0)),
@@ -920,6 +976,16 @@ impl Thread<'_> {
         ])?;
         // What the program before it left on the processor goes now, and not when the next one runs.
         self.settle()
+    }
+
+    /// Nothing is left in the compartment of the threads that ended there, whatever processor they were on.
+    /// This one began anew ([`Thread::begin_anew`]) and is the only one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn blanks_others(&self) -> Result<(), Error> {
+        if let Some(kernel) = &self.compartment.kernel {
+            kernel.blank_slots(self.place());
+        }
+        self.host.blanks_others()
     }
 
     /// From here on a `syscall` of the thread's code enters the kernel's own code in the
@@ -952,11 +1018,15 @@ impl Thread<'_> {
                     == std::mem::offset_of!(Slot, user_tables)
             )
         };
-        // SAFETY: a field of the slot, which is there as long as the compartment. The way in and out only
+        // SAFETY: fields of the slot, which is there as long as the compartment. The way in and out only
         // reads them, and nobody else writes them while the thread is there.
         unsafe {
             let tables = (&raw mut (*slot).kernel_tables).cast();
-            (self.host).goes_by(std::ptr::NonNull::new_unchecked(tables));
+            let flushes = &raw mut (*slot).flushes;
+            (self.host).goes_by(
+                std::ptr::NonNull::new_unchecked(tables),
+                std::ptr::NonNull::new_unchecked(flushes),
+            );
         }
         self.enters = true;
         self.arm()
@@ -1343,6 +1413,22 @@ impl Thread<'_> {
         true
     }
 
+    /// After [`Exit::Outside`], where nobody took the work over: the thread goes on with it in the compartment as
+    /// it runs next, at the address on top of its stack. `false`, with nothing done, for one that did not leave so,
+    /// or was put elsewhere since.
+    ///
+    /// A stop that came as it left is not told. Whoever stops a thread for an interrupt wrote that before, and
+    /// the kernel's code that waited looks for it now.
+    pub fn goes_on(&mut self) -> bool {
+        let Some(slot) = self.slot.filter(|_| self.gone.get()) else {
+            return false;
+        };
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        unsafe { (&raw mut (*slot).back).write_volatile(door::GOES_ON) };
+        self.stop_owed = false;
+        true
+    }
+
     /// The thread takes the way back no more by itself ([`Thread::goes_back`]). Returns what it had for that.
     fn stays(&self) -> Option<[u64; x86_64::FRAME.len()]> {
         let frame = self.returns.take()?;
@@ -1550,7 +1636,7 @@ impl Thread<'_> {
     }
 
     /// Has the slot say `hears` ([`Slot::hears`]), and returns what it said.
-    fn replace_hears(&self, hears: u32) -> u32 {
+    fn replace_hears(&self, hears: u16) -> u16 {
         let Some(slot) = self.slot else {
             return 0;
         };
@@ -1752,8 +1838,11 @@ impl Thread<'_> {
         }
         let elsewhere =
             |registers: &[(Reg, Value)]| registers.iter().any(|(set, _)| *set == Reg::Rip);
-        if elsewhere(registers) || elsewhere(&others) {
-            self.gone.set(false);
+        if (elsewhere(registers) || elsewhere(&others)) && self.gone.replace(false) {
+            if let Some(slot) = self.slot {
+                // SAFETY: the slot is there as long as the compartment, and the code does not run.
+                unsafe { (&raw mut (*slot).back).write_volatile(0) };
+            }
         }
         if others.is_empty() {
             return self.host.set(registers);
@@ -1917,7 +2006,7 @@ impl dsx_memory::Attach for Compartment {
     }
 
     fn detach(&self, guest: u64, len: u64) -> Result<(), Error> {
-        self.host.detach_part(guest, len);
+        self.host.detach_all_of(guest, len);
         Ok(())
     }
 
@@ -1947,5 +2036,33 @@ impl dsx_memory::Attach for Compartment {
 
     fn release(&self, memory: Memory) -> Result<(), Error> {
         Compartment::release(self, memory)
+    }
+
+    fn empties(&self, memory: Memory) -> Result<(), Error> {
+        self.host.empties(memory)
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// A thread that was stopped in the hypervisor's code goes on behind the call, with its answer or without one.
+    #[test]
+    fn nfr4_a_thread_that_calls_the_hypervisor_goes_on_behind_the_call() {
+        let mut registers = vec![0; LEFT_WORDS - 2];
+        registers[0] = 1;
+        registers[4] = 0x1000;
+        registers[9] = 0x7777;
+        registers[x86_64::FRAME_RIP] = x86_64::RING0_BASE + door::CALLS_PAGE + 3;
+        let words = words_of(&registers, 0, 0).unwrap();
+        assert_eq!((words[0], words[4]), (1, 0x1008));
+        assert_eq!(words[x86_64::FRAME_RIP], 0x7777);
+        registers[x86_64::FRAME_RIP] = 0x5555;
+        let words = words_of(&registers, 0, 0).unwrap();
+        assert_eq!((words[4], words[x86_64::FRAME_RIP]), (0x1000, 0x5555));
+        // The rest of ring 0's own addresses is no place to go on at.
+        registers[x86_64::FRAME_RIP] = x86_64::RING0_BASE + door::CALLS_PAGE + x86_64::PAGE;
+        assert_eq!(words_of(&registers, 0, 0), None);
     }
 }
