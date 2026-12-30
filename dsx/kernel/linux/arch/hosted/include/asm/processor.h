@@ -163,6 +163,12 @@ struct thread_struct {
 	bool leaves_page;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
+	/* The host was told of the page `touched` as the kernel entered it in the tables (hosted_space_around()). */
+	bool touched_told;
+	/* The task handles a fault in one of the files of `pieces_uses` (fs/pieces.c). */
+	bool pieces_fault;
+	/* The thread may have left what its call reads first with the call (mm/uaccess.c). */
+	bool inputs;
 	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */
 	unsigned long filled;
 	/*
@@ -183,6 +189,10 @@ struct thread_struct {
 	 * lock that it has: it does so at the end of what it is at there (kernel/lock_wait.c).
 	 */
 	bool wanted;
+	/* `home_work` is armed. */
+	bool home_armed;
+	/* A page was held still as that ran: the task looks again after its program ran. */
+	bool home_left;
 	/*
 	 * The new pages that the task took last of its process's piece of them, side by side, by their bytes in
 	 * the kernel's memory (mm/own.c). Whoever takes another one or a page from elsewhere begins anew.
@@ -197,20 +207,15 @@ struct thread_struct {
 	struct hosted_run *run;
 	/* What the task took from a process and has yet to tell the host of. */
 	struct hosted_gather gather;
-	/*
-	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
-	 * of it as the kernel entered it in the tables (hosted_space_around()).
-	 */
+	/* The page that the task handles a fault of, 0 when it handles none. */
 	unsigned long touched;
-	bool touched_told;
 	/* The part of a file that the task is not to wait for, as it holds locks for a fault (fs/pieces.c). */
 	struct pieces_wanted *pieces_wanted;
-	/* The pieces of such files that the task uses, and whether it handles a fault in one (fs/pieces.c). */
+	/* The pieces of such files that the task uses (fs/pieces.c). */
 	struct pieces_use {
 		struct pieces *pieces;
 		unsigned long first, last;
 	} pieces_uses[3];
-	bool pieces_fault;
 	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
 	struct vm_area_struct *faulted;
 	/* The thread's way into the kernel's code in its compartment (kernel/door.c). */
@@ -222,20 +227,13 @@ struct thread_struct {
 	 * (kernel/carries.c).
 	 */
 	u32 carried, carried_on;
-	/*
-	 * The thread may have left what its call reads first with the call (mm/uaccess.c), and how often
-	 * the task had been switched away from when the call began.
-	 */
-	bool inputs;
+	/* How often the task had been switched away from when the call began that `inputs` is of. */
 	unsigned long inputs_since;
 	/*
 	 * Sends the pages a plain get_user_pages() of the task brought home when the task returns
 	 * to its program (mm/own.c), armed when home_armed.
 	 */
 	struct callback_head home_work;
-	bool home_armed;
-	/* A page was held still then: the task looks again after its program ran. */
-	bool home_left;
 	/*
 	 * The pages that hold the extended state a new thread starts with, its maker's, and its
 	 * length there. 0 once the thread has it.
@@ -270,10 +268,10 @@ struct thread_struct {
 	unsigned long pass_object;
 	unsigned long pass_device_rights;
 	unsigned int pass_command;
-	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
-	unsigned long host_pages;
 	/* The task counts among those that run the code of its address space (kernel/ending.c). */
 	unsigned int lives;
+	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
+	unsigned long host_pages;
 	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
 	struct mm_struct *guest_mm;
 	/*
