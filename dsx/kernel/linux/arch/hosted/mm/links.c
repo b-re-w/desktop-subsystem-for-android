@@ -32,6 +32,7 @@
 #include <linux/uaccess.h>
 #include <linux/userfaultfd_k.h>
 
+#include <asm/host.h>
 #include <asm/links.h>
 #include <asm/processor.h>
 #include <asm/tlbflush.h>
