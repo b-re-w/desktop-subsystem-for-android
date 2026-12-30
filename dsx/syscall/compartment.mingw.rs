@@ -1623,8 +1623,10 @@ mod tests {
                 codes.push((format!("mov ds, {selector:#x}"), load, selector));
             }
         }
-        let (kernel, _) = kernel_with(&[]);
-        for inside in [false, true] {
+        let (kernel, mut pieces) = kernel_with(&[]);
+        // With the kernel in it and with a thread that has its way there, as one of the guest's has before its
+        // program runs. Then with one that has none yet, and without a kernel.
+        for (inside, opened) in [(true, true), (true, false), (false, false)] {
             let compartment = match inside {
                 false => crate::Compartment::new(SyscallTrap::Target).unwrap(),
                 true => match crate::Compartment::resting_with(kernel.clone()).unwrap() {
@@ -1643,6 +1645,12 @@ mod tests {
                     let len = pages.len();
                     let memory = pages.bytes_mut().as_mut_ptr();
                     compartment.attach(at, memory, len, access).unwrap();
+                }
+                for (pages, from) in pieces.iter_mut().zip([0, PIECE, DATA]).filter(|_| inside) {
+                    let memory = pages.bytes_mut().as_mut_ptr();
+                    compartment
+                        .attach_kernel(from, memory, PIECE as usize)
+                        .unwrap();
                 }
             }
             let mut thread = compartment.thread(CODE, LOW - 0x100).unwrap();
@@ -1664,6 +1672,14 @@ mod tests {
                     bytes[pointer..pointer + 4].copy_from_slice(&(TO as u32).to_le_bytes());
                     bytes[pointer + 4..pointer + 6].copy_from_slice(&selector.to_le_bytes());
                     thread.begin(CODE, LOW - 0x100).unwrap();
+                    if opened {
+                        let door = Door {
+                            stack: kernel.base + DATA + STACK,
+                            state: kernel.base + DATA + STATE,
+                            enter: kernel.base,
+                        };
+                        thread.open(door).unwrap();
+                    }
                     let left = thread.run().unwrap();
                     let at = thread.frame().unwrap()[crate::x86_64::FRAME_RIP];
                     // One that loads a segment stands behind the instruction that chose it.
@@ -1676,12 +1692,12 @@ mod tests {
                     let vector = match left {
                         Exit::Fault { vector } => vector,
                         other => {
-                            panic!("{name}, {table:x?}, inside {inside}: {other:?} at {at:#x}")
+                            panic!("{name}, {table:x?}, inside {inside}, opened {opened}: {other:?} at {at:#x}")
                         }
                     };
                     assert!(
                         allowed.contains(&vector) && at == stands,
-                        "{name}, {table:x?}, inside {inside}: exception {vector} at {at:#x}"
+                        "{name}, {table:x?}, inside {inside}, opened {opened}: exception {vector} at {at:#x}"
                     );
                 }
             }
