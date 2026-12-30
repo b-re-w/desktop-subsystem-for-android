@@ -393,12 +393,15 @@ impl Seats {
 
 /// The bits of a lock's word, as the kernel has them (`asm/change_queue.h`): who has it, whether somebody
 /// waits awake, whether somebody sleeps, and from which bit on who gets it next or, with the last bit, how
-/// often it was taken since the one that has waited longest is that.
+/// often it was taken since the one that has waited longest is that. The bit before that says of the next one
+/// that it is awake and comes by itself, and beside a count that the one that has waited longest is to be woken.
 const OWNER: u32 = 0x3fff;
 const AWAKE: u32 = 0x4000;
 const SLEEPS: u32 = 0x8000;
 const NEXT: u32 = 16;
 const COUNTS: u32 = 1 << 31;
+const COMES: u32 = 1 << 30;
+const WAKES_ONE: u32 = 1 << 30;
 
 /// After how many of those times that one is woken, and after how many it is made the next.
 const WAKES: u32 = 16;
@@ -412,7 +415,7 @@ fn next_of(word: u32) -> u32 {
     if word & COUNTS != 0 {
         return 0;
     }
-    word >> NEXT
+    word >> NEXT & OWNER
 }
 
 fn passed_of(word: u32) -> u32 {
@@ -420,6 +423,11 @@ fn passed_of(word: u32) -> u32 {
         return 0;
     }
     word >> NEXT & OWNER
+}
+
+/// That it was taken so often, and beside it whether the one that has waited longest is to be woken.
+fn count(passed: u32, wakes: bool) -> u32 {
+    COUNTS | passed << NEXT | if wakes { WAKES_ONE } else { 0 }
 }
 
 /// How often a waiter looks before it sleeps, as in the kernel (`asm/change_queue.h`).
@@ -442,25 +450,25 @@ impl Seats {
     /// `hosted_spin_lock_slow()` does. `sleep` is its sleep while the word has a value, for an owner.
     fn take(&self, word: &AtomicU32, me: u32, mut sleep: impl FnMut(u32, u64)) {
         let (mut place, mut mine) = (false, false);
-        let (mut same, mut looks, mut last) = (0, 0, 0);
+        let (mut same, mut looks, mut last, mut kept) = (0, 0, 0, 0);
         loop {
             let seen = word.load(Ordering::SeqCst);
             let owner = seen & OWNER;
             if place && owner == me {
-                return self.settle(word, me, true);
+                return self.settle(word, me, true, kept + 1);
             }
             if owner == 0 {
                 let sleeps = if place { SLEEPS } else { seen & SLEEPS };
                 let passed = (passed_of(seen) + 1).min(PASSES);
                 let count = match sleeps {
                     0 => 0,
-                    _ => COUNTS | passed << NEXT,
+                    _ => count(passed, passed == WAKES),
                 };
                 if !put(word, seen, me | sleeps | count) {
                     continue;
                 }
                 if sleeps != 0 && (place || passed == PASSES) {
-                    self.settle(word, me, false);
+                    self.settle(word, me, false, passed);
                 }
                 return;
             }
@@ -469,11 +477,19 @@ impl Seats {
                 (last, same) = (owner, 0);
             }
             if same < SAME && looks < MOST {
-                if seen & (AWAKE | SLEEPS) == SLEEPS {
+                if place && seen & SLEEPS != 0 && next_of(seen) == 0 {
+                    // The count goes on where this one has the lock, or gives up.
+                    kept = passed_of(seen);
+                    put(word, seen, seen & 0xFFFF | COMES | me << NEXT);
+                } else if seen & (AWAKE | SLEEPS) == SLEEPS && next_of(seen) != me {
                     mine |= put(word, seen, seen | AWAKE);
                 }
                 (same, looks) = (same + 1, looks + 1);
                 std::hint::spin_loop();
+                continue;
+            }
+            if next_of(seen) == me && seen & COMES != 0 {
+                put(word, seen, seen & 0xFFFF | count(kept, false));
                 continue;
             }
             if mine && seen & AWAKE != 0 {
@@ -491,25 +507,25 @@ impl Seats {
     }
 
     /// Who has the number `me` has the lock, and its word says that somebody waits, as the kernel's
-    /// `settle()` has it: one that was not `given` the lock makes the one that has waited longest the
-    /// next where that was passed by often enough, and when nobody waits the word says so.
-    fn settle(&self, word: &AtomicU32, me: u32, given: bool) {
+    /// `settle()` has it: the one that has waited longest is the next where that was passed by often enough,
+    /// `passed` times with this one, and otherwise woken as this one lets go. When nobody waits the word says so.
+    fn settle(&self, word: &AtomicU32, me: u32, given: bool, passed: u32) {
         let index = me as usize - 1;
         let said = self.got(index, word);
-        let next = said & OWNER;
+        let (next, first) = (said & OWNER, said & FIRST != 0);
         loop {
             let seen = word.load(Ordering::SeqCst);
+            // One that was given the lock may have said itself that it waits awake.
+            let has = me | SLEEPS | if given { 0 } else { seen & AWAKE };
             let new = if next == 0 {
                 me
-            } else if given {
-                // It may have said itself that it waits awake.
-                me | SLEEPS
-            } else if said & FIRST != 0 {
-                me | seen & (AWAKE | SLEEPS)
-            } else if passed_of(seen) >= PASSES {
-                me | seen & (AWAKE | SLEEPS) | next << NEXT
+            } else if !first && passed >= PASSES {
+                has | next << NEXT
+            } else if next_of(seen) != 0 {
+                // It comes by itself, and wakes the one behind it.
+                has | seen & !(OWNER | AWAKE)
             } else {
-                return;
+                has | count(if first { 0 } else { passed }, true)
             };
             if put(word, seen, new) {
                 break;
@@ -531,13 +547,16 @@ impl Seats {
             debug_assert_eq!(had & OWNER, me);
             let next = next_of(had);
             let new = match next {
-                0 => had & !OWNER,
+                0 => had & !(OWNER | WAKES_ONE),
                 _ => next | had & (AWAKE | SLEEPS),
             };
             if put(word, had, new) {
                 // One that waits awake takes it, and to wake another takes longer than that.
-                let wakes = had & AWAKE == 0 || passed_of(had) == WAKES;
-                if next != 0 || had & SLEEPS != 0 && wakes {
+                let wakes = match next {
+                    0 => had & SLEEPS != 0 && (had & AWAKE == 0 || had & WAKES_ONE != 0),
+                    _ => had & COMES == 0,
+                };
+                if wakes {
                     self.kick(word, u64::from(next));
                 }
                 return;
@@ -809,12 +828,14 @@ mod tests {
             let woken = began.elapsed() < Duration::from_millis(100);
             (lock.load(Ordering::SeqCst), woken)
         };
-        let count = |passed: u32| COUNTS | passed << NEXT;
         assert_eq!(wakes(me | SLEEPS), (SLEEPS, true));
-        let held = SLEEPS | AWAKE | count(3);
+        let held = SLEEPS | AWAKE | count(3, false);
         assert_eq!(wakes(me | held), (held, false));
-        let often = SLEEPS | AWAKE | count(WAKES);
-        assert_eq!(wakes(me | often), (often, true));
+        // One that was passed by often, or the one behind who had waited too.
+        assert_eq!(wakes(me | held | WAKES_ONE), (held, true));
+        // One that made itself the next is awake, and has the lock with nobody woken.
+        let comes = me | SLEEPS | COMES | 1 << NEXT;
+        assert_eq!(wakes(comes), (1 | SLEEPS, false));
         // One that was made the next has the lock, whoever is awake.
         let next = me | SLEEPS | AWAKE | 1 << NEXT;
         assert_eq!(wakes(next), (1 | SLEEPS | AWAKE, true));
@@ -829,7 +850,7 @@ mod tests {
         seats.has_place(0, &lock);
         for passed in 1..PASSES {
             take(&seats, &lock, 2);
-            let held = 3 | SLEEPS | COUNTS | passed << NEXT;
+            let held = 3 | SLEEPS | count(passed, passed == WAKES);
             assert_eq!(lock.load(Ordering::SeqCst), held);
             let_go(&seats, &lock, 2);
         }
@@ -837,14 +858,42 @@ mod tests {
         assert_eq!(lock.load(Ordering::SeqCst), 3 | SLEEPS | 1 << NEXT);
         let_go(&seats, &lock, 2);
         assert_eq!(lock.load(Ordering::SeqCst), 1 | SLEEPS);
-        seats.settle(&lock, 1, true);
+        seats.settle(&lock, 1, true, 1);
         assert_eq!(lock.load(Ordering::SeqCst), 1);
         // The first of two that wait has the lock: the other one is the first from here on.
-        lock.store(1 | SLEEPS | COUNTS | 9 << NEXT, Ordering::SeqCst);
+        lock.store(1 | SLEEPS | count(9, false), Ordering::SeqCst);
         seats.has_place(0, &lock);
         seats.has_place(1, &lock);
-        seats.settle(&lock, 1, false);
-        assert_eq!(lock.load(Ordering::SeqCst), 1 | SLEEPS);
+        seats.settle(&lock, 1, false, 9);
+        assert_eq!(lock.load(Ordering::SeqCst), 1 | SLEEPS | count(0, true));
+    }
+
+    /// One that had slept and is awake again is the next, whoever comes meanwhile. It goes on counting how often
+    /// the one before it was passed by, and has that one woken as it lets go.
+    #[test]
+    fn nfr4_a_waiter_that_was_woken_is_the_next_and_wakes_the_one_behind_it() {
+        let seats = seats(3);
+        let lock = AtomicU32::new(3 | SLEEPS | count(5, false));
+        // It waits longer than processor 1, and does not come back.
+        seats.has_place(0, &lock);
+        let slept = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                seats.take(&lock, 2, |_, _| {
+                    seats.has_place(1, &lock);
+                    slept.store(true, Ordering::SeqCst);
+                });
+            });
+            // It may give up now and then, as the lock is held for long.
+            while !slept.load(Ordering::SeqCst) || next_of(lock.load(Ordering::SeqCst)) != 2 {
+                std::thread::yield_now();
+            }
+            let_go(&seats, &lock, 2);
+        });
+        let held = lock.load(Ordering::SeqCst);
+        assert_eq!(held & !AWAKE, 2 | SLEEPS | count(6, true));
+        let_go(&seats, &lock, 1);
+        assert_eq!(lock.load(Ordering::SeqCst) & OWNER, 0);
     }
 
     #[test]
