@@ -24,6 +24,7 @@
 #include <asm/futex.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/later.h>
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
@@ -662,9 +663,14 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	bool alone = false;
 	struct hosted_copy_way way = { .inside = hosted_is_inside() };
 	unsigned long direct, asked = count;
+	bool later = false;
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
+	if (unlikely(current->thread.later) && waits && in_task()) {
+		if (what != TO_USER)
+			hosted_later_goes();
+	}
 	if (write)
 		current->thread.inputs = false;
 	/*
@@ -685,6 +691,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	address += direct;
 	kernel += direct;
 	count -= direct;
+	if (unlikely(current->thread.later) && what == TO_USER)
+		later = hosted_later_may(address, count);
 	while (count) {
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
@@ -707,6 +715,14 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			now = device_bytes(address, kernel, count, what);
 			if (!now)
 				break;
+			address += now;
+			kernel += now;
+			count -= now;
+			continue;
+		}
+		if (later) {
+			let_go(&page);
+			hosted_later_keeps(address, kernel, now);
 			address += now;
 			kernel += now;
 			count -= now;
