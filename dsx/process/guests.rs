@@ -2467,6 +2467,7 @@ impl<H: Host> Guests<H> {
         }
         let said = crate::spent_since::SpentSince::say(&self.spent, threads, names);
         let counts = self.ahead.counts();
+        crate::ahead::say_rest();
         // In one write: guest processes write to the same console.
         let table = self.owners.get().map(|owners| {
             let [parts, blocks, kept] = owners.taken();
@@ -6375,7 +6376,17 @@ impl<H: Host> Spaces for Guests<H> {
                             (ready(queue_at, queue_pages, begins).ok(), None)
                         }
                         Some(There::Emptied(one)) => {
-                            (None, one.goes_on(&memory, its_queue, &queue))
+                            let asked = std::time::Instant::now();
+                            let goes = one.goes_on(&memory, its_queue, &queue);
+                            if cfg!(feature = "settle-dump") {
+                                let (came, took) = (asked - starting, asked.elapsed());
+                                crate::ahead::note(format!(
+                                    "process ahead for space {space}: came after {} us, went on in {} us\n",
+                                    came.as_micros(),
+                                    took.as_micros()
+                                ));
+                            }
+                            (None, goes)
                         }
                         None => (None, None),
                     };

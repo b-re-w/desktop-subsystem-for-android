@@ -640,6 +640,13 @@ impl<W: Send + 'static> Ahead<W> {
             if let Some(since) = waited {
                 state.counts.waited.0 += 1;
                 state.counts.waited.1 += since.elapsed().as_micros() as u64;
+                let (times, all) = state.counts.waited;
+                if cfg!(feature = "settle-dump") && times % 500 == 0 {
+                    note(format!(
+                        "processes ahead: {times} children waited {all} us for the one before to be \
+                         gone from theirs\n"
+                    ));
+                }
             }
             let one = state.ones.swap_remove(at);
             let same = one.program.as_ref().map(Arc::as_ptr) == program.map(Arc::as_ptr);
@@ -792,13 +799,53 @@ impl<W: Send + 'static> Ahead<W> {
 /// Says of one that was guessed what became of it, in a build that says where the time goes.
 fn say<W>(one: &One<W>, what: &str) {
     if cfg!(feature = "settle-dump") && one.guessed {
-        eprintln!(
-            "process ahead {} for {:?}: {what} after {} us",
+        // Standard error keeps nothing back, and each part of a line would be a call of the host's. The next
+        // child waits for this.
+        let line = format!(
+            "process ahead {} for {:?}: {what} after {} us\n",
             one.number,
             one.whom,
             one.since.elapsed().as_micros()
         );
+        note(line);
     }
+}
+
+/// Keeps `line`, which ends with its end, until much is to be written.
+pub fn note(line: String) {
+    SAID.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .add(line);
+}
+
+/// What [`say`] was told, until there is much of it: all goes out in one write then.
+struct Said(u32, String);
+
+static SAID: Mutex<Said> = Mutex::new(Said(0, String::new()));
+
+impl Said {
+    /// How many lines go together.
+    const TOGETHER: u32 = 500;
+
+    fn add(&mut self, line: String) {
+        self.0 += 1;
+        self.1.push_str(&line);
+        if self.0 >= Self::TOGETHER {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
+        use std::io::Write;
+        self.0 = 0;
+        let _ = std::io::stderr().write_all(std::mem::take(&mut self.1).as_bytes());
+    }
+}
+
+/// Writes what is known of the processes that were made ahead and was not written yet.
+#[cfg(feature = "settle-dump")]
+pub fn say_rest() {
+    SAID.lock().unwrap_or_else(PoisonError::into_inner).write();
 }
 
 #[cfg(test)]
