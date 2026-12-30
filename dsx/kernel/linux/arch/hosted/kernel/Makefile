@@ -2,9 +2,10 @@
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
 obj-y := setup.o process.o time.o irq.o end.o ptrace.o guest.o ran.o syscall.o syscall_table.o \
-	 pass.o pass_here.o device.o nvidia.o limits.o look.o ending.o
+	 pass.o pass_here.o device.o nvidia.o limits.o look.o ending.o handlers.o
 obj-$(CONFIG_CFS_BANDWIDTH) += quota.o
 obj-$(CONFIG_PSI) += pressure.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += handlers_test.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
 obj-$(CONFIG_HOSTED_TEST_APART) += apart_test.o
 obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o waits.o
