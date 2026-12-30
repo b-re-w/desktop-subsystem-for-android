@@ -3,6 +3,7 @@
 #define _HOSTED_CALLS_TEST_H
 
 #include <linux/kconfig.h>
+#include <linux/types.h>
 
 /*
  * Whether a file of /data that was cut and grows again waits for ext4's journal first, as it once did: a
@@ -29,6 +30,18 @@ static inline void data_test_way(enum data_way way)
 {
 	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
 		data_test_ways(way);
+}
+
+/*
+ * A call of read() had the host read `count` pages of file `ino` from page `index` on, since `began` by
+ * hosted_spent_now(), as nobody has what is in them. For how often the same program asks for the same page again.
+ */
+void data_test_reads(unsigned long ino, unsigned long index, unsigned int count, u64 began);
+
+static inline void data_test_read(unsigned long ino, unsigned long index, unsigned int count, u64 began)
+{
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
+		data_test_reads(ino, index, count, began);
 }
 
 /* Says in the kernel's log how often the host's files were opened, made and closed since the start. */
