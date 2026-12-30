@@ -34,6 +34,7 @@
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
 #include <asm/inside.h>
+#include <asm/later.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -169,6 +170,17 @@ static long carry_out(long number, const unsigned long *arguments)
 				       arguments[4], arguments[5]);
 }
 
+/* The same for one that writes to its program piece by piece. Its room for those is on the stack here alone. */
+static noinline bool carried_out_later(long number, unsigned long *arguments, long *result)
+{
+	struct hosted_later later;
+
+	if (!hosted_later_begins(&later, number, arguments))
+		return false;
+	*result = hosted_later_ends(&later, carry_out(number, arguments));
+	return true;
+}
+
 void hosted_guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
@@ -201,7 +213,8 @@ void hosted_guest_syscall(struct pt_regs *regs)
 		syscall_get_arguments(current, regs, arguments);
 		hosted_say_logged(number, arguments);
 		hosted_pass_before(regs, number);
-		if (!hosted_pass_here(regs, number, arguments, &result))
+		if (!hosted_pass_here(regs, number, arguments, &result) &&
+		    !carried_out_later(number, arguments, &result))
 			result = carry_out(number, arguments);
 		syscall_set_return_value(current, regs, 0, result);
 		hosted_pass_after(regs, number);

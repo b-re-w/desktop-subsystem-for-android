@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := census.o direct.o init.o fault.o host.o iter.o leave.o own.o pressure.o ranges.o refused.o lines.o space.o tables.o uaccess.o word.o
+obj-y := census.o direct.o init.o fault.o host.o iter.o later.o leave.o own.o pressure.o ranges.o refused.o lines.o space.o tables.o uaccess.o word.o
 ifdef CONFIG_HOSTED_WASM
 # The kernel's memory is one run of bytes: nothing is mapped in it, and nothing in it faults. So the
 # records of all its pages are there from the start (asm/records.h).

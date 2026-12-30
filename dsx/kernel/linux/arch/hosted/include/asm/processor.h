@@ -228,6 +228,8 @@ struct thread_struct {
 	 */
 	bool inputs;
 	unsigned long inputs_since;
+	/* What the task's call writes to its program as it ends, NULL where nothing is kept for that (mm/later.c). */
+	struct hosted_later *later;
 	/*
 	 * Sends the pages a plain get_user_pages() of the task brought home when the task returns
 	 * to its program (mm/own.c), armed when home_armed.
