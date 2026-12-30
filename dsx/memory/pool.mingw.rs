@@ -33,7 +33,7 @@
 
 use super::Block;
 use crate::{PAGE, VIEW, WIDE};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,6 +73,14 @@ const IS_PART: usize = 2;
 /// under `there`.
 pub(crate) fn as_given(here: usize, there: usize) -> usize {
     there | here & (IS_WIDE | IS_PART)
+}
+
+/// What came of [`Section::narrow`].
+pub(crate) enum Narrowed {
+    /// It is given by its parts, and whoever has this one, by where it begins and its number, lets go of it.
+    Now(u64, u64),
+    /// A queue of changes is in the one that begins there.
+    Later(u64),
 }
 
 /// How many parts a wide piece has.
@@ -126,6 +134,8 @@ pub(crate) struct Section {
     block: OnceLock<Block>,
     // Whether a wide piece was ever made: without one nobody has to look for any.
     has_wide: AtomicBool,
+    // The wide pieces, by where each begins, that are to be given by their parts once no queue is in them.
+    owed: Mutex<BTreeSet<u64>>,
     room: Option<Room>,
 }
 
@@ -483,6 +493,7 @@ impl Section {
             pinned: Mutex::default(),
             block: OnceLock::new(),
             has_wide: AtomicBool::new(false),
+            owed: Mutex::default(),
             room: None,
         }
     }
@@ -515,6 +526,7 @@ impl Section {
             pinned: Mutex::default(),
             block: OnceLock::new(),
             has_wide: AtomicBool::new(false),
+            owed: Mutex::default(),
             room,
         })
     }
@@ -549,6 +561,7 @@ impl Section {
             pinned: Mutex::default(),
             block: OnceLock::new(),
             has_wide: AtomicBool::new(false),
+            owed: Mutex::default(),
             room: None,
         }
     }
@@ -630,22 +643,43 @@ impl Section {
     /// The wide piece that holds `at` is given to other processes by its parts from here on, as any other
     /// piece is, until it goes. What is in it stays, and it is one view here. Its parts have another number than
     /// it had. Returns where it begins and that number, for whoever has it as a whole to let go of it. `None`
-    /// where there is none, or it is given so already. Nor is one that a queue of changes is in, which a process
-    /// reads whenever it likes: that one is given as a whole for as long as it is there.
-    pub(crate) fn narrow(&self, at: u64) -> Option<(u64, u64)> {
+    /// where there is none, or it is given so already.
+    ///
+    /// Nor is one that a queue of changes is in, which a process reads whenever it likes: that one is as it was
+    /// until no queue is there, and [`Section::narrow_due`] is asked for it.
+    pub(crate) fn narrow(&self, at: u64) -> Option<Narrowed> {
         self.ready.as_ref()?;
         let first = at - at % WIDE;
-        if self.wide_at(at).is_some() && self.is_pinned(at) {
-            return None;
-        }
         let mut pieces = self.pieces();
         let piece = pieces.get_mut(&(first / PART))?;
         if !piece.wide || piece.parted {
             return None;
         }
+        // Whoever begins to use a queue there finds the piece as this leaves it.
+        let pinned = self.pinned();
+        let parts = first / PART..first / PART + WIDE_PARTS;
+        if pinned.range(parts).next().is_some() {
+            return (self.owed().insert(first)).then_some(Narrowed::Later(first));
+        }
         piece.parted = true;
         let made = std::mem::replace(&mut piece.made, MADE.fetch_add(1, Ordering::Relaxed) + 1);
-        Some((first, made))
+        Some(Narrowed::Now(first, made))
+    }
+
+    /// Those that [`Section::narrow`] left as they were, and that no queue is in any more.
+    pub(crate) fn narrow_due(&self) -> Vec<(u64, u64)> {
+        let due = std::mem::take(&mut *self.owed());
+        due.into_iter()
+            .filter_map(|first| match self.narrow(first) {
+                Some(Narrowed::Now(first, made)) => Some((first, made)),
+                // It is owed again, or all of it was free.
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn owed(&self) -> MutexGuard<'_, BTreeSet<u64>> {
+        self.owed.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// An error where any of the `len` bytes from `at` is in a wide piece.
@@ -978,6 +1012,8 @@ impl Section {
     /// Says that the pieces in the `len` bytes from `at` are used until as many
     /// [`Section::unpin`], whatever is attached: a queue of changes is read there.
     pub(crate) fn pin(&self, at: u64, len: u64) {
+        // As [`Section::narrow`] looks.
+        let _pieces = self.pieces();
         let mut pinned = self.pinned();
         for part in at / PART..(at + len.max(1)).div_ceil(PART) {
             *pinned.entry(part).or_default() += 1;

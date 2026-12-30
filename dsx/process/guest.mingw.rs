@@ -1476,12 +1476,16 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                     space.clear_with(compartment, changes)?;
                 }
                 if piece != 0 {
-                    let at = changes_at - changes_at % VIEW;
+                    let at = process.pool.start_of(changes_at);
                     // One that the kernel freed while the process waited.
                     space.lets_go(compartment, at)?;
                     // SAFETY: the kernel's process made the handle for this process alone, which attached
                     // nothing from there.
-                    unsafe { process.pool.give(at, piece as usize)? };
+                    unsafe {
+                        process
+                            .pool
+                            .give(changes_at - changes_at % VIEW, piece as usize)?
+                    };
                 }
                 // The old queue's pages are the kernel's again once this is answered.
                 let changes = Changes::new(process.pool.clone(), changes_at, changes_pages);

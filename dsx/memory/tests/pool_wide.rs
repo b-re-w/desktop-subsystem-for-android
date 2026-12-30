@@ -188,9 +188,9 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
     give(&pool, &there, WIDE);
     let made = pool.piece(WIDE).unwrap().1;
 
-    assert!(pool.narrow(0, WIDE).is_empty());
-    assert_eq!(pool.narrow(WIDE + 9 * VIEW, PAGE), [(WIDE, made)]);
-    assert!(pool.narrow(0, 2 * WIDE).is_empty(), "it is so already");
+    assert!(pool.narrow(0, WIDE).0.is_empty());
+    assert_eq!(pool.narrow(WIDE + 9 * VIEW, PAGE).0, [(WIDE, made)]);
+    assert!(pool.narrow(0, 2 * WIDE).0.is_empty(), "it is so already");
     there.take(WIDE).unwrap();
     let parts_made = pool.piece(WIDE).unwrap().1;
     assert_ne!(parts_made, made, "a part is not taken for the whole");
@@ -203,6 +203,9 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
     give(&pool, &there, part);
     assert!(there.has_given(part) && !there.has_given(part - VIEW));
     assert_eq!((views(&there), byte(&there, part + 5)), (1, 5));
+    // Nothing of it is lent to a program of the host this way either: the handle would be of all of it.
+    assert!(Lent::new(&pool, 0x1000, &[part]).is_err());
+    assert!(pool.reserve(part, VIEW).is_err());
 
     // A part that is free goes from whoever has it, and is the kernel's again with no word to the host.
     assert_eq!(pool.stays_wide(part, 2 * VIEW).len(), 2);
@@ -225,15 +228,20 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
 
 /// A process reads its queue at any moment, so what that is in is never taken from it.
 #[test]
-fn x_nfr5_a_wide_piece_with_a_queue_in_it_stays_whole() {
+fn x_nfr5_a_wide_piece_with_a_queue_in_it_stays_whole_until_the_queue_goes() {
     let pool = Arc::new(Pool::create(WIDE).unwrap());
     assert!(pool.commit_wide(0).unwrap());
     pool.commit(5 * VIEW, VIEW).unwrap();
     let queue = Changes::new(pool.clone(), 5 * VIEW, 1);
-    assert!(pool.narrow(0, PAGE).is_empty());
+    let made = pool.piece(0).unwrap().1;
+    assert_eq!(pool.narrow(0, PAGE), (Vec::new(), vec![0]));
+    assert_eq!(pool.narrow(0, PAGE), (Vec::new(), Vec::new()), "said once");
+    assert!(pool.narrow_due().is_empty());
     assert_eq!(pool.piece_len(0), WIDE);
     drop(queue);
-    assert_eq!(pool.narrow(0, PAGE).len(), 1);
+    assert_eq!(pool.narrow_due(), [(0, made)]);
+    assert_eq!(pool.piece_len(0), VIEW);
+    assert!(pool.narrow_due().is_empty());
 }
 
 /// The kernel shows pages that are not side by side at addresses that are, and tells two pages of one piece

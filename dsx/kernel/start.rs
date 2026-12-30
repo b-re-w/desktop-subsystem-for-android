@@ -3074,24 +3074,57 @@ fn memory_wide(at: u64) -> u64 {
 
 /// A program is given pages of the kernel's `len` bytes from byte `at`. Where those are in pieces of 2 MiB, other
 /// processes let go of these, and each is given parts of 64 KiB from now on.
+///
+/// This is for pages that programs have in the kernel's own memory. Those whose bytes are in a process's memory come
+/// to the process also without a word to the host, and are not in the piece. When their bytes come back into the
+/// kernel's memory later, the piece may still be whole.
 #[cfg(windows)]
 fn programs_have(at: u64, len: u64) {
-    let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
+    let Some(mapped) = mapped() else {
         return;
     };
-    let gone = mapped.memory.narrow(at, len);
-    if gone.is_empty() {
-        return;
+    let (gone, later) = mapped.memory.narrow(at, len);
+    for at in later {
+        eprintln!(
+            "memory: a program has pages in the 2 MiB of the kernel's own memory at {at:#x}, which go to processes \
+             as a whole until no queue of changes is there"
+        );
     }
-    let (pieces, parts) = mapped.memory.wide_ones();
-    eprintln!(
-        "memory: a program has pages at {at:#x} of the kernel's own memory: {} pieces of 2 MiB go to processes by \
-         their parts from now on. There are {pieces} of 2 MiB now, with {} KiB set aside",
-        gone.len(),
-        parts >> 10,
-    );
-    // It may wait for a process, and whoever maps a page holds locks of the kernel's.
-    crate::aside::does(move || spaces.pieces_gone(&gone));
+    narrowed(gone);
+}
+
+/// A queue of changes went, which may be what kept a piece of 2 MiB whole.
+#[cfg(windows)]
+fn queue_went() {
+    if let Some(mapped) = mapped() {
+        narrowed(mapped.memory.narrow_due());
+    }
+}
+
+/// Every process that has one of `gone` as a whole lets go of it. Nobody waits for that: whoever maps a page holds
+/// locks of the kernel's, and a process may be waited for.
+#[cfg(windows)]
+fn narrowed(gone: Vec<(u64, u64)>) {
+    use std::sync::atomic::AtomicU64;
+    static SO_FAR: AtomicU64 = AtomicU64::new(0);
+    let (Some(mapped), Some(spaces), false) = (mapped(), spaces(), gone.is_empty()) else {
+        return;
+    };
+    let began = std::time::Instant::now();
+    let so_far = SO_FAR.fetch_add(gone.len() as u64, Ordering::Relaxed) + gone.len() as u64;
+    let (pieces, bytes) = mapped.memory.wide_ones();
+    crate::aside::owes(move || {
+        spaces.pieces_gone(&gone);
+        eprintln!(
+            "memory: programs have pages in {} pieces of 2 MiB of the kernel's own memory, the first at {:#x}: no \
+             process has all of one after {} us, {so_far} times so far. There are {pieces} of 2 MiB, with {} KiB set \
+             aside",
+            gone.len(),
+            gone[0].0,
+            began.elapsed().as_micros(),
+            bytes >> 10,
+        );
+    });
 }
 
 kernel_abi! {
@@ -3372,7 +3405,12 @@ fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
 kernel_abi! {
 fn space_close(space: u64, shared: u64) -> u64 {
     match (spaces(), space.checked_sub(1)) {
-        (Some(spaces), Some(space)) => u64::from(spaces.close(space, shared != 0)),
+        (Some(spaces), Some(space)) => {
+            let over = spaces.close(space, shared != 0);
+            #[cfg(windows)]
+            queue_went();
+            u64::from(over)
+        }
         // No process has anything of it.
         _ => 1,
     }
@@ -3464,7 +3502,10 @@ fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
     // meanwhile.
     let queues = unsafe { std::slice::from_raw_parts_mut(queues, capacity as usize) };
-    spaces.free_queues(queues) as u64
+    let count = spaces.free_queues(queues) as u64;
+    #[cfg(windows)]
+    queue_went();
+    count
 }
 }
 

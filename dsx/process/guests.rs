@@ -357,7 +357,7 @@ impl<P: Process> Emptied<P> {
         (queue_at, queue_pages): (u64, u64),
         queue: &Arc<QueueHeld>,
     ) -> Option<Goes<P>> {
-        let at = queue_at - queue_at % VIEW;
+        let at = memory.start_of(queue_at);
         // It cannot read of this one in its queue.
         let piece = match self.guest.piece_to_give(memory, at) {
             Some((handle, made)) => self.guest.give_piece(at, handle, made).ok()?,
@@ -2022,12 +2022,30 @@ enum Round {
 /// The queue at `at`, for as long as its space is there or a process may read and write it.
 struct QueueHeld {
     at: u64,
+    pages: u64,
+    /// The memory it is in. On Windows the piece that it lies in is not taken from anybody meanwhile
+    /// ([`Pool::pin`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    memory: Arc<Pool>,
     /// The kernel closed the space, and hears when the last hold goes.
     closed: AtomicBool,
     queues: Arc<Queues>,
 }
 
 impl QueueHeld {
+    fn new(memory: &Arc<Pool>, at: u64, pages: u64, queues: Arc<Queues>) -> Self {
+        // One outside the pool is refused as somebody uses it.
+        #[cfg(windows)]
+        let _ = memory.pin(at, pages * PAGE);
+        Self {
+            at,
+            pages,
+            memory: memory.clone(),
+            closed: AtomicBool::new(false),
+            queues,
+        }
+    }
+
     /// The space's own hold goes. `true` when it was the last one.
     fn close(self: Arc<Self>) -> bool {
         self.closed.store(true, Ordering::Relaxed);
@@ -2039,6 +2057,8 @@ impl QueueHeld {
 
 impl Drop for QueueHeld {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.memory.unpin(self.at, self.pages * PAGE);
         if !self.closed.load(Ordering::Relaxed) {
             return;
         }
@@ -4607,15 +4627,11 @@ impl<H: Host> Space<H> {
         queues: Arc<Queues>,
     ) -> Self {
         Self {
+            queue_held: Arc::new(QueueHeld::new(&memory, queue_at, queue_pages, queues)),
             memory,
             queue_at,
             queue_pages,
             queue: None,
-            queue_held: Arc::new(QueueHeld {
-                at: queue_at,
-                closed: AtomicBool::new(false),
-                queues,
-            }),
             reads: None,
             late: VecDeque::new(),
             last_drop: None,
