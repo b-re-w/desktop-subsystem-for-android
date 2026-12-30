@@ -668,7 +668,7 @@ impl<H: Hypervisor> Compartment<H> {
 
     /// Whether the kernel's code can have every processor forget by itself ([`Hypervisor::flushes`]). Not while the
     /// compartment rests.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
     pub(crate) fn flushes(&self) -> bool {
         (self.partition().as_ref()).is_some_and(|one| one.hypervisor.flushes())
     }
@@ -1240,6 +1240,8 @@ impl<H: Hypervisor> Compartment<H> {
             forgets: std::cell::Cell::default(),
             #[cfg(target_arch = "x86_64")]
             tables: std::cell::Cell::default(),
+            #[cfg(target_arch = "x86_64")]
+            flushes: std::cell::Cell::default(),
             affinity: PhantomData,
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
@@ -1338,6 +1340,9 @@ pub struct Thread<'a, H: Hypervisor> {
     /// What [`Thread::goes_by`] said.
     #[cfg(target_arch = "x86_64")]
     tables: std::cell::Cell<Option<std::ptr::NonNull<[u64; 2]>>>,
+    /// Where it finds whether it can have every processor forget by itself ([`Hypervisor::flushes`]).
+    #[cfg(target_arch = "x86_64")]
+    flushes: std::cell::Cell<Option<std::ptr::NonNull<u16>>>,
     affinity: PhantomData<H::Affinity>,
     #[cfg(feature = "counts")]
     left_for_host: std::cell::Cell<u64>,
@@ -1491,6 +1496,11 @@ impl<H: Hypervisor> Thread<'_, H> {
         if let Some(tables) = self.tables.get() {
             // SAFETY: the words are there as long as the thread, whose code does not run.
             unsafe { tables.write_volatile(held.partition().hypervisor.tables(held.index)) };
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(flushes) = self.flushes.get() {
+            // SAFETY: as above.
+            unsafe { flushes.write_volatile(held.partition().hypervisor.flushes().into()) };
         }
         let clock = H::clock();
         let now = u64::from(clock);
@@ -1658,13 +1668,19 @@ impl<H: Hypervisor> Thread<'_, H> {
 
     /// The thread's code takes what it gives the processor to change its page tables from `words`: first
     /// the guest kernel's, then the process's ([`Hypervisor::tables`]). They are written before each run,
-    /// since they are another processor's as the thread comes to one.
+    /// since they are another processor's as the thread comes to one. So is `flushes`: not 0 where the code can have
+    /// every processor forget the tables ([`Hypervisor::flushes`]).
     ///
     /// # Safety
-    /// `words` stay valid as long as the thread is there, and nobody else writes them.
+    /// `words` and `flushes` stay valid as long as the thread is there, and nobody else writes them.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn goes_by(&self, words: std::ptr::NonNull<[u64; 2]>) {
+    pub unsafe fn goes_by(
+        &self,
+        words: std::ptr::NonNull<[u64; 2]>,
+        flushes: std::ptr::NonNull<u16>,
+    ) {
         self.tables.set(Some(words));
+        self.flushes.set(Some(flushes));
     }
 
     pub fn get(&self, registers: &[H::Reg]) -> Result<Vec<u64>, Error> {

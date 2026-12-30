@@ -2184,12 +2184,13 @@ mod tests {
             return;
         };
         let mut text = Pages::new(64);
-        // vmcall and vmmcall, each processor maker's own; at 16: mov rax, [rbx]; at 32: jmp rbx
+        // vmcall and vmmcall, each processor maker's own; at 16: mov rax, [rbx]; at 32: jmp rbx; at 40: mov [rbx], rax
         let bytes = text.bytes_mut();
         bytes[..3].copy_from_slice(&[0x0F, 0x01, 0xC1]);
         bytes[8..11].copy_from_slice(&[0x0F, 0x01, 0xD9]);
         bytes[16..19].copy_from_slice(&[0x48, 0x8B, 0x03]);
         bytes[32..34].copy_from_slice(&[0xFF, 0xE3]);
+        bytes[40..43].copy_from_slice(&[0x48, 0x89, 0x03]);
         let (memory, len) = (bytes.as_mut_ptr(), text.len());
         // SAFETY: the pages outlive the compartment's last run.
         unsafe { compartment.attach(CODE_AT, memory, len, Access::READ_EXECUTE) }.unwrap();
@@ -2210,12 +2211,52 @@ mod tests {
         }
         for at in [crate::door::CALLS_PAGE, crate::door::FLUSHES_AT] {
             let address = crate::x86_64::RING0_BASE + at;
-            for ip in [16, 32] {
-                let refused = |exit| matches!(exit, Exit::Memory { address: is, write: false, .. } if is == address);
+            for ip in [16, 32, 40] {
+                let refused = |exit| matches!(exit, Exit::Memory { address: is, write, .. } if is == address && write == (ip == 40));
                 let exit = goes(ip, address);
                 assert!(refused(exit), "{exit:x?} at {address:#x}");
             }
         }
+    }
+
+    /// The kernel's code can have the processors forget, and make none of the hypervisor's other calls: the
+    /// hypervisor says that it may not, or that there is no such call. With any other answer it had looked at what the
+    /// call takes, so that the call was let through.
+    #[test]
+    fn x_nfr3_the_kernels_code_makes_no_other_call_of_the_hypervisors() {
+        const NO_SUCH_CALL: u64 = 2;
+        const DENIED: u64 = 6;
+        // mov rcx, [rdi + 104]; mov edx, FLUSHES_AT; xor r8d, r8d; mov eax, 0xFFFF; mov r10, CALLS_PAGE; call r10;
+        // mov [rdi + 80], rax; ret
+        let mut code = vec![0x48, 0x8B, 0x4F, 0x68, 0xBA];
+        code.extend((crate::door::FLUSHES_AT as u32).to_le_bytes());
+        code.extend([0x45, 0x31, 0xC0, 0xB8, 0xFF, 0xFF, 0, 0, 0x49, 0xBA]);
+        code.extend((crate::x86_64::RING0_BASE + crate::door::CALLS_PAGE).to_le_bytes());
+        code.extend([0x41, 0xFF, 0xD2, 0x48, 0x89, 0x47, 0x50, 0xC3]);
+        with_door(&code, CALLS, |compartment, thread, _, _| {
+            if !offers_flushes() {
+                return eprintln!("skipped: this computer's hypervisor has no such call");
+            }
+            let mut before = thread.frame().unwrap();
+            // The processor is there once a thread ran.
+            let first = thread.run();
+            assert!(compartment.host.flushes(), "it was refused: {first:x?}");
+            let mut answers = |call: u64| {
+                before[6] = call;
+                thread.set_frame(&before).unwrap();
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                thread.frame().unwrap()[0] & 0xFFFF
+            };
+            assert_eq!(answers(2), 0, "the processors were not told to forget");
+            // To interrupt the other processors, to send a message and an event to another partition, and to read
+            // and write a processor's registers, each of one.
+            let others = [0x0B, 0x5C, 0x5D, 0x50 | 1 << 32, 0x51 | 1 << 32];
+            let answered = others.map(|call| (call & 0xFFFF, answers(call)));
+            assert!(
+                (answered.iter()).all(|(_, answer)| [NO_SUCH_CALL, DENIED].contains(answer)),
+                "each call and what it was answered: {answered:x?}"
+            );
+        });
     }
 
     /// A page of the kernel's that nobody used has no memory, and to take it up would give it some.

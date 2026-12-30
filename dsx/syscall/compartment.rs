@@ -1018,11 +1018,15 @@ impl Thread<'_> {
                     == std::mem::offset_of!(Slot, user_tables)
             )
         };
-        // SAFETY: a field of the slot, which is there as long as the compartment. The way in and out only
+        // SAFETY: fields of the slot, which is there as long as the compartment. The way in and out only
         // reads them, and nobody else writes them while the thread is there.
         unsafe {
             let tables = (&raw mut (*slot).kernel_tables).cast();
-            (self.host).goes_by(std::ptr::NonNull::new_unchecked(tables));
+            let flushes = &raw mut (*slot).flushes;
+            (self.host).goes_by(
+                std::ptr::NonNull::new_unchecked(tables),
+                std::ptr::NonNull::new_unchecked(flushes),
+            );
         }
         self.enters = true;
         self.arm()
@@ -1600,11 +1604,6 @@ impl Thread<'_> {
         // Whether there are hidden entries, and what the slot said of touches before.
         let mut hid = None;
         self.settle()?;
-        if let Some(slot) = self.slot {
-            let flushes = self.compartment.host.flushes();
-            // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
-            unsafe { (&raw mut (*slot).flushes).write_volatile(flushes.into()) };
-        }
         // It goes on from there, unless something changed its registers.
         self.parked.set(None);
         self.returns.set(None);

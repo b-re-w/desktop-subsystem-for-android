@@ -190,7 +190,7 @@ const AT: u64 = 0x200;
 pub(crate) const CALLS_PAGE: u64 = 0x5000;
 /// What the one call takes that the kernel's code makes, behind the entry page's first instructions: the page tables,
 /// which are not looked at with the flags that stand behind them, for all processors and all tables, and then the
-/// processors, which are not looked at either. Ring 0 alone reads it, and nobody writes it.
+/// processors, which are not looked at either. No program has a way to it.
 pub(crate) const FLUSHES_AT: u64 = ENTRY_PAGE + 0x10;
 pub(crate) const FLUSHES: [u64; 3] = [0, 1 | 2, 0];
 const _: () = assert!(CALLS_PAGE >= crate::x86_64::FIXED_LEN && CALLS_PAGE + PAGE <= SLOTS);
