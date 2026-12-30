@@ -682,6 +682,46 @@ static void next_program(void)
 	end(0);
 }
 
+/*
+ * Memory that is only read is zeros and is the same page for everybody, until somebody writes to it. What one writes
+ * is in no other page of its own, nor in its maker's or its child's, whoever read or wrote first.
+ */
+static void reads_first(void)
+{
+	word all = 1 * MIB / PAGE, at;
+	char *pages = map(all), *beside = map(all);
+	int status = -1;
+	long made;
+
+	has(pages, 0, all, 0, "memory that is read first is not zeros");
+	has(beside, 0, all, 0, "other memory that is read first is not zeros");
+	/* Every other one, so that each lies beside one that was only read. */
+	for (at = 0; at < all; at += 2)
+		writes(pages, at, at + 1);
+	for (at = 0; at < all; at++)
+		has(pages, at, at + 1, !(at % 2), "a write to a page that was read first");
+	has(beside, 0, all, 0, "a write went to other memory that was read first");
+	made = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "no child");
+	if (!made) {
+		has(beside, 0, all, 0, "a child finds something in what its maker only read");
+		writes(beside, 0, all / 2);
+		has(beside, 0, all / 2, 1, "a child's write to what its maker read first");
+		has(beside, all / 2, all, 0, "a child's write went further");
+		end(0);
+	}
+	writes(beside, all / 2, all);
+	if (call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status)
+		fail("a child of one that read first");
+	has(beside, 0, all / 2, 0, "a child wrote to the page of zeros");
+	has(beside, all / 2, all, 1, "a write beside a child");
+	/* And new memory reads as zeros after all that. */
+	unmap(pages, all);
+	unmap(beside, all);
+	pages = map(all);
+	has(pages, 0, all, 0, "the page of zeros was written to");
+	unmap(pages, all);
+}
+
 /* A child and its maker each write to pages that a walk brought, also to some that nobody used. */
 static void forks(void)
 {
@@ -1107,6 +1147,7 @@ void begin(const word *stack)
 	starts_anew();
 	after_the_kernels();
 	keeps_its_own();
+	reads_first();
 	fills_pages();
 	forks();
 	one_at_a_time();

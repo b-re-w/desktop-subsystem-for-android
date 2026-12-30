@@ -515,7 +515,10 @@ static void run_end(struct run *run)
 	run->calls++;
 	run->told += run->access ? run->pages : 0;
 	if (run->access) {
-		if (run->at < hosted_host->memory_size)
+		/* The page of zeros is nobody's, and no program writes to it: each gets one of its own then. */
+		if (run->pages == 1 && is_zero_pfn(run->at >> PAGE_SHIFT))
+			queued = hosted_queue_show(run->mm, run->guest, run->at, run->access);
+		else if (run->at < hosted_host->memory_size)
 			queued = hosted_queue_own(run->mm, run->guest, run->pages, run->at, run->access);
 		else
 			queued = hosted_queue_file(run->mm, run->guest, run->pages, run->at, run->access);
