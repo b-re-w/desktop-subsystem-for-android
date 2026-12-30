@@ -243,7 +243,7 @@ pub(crate) fn start_as(
     whose: Whose,
 ) -> Result<(Child, File)> {
     let token = token_for(whose)?;
-    let (mut child, input) = start_with(program, arguments, also, above, tie, token)?;
+    let (mut child, input) = start_with(program, arguments, also, above, tie, token, whose)?;
     if token.is_some() {
         // Windows' own libraries in it ask that.
         if let Err(why) = let_ask(child.raw()) {
@@ -266,7 +266,7 @@ pub(crate) fn start_as(
     Ok((child, input))
 }
 
-/// As [`start_as`], with `token`, or with this process's own where there is none.
+/// As [`start_as`], for `whose`, with `token`, or with this process's own where there is none.
 fn start_with(
     program: &Path,
     arguments: &[&str],
@@ -274,6 +274,7 @@ fn start_with(
     above: Option<&Above>,
     tie: &Tie,
     token: Option<HANDLE>,
+    whose: Whose,
 ) -> Result<(Child, File)> {
     let variables = also.map(|also| with_variables(&[also]));
     let path = found(program)?;
@@ -308,7 +309,7 @@ fn start_with(
     let mut about = vec![(PROC_THREAD_ATTRIBUTE_JOB_LIST, &tie[..])];
     about.extend((!handed.is_empty()).then_some((PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handed[..])));
     about.extend((parent.as_ref()).map(|it| (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &it[..])));
-    let list = Attributes::of_guest(&about)?;
+    let list = Attributes::of(whose, &about)?;
     let mut start = STARTUPINFOEXW::default();
     start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -480,9 +481,13 @@ impl<'a> Attributes<'a> {
         Self::with_room(about, 0)
     }
 
-    /// Those of a guest process, which is refused what it has no use for ([`limits`]).
-    fn of_guest(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
-        Self::limited(about, &limits::OF_A_GUEST)
+    /// Those of a process of `whose`, which is refused what it has no use for ([`limits`]).
+    fn of(whose: Whose, about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
+        let limits = match whose {
+            Whose::Guests => &limits::OF_A_GUEST,
+            Whose::Answers => &limits::OF_THEIR_ANSWERS,
+        };
+        Self::limited(about, limits)
     }
 
     /// Those of the kernel's process, which is refused what it has no use for.
@@ -556,7 +561,8 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
         ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
-        ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy, PROCESS_MITIGATION_POLICY,
+        ProcessSignaturePolicy, ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
+        PROCESS_MITIGATION_POLICY,
     };
 
     /// A program of the system's that reads its input to the end, and says nothing of an empty one.
@@ -611,11 +617,12 @@ mod tests {
         // An open handle, and of no token.
         let (other, _write) = pipe().unwrap();
         let token = Some(other.as_raw_handle().cast());
-        let refused = start_with(&reader(), &[], None, None, &tie, token);
+        let refused = start_with(&reader(), &[], None, None, &tie, token, Whose::Guests);
         let why = refused.err().expect("it has this process's token");
         assert!(why.to_string().contains("token"), "{why}");
         // Nothing runs that is tied to it: what it would have been was not made.
-        let (mut child, input) = start_with(&reader(), &[], None, None, &tie, None).unwrap();
+        let (mut child, input) =
+            start_with(&reader(), &[], None, None, &tie, None, Whose::Guests).unwrap();
         drop(input);
         assert!(child.wait().unwrap().success());
     }
@@ -625,8 +632,16 @@ mod tests {
         let shell = std::env::var_os("ComSpec").unwrap();
         let tie = Tie::new().unwrap();
         let words = ["/d", "/c", "exit", "41"];
-        let (mut child, _input) =
-            start_with(Path::new(&shell), &words, None, None, &tie, None).unwrap();
+        let (mut child, _input) = start_with(
+            Path::new(&shell),
+            &words,
+            None,
+            None,
+            &tie,
+            None,
+            Whose::Guests,
+        )
+        .unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(41));
     }
 
@@ -655,6 +670,21 @@ mod tests {
             let set = policy(&child, which);
             assert_eq!(set & flags, flags, "{name}: {set:#x}");
         }
+        assert_eq!(policy(&child, ProcessImageLoadPolicy) & 4, 4);
+        assert_eq!(policy(&child, ProcessSignaturePolicy) & 1, 1);
+        drop(input);
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// A library that offers names to Windows is not Microsoft's.
+    #[test]
+    fn x_fr2_who_answers_names_may_have_the_libraries_that_know_them() {
+        let tie = Tie::new().unwrap();
+        let (mut child, input) =
+            start_with(&reader(), &[], None, None, &tie, None, Whose::Answers).unwrap();
+        assert_eq!(policy(&child, ProcessSignaturePolicy) & 1, 0);
+        assert_eq!(policy(&child, ProcessDynamicCodePolicy) & 1, 1);
+        assert_eq!(policy(&child, ProcessChildProcessPolicy) & 1, 1);
         drop(input);
         assert!(child.wait().unwrap().success());
     }

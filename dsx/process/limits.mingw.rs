@@ -40,20 +40,30 @@ const NO_DYNAMIC_CODE: u64 = 1 << 36;
 const NO_REMOTE_IMAGES: u64 = 1 << 52;
 /// No library that a program of low integrity could have written.
 const NO_LOW_IMAGES: u64 = 1 << 56;
+/// No library that Microsoft did not sign. The program itself is none.
+const SIGNED_IMAGES: u64 = 1 << 44;
+/// A library is looked for among the system's first, whatever stands beside the program.
+const SYSTEM_IMAGES: u64 = 1 << 60;
 
 static NO_PROGRAMS: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-static GUESTS: u64 = NO_BROKEN_HEAPS
+static ANSWERS: u64 = NO_BROKEN_HEAPS
     | STRICT_HANDLE_CHECKS
     | NO_WIN32K
     | NO_EXTENSION_POINTS
     | NO_DYNAMIC_CODE
     | NO_REMOTE_IMAGES
     | NO_LOW_IMAGES;
+static GUESTS: u64 = ANSWERS | SIGNED_IMAGES | SYSTEM_IMAGES;
 static KERNELS: u64 = NO_BROKEN_HEAPS | NO_EXTENSION_POINTS | NO_REMOTE_IMAGES | NO_LOW_IMAGES;
 
-/// What a guest process is refused, and who asks the host for names for one.
+/// What a guest process is refused.
 pub(crate) static OF_A_GUEST: [Limit; 2] =
     [Limit::Children(&NO_PROGRAMS), Limit::Mitigations(&GUESTS)];
+
+/// What the process is refused that asks the host for names for them. Who offers names to Windows, as the
+/// program of a private network does, does so by a library of its own.
+pub(crate) static OF_THEIR_ANSWERS: [Limit; 2] =
+    [Limit::Children(&NO_PROGRAMS), Limit::Mitigations(&ANSWERS)];
 
 /// What the kernel's process is refused. It starts the guest processes, and the guest's kernel makes
 /// code of the guest's packet filters. The host's libraries for sound, video and cameras, and those
