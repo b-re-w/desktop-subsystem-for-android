@@ -91,7 +91,7 @@ pub fn premultiplied(png: &[u8], side: u32) -> Option<Vec<u8>> {
     if side == 0 {
         return None;
     }
-    with_com(|| Decoder::new().ok()?.decode(png, side, side).ok())
+    with_com(|| Decoder::new().decode(png, side, side).ok())
 }
 
 /// An adaptive icon's foreground layer `png` as the title bar draws it, `side` pixels square:
@@ -103,7 +103,7 @@ pub fn caption_logo(png: &[u8], side: u32) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let pixels = with_com(|| Decoder::new().ok()?.decode(png, width, height).ok())?;
+    let pixels = with_com(|| Decoder::new().decode(png, width, height).ok())?;
     Some(crate::compositor::caption::caption_icon(
         &pixels, width, height, side, true,
     ))
@@ -159,7 +159,7 @@ impl Drop for WindowIcons {
 pub unsafe fn apply(hwnd: HWND, png: &[u8]) -> Option<WindowIcons> {
     let (small_side, big_side) = icon_sides(GetDpiForWindow(hwnd).max(96));
     let icons = with_com(|| {
-        let decoder = Decoder::new().ok()?;
+        let decoder = Decoder::new();
         let made = |side: u32| {
             decoder
                 .decode_straight(png, side, side)

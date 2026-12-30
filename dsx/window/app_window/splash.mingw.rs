@@ -66,7 +66,7 @@ fn full_icon(icons: &ProgramIcons) -> Option<(Vec<u8>, (u32, u32))> {
         return None;
     }
     let pixels = crate::compositor::png::with_com(|| {
-        let decoder = crate::compositor::png::Decoder::new().ok()?;
+        let decoder = crate::compositor::png::Decoder::new();
         decoder.decode(png, width, height).ok()
     })?;
     Some((pixels, (width, height)))
@@ -89,7 +89,7 @@ pub fn caption_icon_pixels(icons: &ProgramIcons, side: u32) -> Option<Vec<u8>> {
         return None;
     }
     let pixels = crate::compositor::png::with_com(|| {
-        let decoder = crate::compositor::png::Decoder::new().ok()?;
+        let decoder = crate::compositor::png::Decoder::new();
         decoder.decode(png, width, height).ok()
     })?;
     Some(caption::caption_icon(&pixels, width, height, side, true))
