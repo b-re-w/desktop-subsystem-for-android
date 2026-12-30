@@ -643,13 +643,16 @@ impl Process {
         Ok(())
     }
 
-    /// The calling thread stays for the next child's program ([`Process::empty`]).
-    fn stays(&self) -> std::io::Result<()> {
+    /// The calling thread stays for the next child's program ([`Process::empty`]). It says with what this
+    /// returns that it works, behind each of its waits and before the next: its stack is wiped only then.
+    fn stays(&self) -> std::io::Result<stack::Works> {
+        let whose = stack::Whose::mine()?;
+        let works = whose.works();
         if self.empties {
             let mut stay = self.stay.lock().unwrap_or_else(|held| held.into_inner());
-            stay.push(stack::Whose::mine()?);
+            stay.push(whose);
         }
-        Ok(())
+        Ok(works)
     }
 
     /// Lets go of all that was the program's, whose last thread this was, but for what this thread's
@@ -979,17 +982,19 @@ fn run(
         .stack_size(HOST_STACK)
         .spawn(move || {
             Ahead::always();
-            if let Err(error) = asked.stays() {
+            let works = asked.stays().unwrap_or_else(|error| {
                 cannot_run(&error);
                 crate::crash::leave(FAILED)
-            }
+            });
             loop {
+                works.say();
                 let stops::Asked {
                     places,
                     apply,
                     leave,
                     lost,
                 } = stops.next();
+                works.say();
                 if lost {
                     asked.lost();
                 }
@@ -1049,12 +1054,15 @@ fn ends(process: &Process, ended: Result<Option<i32>, Failure>) {
 
 /// The control's thread, from when the compartment is made: it waits for the kernel's word.
 fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
-    if let Err(error) = starts.stays() {
+    let works = starts.stays().unwrap_or_else(|error| {
         cannot_run(&error);
         crate::crash::leave(FAILED)
-    }
+    });
     loop {
-        let started = match control.request(Request::Spawned) {
+        works.say();
+        let asked = control.request(Request::Spawned);
+        works.say();
+        let started = match asked {
             Some(Reply::Spawn(handles)) => spawn(starts, handles),
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.
