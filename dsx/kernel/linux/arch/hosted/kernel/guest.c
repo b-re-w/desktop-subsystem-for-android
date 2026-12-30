@@ -913,7 +913,7 @@ run:
 			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
-			hosted_spent_begins(&began, syscall_get_nr(current, regs));
+			hosted_spent_begins(&began, hosted_spent_call(regs));
 			hosted_inputs_begin(regs);
 			hosted_guest_syscall(regs);
 			thread->inputs = false;
