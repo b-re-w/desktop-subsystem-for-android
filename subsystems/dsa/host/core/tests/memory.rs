@@ -428,7 +428,7 @@ fn nfr1_what_the_host_moved_is_told_from_what_was_never_asked_for() {
     assert_eq!(json["with_moved_kb"], 22 * MIB);
     assert_eq!(json["private_committed_kb"], 30 * MIB);
     let text = memory.to_string();
-    let said = "6 MiB packed or on its disk, 1 MiB in RAM and held by no process, 8 MiB never";
+    let said = "6 MiB packed or on its disk, 1 MiB in RAM and set aside, 8 MiB never";
     assert!(text.contains(said), "{text}");
 }
 

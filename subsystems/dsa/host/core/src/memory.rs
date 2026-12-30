@@ -298,7 +298,8 @@ pub struct HostProcessMemory {
 pub struct Elsewhere {
     /// The host packed it or wrote it to its disk.
     pub moved_kb: u64,
-    /// It is in RAM, and no process holds it.
+    /// It is in RAM, and the host has set it aside from the process whose it is, which still uses it: the next
+    /// touch has it back.
     pub unheld_kb: u64,
 }
 
@@ -757,7 +758,7 @@ impl fmt::Display for MemorySnapshot {
             if let (Some(it), Some(all)) = (self.elsewhere(), self.with_moved_kb()) {
                 writeln!(
                     f,
-                    "  {} MiB packed or on its disk, {} MiB in RAM and held by no process, {} MiB never \
+                    "  {} MiB packed or on its disk, {} MiB in RAM and set aside, {} MiB never \
                      asked for. With the first two: {} MiB",
                     mib(it.moved_kb),
                     mib(it.unheld_kb),
