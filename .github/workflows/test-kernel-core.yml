@@ -2512,6 +2512,11 @@ jobs:
         run: |
           bash ../.github/scripts/kernel/shares.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/shares.txt" ../.github/scripts/kernel/timed.sh 180 target/debug/dsx-process-kernel.exe
 
+      - name: Count for each processor in sequences that begin again
+        working-directory: dsx
+        run: |
+          bash ../.github/scripts/kernel/sequences.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/sequences.txt" ../.github/scripts/kernel/timed.sh 180 target/debug/dsx-process-kernel.exe
+
       - name: Have calls go through filters, with the branches of each kind of processor
         working-directory: dsx
         run: |

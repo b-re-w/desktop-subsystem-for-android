@@ -321,10 +321,11 @@
  * system into two parts of one page, which holds the page twice. The bytes are right after both.
  *
  * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
- * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
- * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
- * kernel that took the area would write there whenever the thread runs again, and end the process
- * once a fork had made the page read-only.
+ * gives the kernel an area to keep its processor's number in, says that number until the thread takes
+ * the area back (tests/sequences.c has the rest of it). A host that lets threads run by themselves does
+ * not have the call, and nothing is written to the area. The number is what getcpu says too. Such a host's
+ * kernel, had it the area, would write there whenever the thread runs again, and end the process once a
+ * fork had made the page read-only.
  *
  * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
  * folder of the guest's for records. A file there is given to root with a mode of its own, and
@@ -10046,10 +10047,26 @@ render_done:
 	mov	x2, #0
 	ldr	w3, =RSEQ_SIGNATURE
 	call_kernel rseq
+	/* A host that lets threads run by themselves has none, and one that has them says a number. */
 	mov	w19, #120
 	cmn	x0, #38			/* ENOSYS */
+	b.eq	1f
+	cbnz	x0, check_failed
+	addr	x9, rseq_area
+	ldr	w10, [x9]
+	tbnz	w10, #31, check_failed
+	ldr	w11, [x9, #RSEQ_CPU]
+	cmp	w10, w11
 	b.ne	check_failed
-	mov	w19, #121
+	/* And takes it back: the area is as it was then. */
+	mov	x0, x9
+	mov	x1, #RSEQ_SIZE
+	mov	x2, #1			/* RSEQ_FLAG_UNREGISTER */
+	ldr	w3, =RSEQ_SIGNATURE
+	call_kernel rseq
+	mov	w19, #123
+	cbnz	x0, check_failed
+1:	mov	w19, #121
 	addr	x9, rseq_area
 	ldr	x10, [x9, #8]
 	cbnz	x10, check_failed

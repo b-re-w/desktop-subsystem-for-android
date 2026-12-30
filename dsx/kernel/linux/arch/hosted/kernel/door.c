@@ -336,13 +336,25 @@ static bool begins_outside(long number, const unsigned long *arguments)
 }
 
 /*
- * What the way back to the program does in the kernel's process alone (hosted_guest). A restartable
- * sequence is broken off with all of the thread's registers, which only that process has.
+ * What the way back to the program does in the kernel's process alone (hosted_guest).
  */
-#define WORK	(_TIF_NEED_RESCHED | _TIF_UPROBE | _TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL | \
-		 (IS_ENABLED(CONFIG_RSEQ) ? _TIF_NOTIFY_RESUME : 0))
+#define WORK	(_TIF_NEED_RESCHED | _TIF_UPROBE | _TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)
 /* A thread that somebody watches: more of its registers are asked for. */
 #define WATCHED	(_TIF_SYSCALL_TRACE | _TIF_SINGLESTEP)
+
+/*
+ * Whether what is put off to the way back may be done here. The kernel writes to a thread that asked for it which
+ * processor it is on, and where the thread goes on if it left one of its program's sequences in the middle
+ * (kernel/rseq.c). The program's general registers are all here, and go back with the call's end.
+ */
+static bool resumes_here(void)
+{
+#ifdef CONFIG_RSEQ
+	return !current->rseq || hosted_memory_settled();
+#else
+	return true;
+#endif
+}
 
 /*
  * The end of what the thread came for, whose registers go to `at`, on the thread's stack. It goes on in
@@ -366,12 +378,11 @@ static struct hosted_door *ends(struct pt_regs *at)
 			local_irq_disable();
 			if (!begun)
 				break;
-		} else if (!(WORK & _TIF_NOTIFY_RESUME) &&
-			   (work & (WORK | _TIF_NOTIFY_RESUME)) == _TIF_NOTIFY_RESUME) {
+		} else if ((work & (WORK | _TIF_NOTIFY_RESUME)) == _TIF_NOTIFY_RESUME && resumes_here()) {
 			/*
 			 * What a call put off to its end, as the last hold of a file that it closed
-			 * (task_work_add()). With anything that leaves the compartment all of it is done
-			 * there.
+			 * (task_work_add()), and what a thread hears that was off its processor. With anything
+			 * that leaves the compartment all of it is done there.
 			 */
 			local_irq_enable();
 			resume_user_mode_work(&thread->regs);
@@ -380,7 +391,7 @@ static struct hosted_door *ends(struct pt_regs *at)
 			break;
 		}
 	}
-	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
+	if ((read_thread_flags() & (WORK | _TIF_NOTIFY_RESUME)) || thread->changed || READ_ONCE(thread->home_left) ||
 	    READ_ONCE(thread->wanted) || hosted_debug_owed(current))
 		hosted_go_outside();
 	else

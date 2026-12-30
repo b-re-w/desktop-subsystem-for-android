@@ -141,6 +141,11 @@ LDFLAGS_vmlinux += --wrap=update_rlimit_cpu --wrap=sys_setitimer --wrap=sys_time
 		   --wrap=sys_clock_nanosleep --wrap=posix_timer_set_common \
 		   --wrap=posixtimer_deliver_signal
 
+# A thread that the host runs without a processor of the kernel's has no sequences: kernel/pass.c says so.
+ifdef CONFIG_RSEQ
+LDFLAGS_vmlinux += --wrap=sys_rseq
+endif
+
 # Whoever reads how long a task, a process or a cgroup ran, or how long the processors had nothing to
 # do, has what let-go threads ran until then counted first, in kernel/look.c.
 LDFLAGS_vmlinux += --wrap=sys_clock_gettime --wrap=sys_getrusage --wrap=sys_times \

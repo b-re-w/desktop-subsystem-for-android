@@ -316,10 +316,11 @@
  * right after both.
  *
  * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
- * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
- * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
- * kernel that took the area would write there whenever the thread runs again, and end the process
- * once a fork had made the page read-only.
+ * gives the kernel an area to keep its processor's number in, says that number until the thread takes
+ * the area back (tests/sequences.c has the rest of it). A host that lets threads run by themselves does
+ * not have the call, and nothing is written to the area. The number is what getcpu says too. Such a host's
+ * kernel, had it the area, would write there whenever the thread runs again, and end the process once a
+ * fork had made the page read-only.
  *
  * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
  * folder of the guest's for records. A file there is given to root with a mode of its own, and
@@ -6079,9 +6080,28 @@ render_done:
 	xorl	%edx, %edx
 	movl	$RSEQ_SIGNATURE, %r10d
 	syscall
+	/* A host that lets threads run by themselves has none, and one that has them says a number. */
 	movl	$120, %ebx
 	cmpq	$-38, %rax		/* ENOSYS */
+	je	1f
+	testq	%rax, %rax
+	jnz	check_failed
+	movl	rseq_area(%rip), %eax
+	testl	%eax, %eax
+	js	check_failed
+	cmpl	%eax, rseq_area + RSEQ_CPU(%rip)
 	jne	check_failed
+	/* And takes it back: the area is as it was then. */
+	movl	$334, %eax
+	leaq	rseq_area(%rip), %rdi
+	movl	$RSEQ_SIZE, %esi
+	movl	$1, %edx		/* RSEQ_FLAG_UNREGISTER */
+	movl	$RSEQ_SIGNATURE, %r10d
+	syscall
+	movl	$123, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+1:
 	movl	$121, %ebx
 	cmpq	$0, rseq_area + 8(%rip)
 	jne	check_failed

@@ -67,6 +67,7 @@
 #include <asm/syscall.h>
 #include <asm/processor.h>
 #include <asm/unistd.h>
+#include <asm/wraps_call.h>
 
 /* One descriptor whose calls pass, and what its rights were given for. */
 struct pass_record {
@@ -651,6 +652,21 @@ long hosted_pass_barrier(const unsigned long *arguments)
 		set_bit(__ffs(command), &current->mm->context.barriers);
 	return result;
 }
+
+#ifdef CONFIG_RSEQ
+/*
+ * Where the host lets a thread go its code runs with no processor of the kernel's, so another thread of the
+ * program may run as the one that it was told: what programs keep for each processor would have two users. The
+ * host's kernel knows better, but it would write to the program's memory by itself, which may be gone or shared
+ * by then. So there is no such thing there, and a program does without.
+ */
+HOSTED_WRAPS_CALL4(rseq, struct rseq __user *, area, u32, length, int, flags, u32, signature)
+{
+	if (passes())
+		return -ENOSYS;
+	return hosted_real_rseq(area, length, flags, signature);
+}
+#endif
 
 static bool in_time_namespace(void)
 {

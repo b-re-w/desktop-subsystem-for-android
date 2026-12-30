@@ -140,6 +140,12 @@ void hosted_guest_memory(struct pt_regs *regs, unsigned long address, unsigned l
  */
 bool hosted_signals_inside(void);
 
+/*
+ * Whether the kernel's code may write to the program's memory at a call's end where it is: in its compartment
+ * not while the program's process has yet to hear of what was changed there.
+ */
+bool hosted_memory_settled(void);
+
 struct task_struct;
 #ifdef CONFIG_HOSTED_TEST_ONE_PROCESSOR
 /*

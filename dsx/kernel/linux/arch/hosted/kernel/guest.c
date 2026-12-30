@@ -13,6 +13,7 @@
 #include <linux/ptrace.h>
 #include <linux/ratelimit.h>
 #include <linux/resume_user_mode.h>
+#include <linux/rseq.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/signal.h>
@@ -255,6 +256,8 @@ static void guest_signals(struct pt_regs *regs)
 		/* The handler's frame has the program's own flags, and a step ends at its entry. */
 		if (step)
 			user_disable_single_step(current);
+		/* The frame has the place where the program goes on: a sequence that is broken off begins again. */
+		rseq_signal_deliver(&signal, regs);
 		signal_setup_done(hosted_signal_frame(&signal, regs), &signal, step);
 		/* A thread that is still inside goes on with what is in `regs`. One that left has this set. */
 		if (!hosted_is_inside())
@@ -304,16 +307,21 @@ static bool all_handled(void)
 	return all;
 }
 
-bool hosted_signals_inside(void)
+bool hosted_memory_settled(void)
 {
 	const struct hosted_door *door = &current->thread.door;
 
+	return !hosted_is_inside() || !(door->owes || door->changes_only || door->takes_to ||
+					hosted_queue_waits(current->mm));
+}
+
+bool hosted_signals_inside(void)
+{
 	/*
 	 * A call that changed the program's memory ends first: the frame is written to that memory, and the
 	 * program's process may still have it as it was. So with what another thread changed.
 	 */
-	if (!hosted_is_inside() || current->ptrace || door->owes || door->changes_only || door->takes_to ||
-	    hosted_queue_waits(current->mm) || !all_handled())
+	if (!hosted_is_inside() || current->ptrace || !hosted_memory_settled() || !all_handled())
 		return false;
 	guest_signals(&current->thread.regs);
 	return true;
@@ -718,6 +726,27 @@ static bool may_be_near(void)
 	return !xchg(&here->woken, false) || single_task_running();
 }
 
+/*
+ * What is put off until the thread goes back to its program. One that left a sequence of its program's in the
+ * middle goes on where that says instead (kernel/rseq.c), so its place is asked for, and told.
+ */
+static void resumes(struct pt_regs *regs)
+{
+#ifdef CONFIG_RSEQ
+	if (current->rseq) {
+		unsigned long ip;
+
+		hosted_regs_whole(current);
+		ip = instruction_pointer(regs);
+		resume_user_mode_work(regs);
+		if (instruction_pointer(regs) != ip)
+			current->thread.changed = true;
+		return;
+	}
+#endif
+	resume_user_mode_work(regs);
+}
+
 static void not_near(void)
 {
 	__this_cpu_write(nearness.near, false);
@@ -813,9 +842,7 @@ void hosted_guest(void)
 		}
 		if (work & _TIF_NOTIFY_RESUME) {
 			local_irq_enable();
-			if (IS_ENABLED(CONFIG_RSEQ))
-				hosted_regs_whole(current);
-			resume_user_mode_work(regs);
+			resumes(regs);
 			continue;
 		}
 		if (hosted_limits_enter()) {
