@@ -14,7 +14,7 @@ use std::sync::Arc;
 const AT: u64 = 0x40_0000;
 
 /// The views of files that `space` has.
-fn shown(space: &AddressSpace) -> Vec<Shown> {
+fn views_of(space: &AddressSpace) -> Vec<Shown> {
     let (mut shown, mut done) = (Vec::new(), None);
     loop {
         done = space.shown_files(done, &mut shown);
@@ -765,7 +765,7 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     assert!(same());
     assert!(pages.iter().all(|&page| holds(page)));
 
-    let held = || held(&shown(&space));
+    let held = || held(&views_of(&space));
     let all = held();
     assert_eq!(
         all.len() as u64,
@@ -837,7 +837,7 @@ fn nfr4_pages_of_a_file_that_lie_near_each_other_share_a_view() {
         assert_eq!(word, u32::from_ne_bytes([page as u8; 4]));
     }
     assert!(space.apply(&compartment, [show(pages, 1)]).is_err());
-    let held = || held(&shown(&space));
+    let held = || held(&views_of(&space));
     let parts: Vec<(u64, u16)> = held().iter().map(|one| (one.at, one.pages)).collect();
     assert_eq!(parts[..4], [0, 1, 2, 3].map(|part| (part * VIEW, u16::MAX)));
     assert_eq!(parts[5], (5 * VIEW, 0b111), "none behind the file's end");
