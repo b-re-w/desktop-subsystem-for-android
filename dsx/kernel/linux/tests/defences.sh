@@ -34,6 +34,8 @@ parts() {
     between arch/x86/kernel/cpu/common.c cpu_vuln_whitelist '/ cpu_vuln_whitelist\[\]/,/^};/p'
     between arch/x86/kernel/cpu/common.c cpu_vuln_blacklist '/ cpu_vuln_blacklist\[\]/,/^};/p'
     between arch/x86/kernel/cpu/common.c cpu_set_bug_bits '/^static void __init cpu_set_bug_bits(/,/^}/p'
+    between arch/x86/kernel/cpu/common.c arch_cap_mmio_immune '/^static bool arch_cap_mmio_immune(/,/^}/p'
+    between arch/x86/kernel/cpu/common.c vulnerable_to_rfds '/^static bool __init vulnerable_to_rfds(/,/^}/p'
     between arch/x86/entry/entry_64.S clear_bhb_loop '/^SYM_FUNC_START(clear_bhb_loop)/,/^SYM_FUNC_END(clear_bhb_loop)/p'
     whole arch/arm64/kernel/proton-pack.c
 }

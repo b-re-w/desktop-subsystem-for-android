@@ -283,7 +283,7 @@ impl Compartment {
     /// What [`Compartment::around`] wrote into the fixed pages for the way of a thread to the kernel's code and
     /// back: where each part goes, and its bytes.
     fn way_in(inside: &Inside) -> Vec<(u64, Vec<u8>)> {
-        let (at, code) = door::instructions(host::defences().way);
+        let (at, code) = door::instructions(host::defences());
         let (segments_at, segments) = door::segments();
         let (gate_at, gate) = door::gate();
         let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
@@ -1015,6 +1015,7 @@ impl Thread<'_> {
             ss: door::USER_SS,
             here: at + door::HERE,
             ist: at + door::FRAME_END,
+            segment: x86_64::SELECTOR_RING0_CODE + 8,
             ..Slot::default()
         }
     }
