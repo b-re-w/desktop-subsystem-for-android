@@ -52,6 +52,7 @@
 #include <asm/state.h>
 #include <asm/tlb.h>
 #include <asm/tlbflush.h>
+#include <asm/links.h>
 #include <asm/walks.h>
 #include <asm/touched.h>
 
@@ -131,6 +132,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.room_guest = 0;
 	mm->context.held = NULL;
 	mm->context.walks = NULL;
+	mm->context.links = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	atomic_set(&mm->context.leaving, 0);
@@ -431,6 +433,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
 	hosted_walks_end(mm);
+	hosted_links_end(mm);
 	hosted_leave_end(mm);
 	hosted_touched_end(mm);
 	hosted_program_end(mm);

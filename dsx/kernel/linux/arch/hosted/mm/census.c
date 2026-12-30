@@ -39,6 +39,7 @@
 #include <asm/hosted_link.h>
 #include <asm/report.h>
 #include <asm/spent.h>
+#include <asm/links.h>
 #include <asm/walks.h>
 
 /* What census_done() gets, in its order (dsx/kernel/census.rs, Figures), in KiB. */
@@ -236,6 +237,7 @@ static void census(struct work_struct *work)
 	hosted_spent_say();
 	hosted_waits_say();
 	hosted_walks_say();
+	hosted_links_say();
 	hosted_host->census_begin();
 	if (name)
 		tell_processes(name);

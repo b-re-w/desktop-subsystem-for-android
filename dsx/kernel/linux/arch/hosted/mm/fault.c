@@ -10,6 +10,7 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/links.h>
 #include <asm/spent.h>
 #include <asm/tlbflush.h>
 #include <asm/walks.h>
@@ -225,6 +226,9 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		again = unused || attached ? hosted_user_page_again(address) : 0;
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
+		/* The program goes on with the page that it has now. What comes beside it cannot fail that. */
+		if (own && (access & HOSTED_ACCESS_WRITE) && vma->vm_file && !hosted_is_inside())
+			hosted_links_written(vma, address);
 		mmap_read_unlock(mm);
 		if (again < 0)
 			return again == -ENOMEM ? again : -EIO;
