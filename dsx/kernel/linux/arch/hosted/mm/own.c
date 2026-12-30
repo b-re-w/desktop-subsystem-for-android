@@ -885,6 +885,83 @@ static void leaving_end(struct leaving *run)
 	run->pages = 0;
 }
 
+/*
+ * Whether the page at `at` is in another processor's list: it went to a program there, came free, and went to one
+ * again here, all while that processor's thread stayed in its compartment. The host may be at that list now, as it is
+ * emptied only after the host is through with it.
+ */
+static bool behind_elsewhere(unsigned long at)
+{
+	unsigned int cpu, index;
+
+	for_each_online_cpu(cpu) {
+		const struct behind *other = per_cpu_ptr(&behind, cpu);
+		unsigned long count = min(smp_load_acquire(&other->count), (unsigned long)BEHIND);
+
+		for (index = 0; index < count; index++)
+			if (READ_ONCE(other->pages[index]) == at)
+				return true;
+	}
+	return false;
+}
+
+/*
+ * Whether the page at `at` was in the list of this processor's that the host is yet to be given (struct behind), and is
+ * in none now. Then nobody is about to take back what the kernel's memory holds of it, and what is there stays, as in
+ * any free page. The caller has the page to itself.
+ */
+static bool behind_no_more(unsigned long at)
+{
+	struct behind *here;
+	unsigned long flags, index, count;
+
+	local_irq_save(flags);
+	here = this_cpu_ptr(&behind);
+	count = READ_ONCE(here->count);
+	/* It may be there twice. The thread may end at any point of this, and one that is there still costs a look. */
+	for (index = 0; index < READ_ONCE(here->count);) {
+		if (READ_ONCE(here->pages[index]) != at) {
+			index++;
+			continue;
+		}
+		WRITE_ONCE(here->pages[index], READ_ONCE(here->pages[READ_ONCE(here->count) - 1]));
+		barrier();
+		WRITE_ONCE(here->count, READ_ONCE(here->count) - 1);
+	}
+	count -= READ_ONCE(here->count);
+	local_irq_restore(flags);
+	return count && !behind_elsewhere(at);
+}
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+const char *hosted_own_test_behind(void)
+{
+	const unsigned long one = PAGE_SIZE, other = 2 * PAGE_SIZE, none = 3 * PAGE_SIZE;
+	const char *wrong = NULL;
+	struct behind *here, was;
+	unsigned long flags;
+
+	local_irq_save(flags);
+	here = this_cpu_ptr(&behind);
+	was = *here;
+	here->pages[0] = one;
+	here->pages[1] = other;
+	here->pages[2] = one;
+	here->count = 3;
+	if (!behind_elsewhere(one) || !behind_elsewhere(other) || behind_elsewhere(none))
+		wrong = "a list of pages that the host is to look at does not say which are in it";
+	else if (behind_no_more(none) || here->count != 3)
+		wrong = "a page that is in no list is said to have been in one";
+	else if (!behind_no_more(one) || here->count != 1 || here->pages[0] != other)
+		wrong = "a page that was in the list twice is in it still, or another went with it";
+	else if (!behind_no_more(other) || here->count || behind_no_more(other))
+		wrong = "the last page of a list does not go, or goes twice";
+	*here = was;
+	local_irq_restore(flags);
+	return wrong;
+}
+#endif
+
 static bool leaves(struct leaving *run, struct folio *folio)
 {
 	unsigned long at = folio_pfn(folio) << PAGE_SHIFT, space = run->mm->context.space - 1;
@@ -894,7 +971,7 @@ static bool leaves(struct leaving *run, struct folio *folio)
 		return false;
 	/* The caller holds the page. */
 	owner = hosted_owner_of(at);
-	if (!owner || !hosted_owner_leaves(owner, space))
+	if (!owner || !hosted_owner_leaves_too(owner, space))
 		return false;
 	if (!folio_ref_freeze(folio, 1)) {
 		/* One that came a moment ago is held by the list of new pages of this processor. */
@@ -905,8 +982,12 @@ static bool leaves(struct leaving *run, struct folio *folio)
 		if (!folio_ref_freeze(folio, 1))
 			return false;
 	}
-	/* What was seen before may have changed until nobody else could hold it. */
-	if (hosted_owner_leaves(owner, space))
+	/*
+	 * What was seen before may have changed until nobody else could hold it. A page that came and goes while the
+	 * thread stayed in its compartment has something in the kernel's memory still.
+	 */
+	if (hosted_owner_leaves(owner, space) ||
+	    (hosted_owner_leaves_too(owner, space) && behind_no_more(at)))
 		return true;
 	folio_ref_unfreeze(folio, 1);
 	return false;

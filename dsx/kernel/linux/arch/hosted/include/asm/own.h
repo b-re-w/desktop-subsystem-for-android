@@ -179,6 +179,8 @@ int hosted_space_held(void);
  * has, is a new one of a process's.
  */
 void hosted_own_test_new(void *page);
+/* What is wrong with the lists of pages that the host is to take back from the kernel's memory, or NULL. */
+const char *hosted_own_test_behind(void);
 
 /*
  * Has the run hold new pages that lie side by side for its next ones, `most` at the most, without waiting

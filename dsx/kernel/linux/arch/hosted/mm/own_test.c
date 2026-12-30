@@ -17,6 +17,11 @@
  * What the kernel knows of a process's room in a piece is forgotten as the process takes that very piece once
  * more (hosted_room_anew()), and stays as it takes another one.
  *
+ * nfr4_a_page_that_goes_before_the_host_looked_at_it_is_in_no_list
+ *
+ * A page that a program got and gave back while its thread stayed in the compartment is out of the list of those
+ * whose memory in the kernel the host is to take back.
+ *
  * And new pages for memory that processes share, many at once: they are zeros, and take no memory before they
  * are touched on a host that can have that (empties_for_all).
  */
@@ -243,6 +248,11 @@ static int __init own_test(void)
 	wrong = hosted_host->page_owners ? rooms() : NULL;
 	pr_info("hosted_room: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "what is left of a piece of new pages goes back, with the room for it");
+#ifdef HOSTED_CHANGES_INSIDE
+	wrong = hosted_own_test_behind();
+	pr_info("hosted_behind: %s: %s\n", wrong ? "FAILED" : "PASSED",
+		wrong ?: "a page that comes and goes while its thread stays inside is in no list then");
+#endif
 	wrong = shared();
 	pr_info("hosted_shares: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "new pages to share are zeros, and take no memory where the host can have that");

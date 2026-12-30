@@ -1003,6 +1003,16 @@ HOSTED_STATIC bool hosted_owner_leaves(const struct hosted_owner *owner, unsigne
 }
 
 /*
+ * As that, also where the kernel's memory holds something of the page. The host may be about to take that back, so the
+ * caller has to know that it is not.
+ */
+HOSTED_STATIC bool hosted_owner_leaves_too(const struct hosted_owner *owner, unsigned long space)
+{
+	return HOSTED_LOAD(owner->space) == space &&
+	       !(HOSTED_LOAD(owner->guest) & (HOSTED_PAGE_DOUBLE | HOSTED_PAGE_HELD));
+}
+
+/*
  * The new page at `at` is the process's of the host's space `space` from here on, at `guest`. False
  * when it is no such page.
  *

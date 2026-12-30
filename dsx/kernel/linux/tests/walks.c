@@ -786,6 +786,50 @@ static char *map_both(word pages)
 	return (char *)must(call(MMAP, 0, (long)(pages * PAGE), READ_WRITE, MAP_BOTH, -1, 0), "no shared memory");
 }
 
+/*
+ * A page that comes and goes again and again, beside pages that the kernel has for itself: it is new each time, and
+ * what the kernel has stays what it is.
+ */
+static void comes_and_goes(void)
+{
+	static word kept[8][PAGE / sizeof(word)], is[PAGE / sizeof(word)];
+	long file = must(call(MEMFD, (long)"walks", 0, 0, 0, 0, 0), "memfd_create");
+	word round, at, page;
+
+	for (round = 0; round < 4000; round++) {
+		word count = 1 + round % 3;
+		char *pages = map(count);
+
+		for (page = 0; page < count; page++) {
+			volatile word *words = (volatile word *)(pages + page * PAGE);
+
+			for (at = 0; at < PAGE / sizeof(word); at += 37)
+				if (words[at])
+					fail("a page that came again is not new");
+			for (at = 0; at < PAGE / sizeof(word); at++)
+				words[at] = ~round;
+		}
+		unmap(pages, count);
+		/* The page that went may be the one that the kernel takes for this. */
+		page = round % 8;
+		for (at = 0; at < PAGE / sizeof(word); at++)
+			kept[page][at] = round * 1000 + at;
+		if (page == 0)
+			must(call(FTRUNCATE, file, 0, 0, 0, 0, 0), "ftruncate");
+		must(call(PWRITE, file, (long)kept[page], PAGE, (long)(page * PAGE), 0, 0), "pwrite");
+		if (page != 7)
+			continue;
+		for (page = 0; page < 8; page++) {
+			if (call(PREAD, file, (long)is, PAGE, (long)(page * PAGE), 0, 0) != (long)PAGE)
+				fail("a file ended early");
+			for (at = 0; at < PAGE / sizeof(word); at++)
+				if (is[at] != kept[page][at])
+					fail("a page of the kernel's lost what it held");
+		}
+	}
+	must(call(CLOSE, file, 0, 0, 0, 0, 0), "close");
+}
+
 /* Writes `pages` in order, has what came beside that go back, and writes on. */
 static void goes_on(char *pages, const char *what)
 {
@@ -1114,6 +1158,7 @@ void begin(const word *stack)
 	goes_on_with_another(0);
 	goes_on_with_another(1);
 	parts();
+	comes_and_goes();
 	goes_on_after_a_rest();
 	shared();
 	leaves_shared();
