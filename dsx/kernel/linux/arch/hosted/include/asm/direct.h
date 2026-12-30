@@ -72,6 +72,8 @@ void hosted_direct_out(unsigned long *words);
 unsigned long hosted_direct_entry(unsigned long guest, unsigned long entry, unsigned long, unsigned long base);
 /* hosted_entry_of_room(), the same way: the entry goes to `*entry`. */
 unsigned long hosted_direct_room(unsigned long beside, unsigned long *entry, unsigned long, unsigned long base);
+/* hosted_entries_forgotten(), where 0 is that it was done, or can be. */
+unsigned long hosted_direct_flush(bool asks);
 /* hosted_entry_taken(). */
 unsigned long hosted_direct_taken(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /* hosted_entry_written(), as above. `base` is where the other has it, and what is between is for nothing. */

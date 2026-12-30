@@ -92,6 +92,11 @@ bool hosted_entry_taken(unsigned long guest)
 	return guest;
 }
 
+bool hosted_entries_forgotten(bool asks)
+{
+	return !asks;
+}
+
 bool hosted_entry_written(unsigned long guest)
 {
 	return guest;
@@ -117,8 +122,9 @@ unsigned long alone_queue(struct hosted_queue *queue);
 unsigned long alone_queue(struct hosted_queue *queue)
 {
 	unsigned long done = hosted_queue_new(queue, 1, 0x1000, 2, 0x2000, 3);
+	bool alone;
 
-	return done + hosted_queue_takes(queue, 0x1000, 1, 1) + hosted_queue_no_writes(queue, 0x1000, 1) +
+	return done + hosted_queue_takes(queue, 0x1000, 1, 1, &alone) + hosted_queue_no_writes(queue, 0x1000, 1) +
 	       hosted_queue_nothing(queue, 0x1000, 1) + hosted_queue_gone(queue, 0x2000, 2) +
 	       hosted_queue_copied(queue, 0x3000, 0x2000) + hosted_queue_behind(queue);
 }

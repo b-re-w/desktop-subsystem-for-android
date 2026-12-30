@@ -64,10 +64,9 @@ mod probe {
     const PRESENT: u64 = 1 << 0;
     const HV1: u64 = 1 << 1;
     const HYPERCALL_REGS: u64 = 1 << 7;
-    const VP_INDEX: u64 = 1 << 8;
     const FLUSHES: u64 = 1 << 25;
     const CLUSTER_IPI: u64 = 1 << 26;
-    const NEEDED: u64 = PRESENT | HV1 | HYPERCALL_REGS | VP_INDEX | FLUSHES;
+    const NEEDED: u64 = PRESENT | HV1 | HYPERCALL_REGS | FLUSHES;
 
     /// `HV_FLUSH_ALL_PROCESSORS` and `HV_FLUSH_ALL_VIRTUAL_ADDRESS_SPACES`.
     const ALL: u64 = 1 | 2;
@@ -473,6 +472,49 @@ mod probe {
         })
     }
 
+    /// How many pages the hypervisor has of the host, for everything it runs.
+    fn pages() -> i64 {
+        let told = std::process::Command::new("typeperf")
+            .args(["-sc", "1", r"\Hyper-V Hypervisor\Total Pages"])
+            .output()
+            .expect("typeperf runs");
+        // The line with the value is the time and the number, each between quotes.
+        let told = String::from_utf8_lossy(&told.stdout).into_owned();
+        let value = (told.lines().filter(|line| line.starts_with('"')).nth(1))
+            .and_then(|line| line.split('"').nth(3));
+        (value.and_then(|value| value.parse::<f64>().ok()))
+            .unwrap_or_else(|| panic!("typeperf said: {told}")) as i64
+    }
+
+    /// What the hypervisor keeps of the computer's memory for a partition with the calls and for one without. Each
+    /// twice, in turns: what else runs on the computer changes the count too.
+    fn takes_memory() {
+        const PARTITIONS: i64 = 16;
+        for (what, features) in [
+            ("without", 0),
+            ("with", NEEDED),
+            ("without", 0),
+            ("with", NEEDED),
+        ] {
+            let before = pages();
+            let made: Vec<_> = (0..PARTITIONS)
+                .map(|_| {
+                    let made = Partition::new(features, WHvX64LocalApicEmulationModeNone, 2);
+                    let made = made.unwrap_or_else(|(call, code)| panic!("{call}: {code:#x}"));
+                    if features != 0 {
+                        made.run(0, CODE, 0, 0);
+                    }
+                    made
+                })
+                .collect();
+            println!(
+                "a partition of 2 processors {what} the calls that flush: {:.1} pages of the hypervisor's",
+                (pages() - before) as f64 / PARTITIONS as f64
+            );
+            drop(made);
+        }
+    }
+
     /// Whether `hlt` leaves a partition with local APICs of `apics`.
     fn halts(what: &str, apics: WHV_X64_LOCAL_APIC_EMULATION_MODE) {
         let partition = match Partition::new(0, apics, 1) {
@@ -515,6 +557,7 @@ mod probe {
             ),
             Err(code) => println!("the hypervisor does not say what it offers: {code:#x}"),
         }
+        takes_memory();
         halts("no local APIC", WHvX64LocalApicEmulationModeNone);
         halts("local APICs (x2APIC)", WHvX64LocalApicEmulationModeX2Apic);
         for (what, features) in [("none of them", 0), ("the calls that flush", NEEDED)] {
