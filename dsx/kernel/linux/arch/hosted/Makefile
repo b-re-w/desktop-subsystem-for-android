@@ -235,6 +235,9 @@ LDFLAGS_vmlinux += --wrap=security_audit_rule_init --wrap=security_audit_rule_ma
 endif
 endif
 
+# The kernel's own threads share one record of what signals do, in kernel/handlers.c.
+LDFLAGS_vmlinux += --wrap=kernel_thread --wrap=kernel_sigaction
+
 # The memory programs are told of is the host's, which counts the memory of every guest process:
 # who asks how much there is and how much is free gets the host's figures, in mm/pressure.c.
 LDFLAGS_vmlinux += --wrap=si_meminfo --wrap=si_mem_available
