@@ -45,6 +45,11 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
  */
 bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages);
 /*
+ * In the compartment of `mm`: has its process have the page of the kernel's memory at `at`, which is no process's own,
+ * at `guest`, to be read. False when the host is to be told. With mm->context.lock held.
+ */
+bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long at, unsigned int access);
+/*
  * In the compartment of `mm`: has its process get the first of the `pages` pages from `at`, where the host shows a
  * file that is only read, at `guest`, and returns how many. The host is to be told of the others. With
  * mm->context.lock held.
@@ -87,6 +92,11 @@ static inline bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest,
 	return false;
 }
 static inline bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
+{
+	return false;
+}
+static inline bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long at,
+				     unsigned int access)
 {
 	return false;
 }

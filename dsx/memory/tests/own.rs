@@ -1016,3 +1016,22 @@ fn nfr4_a_page_of_a_file_that_is_written_is_copied_by_the_process_itself() {
     drop((space, file, on_disk));
     let _ = std::fs::remove_file(path);
 }
+
+/// The kernel's code had the program have a page of the kernel's memory, whose piece went before the process came to
+/// that. The page is left out, with what was at its place, and nothing fails.
+#[test]
+fn x_fr33_a_page_whose_piece_went_is_left_out() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 1, 1, Access::READ_WRITE)])
+        .unwrap();
+    // This process made the pool, and was given no piece of it.
+    let shown = Change::Shown {
+        guest: AT,
+        pages: 1,
+        at: 5 * PAGE,
+        access: Access::READ,
+    };
+    space.apply(&code, [shown]).unwrap();
+    assert!(!code.0.borrow().contains_key(&AT));
+}

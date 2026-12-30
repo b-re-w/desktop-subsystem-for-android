@@ -423,6 +423,7 @@ impl AddressSpace {
             | Change::MapFile { guest, pages, .. }
             | Change::MapOwn { guest, pages, .. }
             | Change::Noted { guest, pages, .. }
+            | Change::Shown { guest, pages, .. }
             | Change::Unmap { guest, pages }
             | Change::ReadOnly { guest, pages }
             | Change::Unwritten { guest, pages }
@@ -802,6 +803,7 @@ impl AddressSpace {
                 Change::Give { .. } | Change::Take { .. } => {}
                 // No code of the kernel's runs beside the program here.
                 Change::Noted { .. }
+                | Change::Shown { .. }
                 | Change::Unwritten { .. }
                 | Change::Taken { .. }
                 | Change::Whole { .. } => return Err(ErrorKind::InvalidData.into()),

@@ -708,6 +708,31 @@ impl AddressSpace {
                          {file}, which it does on no host whose processes have their pages in slots"
                     );
                 }
+                Change::Shown {
+                    guest,
+                    pages,
+                    at,
+                    access,
+                } => {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let there = (at - at % VIEW..at + pages * PAGE)
+                        .step_by(VIEW as usize)
+                        .all(|piece| self.pool.has_given(piece));
+                    // No host but these gives its processes pieces.
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let there = true;
+                    let from = Source::Pool;
+                    let run = Run {
+                        pages,
+                        from,
+                        at,
+                        access,
+                    };
+                    match there {
+                        true => self.put(to, guest, run)?,
+                        false => self.take(to, guest, pages)?,
+                    }
+                }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages, false)?,
                 Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,

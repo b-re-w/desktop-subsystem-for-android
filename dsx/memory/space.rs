@@ -135,6 +135,15 @@ pub enum Change {
     /// The same with the page from byte `from` of a file, which the process has the handle `file` of
     /// ([`Change::MapFile`]).
     CopyFile { at: u64, file: u32, from: u64 },
+    /// As [`Change::Map`], queued by the kernel's code in the process's compartment, which saw to it that the
+    /// process has the piece the pages are in. Where that went before this, the pages are left out: the program
+    /// comes back for them.
+    Shown {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        access: Access,
+    },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
     /// `handle` is its own handle of it, which it is to close, or on macOS the number it was sent
     /// as ([`crate::Peer::send_piece`]). It comes before any change that has the process reach a
@@ -187,6 +196,9 @@ impl Change {
         };
         match *self {
             Change::Map {
+                guest, pages, at, ..
+            }
+            | Change::Shown {
                 guest, pages, at, ..
             } => guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages),
             Change::MapFile {

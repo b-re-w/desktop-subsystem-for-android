@@ -4612,6 +4612,7 @@ impl<H: Host> Space<H> {
     fn behind_at(&self, from: u64, to: u64) -> bool {
         let there = |change: Change| match change {
             Change::Map { guest, pages, .. }
+            | Change::Shown { guest, pages, .. }
             | Change::MapFile { guest, pages, .. }
             | Change::MapOwn { guest, pages, .. }
             | Change::Noted { guest, pages, .. }
@@ -4644,6 +4645,7 @@ impl<H: Host> Space<H> {
         let there = |guest: u64, pages: u64| placed != 0 && has(guest, pages, placed);
         let moves = |change: Change| match change {
             Change::Map { guest, pages, .. }
+            | Change::Shown { guest, pages, .. }
             | Change::MapFile { guest, pages, .. }
             | Change::Unmap { guest, pages } => there(guest, pages),
             Change::MapOwn {
@@ -5052,7 +5054,9 @@ impl<H: Host> Space<H> {
             let Some((piece, applied)) = queue.idle() else {
                 return;
             };
-            if guest.piece_idle(piece, applied) {
+            // One that the kernel's code gave the program a page of is in no change of this side's.
+            if !queue.shows(piece, self.memory.piece_len(piece)) && guest.piece_idle(piece, applied)
+            {
                 queue.push(Change::Take { at: piece });
             }
         }
@@ -9099,6 +9103,30 @@ mod tests {
         space.done_with(VIEW);
         assert_eq!(process.take(), [Change::Take { at: VIEW }]);
         assert!(guest.given().is_empty());
+    }
+
+    /// The kernel's code had the program have a page of a piece by itself, of which this side has no change: the
+    /// piece stays, though the process says that it had no page of it before that.
+    #[cfg(windows)]
+    #[test]
+    fn x_fr33_a_piece_that_the_kernels_code_showed_a_page_of_stays() {
+        const SHOWN_AT: u64 = 18;
+        let (mut space, guest) = space_with_pieces();
+        space.change(pools(VIEW));
+        space.change(pools(2 * VIEW));
+        let process = Changes::new(space.memory.clone(), 0, 1);
+        process.take();
+        for piece in [VIEW, 2 * VIEW] {
+            assert!(process.tell_idle(piece));
+        }
+        // SAFETY: a word of the queue's page, which is there.
+        unsafe {
+            let bits = space.memory.address(0).cast::<u64>().add(SHOWN_AT as usize);
+            bits.write_volatile(1 << 2);
+        }
+        assert!(space.queue_late());
+        assert_eq!(process.take(), [Change::Take { at: VIEW }]);
+        assert_eq!(guest.given(), [2 * VIEW]);
     }
 
     /// The kernel lets go of a piece while its process goes on with another program: the process

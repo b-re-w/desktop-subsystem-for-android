@@ -137,6 +137,8 @@ struct hosted_change {
 
 /* A guest's system is in few files. The pages of any other the host has the process get. */
 #define HOSTED_QUEUE_FILES	4
+/* Bits for the pieces of 64 KiB of the kernel's memory: that of a piece is its number, modulo as many as there are. */
+#define HOSTED_QUEUE_SHOWN	4096
 
 struct hosted_queue {
 	/* How many changes were queued since the queue was made, and how many of them are applied. */
@@ -180,6 +182,13 @@ struct hosted_queue {
 		unsigned long name;
 		unsigned long handle;
 	} files[HOSTED_QUEUE_FILES];
+	/*
+	 * In which pieces of the kernel's memory there are pages that the kernel's code had the program have by itself
+	 * (HOSTED_CHANGE_SHOWN). The host knows of no other use that the process has for such a piece, and looks here,
+	 * with the lock of the queue, before it takes one that seems to have none. A bit stays for as long as the queue
+	 * is this program's, also once the page is gone: a piece may stay longer than it has to, and never goes too early.
+	 */
+	unsigned long shown[HOSTED_QUEUE_SHOWN / 64];
 	struct hosted_change changes[];
 };
 
@@ -229,6 +238,12 @@ struct hosted_offers {
 #define HOSTED_CHANGE_WHOLE	(1UL << 20)
 /* With it: the process is to have memory for the pages of the piece behind that one, which it touches next. */
 #define HOSTED_CHANGE_FILLED	(1UL << 21)
+/*
+ * With HOSTED_CHANGE_MAP: the page is the kernel's, and the kernel's code saw to it by itself that the process has the
+ * piece it is in. The host may have taken that before this change: the page is left out then, as if it was never told
+ * of, and comes the host's way when the program touches it again.
+ */
+#define HOSTED_CHANGE_SHOWN	(1UL << 22)
 /* How large such a piece is, the least that a host gives room for at once. */
 #define HOSTED_WHOLE_SHIFT	16
 /* Nothing is there any more. */
@@ -926,6 +941,30 @@ HOSTED_STATIC bool hosted_queue_copied_file(struct hosted_queue *queue, unsigned
 	if (done)
 		hosted_queue_put(queue, written, from, 1, at,
 				 HOSTED_CHANGE_COPY | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process have the kernel's page at `at` at `guest`, not to be written. The caller touched the page just
+ * before, so that the process was given its piece. False when there is no room for that, or on a host whose processes
+ * have the kernel's memory in another way.
+ */
+HOSTED_STATIC bool hosted_queue_shows(struct hosted_queue *queue, unsigned long guest, unsigned long at,
+				      unsigned int access)
+{
+	unsigned long piece = (at >> HOSTED_WHOLE_SHIFT) % HOSTED_QUEUE_SHOWN, written;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	done = HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	       hosted_queue_has_room(queue, written);
+	if (done) {
+		/* First: who finds the change queued finds the bit as well. */
+		HOSTED_STORE(queue->shown[piece / 64], HOSTED_LOAD(queue->shown[piece / 64]) | 1UL << piece % 64);
+		hosted_queue_put(queue, written, guest, 1, at, access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_SHOWN);
+	}
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

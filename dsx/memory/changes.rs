@@ -17,7 +17,7 @@
 //! ([`Changes::shared`]). Then two sides write, one at a time: whoever has the word
 //! [`Changes::turn`], a lock of the kernel's.
 
-use crate::{Access, Change, Pool, PAGE};
+use crate::{Access, Change, Pool, PAGE, VIEW};
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -28,9 +28,13 @@ use std::sync::Arc;
 // changes the queue holds, and how many were queued up to the last that is more than a note
 // ([`Changes::hold`]), and how many up to the last with which that code gave pages back
 // ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]), and which files
-// the process has a handle of ([`Changes::names_files`]). Then the records. The kernel has the same as
+// the process has a handle of ([`Changes::names_files`]), and in which pieces that code had the program have a page
+// ([`Changes::shows`]). Then the records. The kernel has the same as
 // `struct hosted_queue`.
-const HEADER: u64 = FILE_WORDS + 2 * FILES as u64;
+const HEADER: u64 = SHOWN_WORDS + SHOWN / u64::BITS as u64;
+/// Where the bits of the pieces begin ([`Changes::shows`]), and how many there are: `HOSTED_QUEUE_SHOWN`.
+const SHOWN_WORDS: u64 = FILE_WORDS + 2 * FILES as u64;
+const SHOWN: u64 = 4096;
 /// Where the files begin.
 const FILE_WORDS: u64 = 10;
 /// How many files that code can be told of: `HOSTED_QUEUE_FILES`.
@@ -90,6 +94,8 @@ const UNWRITTEN: u64 = READ_ONLY | NOTED;
 const WHOLE: u64 = 1 << 20;
 /// With [`WHOLE`]: and memory for the pages behind that one.
 const FILLED: u64 = 1 << 21;
+/// With [`MAP`]: the kernel's code saw to the page's piece itself ([`Change::Shown`]).
+const SHOWS: u64 = 1 << 22;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -307,6 +313,17 @@ impl Changes {
         }
     }
 
+    /// Whether the kernel's code may have had the program have a page of the `len` bytes of the pool from `at`
+    /// ([`Change::Shown`]), since the queue was made. For who has [`Changes::turn`].
+    pub fn shows(&self, at: u64, len: u64) -> bool {
+        let pieces = at / VIEW..(at + len).div_ceil(VIEW);
+        pieces.take(SHOWN as usize).any(|piece| {
+            let bit = piece % SHOWN;
+            let bits = self.word(SHOWN_WORDS + bit / u64::from(u64::BITS));
+            bits.load(Ordering::Acquire) >> (bit % u64::from(u64::BITS)) & 1 != 0
+        })
+    }
+
     fn capacity_of(pages: u64) -> u64 {
         (pages * PAGE / WORD - HEADER - NOTE_WORDS - OFFER_WORDS) / RECORD
     }
@@ -341,6 +358,12 @@ impl Changes {
                 at,
                 access,
             } => (guest, pages, at, MAP | bits(access)),
+            Change::Shown {
+                guest,
+                pages,
+                at,
+                access,
+            } => (guest, pages, at, MAP | SHOWS | bits(access)),
             Change::MapFile {
                 guest,
                 pages,
@@ -676,6 +699,13 @@ impl Changes {
                 pages,
                 at,
                 own,
+                access,
+            }
+        } else if flags & MAP != 0 && flags & SHOWS != 0 {
+            Change::Shown {
+                guest,
+                pages,
+                at,
                 access,
             }
         } else if flags & MAP != 0 {
