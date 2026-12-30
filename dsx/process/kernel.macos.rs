@@ -1015,6 +1015,15 @@ impl crate::guests::Process for Guest {
 
     fn none_waits(&self) {}
 
+    /// An ARM64 thread has it in its state, which the kernel sets (`PSTATE.SSBS`).
+    fn guards() -> bool {
+        false
+    }
+
+    fn guard(&self) -> bool {
+        false
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }

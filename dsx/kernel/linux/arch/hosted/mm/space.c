@@ -118,6 +118,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.emptied = false;
 	atomic_set(&mm->context.needed, 1);
 	mm->context.forked = false;
+	mm->context.guarded = false;
 	mm->context.forking = NULL;
 	mm->context.devices_due = false;
 	mm->context.device_holds = false;

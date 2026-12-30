@@ -52,6 +52,8 @@ typedef struct {
 	atomic_t needed;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/* The host has the loads of its threads wait for the stores before them (kernel/guards.c). */
+	bool guarded;
 	/* Nobody uses the address space any more, and the host's process has nothing of it. */
 	bool emptied;
 	/*

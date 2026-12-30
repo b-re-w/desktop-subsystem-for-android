@@ -153,7 +153,7 @@ fn with_branches() -> Vec<u8> {
 }
 
 #[test]
-fn x_nfr5_the_image_branches_as_the_host_says_for_its_processor() {
+fn x_fr33_the_image_branches_as_the_host_says_for_its_processor() {
     let bytes = with_branches();
     let image = Image::parse(&bytes).expect("it is an image");
     // The host shows no piece of the file that is written before the kernel runs.
@@ -176,7 +176,7 @@ fn x_nfr5_the_image_branches_as_the_host_says_for_its_processor() {
 }
 
 #[test]
-fn x_nfr5_an_image_that_cannot_branch_as_the_processor_needs_is_refused() {
+fn x_fr33_an_image_that_cannot_branch_as_the_processor_needs_is_refused() {
     let sample = Sample::new();
     let image = Image::parse(&sample.bytes).unwrap();
     let mut memory = vec![0; image.span()];

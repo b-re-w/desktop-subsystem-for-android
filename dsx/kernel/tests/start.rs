@@ -1662,6 +1662,9 @@ impl Spaces for OneCall {
     fn settle(&self, _space: u64) {}
     fn forget_file(&self, _file: u32) {}
     fn state(&self, _space: u64, _state: State) {}
+    fn guard(&self, _space: Option<u64>) -> bool {
+        false
+    }
 
     /// Its thread is never away.
     fn ran(&self, _thread: u64) -> [u64; 2] {
