@@ -745,7 +745,7 @@ HOSTED_STATIC unsigned long hosted_queue_there(const struct hosted_queue *queue)
 HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
 				      unsigned long pages, bool all, bool *alone)
 {
-	unsigned long written, applied, there, at = 0;
+	unsigned long written, applied, there, hides, at = 0;
 	bool done = 0;
 
 	*alone = 0;
@@ -754,6 +754,7 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 	hosted_lock_take(&queue->turn, hosted_lock_me);
 	written = HOSTED_LOAD(queue->written);
 	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	hides = __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) / HOSTED_QUEUE_HIDES;
 	there = hosted_queue_there(queue);
 	/* As in hosted_queue_at_once(). Where the host counts nobody, not even this one is there. */
 	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
@@ -771,9 +772,12 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 			*alone = there == 1;
 			done = there == 1;
 		}
-		/* One that came is told as those that were there. The entries were not hidden, also after that. */
+		/* One that came is told as those that were there. */
 		if (!done && at == pages && there < HOSTED_QUEUE_HIDES)
-			done = hosted_entries_forgotten(0) && hosted_queue_there(queue) < HOSTED_QUEUE_HIDES;
+			done = hosted_entries_forgotten(0);
+		/* What was out of the tables for a while looked as if it was gone, and came back. */
+		if (__atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) / HOSTED_QUEUE_HIDES != hides)
+			done = *alone = 0;
 		if (done)
 			hosted_queue_put(queue, written, guest, pages, 0,
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
