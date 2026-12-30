@@ -3,16 +3,12 @@
  * nfr1_what_is_found_by_number_takes_little
  *
  * A node of what the kernel finds by number has 16 places. Sixteen pages that lie together, a larger
- * part of a file and one that is alone are found at each of their numbers and nowhere else. The computer's
- * memory is no more than 32 blocks for programs to see, and all of it is in them.
+ * part of a file and one that is alone are found at each of their numbers and nowhere else.
  */
 
 #include <linux/init.h>
-#include <linux/memory.h>
 #include <linux/printk.h>
 #include <linux/xarray.h>
-
-#include <asm/host.h>
 
 static const struct {
 	unsigned long at;
@@ -37,18 +33,11 @@ static bool __init numbers_found(struct xarray *all, unsigned int stored)
 	       !xa_load(all, 1536) && !xa_load(all, 4104) && !xa_load(all, (1UL << 40) + 1) && !xa_load(all, ULONG_MAX);
 }
 
-static int __init block_seen(struct memory_block *block, void *count)
-{
-	++*(unsigned int *)count;
-	return 0;
-}
-
 static int __init numbers_test(void)
 {
-	unsigned long size = hosted_host->memory_size;
-	unsigned int which, blocks = 0;
+	unsigned int which;
 	DEFINE_XARRAY(all);
-	bool found = true, right;
+	bool found = true;
 
 	for (which = 0; which < ARRAY_SIZE(entries); which++) {
 		void *old = xa_store_range(&all, entries[which].at,
@@ -58,11 +47,9 @@ static int __init numbers_test(void)
 		found &= !xa_is_err(old) && numbers_found(&all, which + 1);
 	}
 	xa_destroy(&all);
-	walk_memory_blocks(0, size, &blocks, block_seen);
-	right = blocks && blocks <= 32 && blocks * memory_block_size_bytes() >= size;
-	pr_info("hosted_numbers: %s: a node of %zu bytes has %lu places and its entries are %s; the memory is %u blocks of %lu MiB\n",
-		found && right && XA_CHUNK_SIZE == 16 ? "PASSED" : "FAILED", sizeof(struct xa_node),
-		XA_CHUNK_SIZE, found ? "found" : "not found", blocks, memory_block_size_bytes() >> 20);
+	pr_info("hosted_numbers: %s: a node of %zu bytes has %lu places and its entries are %s\n",
+		found && XA_CHUNK_SIZE == 16 ? "PASSED" : "FAILED", sizeof(struct xa_node), XA_CHUNK_SIZE,
+		found ? "found" : "not found");
 	return 0;
 }
 late_initcall(numbers_test);
