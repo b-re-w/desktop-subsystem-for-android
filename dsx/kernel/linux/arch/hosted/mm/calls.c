@@ -29,6 +29,7 @@
 #include <uapi/linux/android/binder.h>
 
 #include <asm/host.h>
+#include <asm/later.h>
 #include <asm/state.h>
 
 #include "binder_internal.h"
@@ -53,6 +54,9 @@ static void call_begins(void *data, bool reply, struct binder_transaction *call,
 	struct awaited *awaited;
 	struct mm_struct *called;
 
+	/* Who asks has nothing to do before the answer. Who answers goes back to its program first. */
+	if (current->thread.later)
+		current->thread.later->waits = !reply && !(call->flags & TF_ONE_WAY);
 	if (reply || (call->flags & TF_ONE_WAY) || !current->mm)
 		return;
 	/* binder holds the process called until this returns, and that one its address space. */

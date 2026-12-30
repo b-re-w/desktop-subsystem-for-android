@@ -19,6 +19,7 @@
 #include <linux/spinlock.h>
 #include <trace/events/lock.h>
 
+#include <asm/carries.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/lock_wait.h>
@@ -236,6 +237,9 @@ bool hosted_looked_long(int cpu)
 
 	if (mine->cpu != cpu || relaxes != mine->relaxes + 1)
 		mine->count = 0;
+	/* Whoever this task has yet to wake does not wait as long as this may take. */
+	if (!mine->count)
+		hosted_ring_owed();
 	mine->cpu = cpu;
 	mine->relaxes = relaxes;
 	return ++mine->count >= HOSTED_OWNER_LOOKS;

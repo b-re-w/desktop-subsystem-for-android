@@ -126,14 +126,18 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt)
 
 	if (!hosted_is_inside() || !sleeps)
 		return false;
+	hosted_ring_owed();
 	sleeps += HOSTED_ASKS_SLEEPS(hosted_host->processors) + cpu;
 	if (!READ_ONCE(*sleeps))
 		return false;
 	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
 	smp_mb__after_atomic();
 	/* The wake of the very task whose thread sleeps for the processor is that thread's alone. */
-	if (hosted_wakes_carrier(cpu))
-		return hosted_ring(hosted_host->processors + cpu);
+	if (hosted_wakes_carrier(cpu)) {
+		unsigned long number = hosted_host->processors + cpu;
+
+		return hosted_rings_later(number) || hosted_ring(number);
+	}
 	/* It may have the interrupt already. That it gets it once more from the host changes nothing. */
 	return READ_ONCE(*sleeps) && hosted_ring(cpu);
 }
@@ -382,6 +386,7 @@ static struct hosted_door *ends(struct pt_regs *at)
 		hosted_go_outside();
 	else
 		thread->in_syscall = false;
+	hosted_ring_owed();
 	*at = thread->regs;
 	hosted_spent_returns();
 	return &thread->door;
@@ -561,6 +566,8 @@ bool hosted_went_outside(unsigned long irqs_on)
 	unsigned long bottom = (unsigned long)hosted_stack_end() - THREAD_SIZE;
 	struct pt_regs *record;
 
+	/* Whom the thread was to have woken as it slept is woken before anything else is done here. */
+	hosted_ring_owed();
 	if (mended)
 		ip = mended;
 	/* The thread carried its processor, and what it left is that one's: only the task's own is done here. */

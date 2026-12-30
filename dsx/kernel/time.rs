@@ -339,6 +339,14 @@ impl Shared {
         ring.number()
     }
 
+    /// Wakes the program's thread that sleeps in the place of `processor`, for a wake of its own task that the
+    /// kernel's process makes. The interrupt is in its word, and the processor's own thread sleeps on.
+    pub(crate) fn ring_carrier(&self, processor: usize) {
+        if let Some(near) = self.nears.get(processor) {
+            near.ring();
+        }
+    }
+
     /// The guest's processes have [`Shared::rings`]: from here on each processor says in its word when it
     /// sleeps.
     pub(crate) fn rung_inside(&self) {
@@ -1099,6 +1107,28 @@ mod tests {
         }
         sleeps_as(shared, 1, 0);
         shared.pending[1].store(0, Ordering::Release);
+    }
+
+    /// The kernel's process wakes the thread that carries a processor as a program's compartment does: that
+    /// thread alone.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_the_kernels_process_wakes_a_thread_that_carries_a_processor() {
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let time = may_be_carried(2);
+        let shared = time.shared();
+        // SAFETY: the event is there as long as `time`.
+        let rung = |event: usize| unsafe { WaitForSingleObject(event as _, 0) };
+        sleeps_as(shared, 1, crate::asks::CARRIED);
+        shared.ring_carrier(1);
+        let rings = shared.rings().unwrap();
+        assert_eq!(rung(rings[2 + 1]), WAIT_OBJECT_0);
+        assert_eq!(rung(rings[2]), WAIT_TIMEOUT, "another processor's");
+        assert_eq!(rung(shared.ring_of(1).unwrap()), WAIT_TIMEOUT);
+        // One that the guest does not have wakes nobody.
+        shared.ring_carrier(2);
+        sleeps_as(shared, 1, 0);
     }
 
     /// The thread that carries a processor may sleep for as long as it likes: nobody tells of its process, and

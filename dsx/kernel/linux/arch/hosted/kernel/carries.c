@@ -30,16 +30,21 @@
 #include <linux/sched/task_stack.h>
 #include <linux/smp.h>
 #include <linux/thread_info.h>
+#include <linux/wait.h>
 
 #include <asm/carries.h>
 #include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/later.h>
 #include <asm/own.h>
 #include <asm/processor.h>
 #include <asm/shown.h>
 #include <asm/stack.h>
+
+/* What a wake says of its maker (WF_SYNC). */
+#include "../../../kernel/sched/sched.h"
 
 #ifdef HOSTED_CARRIES
 
@@ -53,6 +58,60 @@ asmlinkage void hosted_take_over_idle(struct pt_regs *record, struct hosted_door
 static unsigned long *sleeps_of(unsigned int cpu)
 {
 	return &hosted_host->timer_asks[HOSTED_ASKS_SLEEPS(hosted_host->processors) + cpu];
+}
+
+/* The number that the processor is to ring, plus 1, and whether the wake that it makes just now may be kept so. */
+static DEFINE_PER_CPU(unsigned long, owed);
+static DEFINE_PER_CPU(bool, keeps);
+
+static void rings(unsigned long number)
+{
+	/* The processor's own thread has no way but the host's, which has the numbers of the threads that carry. */
+	if (!hosted_ring(number))
+		hosted_host->carrier_ring(number - hosted_host->processors);
+}
+
+void hosted_ring_owed(void)
+{
+	unsigned long number;
+
+	if (likely(!raw_cpu_read(owed)))
+		return;
+	number = this_cpu_xchg(owed, 0);
+	if (number)
+		rings(number - 1);
+}
+
+bool hosted_rings_later(unsigned long number)
+{
+	if (!raw_cpu_read(keeps))
+		return false;
+	this_cpu_write(keeps, false);
+	this_cpu_write(owed, number + 1);
+	return true;
+}
+
+int __real_default_wake_function(wait_queue_entry_t *entry, unsigned int mode, int flags, void *key);
+int __wrap_default_wake_function(wait_queue_entry_t *entry, unsigned int mode, int flags, void *key);
+
+/*
+ * No time says when the ring is to be made. It is made at the latest as the call does the next thing that is not
+ * the way to its sleep, and that way has no loop and no wait.
+ */
+int __wrap_default_wake_function(wait_queue_entry_t *entry, unsigned int mode, int flags, void *key)
+{
+	struct hosted_later *later = current->thread.later;
+	int woken;
+
+	if (likely(!later) || !later->waits || !(flags & WF_SYNC) || !hosted_host->rings_late || !in_task() ||
+	    !irqs_disabled() || !hosted_is_inside() || raw_cpu_read(owed))
+		return __real_default_wake_function(entry, mode, flags, key);
+	later->waits = false;
+	/* Interrupts are off until it is over, so no other wake is taken for this one. */
+	this_cpu_write(keeps, true);
+	woken = __real_default_wake_function(entry, mode, flags, key);
+	this_cpu_write(keeps, false);
+	return woken;
 }
 
 struct task_struct *hosted_carrier(unsigned int cpu)
@@ -189,7 +248,8 @@ bool hosted_idles_inside(void)
 		return false;
 	}
 	/* The host reads it as the thread leaves, and takes it away. */
-	WRITE_ONCE(door->clock, HOSTED_DOOR_WAITS + hosted_host->processors + cpu);
+	WRITE_ONCE(door->clock, (HOSTED_DOOR_WAITS + hosted_host->processors + cpu) |
+				this_cpu_xchg(owed, 0) << HOSTED_DOOR_RINGS);
 	/* It returns here as the thread is woken, or in the kernel's process for anything else. */
 	hosted_direct_waits(door->words);
 	barrier();
@@ -203,6 +263,8 @@ bool hosted_idles_inside(void)
 		hosted_shown_visit();
 	}
 over:
+	/* It did not sleep, and what it owes is still to be done. */
+	hosted_ring_owed();
 	/* The interrupts are taken as the idle task turns them on, which reads the word after this. */
 	xchg(sleeps, 0);
 	return true;
@@ -213,13 +275,27 @@ bool hosted_wakes_carrier(unsigned int cpu)
 	struct task_struct *task = hosted_carrier(cpu);
 	unsigned int state;
 
-	if (!task || READ_ONCE(*sleeps_of(cpu)) != HOSTED_SLEEPS_CARRIED)
+	/* The task may be another processor's since, and waited for there (hosted_carried_home()). */
+	if (!task || READ_ONCE(*sleeps_of(cpu)) != HOSTED_SLEEPS_CARRIED || task_cpu(task) != cpu)
 		return false;
 	state = READ_ONCE(task->__state);
 	/* Another task's wake is the processor's own thread's: it would be there after one switch as well. */
 	if (state != TASK_WAKING && state != TASK_RUNNING)
 		return false;
 	return cmpxchg(sleeps_of(cpu), HOSTED_SLEEPS_CARRIED, HOSTED_SLEEPS_WOKEN) == HOSTED_SLEEPS_CARRIED;
+}
+
+bool hosted_outside_send(unsigned int cpu, unsigned long interrupt)
+{
+	if (!hosted_host->carries || hosted_is_inside() || READ_ONCE(*sleeps_of(cpu)) != HOSTED_SLEEPS_CARRIED)
+		return false;
+	/* As there: the interrupt first, and then the look whether it sleeps. */
+	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
+	smp_mb__after_atomic();
+	if (!hosted_wakes_carrier(cpu))
+		return false;
+	hosted_host->carrier_ring(cpu);
+	return true;
 }
 
 /* Called from hosted_take_over_idle(), on the idle task's stack below what it goes on with. */
@@ -234,7 +310,7 @@ bool hosted_carried_own(unsigned long ip, unsigned long sp)
 	struct task_struct *task = current, *idle;
 	struct thread_struct *thread = &task->thread;
 	struct hosted_door *door = &thread->door;
-	unsigned long *end = hosted_stack_end(), irqs_on, bottom;
+	unsigned long *end = hosted_stack_end(), irqs_on, bottom, owes;
 	struct pt_regs *record;
 
 	if (sp < (unsigned long)end && sp >= (unsigned long)end - THREAD_SIZE) {
@@ -251,8 +327,11 @@ bool hosted_carried_own(unsigned long ip, unsigned long sp)
 	irqs_on = READ_ONCE(end[-HOSTED_STACK_IRQS_ON]);
 	WRITE_ONCE(end[-HOSTED_STACK_IRQS_ON], 0);
 
-	/* The task is as one that left in the middle of its call: it slept there. */
+	/* The task is as one that left in the middle of its call: it slept there. The host did not see the word. */
+	owes = READ_ONCE(door->clock) >> HOSTED_DOOR_RINGS;
 	WRITE_ONCE(door->clock, 0);
+	if (owes)
+		rings(owes - 1);
 	hosted_door_rest(thread, door->words);
 	thread->whole = true;
 	thread->changed = true;

@@ -4332,6 +4332,14 @@ fn idle_carried() -> bool {
         && std::env::var_os(IDLE_CARRIED).is_none_or(|said| said != "off")
 }
 
+/// The variable of the kernel's process that has, with `on`, a thread that asks another program and sleeps for its
+/// answer wake that one as it sleeps, and not before. Off until it was measured.
+pub const RINGS_LATE: &str = "DSX_RINGS_LATE";
+
+fn rings_late() -> bool {
+    std::env::var_os(RINGS_LATE).is_some_and(|said| said == "on")
+}
+
 /// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that
 /// may carry it (`dsx_syscall::Channel::reply_and_next_beside`). `None` where no thread does.
 pub fn ring_of(processor: usize) -> Option<usize> {
@@ -4505,6 +4513,14 @@ kernel_abi! {
 fn interrupt_send(processor: u64, interrupts: u64) {
     if let Some(time) = time() {
         time.raise(processor as usize, interrupts);
+    }
+}
+}
+
+kernel_abi! {
+fn carrier_ring(processor: u64) {
+    if let Some(time) = time() {
+        time.ring_carrier(processor as usize);
     }
 }
 }
@@ -5143,6 +5159,7 @@ fn run_from(
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
         carries: time.shared().carries().into(),
+        rings_late: (time.shared().carries() && rings_late()).into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

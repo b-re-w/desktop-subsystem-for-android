@@ -19,6 +19,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/answers.h>
+#include <asm/carries.h>
 #include <asm/cacheflush.h>
 #include <asm/direct.h>
 #include <asm/futex.h>
@@ -668,6 +669,9 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
 	if (unlikely(current->thread.later) && waits && in_task()) {
+		/* The call reads on: it has more to do before it sleeps, if it does. */
+		if (what == FROM_USER)
+			hosted_ring_owed();
 		if (what != TO_USER)
 			hosted_later_goes();
 	}

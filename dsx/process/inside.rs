@@ -135,7 +135,7 @@ unsafe fn write_words(process: &Process, at: u64, words: [u64; LEFT_WORDS]) {
 /// # Safety
 ///
 /// As for [`write_words`].
-unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) -> Option<u64> {
+unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) -> Option<Sleeps> {
     let clock = process.pool.address(at + CLOCK_AT).cast::<AtomicU64>();
     // SAFETY: the word is in one piece with those that the caller speaks of.
     match unsafe { (*clock).swap(0, Ordering::Relaxed) } {
@@ -144,7 +144,24 @@ unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) -> Option<
             thread.misses_clock();
             None
         }
-        waits => Some(waits - WAITS),
+        says => Some(Sleeps::said(says)),
+    }
+}
+
+/// What a thread does that is about to sleep in the place of its processor, by the numbers of `process.rings`.
+#[derive(Debug, PartialEq, Eq)]
+struct Sleeps {
+    waits_on: u64,
+    /// Whom it wakes first: it owed that until now.
+    rings: Option<u64>,
+}
+
+impl Sleeps {
+    fn said(word: u64) -> Sleeps {
+        Sleeps {
+            waits_on: (word & ((1 << RINGS_FROM) - 1)).wrapping_sub(WAITS),
+            rings: (word >> RINGS_FROM).checked_sub(1),
+        }
     }
 }
 
@@ -152,6 +169,8 @@ unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) -> Option<
 /// on (`HOSTED_DOOR_WAITS` in `asm/carries.h`).
 const MISSES: u64 = 1;
 const WAITS: u64 = 2;
+/// And above these bits whom it rings before, plus 1 (`HOSTED_DOOR_RINGS` there).
+const RINGS_FROM: u32 = 32;
 
 /// Gives the host back what the kernel's code took from the program without the thread leaving for it. It leaves
 /// now, for something else and maybe to wait for long: nothing that went is held by a process that does nothing.
@@ -414,10 +433,13 @@ impl Inside {
                 if process.pool.has_given(state - base) {
                     spent::leaves(channel, Leaves::Itself, self.call(process, base));
                     // SAFETY: the lock is held, and the process has the piece.
-                    if let Some(number) = unsafe { hears_of_clock(process, thread, state - base) } {
+                    if let Some(sleeps) = unsafe { hears_of_clock(process, thread, state - base) } {
+                        let event = |number| process.rings.get(usize::try_from(number).ok()?);
+                        if let Some(&ring) = sleeps.rings.and_then(event) {
+                            host::ring(process, ring)?;
+                        }
                         // One that this process was given no event for waits as any other does.
-                        let event = usize::try_from(number).ok();
-                        if let Some(&event) = event.and_then(|it| process.rings.get(it)) {
+                        if let Some(&event) = event(sleeps.waits_on) {
                             return Ok(Next::Waits(event));
                         }
                     }
@@ -582,3 +604,16 @@ impl Inside {
 }
 
 const _: () = assert!(CLOCK_AT + 32 <= door::TOGETHER);
+
+#[cfg(test)]
+mod tests {
+    use super::Sleeps;
+
+    #[test]
+    fn nfr4_a_thread_that_goes_to_sleep_wakes_whom_it_owes_that() {
+        let of = |waits_on, rings| Sleeps { waits_on, rings };
+        assert_eq!(Sleeps::said(2 + 9), of(9, None));
+        assert_eq!(Sleeps::said((2 + 9) | (1 << 32)), of(9, Some(0)));
+        assert_eq!(Sleeps::said(2 | (40 << 32)), of(0, Some(39)));
+    }
+}

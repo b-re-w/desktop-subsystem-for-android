@@ -1479,6 +1479,16 @@ struct hosted_host {
 	 */
 	unsigned long carries;
 	/*
+	 * Rings the program's thread that carries `processor`, for a wake that the kernel's process makes: hosted_ring
+	 * does the same in a compartment.
+	 */
+	void (*carrier_ring)(unsigned long processor);
+	/*
+	 * 1 where a thread that is about to sleep in its processor's place may be left to ring another one as it does:
+	 * the number to ring, plus 1, is above the lower 32 bits of the word that says what it waits on.
+	 */
+	unsigned long rings_late;
+	/*
 	 * A program of address space `space` asked that its loads wait for the stores before them (PR_SPEC_STORE_BYPASS).
 	 * From the next time on that one of the space's threads is run its processor does that, for as long as the space
 	 * is there. The space has a thread, and the caller may not be in a compartment. 1, or 0 when the host cannot have

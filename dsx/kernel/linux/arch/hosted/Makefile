@@ -204,6 +204,10 @@ LDFLAGS_vmlinux += --wrap=exit_mmap
 ifdef CONFIG_HOSTED_DOOR
 # A program ends in the kernel's process and not in its own compartment, in kernel/door.c.
 LDFLAGS_vmlinux += --wrap=do_group_exit
+ifdef CONFIG_HOSTED_X86_64
+# Whom a call wakes that is about to sleep itself may be rung as it does, in kernel/carries.c.
+LDFLAGS_vmlinux += --wrap=default_wake_function
+endif
 endif
 
 ifndef CONFIG_HOSTED_WASM

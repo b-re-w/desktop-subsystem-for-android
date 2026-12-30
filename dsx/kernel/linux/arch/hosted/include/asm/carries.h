@@ -26,6 +26,8 @@
  * that the clock says there.
  */
 #define HOSTED_DOOR_WAITS	2UL
+/* And from this bit on, before it waits, it rings this number less 1, where that is none. */
+#define HOSTED_DOOR_RINGS	32
 
 struct task_struct;
 struct hosted_door;
@@ -57,6 +59,23 @@ bool hosted_wakes_carrier(unsigned int cpu);
  * and this returns false in the task once its call is over, on whichever processor that is.
  */
 bool hosted_carried_own(unsigned long ip, unsigned long sp);
+/*
+ * In the kernel's process: sends `interrupt` to `cpu` as hosted_inside_send() does, where it wakes the very task
+ * whose thread carries that processor. False for any other, with nothing lost by it.
+ */
+bool hosted_outside_send(unsigned int cpu, unsigned long interrupt);
+/*
+ * A task that sends a request to another program and then sleeps for the answer leaves its compartment twice in a
+ * row: to have the other's thread woken, and to sleep. Where the host asks for it (rings_late) it does both as it
+ * sleeps. Whether the ring for `number` is kept until then: only for a wake of a call that has nothing to do
+ * before its answer.
+ */
+bool hosted_rings_later(unsigned long number);
+/*
+ * Rings for whom that was kept, now. Called wherever the task does something else than to go to sleep: as it goes
+ * back to its program, leaves its compartment, reads on from its program, wakes somebody else or waits for a lock.
+ */
+void hosted_ring_owed(void);
 #else
 static inline bool hosted_switches_inside(struct task_struct *from, struct task_struct *to)
 {
@@ -80,6 +99,15 @@ static inline bool hosted_carried_own(unsigned long ip, unsigned long sp)
 {
 	return true;
 }
+static inline bool hosted_outside_send(unsigned int cpu, unsigned long interrupt)
+{
+	return false;
+}
+static inline bool hosted_rings_later(unsigned long number)
+{
+	return false;
+}
+static inline void hosted_ring_owed(void) { }
 #define hosted_door_here()	(&current->thread.door)
 #endif
 
