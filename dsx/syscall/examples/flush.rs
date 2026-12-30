@@ -90,7 +90,7 @@ mod probe {
         "mov edx, 0x81000000",
         "wrmsr",
         "mov ecx, 0x40000001",
-        "mov eax, 0x12001",
+        "mov eax, {calls} + 1",
         "xor edx, edx",
         "wrmsr",
         "rdmsr",
@@ -99,14 +99,14 @@ mod probe {
         ".balign 16",
         "flush_code_calls:",
         "xor ebx, ebx",
-        "mov r9d, 0x12000",
+        "mov r9d, {calls}",
         "rdtscp",
         "shl rdx, 32",
         "or rdx, rax",
         "mov r12, rdx",
         "2:",
         "mov rcx, rsi",
-        "mov edx, 0x13000",
+        "mov edx, {asked}",
         "xor r8d, r8d",
         "call r9",
         "test ax, ax",
@@ -125,8 +125,8 @@ mod probe {
         "xor ebx, ebx",
         "xor r12d, r12d",
         "xor ebp, ebp",
-        "mov r9d, 0x12000",
-        "mov r11d, 0x11000",
+        "mov r9d, {calls}",
+        "mov r11d, {words}",
         "2:",
         "inc rbp",
         "mov [r11], rbp",
@@ -142,7 +142,7 @@ mod probe {
         "or rax, rdx",
         "sub r12, rax",
         "mov rcx, rsi",
-        "mov edx, 0x13000",
+        "mov edx, {asked}",
         "xor r8d, r8d",
         "call r9",
         "test ax, ax",
@@ -168,8 +168,8 @@ mod probe {
         "flush_code_reads:",
         "xor eax, eax",
         "xor ebx, ebx",
-        "mov r11d, 0x11000",
-        "mov r10d, 0x100000",
+        "mov r11d, {words}",
+        "mov r10d, {read_at}",
         "2:",
         "mov rcx, [r11 + 8]",
         "mov rdx, [r10]",
@@ -194,6 +194,10 @@ mod probe {
         "hlt",
         "flush_code_end:",
         ".popsection",
+        calls = const CALLS,
+        asked = const ASKED,
+        words = const WORDS,
+        read_at = const READ_AT,
     );
 
     extern "C" {
@@ -487,10 +491,12 @@ mod probe {
             // SAFETY: takes no pointers. One that ended is told nothing by it.
             unsafe { WHvCancelRunVirtualProcessor(partition.handle, 0, 0) };
             let ((reason, _, rbx), took) = ran.join().unwrap();
-            let left = match reason {
-                WHvRunVpExitReasonX64Halt => "left by itself",
-                WHvRunVpExitReasonCanceled => "was taken out after a second",
-                _ => "left for something else",
+            let left = if reason == WHvRunVpExitReasonX64Halt {
+                "left by itself"
+            } else if reason == WHvRunVpExitReasonCanceled {
+                "was taken out after a second"
+            } else {
+                "left for something else"
             };
             println!("{what}: hlt {left} ({reason:#x}, rbx {rbx}) after {took:?}");
         });

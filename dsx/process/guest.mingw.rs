@@ -580,6 +580,18 @@ impl Process {
         (self.queue.read().unwrap_or_else(|held| held.into_inner())).behind()
     }
 
+    /// Gives back the memory that the process has ready for pages that its program did not come to, as long as nothing
+    /// of the program runs.
+    #[cfg(target_arch = "x86_64")]
+    fn unfill(&self) -> Result<(), Failure> {
+        // What the kernel's code attached by itself is not to go.
+        self.apply_as_it_is(None)?;
+        let mut memory = self.memory.last();
+        let (space, changes) = &mut *memory;
+        let done = self.compartment.as_it_rests(|| space.unfill(changes));
+        Ok(done.unwrap_or(Ok(()))?)
+    }
+
     /// Whether pages of the process's own that the program has no more are yet to go back to the host.
     fn owes_pages(&self) -> bool {
         !(self.queue.read().unwrap_or_else(|held| held.into_inner())).drops_applied()
@@ -1171,6 +1183,11 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         match compartment.rest(LONG * 9 / 10) {
             // The partition's blocks are free now, and no thread of the process works.
             Ok(true) => {
+                #[cfg(target_arch = "x86_64")]
+                if let Err(error) = process.unfill() {
+                    cannot_run(&error);
+                    crate::crash::leave(FAILED)
+                }
                 heap::give_back();
                 process.rest_files(|| compartment.rests() && !channel.answered());
             }
