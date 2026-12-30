@@ -43,6 +43,7 @@
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
+#include <asm/pgalloc.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
 #include <asm/program.h>
