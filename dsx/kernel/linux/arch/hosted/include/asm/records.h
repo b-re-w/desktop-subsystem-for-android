@@ -13,6 +13,12 @@ static inline int hosted_records_start(unsigned long pages)
 	return 0;
 }
 
+/* They are among what the kernel took as it started. */
+static inline unsigned long hosted_records_there(void)
+{
+	return 0;
+}
+
 static inline unsigned long hosted_records_again(void)
 {
 	return 0;

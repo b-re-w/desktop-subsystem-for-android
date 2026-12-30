@@ -143,13 +143,15 @@ struct looked {
 /* A page that is in no free block, and is in the host's memory. */
 static void look_at(struct looked *looked, struct page *page)
 {
+	struct folio *folio;
 	struct slab *slab;
 	enum use use;
 
 	rcu_read_lock();
 	use = hosted_use(page);
 	if (use == USE_SLAB) {
-		slab = folio_slab(page_folio(page));
+		folio = page_folio(page);
+		slab = folio_slab(folio);
 		if (slab && READ_ONCE(slab->slab_cache) && slab->slab_cache->flags & SLAB_RECLAIM_ACCOUNT)
 			looked->names++;
 	}
