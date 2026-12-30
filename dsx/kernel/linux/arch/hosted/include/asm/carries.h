@@ -27,6 +27,12 @@
  */
 #define HOSTED_DOOR_WAITS	2UL
 
+/*
+ * The part of a kernel stack above where hosted_inside() begins (HOSTED_DOOR_STACK) that has the extended state of
+ * a program whose task sleeps, where processors switch tasks in a compartment.
+ */
+#define HOSTED_STATE_ROOM	896
+
 struct task_struct;
 struct hosted_door;
 struct hosted_left;
@@ -86,8 +92,6 @@ void hosted_has_turn(bool has);
 bool hosted_state_home(struct task_struct *task);
 /* The same for the current task in hosted_guest(), whose own frames are where that state is. Interrupts come on. */
 bool hosted_state_home_here(void);
-/* The part of a kernel stack above where hosted_inside() begins that has that state (HOSTED_DOOR_STACK). */
-#define HOSTED_STATE_ROOM	896
 #else
 static inline bool hosted_switches_inside(struct task_struct *from, struct task_struct *to)
 {
