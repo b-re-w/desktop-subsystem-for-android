@@ -364,6 +364,25 @@ out:
 	return before > after ? before - after : 0;
 }
 
+/*
+ * Which file systems the names and inodes are of that nobody holds, before a pass. Those that a boot looked at
+ * once leave the slabs they were in half empty.
+ */
+static void say_unheld(struct super_block *sb, void *unused)
+{
+	unsigned long unheld = list_lru_count(&sb->s_dentry_lru), all = 0;
+	unsigned long inodes = list_lru_count(&sb->s_inode_lru);
+	struct inode *inode;
+
+	spin_lock(&sb->s_inode_list_lock);
+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list)
+		all++;
+	spin_unlock(&sb->s_inode_list_lock);
+	if (unheld + inodes >= 64 || all >= 64)
+		pr_info("hosted_let_go: %s on %s: %lu names and %lu inodes that nobody holds, %lu inodes in all\n",
+			sb->s_type->name, sb->s_id, unheld, inodes, all);
+}
+
 static void drop_only_names(void)
 {
 	unsigned long gone = 0, inodes = 0;
@@ -371,6 +390,8 @@ static void drop_only_names(void)
 	u64 start;
 
 	hosted_pieces_rest();
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_RESIDENT))
+		iterate_supers(say_unheld, NULL);
 	start = ktime_get_ns();
 	iterate_supers(drop_names_of, &gone);
 	iterate_supers(drop_inodes, &inodes);
