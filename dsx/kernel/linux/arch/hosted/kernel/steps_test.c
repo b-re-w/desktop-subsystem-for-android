@@ -100,6 +100,8 @@ void hosted_step_call(long number)
 #ifdef __NR_vfork
 	case __NR_vfork:
 #endif
+		/* A child that makes children itself is no short one: what follows is theirs. */
+		current->thread.step_at = 0;
 		now = hosted_spent_now();
 		before = atomic64_xchg(&over, 0);
 		if (before)

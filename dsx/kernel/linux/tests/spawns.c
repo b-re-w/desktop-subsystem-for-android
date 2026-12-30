@@ -16,6 +16,10 @@
  * borrows its maker's memory and runs it. A kernel with CONFIG_HOSTED_TEST_SPENT says where each one's time went
  * (arch/hosted/kernel/steps_test.c), so the parts here are as many children as there.
  *
+ * What a maker has and does in a whole system comes one by one after that, each with a maker of its own that starts
+ * copies: 4 MiB that it wrote, 400 mappings, eight threads that wait, and children that become another user, whose
+ * host processes the next child may not have. Last come four makers at the same time.
+ *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
  * with status 1 otherwise, at which the kernel panics.
  */
@@ -32,7 +36,8 @@ typedef unsigned long word;
 
 #if defined(__x86_64__)
 
-enum { WRITE = 1, CLONE = 56, EXECVE = 59, WAIT = 61, REBOOT = 169, CLOCK_GETTIME = 228, EXIT_ALL = 231 };
+enum { WRITE = 1, CLONE = 56, EXECVE = 59, WAIT = 61, MMAP = 9, SETRESUID = 117, PAUSE = 34,
+        REBOOT = 169, CLOCK_GETTIME = 228, EXIT_ALL = 231 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -58,7 +63,8 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { WRITE = 64, EXIT_ALL = 94, CLOCK_GETTIME = 113, REBOOT = 142, CLONE = 220, EXECVE = 221, WAIT = 260 };
+enum { WRITE = 64, EXIT_ALL = 94, CLOCK_GETTIME = 113, REBOOT = 142, CLONE = 220, EXECVE = 221, WAIT = 260,
+       MMAP = 222, SETRESUID = 147, PAUSE = 73 };	/* ppoll() of nothing, for good */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -231,7 +237,157 @@ static void spawn_borrowing(void)
 }
 
 /* How often each kind comes again: the first time is not like the others. */
-#define TURNS 3
+#define TURNS 2
+
+#define PAGE 4096
+#define WRITTEN 1024	/* pages */
+#define MAPPINGS 400
+#define THREADS 8
+#define MAKERS 4
+
+/* What the makers of the second part have. */
+enum has { PLAIN, MEMORY, MAPPED, THREADED, OTHERS, BESIDE, HAS };
+
+static char *map(word pages, int access)
+{
+	/* MAP_PRIVATE | MAP_ANONYMOUS */
+	long at = call(MMAP, 0, (long)(pages * PAGE), access, 0x22, -1, 0);
+
+	if (at < 0 && at > -PAGE)
+		fail("no memory");
+	return (char *)at;
+}
+
+/* Starts a thread that waits for good on a stack of its own. It never comes back here. */
+static void waits(void)
+{
+	/* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD */
+	const long flags = 0x10f00;
+	char *stack = map(4, 3) + 4 * PAGE;
+
+#if defined(__x86_64__)
+	register long result __asm__("rax") = CLONE;
+
+	__asm__ volatile(
+		"xorl	%%edx, %%edx\n"
+		"xorl	%%r10d, %%r10d\n"
+		"xorl	%%r8d, %%r8d\n"
+		"syscall\n"
+		"testq	%%rax, %%rax\n"
+		"jnz	1f\n"
+		"2:	movl	%[pause], %%eax\n"
+		"syscall\n"
+		"jmp	2b\n"
+		"1:"
+		: "+r" (result)
+		: "D" (flags), "S" (stack), [pause] "i" (PAUSE)
+		: "rdx", "r10", "r8", "rcx", "r11", "memory", "cc");
+#else
+	register long result __asm__("x0") = flags;
+	register char *top __asm__("x1") = stack;
+
+	__asm__ volatile(
+		"mov	x2, #0\n"
+		"mov	x3, #0\n"
+		"mov	x4, #0\n"
+		"mov	x8, %[clone]\n"
+		"svc	#0\n"
+		"cbnz	x0, 1f\n"
+		"2:	mov	x0, #0\n"
+		"mov	x1, #0\n"
+		"mov	x2, #0\n"
+		"mov	x3, #0\n"
+		"mov	x4, #0\n"
+		"mov	x8, %[pause]\n"
+		"svc	#0\n"
+		"b	2b\n"
+		"1:"
+		: "+r" (result), "+r" (top)
+		: [clone] "i" (CLONE), [pause] "i" (PAUSE)
+		: "x2", "x3", "x4", "x8", "memory", "cc");
+#endif
+	if (result < 0)
+		fail("no thread");
+}
+
+/* A child that becomes another user and ends: its host process is no process for the next one. */
+static void spawn_other(void)
+{
+	int status = -1;
+	long made = call(CLONE, SIGCHLD, 0, 0, 0, 0, 0);
+
+	if (made == 0)
+		end(call(SETRESUID, 1000, 1000, 1000, 0, 0, 0) ? 1 : ENDS);
+	if (made < 0 || call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status != ENDS << 8)
+		fail("a child that became another user ended in another way");
+}
+
+static void say_each(const char *what, long began, long count)
+{
+	say("spawns: ");
+	say(what);
+	say(": ");
+	say_number((word)((now() - began) / count / 1000));
+	say(" us each\n");
+}
+
+/* A program that is there before its children, as a shell or init is, and starts copies of itself. */
+static void maker(enum has has, const char *what)
+{
+	word at;
+	long began, count = has == BESIDE ? PART / MAKERS : PART;
+
+	if (has == MEMORY) {
+		char *memory = map(WRITTEN, 3);
+
+		for (at = 0; at < WRITTEN; at++)
+			memory[at * PAGE] = 1;
+	}
+	/* Each is of another kind than the one before, so none joins its neighbour. Each has a page that is there. */
+	for (at = 0; has == MAPPED && at < MAPPINGS; at++) {
+		char *memory = map(1, at % 2 ? 3 : 7);
+
+		memory[0] = 1;
+	}
+	for (at = 0; has == THREADED && at < THREADS; at++)
+		waits();
+	began = now();
+	for (at = 0; at < (word)count; at++) {
+		if (has == OTHERS)
+			spawn_other();
+		else
+			spawn(0);
+	}
+	say_each(what, began, count);
+	end(ENDS);
+}
+
+static void by_maker(void)
+{
+	static const char *const makers[HAS] = {
+		"copies of a child", "copies of 4 MiB", "copies of 400 mappings",
+		"copies beside 8 threads", "copies that become another user", "copies by 4 makers at once",
+	};
+	int has, count, at;
+
+	for (has = PLAIN; has < HAS; has++) {
+		count = has == BESIDE ? MAKERS : 1;
+		for (at = 0; at < count; at++) {
+			long made = call(CLONE, SIGCHLD, 0, 0, 0, 0, 0);
+
+			if (made == 0)
+				maker(has, makers[has]);
+			if (made < 0)
+				fail("no maker");
+		}
+		for (at = 0; at < count; at++) {
+			int status = -1;
+
+			if (call(WAIT, -1, (long)&status, 0, 0, 0, 0) < 0 || status != ENDS << 8)
+				fail("a maker ended in another way");
+		}
+	}
+}
 
 static void by_kind(void)
 {
@@ -248,12 +404,9 @@ static void by_kind(void)
 				else
 					spawn((int)kind);
 			}
-			say("spawns: ");
-			say(kinds[kind]);
-			say(": ");
-			say_number((word)((now() - began) / PART / 1000));
-			say(" us each\n");
+			say_each(kinds[kind], began, PART);
 		}
+		by_maker();
 	}
 }
 
