@@ -500,6 +500,13 @@ pub fn run(program: &Program, args: &[String]) -> ! {
     }
     let request = plan.request.clone().unwrap_or_else(|| request_of(&start));
     let looked = began.elapsed();
+    if let Some(drivers) = &drivers {
+        link.note(&format!(
+            "the look at the Vulkan drivers took {} ms: {}",
+            (looked - greeted).as_millis(),
+            drivers.took()
+        ));
+    }
     let adapter = Arc::new(match program.renderer {
         // Nothing to run on: gfxstream would only fail, or settle on a device that cannot
         // take the windows' textures.

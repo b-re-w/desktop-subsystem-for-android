@@ -34,6 +34,7 @@
 #include "dsx_device_remake.h"
 #include "dsx_direct_stream.h"
 #include "dsx_graphics_memory.h"
+#include "dsx_start_steps.h"
 #include "vulkan/VkCommonOperations.h"
 #include "vulkan/VkDecoderGlobalState.h"
 #include "vulkan/VulkanDispatch.h"
@@ -272,7 +273,10 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_init(uint32_t width, uint32_t height) {
     };
 
     dsx::graphicsOwnerLookup().store(render_thread_process);
+    dsx::startSteps().begin();
     int ret = stream_renderer_init(params, sizeof(params) / sizeof(params[0]));
+    dsx::startSteps().done("the rest");
+    forward_log('N', ("gfxstream's start: " + dsx::startSteps().end()).c_str());
     if (ret == 0) {
         s_initialized.store(true, std::memory_order_release);
         dsx_gfx_memory_install();

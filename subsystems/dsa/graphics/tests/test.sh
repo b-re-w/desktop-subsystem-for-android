@@ -198,6 +198,11 @@ mkdir -p "$out"
     "$here/stencil_format_test.cpp" -o "$out/stencil_format_test"
 "$out/stencil_format_test"
 
+# What the log says of the renderer's start.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+    "$here/start_steps_test.cpp" -o "$out/start_steps_test"
+"$out/start_steps_test"
+
 # What the renderer does when the GPU driver refuses a guest's pipeline: made again without the
 # app's pipeline cache, or the app's device reported lost, and one log line per process.
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
