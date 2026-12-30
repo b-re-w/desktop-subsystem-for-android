@@ -284,7 +284,10 @@ fn x_fr2_a_process_takes_no_change_that_reaches_beyond_what_is_its() {
                         break;
                     }
                     Err(why) => {
-                        let said = why.downcast_ref::<String>().map_or("", String::as_str);
+                        let said = why.downcast_ref::<String>().map_or_else(
+                            || *why.downcast_ref::<&str>().unwrap_or(&"no words"),
+                            String::as_str,
+                        );
                         assert!(
                             said.contains("a change the kernel's process does not make"),
                             "{:?}: {said}",
@@ -299,7 +302,11 @@ fn x_fr2_a_process_takes_no_change_that_reaches_beyond_what_is_its() {
     }));
     std::panic::set_hook(says);
     if let Err(why) = tried {
-        std::panic::resume_unwind(why);
+        // Nothing was printed when it was said.
+        match why.downcast_ref::<String>() {
+            Some(said) => panic!("{said}"),
+            None => std::panic::resume_unwind(why),
+        }
     }
     println!("{held} changes held, and {refused} were refused");
     assert!(held > 0 && refused > 0);
@@ -354,6 +361,13 @@ fn x_fr2_a_change_one_page_beyond_the_end_is_refused() {
             pages: 1,
             at: 0,
             own: LEN,
+            access: Access::READ,
+        },
+        Change::MapFile {
+            guest: 0x40_0000,
+            pages: 1,
+            file: 0,
+            at: 0u64.wrapping_sub(2 * PAGE),
             access: Access::READ,
         },
         Change::Take { at: LEN },

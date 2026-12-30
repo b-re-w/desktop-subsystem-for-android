@@ -163,8 +163,10 @@ impl Change {
             let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
             at % PAGE == 0 && pages > 0 && end.is_some_and(|end| end <= pool_len)
         };
-        let fits = |guest: u64, pages: u64| {
-            (pages.checked_mul(PAGE)).is_some_and(|len| guest.checked_add(len).is_some())
+        // No file is longer, and what is counted from there in views does not wrap.
+        let in_file = |at: u64, pages: u64| {
+            let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
+            end.is_some_and(|end| end <= i64::MAX as u64)
         };
         // What is behind these leads to the kernel's own tables in a compartment.
         let user = |guest: u64, pages: u64| {
@@ -179,7 +181,7 @@ impl Change {
             } => user(guest, pages) && in_pool(at, pages),
             Change::MapFile {
                 guest, pages, at, ..
-            } => user(guest, pages) && at % PAGE == 0 && fits(at, pages),
+            } => user(guest, pages) && at % PAGE == 0 && in_file(at, pages),
             Change::MapOwn {
                 guest,
                 pages,
@@ -507,7 +509,7 @@ mod tests {
             let access = Access::READ;
             let bytes = |from: u64, end: u64| (from, u128::from(pages) * u128::from(PAGE), end);
             let (user, pool, its) = (bytes(guest, USER_END), bytes(at, LEN), bytes(own, LEN));
-            let (change, named) = match any.below(6) {
+            let (change, named) = match any.below(7) {
                 0 => (
                     Change::Map {
                         guest,
@@ -537,6 +539,16 @@ mod tests {
                         own,
                     },
                     vec![user, pool, its],
+                ),
+                5 => (
+                    Change::MapFile {
+                        guest,
+                        pages,
+                        file: 0,
+                        at,
+                        access,
+                    },
+                    vec![user, bytes(at, i64::MAX as u64)],
                 ),
                 _ => (Change::Drop { pages, at, own }, vec![pool, its]),
             };
