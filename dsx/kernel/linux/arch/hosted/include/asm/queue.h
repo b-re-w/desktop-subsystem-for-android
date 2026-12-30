@@ -51,6 +51,11 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
  */
 unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest, unsigned long pages,
 				unsigned long at, unsigned int access);
+/*
+ * In the compartment of `mm`: has its process fill the new page at `at` of the kernel's memory, which is to be its own,
+ * with the page of a file that the host shows at `from`. False when that is not queued.
+ */
+bool hosted_queue_copy_file(struct mm_struct *mm, unsigned long at, unsigned long from);
 /* In the compartment of `mm`: whether that is likely for the file that the kernel called `name`. */
 bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name);
 /* In the compartment of `mm`: whether its process has changes to apply that were queued so far. */

@@ -87,6 +87,12 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
  */
 enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned long address);
 /*
+ * In the program's compartment, for a write to a page of its own of such a file: whether the fault can be handled
+ * there with thread.copies_file set, with the file's page in the tables when this returns true. With the lock of the
+ * address space held.
+ */
+bool hosted_space_copies(struct vm_area_struct *vma, unsigned long address);
+/*
  * After a fault that read a page of any other file: where the program goes through the file, maps and attaches
  * more of its pages that are in the kernel's cache than the memory manager did.
  */

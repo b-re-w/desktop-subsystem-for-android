@@ -87,6 +87,8 @@ enum hosted_spent_touch {
 enum hosted_file_touch {
 	/* There, with nobody in the kernel's process woken. */
 	HOSTED_FILE_DONE,
+	/* Written to: the program's process copied it from the file, with nobody else woken either. */
+	HOSTED_FILE_COPIED,
 	/* It left: no program had the page before. */
 	HOSTED_FILE_FIRST,
 	/* It left: the program's process has no handle of the file, as with the first page that it gets of one. */

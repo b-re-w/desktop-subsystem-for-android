@@ -37,6 +37,13 @@ bool hosted_page_fills(const void *to, unsigned long count);
  * whoever writes to it there has it brought first.
  */
 void hosted_page_to_fill(void *page);
+/*
+ * As hosted_page_filled_here(), with the page of a file that the host shows at `from`, for a program that writes to
+ * its page of that (thread.copies_file).
+ */
+bool hosted_page_filled_of_file(void *to, const void *from);
+/* Whether the kernel's code in the compartment of `mm` gives its process new pages by itself. */
+bool hosted_page_rooms(const struct mm_struct *mm);
 
 /*
  * Whether the bytes of the page at `page` went with the process that had them, which the host or its

@@ -246,6 +246,25 @@ bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name)
 	       hosted_queue_handle(queue, name);
 }
 
+bool hosted_queue_copy_file(struct mm_struct *mm, unsigned long at, unsigned long from)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags, name, byte;
+	bool done;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open) ||
+	    !hosted_place_file(from, &name, &byte))
+		return false;
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_copied_file(queue, at, name, byte);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
 unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest, unsigned long pages,
 				unsigned long at, unsigned int access)
 {

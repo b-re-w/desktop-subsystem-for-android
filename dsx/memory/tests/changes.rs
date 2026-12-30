@@ -5,7 +5,13 @@ use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, QUEUE_FILES};
 use std::sync::Arc;
 
 fn change(number: u64) -> Change {
-    if number % 23 == 0 {
+    if number % 31 == 0 {
+        Change::CopyFile {
+            at: number << 33,
+            file: 0xF000_0000 | number as u32,
+            from: (number + 1) * PAGE,
+        }
+    } else if number % 23 == 0 {
         Change::Copy {
             at: number << 33,
             from: (number + 1) * PAGE,

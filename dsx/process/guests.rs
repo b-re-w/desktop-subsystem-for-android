@@ -4627,7 +4627,7 @@ impl<H: Host> Space<H> {
             // The process says that there is room where the page is.
             Change::Whole { guest, .. } => (from..to).contains(&guest),
             // Where the page is that goes is not said.
-            Change::Drop { .. } | Change::Copy { .. } => true,
+            Change::Drop { .. } | Change::Copy { .. } | Change::CopyFile { .. } => true,
             Change::Give { .. } | Change::Take { .. } => false,
         };
         (self.late.iter()).any(|&change| there(change))
@@ -4669,6 +4669,7 @@ impl<H: Host> Space<H> {
             } => has(first, pages, at),
             // The page that is copied is not written before, either.
             Change::Copy { at: to, from } => to == at || from == at,
+            Change::CopyFile { at: to, .. } => to == at,
             Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
             // It is where it is to be: only the process has yet to hear of it.
             Change::Noted { .. } | Change::Unwritten { .. } | Change::Whole { .. } => false,
@@ -4792,8 +4793,11 @@ impl<H: Host> Space<H> {
     /// part of ([`Change::Copy`]).
     fn copies_own(&self, at: u64, pages: u64) -> bool {
         let has = |one: u64| one.wrapping_sub(at) < pages * PAGE;
-        let copies =
-            |change: Change| matches!(change, Change::Copy { at, from } if has(at) || has(from));
+        let copies = |change: Change| match change {
+            Change::Copy { at, from } => has(at) || has(from),
+            Change::CopyFile { at, .. } => has(at),
+            _ => false,
+        };
         if (self.late.iter()).any(|&change| copies(change)) {
             return true;
         }

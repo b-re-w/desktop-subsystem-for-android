@@ -281,6 +281,29 @@ static void node_of(const char *path, const char *number)
 #define MAPPED 64
 #define MAPPERS 3
 
+/*
+ * Writes a byte to each page of a mapping of its own of `file`, every third of which it read before, and says how
+ * many bytes are not as they should be then: the rest of each page is the file's, and `map`, another mapping of the
+ * same pages, has nothing of what was written.
+ */
+static word writes_its_pages(long file, const char *map)
+{
+	/* PROT_READ | PROT_WRITE, MAP_PRIVATE. */
+	volatile char *own = (volatile char *)must(call(MMAP, 0, MAPPED * PAGE, 3, 2, file), "a file to write to");
+	word wrong = 0, page, at;
+
+	for (page = 0; page < MAPPED; page += 3)
+		wrong += own[page * PAGE + 9] != map[page * PAGE + 9];
+	for (page = 0; page < MAPPED; page++)
+		own[page * PAGE + page] = '#';
+	for (page = 0; page < MAPPED; page++) {
+		for (at = 0; at < PAGE; at++)
+			wrong += own[page * PAGE + at] != (at == page ? '#' : map[page * PAGE + at]);
+		wrong += map[page * PAGE + page] == '#';
+	}
+	return wrong;
+}
+
 static void programs_map_a_file(const char *path)
 {
 	static char page[PAGE] __attribute__((aligned(PAGE)));
@@ -306,6 +329,7 @@ static void programs_map_a_file(const char *path)
 				for (at = 0; at < PAGE; at++)
 					wrong += page[at] != map[number * PAGE + at];
 			}
+			wrong += writes_its_pages(file, map);
 			for (;;)
 				call(EXIT_ALL, wrong != 0, 0, 0, 0, 0);
 		}

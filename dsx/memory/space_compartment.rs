@@ -549,6 +549,7 @@ impl AddressSpace {
                 | Change::Home { own, pages, .. } => gone.holds(own, pages * PAGE),
                 Change::Whole { own, .. } => gone.holds(own - own % WHOLE, WHOLE),
                 Change::Copy { at, from } => gone.holds(at, PAGE) || gone.holds(from, PAGE),
+                Change::CopyFile { at, .. } => gone.holds(at, PAGE),
                 _ => false,
             };
             if again {
@@ -700,6 +701,16 @@ impl AddressSpace {
                          on this host itself"
                     );
                 }
+                Change::CopyFile { at, file, from } => {
+                    #[cfg(windows)]
+                    self.copy_file(to, at, file, from)?;
+                    // As above.
+                    #[cfg(not(windows))]
+                    panic!(
+                        "the kernel had the page at {at:#x} filled from byte {from:#x} of the file \
+                         {file}, which it does on no host whose processes have their pages in slots"
+                    );
+                }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages, false)?,
                 Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,
@@ -833,6 +844,47 @@ impl AddressSpace {
                 true => copy.write_bytes(0, PAGE as usize),
                 false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
             }
+        }
+        self.copied = Some(at);
+        Ok(())
+    }
+
+    /// Fills the process's own page at `at`, which the kernel let nobody have yet, with the page from byte
+    /// `from` of `file`. Where no page near it is attached, the view that it takes is gone after: it is
+    /// attached nowhere, and the compartment never hears of it.
+    #[cfg(windows)]
+    fn copy_file<T: Attach>(
+        &mut self,
+        to: &T,
+        at: u64,
+        file: u32,
+        from: u64,
+    ) -> Result<(), T::Error> {
+        // As in `AddressSpace::copy`.
+        if self.left {
+            self.settle(to)?;
+        }
+        let own = self.own_pages()?;
+        to.host(Step::Make, || own.have(at, PAGE))?;
+        let copy = own.address(at);
+        let start = from - from % SHOWN;
+        let mut made = None;
+        let view = match self.views.get(&(file, start, false)) {
+            Some((view, _)) => view,
+            None => made.insert(to.host(Step::View, || View::of(file, start, false))?),
+        };
+        if from - start + PAGE > view.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the page to copy is past the end of the file",
+            )
+            .into());
+        }
+        // SAFETY: the first is a whole page of the view, which is there until `made` is dropped or the last page
+        // attached from it goes, and the second one of the process's own that is there and attached nowhere.
+        unsafe {
+            let page = view.base().cast_const().add((from - start) as usize);
+            std::ptr::copy_nonoverlapping(page, copy, PAGE as usize);
         }
         self.copied = Some(at);
         Ok(())
@@ -1184,7 +1236,10 @@ impl AddressSpace {
             if matches!(run.from, Source::File(_)) {
                 // It comes from another view, so its entry is changed here. The kernel's code, which may have
                 // taken that away by now, leaves such pages to a change that it waits for.
-                debug_assert!(!done, "the kernel's code changed a file's page at {start:#x}");
+                debug_assert!(
+                    !done,
+                    "the kernel's code changed a file's page at {start:#x}"
+                );
                 self.put(to, start, run)?;
                 continue;
             }
