@@ -33,6 +33,11 @@ struct hosted_door;
 #if defined(CONFIG_HOSTED_X86_64) && defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
 #define HOSTED_CARRIES
 
+#ifdef CONFIG_HOSTED_TEST_SPENT
+/* Says how often a thread carried its processor, and what ended that. */
+void hosted_carries_say(void);
+#endif
+
 /*
  * Whether the processor goes from `from` to `to` without leaving the compartment: to its idle task, as the
  * thread begins to carry it, or from there back to the thread's own task. Called with interrupts off, right

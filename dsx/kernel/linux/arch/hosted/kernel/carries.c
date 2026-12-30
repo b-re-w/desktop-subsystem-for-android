@@ -24,6 +24,7 @@
 #include <linux/panic.h>
 #include <linux/percpu.h>
 #include <linux/pid.h>
+#include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task.h>
@@ -42,6 +43,26 @@
 #include <asm/stack.h>
 
 #ifdef HOSTED_CARRIES
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+enum { WAITED, WOKEN, WENT_ON, RUNG, COUNTS };
+static DEFINE_PER_CPU(unsigned long, counted[COUNTS]);
+#define COUNT(what)	raw_cpu_inc(counted[what])
+
+void hosted_carries_say(void)
+{
+	unsigned long all[COUNTS] = {};
+	unsigned int cpu, what;
+
+	for_each_possible_cpu(cpu)
+		for (what = 0; what < COUNTS; what++)
+			all[what] += READ_ONCE(per_cpu(counted[what], cpu));
+	pr_info("hosted_carries: %lu waits in a processor's place, %lu of them ended there, %lu went on in the kernel's process; %lu wakes were for the thread itself\n",
+		all[WAITED], all[WOKEN], all[WENT_ON], all[RUNG]);
+}
+#else
+#define COUNT(what)	do { } while (0)
+#endif
 
 /* The task whose thread carries the processor. */
 static DEFINE_PER_CPU(struct task_struct *, carrier);
@@ -96,7 +117,7 @@ __sched bool hosted_switches_inside(struct task_struct *from, struct task_struct
 	 * One that ends, one that waits for a lock of tasks, whose holder the host is asked to run, and one that is
 	 * watched have more to do in the kernel's process.
 	 */
-	if (!is_idle_task(to) || !from->mm || (READ_ONCE(from->__state) & TASK_DEAD) || thread->sleeps_for ||
+	if (!is_idle_task(to) || !hosted_near_of(hosted_this_cpu) || !from->mm || (READ_ONCE(from->__state) & TASK_DEAD) || thread->sleeps_for ||
 	    from->ptrace || test_tsk_thread_flag(from, TIF_SYSCALL_TRACE) ||
 	    test_tsk_thread_flag(from, TIF_SINGLESTEP))
 		return false;
@@ -197,6 +218,7 @@ bool hosted_idles_inside(void)
 	}
 	/* The host reads it as the thread leaves, and takes it away. */
 	WRITE_ONCE(door->clock, HOSTED_DOOR_WAITS + near);
+	COUNT(WAITED);
 	/* It returns here as the thread is woken, or in the kernel's process for anything else. */
 	hosted_direct_waits(door->words);
 	barrier();
@@ -206,6 +228,7 @@ bool hosted_idles_inside(void)
 	 * no wait. In the kernel's process hosted_carried_own() saw to that.
 	 */
 	if (hosted_is_inside()) {
+		COUNT(WOKEN);
 		WRITE_ONCE(door->clock, 0);
 		hosted_shown_visit();
 	}
@@ -226,13 +249,17 @@ bool hosted_wakes_carrier(unsigned int cpu)
 	/* Another task's wake is the processor's own thread's: it would be there after one switch as well. */
 	if (state != TASK_WAKING && state != TASK_RUNNING)
 		return false;
-	return cmpxchg(sleeps_of(cpu), HOSTED_SLEEPS_CARRIED, HOSTED_SLEEPS_WOKEN) == HOSTED_SLEEPS_CARRIED;
+	if (cmpxchg(sleeps_of(cpu), HOSTED_SLEEPS_CARRIED, HOSTED_SLEEPS_WOKEN) != HOSTED_SLEEPS_CARRIED)
+		return false;
+	COUNT(RUNG);
+	return true;
 }
 
 /* Called from hosted_take_over_idle(), on the idle task's stack below what it goes on with. */
 asmlinkage __visible void hosted_carried_over(struct task_struct *task)
 {
 	hosted_pages_behind();
+	COUNT(WENT_ON);
 	ends(task);
 }
 

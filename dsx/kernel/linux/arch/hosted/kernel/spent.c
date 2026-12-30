@@ -38,6 +38,7 @@
 #include <linux/string.h>
 #include <linux/thread_info.h>
 
+#include <asm/carries.h>
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/queue.h>
@@ -917,6 +918,9 @@ void hosted_spent_say(void)
 	say_bytes();
 	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
 		data_test_say();
+#ifdef HOSTED_CARRIES
+	hosted_carries_say();
+#endif
 }
 
 static int __init spent_start(void)
