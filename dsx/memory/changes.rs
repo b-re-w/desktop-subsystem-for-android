@@ -411,6 +411,7 @@ impl Changes {
                 own,
             } => (guest, pages, at, HOME | slot(own)),
             Change::Copy { at, from } => (from, 1, at, COPY),
+            Change::CopyFile { at, file, from } => (from, 1, at, COPY | FILE | (file as u64) << 32),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -709,6 +710,12 @@ impl Changes {
             }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & COPY != 0 && flags & FILE != 0 {
+            Change::CopyFile {
+                at,
+                file: (flags >> 32) as u32,
+                from: guest,
+            }
         } else if flags & COPY != 0 {
             Change::Copy { at, from: guest }
         } else if flags & READ_ONLY != 0 {

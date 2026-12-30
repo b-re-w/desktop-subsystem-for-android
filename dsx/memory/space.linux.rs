@@ -432,6 +432,7 @@ impl AddressSpace {
             Change::Whole { guest, .. } => (guest, 1),
             Change::Drop { .. }
             | Change::Copy { .. }
+            | Change::CopyFile { .. }
             | Change::Give { .. }
             | Change::Take { .. } => return Ok(()),
         };
@@ -605,6 +606,7 @@ impl AddressSpace {
             | Change::ReadOnly { guest: to, pages } => has(to, pages, guest),
             Change::Drop { pages, at, .. } => of_them(at, pages),
             Change::Copy { at, from } => of_them(at, 1) || of_them(from, 1),
+            Change::CopyFile { at, .. } => of_them(at, 1),
             _ => false,
         };
         let mapped = self.runs.holding(guest);
@@ -791,6 +793,11 @@ impl AddressSpace {
                     }
                 }
                 Change::Copy { at, from } => self.copy_own(at, from)?,
+                // Only the kernel's code beside a program queues one, and none runs there here.
+                Change::CopyFile { at, .. } => panic!(
+                    "the kernel had the page at {at:#x} filled from a file, which it does on no host \
+                     whose processes have no compartment"
+                ),
                 // Every page of the pool is reached through the pool's file: there are no pieces.
                 Change::Give { .. } | Change::Take { .. } => {}
                 // No code of the kernel's runs beside the program here.

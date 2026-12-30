@@ -272,6 +272,15 @@ unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
 	u64 since = hosted_spent_now();
 	unsigned long left = 0;
 
+	/* The process takes it from the file into its own memory, and the kernel touches neither. */
+	if (whole && current->thread.copies_file && hosted_page_fills(to, count)) {
+		if (hosted_page_filled_of_file(to, from)) {
+			hosted_spent_did(HOSTED_SPENT_COPIED, since);
+			return 0;
+		}
+		/* The kernel is to write to it after all. */
+		hosted_page_here(to);
+	}
 	if (whole && hosted_page_copied(to, from))
 		hosted_spent_did(HOSTED_SPENT_COPIED, since);
 	else

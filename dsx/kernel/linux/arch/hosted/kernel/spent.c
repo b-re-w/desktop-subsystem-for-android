@@ -217,9 +217,9 @@ static void say_file_touches(void)
 	for_each_possible_cpu(cpu)
 		for (which = 0; which < HOSTED_FILE_TOUCHES; which++)
 			all[which] += READ_ONCE(per_cpu(file_touches[which], cpu));
-	pr_info("hosted_spent: touched in a compartment, of files that are only read: %llu ended there, %llu left as no program had the page before, %llu as the process had no handle of the file, %llu for something else\n",
-		all[HOSTED_FILE_DONE], all[HOSTED_FILE_FIRST], all[HOSTED_FILE_NO_HANDLE],
-		all[HOSTED_FILE_REST]);
+	pr_info("hosted_spent: touched in a compartment, of files that are only read: %llu ended there, %llu were written to there, %llu left as no program had the page before, %llu as the process had no handle of the file, %llu for something else\n",
+		all[HOSTED_FILE_DONE], all[HOSTED_FILE_COPIED], all[HOSTED_FILE_FIRST],
+		all[HOSTED_FILE_NO_HANDLE], all[HOSTED_FILE_REST]);
 }
 
 static void say_touched(char *line)

@@ -1205,6 +1205,50 @@ out:
 	return how;
 }
 
+/*
+ * A program writes to its own page of a file, as each does whose linker puts addresses into its libraries. The memory
+ * manager copies the page into a new one. The kernel's code reaches no page of a file in a compartment, and what the
+ * kernel's process copies has to be moved into the program's after. So the program's process copies it, from the file
+ * into its own memory, in its turn among the changes and right before the one that maps it.
+ *
+ * Only for a program with one thread. It does not run on before its process applied both, so nobody sees the page that
+ * was there any more, and nothing has to be taken away first (flush_tlb_page()). Another thread could go on with it.
+ */
+bool hosted_space_copies(struct vm_area_struct *vma, unsigned long address)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	struct address_space *mapping;
+	unsigned long name, at;
+	struct page *page;
+	bool done = false;
+	pte_t entry;
+
+	if (!vma->vm_file || !vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb) ||
+	    (vma->vm_flags & VM_SHARED) || userfaultfd_armed(vma) || atomic_read(&mm->mm_users) != 1 ||
+	    !hosted_page_rooms(mm))
+		return false;
+	address &= PAGE_MASK;
+	if (!hosted_page_none(mm, address)) {
+		pmd_t *pmd = table_of(mm, address);
+
+		entry = pmd ? entry_of(pmd, address) : __pte(0);
+		at = pte_pfn(entry) << PAGE_SHIFT;
+		return pte_present(entry) && pte_young(entry) && !pte_special(entry) &&
+		       at >= hosted_host->memory_size && hosted_place_file(at, &name, &at) &&
+		       hosted_queue_has_file(mm, name);
+	}
+	mapping = vma->vm_file->f_mapping;
+	if (!filemap_invalidate_trylock_shared(mapping))
+		return false;
+	page = hosted_file_page(mapping, linear_page_index(vma, address));
+	/* The host is not told of it: the copy is there before it hears of anything. */
+	if (page && hosted_place_file(page_to_pfn(page) << PAGE_SHIFT, &name, &at) &&
+	    hosted_queue_has_file(mm, name))
+		done = enter_cached(vma, address) == HOSTED_FILE_DONE;
+	filemap_invalidate_unlock_shared(mapping);
+	return done;
+}
+
 /* Has the pages of the file mapped from `start` to `end` that are in the kernel's cache. */
 static void map_cached(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
@@ -1971,6 +2015,10 @@ void flush_tlb_mm(struct mm_struct *mm)
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
+	/* The one thread that could use it waits for what comes in its place (hosted_space_copies()). */
+	if (current->thread.copies_file && current->thread.filled && vma->vm_mm == current->mm &&
+	    (address & PAGE_MASK) == current->thread.touched)
+		return;
 	take_away(vma->vm_mm, address, address + PAGE_SIZE, HOSTED_SPENT_FLUSH_PAGE);
 }
 

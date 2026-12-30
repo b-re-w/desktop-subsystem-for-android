@@ -56,7 +56,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
 	struct hosted_mapped mapped = { .start = ULONG_MAX };
 	struct vm_area_struct *vma;
-	bool unused, attached, told, fresh, walks;
+	bool unused, attached, told, fresh, walks, copies = false;
 	struct hosted_run run;
 	vm_fault_t fault;
 	int error = -EFAULT, again;
@@ -96,18 +96,25 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		fresh = own && (brings_new_page(vma, address, access) ||
 				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE));
 		if (own && hosted_is_inside() && !fresh) {
-			enum hosted_file_touch how = access & HOSTED_ACCESS_WRITE ? HOSTED_FILE_NONE :
-							hosted_space_cached(vma, address);
+			enum hosted_file_touch how = HOSTED_FILE_NONE;
 
+			if (!(access & HOSTED_ACCESS_WRITE))
+				how = hosted_space_cached(vma, address);
+			else if (hosted_space_copies(vma, address))
+				how = HOSTED_FILE_COPIED;
 			hosted_spent_file(how);
+			copies = how == HOSTED_FILE_COPIED;
 			if (how == HOSTED_FILE_DONE)
 				hosted_spent_touched(__pte(0), hosted_page_entry(mm, address), false, false, 0);
-			mmap_read_unlock(mm);
-			if (how == HOSTED_FILE_DONE)
-				return 0;
-			hosted_go_outside();
-			error = -EFAULT;
-			continue;
+			if (!copies) {
+				mmap_read_unlock(mm);
+				if (how == HOSTED_FILE_DONE)
+					return 0;
+				/* It may have left already, for something that this looked at. */
+				hosted_go_outside();
+				error = -EFAULT;
+				continue;
+			}
 		}
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
@@ -125,7 +132,17 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			hosted_page_none(mm, address) && hosted_walk_begins(vma, address, &run);
 		if (walks)
 			current->thread.run = &run;
+		if (copies) {
+			current->thread.fills_pages = true;
+			current->thread.copies_file = true;
+		}
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		if (copies) {
+			current->thread.fills_pages = false;
+			current->thread.copies_file = false;
+			current->thread.filled = 0;
+			copies = false;
+		}
 		current->thread.mapped = NULL;
 		/*
 		 * The host is told once the lock of the table is free, so that no other thread waits for the

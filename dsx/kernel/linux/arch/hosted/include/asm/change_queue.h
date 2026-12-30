@@ -209,7 +209,10 @@ struct hosted_offers {
 #define HOSTED_CHANGE_SLOT	32
 /* The process's own pages at that place are free: their memory is the host's again. They are nowhere by then. */
 #define HOSTED_CHANGE_DROP	(1UL << 12)
-/* The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then. */
+/*
+ * The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then.
+ * With HOSTED_CHANGE_FILE it holds the page from byte `guest` of the file whose handle is in the upper half.
+ */
 #define HOSTED_CHANGE_COPY	(1UL << 17)
 /* What is there is not written any more. */
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
@@ -901,6 +904,28 @@ HOSTED_STATIC bool hosted_queue_of_file(struct hosted_queue *queue, unsigned lon
 	if (done)
 		hosted_queue_put(queue, written, guest, pages, from,
 				 access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process fill its own page at `at` of the kernel's memory, which is new and nowhere yet, with the page from
+ * byte `from` of the file that the kernel called `name`. False when the host is to be told.
+ */
+HOSTED_STATIC bool hosted_queue_copied_file(struct hosted_queue *queue, unsigned long at, unsigned long name,
+					    unsigned long from)
+{
+	unsigned long written, handle;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	handle = hosted_queue_handle(queue, name);
+	done = handle && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	       hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, from, 1, at,
+				 HOSTED_CHANGE_COPY | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

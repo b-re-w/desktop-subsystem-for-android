@@ -961,3 +961,58 @@ fn fr44_a_page_the_kernel_put_there_is_brought_before_the_process_had_any() {
     pool.read(5 * PAGE, &mut there).unwrap();
     assert_eq!(there, [7]);
 }
+
+/// A program writes to its own page of a file. The process takes the page from the file into its own memory,
+/// whether it has pages near it attached or none, and the file stays as it is.
+#[test]
+fn nfr4_a_page_of_a_file_that_is_written_is_copied_by_the_process_itself() {
+    const FILE_PAGES: u64 = 70;
+    let path = std::env::temp_dir().join(format!("dsx-own-file-{}", std::process::id()));
+    let bytes: Vec<u8> = (0..FILE_PAGES)
+        .flat_map(|page| [page as u8 + 1; PAGE as usize])
+        .collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let file = dsx_memory::FileMemory::of(&on_disk, false).unwrap();
+    let (_pool, mut space, pages) = space();
+    let copied = |page: u64, to: u64| {
+        let copy = Change::CopyFile {
+            at: to * PAGE,
+            file: file.handle(),
+            from: page * PAGE,
+        };
+        [copy, own(AT + page * PAGE, 1, to, Access::READ_WRITE)]
+    };
+    // Nothing of the file is attached, and nothing is after.
+    space.apply(&pages, copied(69, 0)).unwrap();
+    assert_eq!(space.file_views(), 0);
+    assert_eq!(pages.read(AT + 69 * PAGE), 70);
+    assert_eq!(pages.read(AT + 70 * PAGE - 1), 70);
+
+    // The page itself is attached to be read, and one beside it.
+    let shown = Change::MapFile {
+        guest: AT + 3 * PAGE,
+        pages: 2,
+        file: file.handle(),
+        at: 3 * PAGE,
+        access: Access::READ,
+    };
+    space.apply(&pages, [shown]).unwrap();
+    space.apply(&pages, copied(3, 1)).unwrap();
+    assert_eq!(
+        (pages.read(AT + 3 * PAGE), pages.read(AT + 4 * PAGE)),
+        (4, 5)
+    );
+    assert_eq!(
+        space.file_views(),
+        1,
+        "the page beside it is the file's still"
+    );
+    pages.write(AT + 3 * PAGE, 200);
+    assert_eq!(pages.read(AT + 3 * PAGE), 200);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    assert!(space.apply(&pages, copied(FILE_PAGES, 2)).is_err());
+    drop((space, file, on_disk));
+    let _ = std::fs::remove_file(path);
+}

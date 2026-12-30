@@ -163,6 +163,11 @@ struct thread_struct {
 	bool leaves_page;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
+	/*
+	 * It does so for a write to a page of a file that is only read, in the compartment of a program with one thread
+	 * (hosted_space_copies()).
+	 */
+	bool copies_file;
 	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */
 	unsigned long filled;
 	/*
