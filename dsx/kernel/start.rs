@@ -5108,7 +5108,7 @@ fn run_from(
             return Err(StartError::Memory(why));
         }
     };
-    if let Some(rings) = time.shared().rings() {
+    if let Some(rings) = time.shared().rings_given() {
         if spaces.kernel_rings(&rings) {
             time.shared().rung_inside();
         }
