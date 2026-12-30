@@ -41,6 +41,7 @@
 #include <asm/inside.h>
 #include <asm/leave.h>
 #include <asm/mmu_context.h>
+#include <asm/off.h>
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/pgtable.h>
@@ -871,7 +872,7 @@ bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool wr
 	bool has = false;
 	pmd_t *pmd;
 
-	if (!vma_is_anonymous(vma) || userfaultfd_armed(vma))
+	if (!vma_is_anonymous(vma) || userfaultfd_armed(vma) || hosted_is_off(HOSTED_OFF_WRITE))
 		return false;
 	/* As whoever looks at a program's tables without a lock: none is freed meanwhile. */
 	local_irq_save(flags);
@@ -1356,7 +1357,8 @@ static bool settled_here(struct mm_struct *mm)
 
 	/* What the caller changed, or saw that others did, is queued by now. */
 	smp_mb();
-	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) && !hosted_queue_waits(mm);
+	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) && !hosted_queue_waits(mm) &&
+	       !hosted_is_off(HOSTED_OFF_TAKE);
 }
 
 /*

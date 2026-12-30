@@ -16,6 +16,7 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/off.h>
 #include <asm/own.h>
 #include <asm/page.h>
 #include <asm/processor.h>
@@ -60,13 +61,13 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	}
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	if (told) {
+	if (told && !hosted_is_off(HOSTED_OFF_ROOM)) {
 		done = hosted_queue_at_once(queue, space, guest, pages, at, access, &beside, &lost);
 		at_once = lost ? done - 1 : done;
 		WRITE_ONCE(mm->context.room_entry, beside.entry);
 	}
 	/* One that it has and is to write now, as after a fork or an mprotect(). */
-	if (!done && written && hosted_page_stays(at, space, guest)) {
+	if (!done && written && !hosted_is_off(HOSTED_OFF_WRITE) && hosted_page_stays(at, space, guest)) {
 		done = hosted_queue_written(queue, space, guest, pages, at, access);
 		at_once = done;
 	}
@@ -99,7 +100,8 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 static bool takes(struct hosted_queue *queue, unsigned long guest, unsigned long pages, bool all)
 {
 #ifdef CONFIG_HOSTED_X86_64
-	if (!hosted_queue_takes(queue, guest, pages, all))
+	if (hosted_is_off(all ? HOSTED_OFF_TAKE : HOSTED_OFF_UNWRITE) ||
+	    !hosted_queue_takes(queue, guest, pages, all))
 		return false;
 	hosted_direct_forget(HOSTED_DIRECT_TOLD);
 	return true;
@@ -158,7 +160,8 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	bool done;
 
 	/* As above, the look brings the queue. */
-	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open) ||
+	    hosted_is_off(HOSTED_OFF_TAKE))
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
@@ -173,7 +176,7 @@ bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long fro
 	unsigned long beside = READ_ONCE(mm->context.room_at), entry;
 
 	*begun = false;
-	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
+	if (hosted_is_off(HOSTED_OFF_COPY) || mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
 		return false;
 	/* The process was told of the piece just before, with the page that this call filled first. */
 	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm))
@@ -189,7 +192,8 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 	unsigned long flags;
 	bool done;
 
-	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open) ||
+	    hosted_is_off(HOSTED_OFF_COPY))
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);

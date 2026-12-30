@@ -22,6 +22,7 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/lock_wait.h>
+#include <asm/off.h>
 #include <asm/switch_to.h>
 
 #define HOSTED_LOCK_CODE __lockfunc
@@ -234,6 +235,8 @@ bool hosted_looked_long(int cpu)
 	unsigned long relaxes = hosted_stack_end()[-HOSTED_STACK_RELAXES];
 	struct looks *mine = raw_cpu_ptr(&hosted_looks);
 
+	if (hosted_is_off(HOSTED_OFF_SPIN))
+		return true;
 	if (mine->cpu != cpu || relaxes != mine->relaxes + 1)
 		mine->count = 0;
 	mine->cpu = cpu;
