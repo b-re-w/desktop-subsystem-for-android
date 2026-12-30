@@ -73,6 +73,13 @@ impl Peer {
         self.0.give(handle, right)
     }
 
+    /// Gives the peer a handle of its own to a piece whose handle here is `handle` ([`crate::Pool::piece`]),
+    /// as [`crate::Pool::give`] takes it there, with `right` to it.
+    #[cfg(windows)]
+    pub fn give_piece(&self, handle: usize, right: Right) -> Result<usize> {
+        Ok(crate::pool::as_given(handle, self.0.give(handle, right)?))
+    }
+
     /// The process `id`, a child of this one, which meets it over Mach once and is answered then
     /// with the piece of `pool` at `at`: no port reaches a process another way. The peer's own
     /// pages are reached from then on. Returns the piece's number too ([`crate::Pool::piece`]).

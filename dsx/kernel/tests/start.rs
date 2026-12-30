@@ -1625,6 +1625,8 @@ impl OneCall {
 }
 
 impl Spaces for OneCall {
+    #[cfg(windows)]
+    fn parts_gone(&self, _parts: &[(u64, u64)]) {}
     fn begin(&self, _memory: &Arc<Pool>) {}
     fn branches(&self) -> u32 {
         0

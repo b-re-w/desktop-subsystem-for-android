@@ -11,7 +11,7 @@
 //! be shown in another process, or in a compartment of one.
 
 use crate::pool::{protect, Behind, Section};
-use crate::{Access, PAGE};
+use crate::{Access, PAGE, WIDE};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex};
@@ -64,9 +64,10 @@ impl Block {
 }
 
 /// A page of a piece of a pool and how it may be used, as one number: the piece's number (which
-/// no other piece had), the page's place in it, and the access.
+/// no other piece had), the page's place in it, for which a wide piece needs nine bits, and the access.
 fn what(made: u64, from: u64, access: Access) -> u64 {
-    made << 6 | (from / PAGE) << 2 | u64::from(access.execute) << 1 | u64::from(access.write)
+    const { assert!(WIDE / PAGE <= 1 << 9) };
+    made << 11 | (from / PAGE) << 2 | u64::from(access.execute) << 1 | u64::from(access.write)
 }
 
 // SAFETY: the range is raw addresses reached through pointers the callers answer for, and

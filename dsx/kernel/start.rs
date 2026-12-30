@@ -2949,6 +2949,11 @@ fn memory_free(at: u64, len: u64) -> u64 {
     };
     #[cfg(windows)]
     {
+        // First: what is dropped here goes to the host once nobody holds it.
+        let stays = mapped.memory.stays_wide(at, len);
+        if let (Some(spaces), false) = (spaces(), stays.is_empty()) {
+            spaces.parts_gone(&stays);
+        }
         let Ok(gone) = mapped.memory.give_back(at, len) else {
             return 0;
         };

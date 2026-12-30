@@ -611,6 +611,9 @@ impl FakeProcess {
 }
 
 impl Process for FakeProcess {
+    #[cfg(windows)]
+    fn rest_part(&self, _at: u64, _len: u64) {}
+
     fn channel(&self) -> Arc<Channel> {
         if self.manner.slow.load(Ordering::SeqCst) == self.number {
             self.manner.given.open();

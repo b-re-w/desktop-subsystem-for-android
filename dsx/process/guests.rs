@@ -731,6 +731,11 @@ pub trait Process: Send + Sync + 'static {
         0
     }
 
+    /// Has the process hold none of the `len` bytes from `at` of the kernel's memory, which are free, if it has
+    /// the piece they are in: that stays, for the rest of it ([`dsx_memory::Pool::stays_wide`]).
+    #[cfg(windows)]
+    fn rest_part(&self, at: u64, len: u64);
+
     /// How much the process has worked, as the host counts it: the same number twice says that it did not run
     /// between. `None` when the host does not say.
     fn worked(&self) -> Option<u64> {
@@ -5020,6 +5025,7 @@ impl<H: Host> Space<H> {
     /// With `stays` it is for the kernel's code in the process, which the process is told
     /// ([`Change::Give`]).
     fn wants(&mut self, piece: u64, stays: bool) {
+        let piece = self.memory.start_of(piece);
         let has = (self.guest.as_ref()).filter(|guest| guest.holds_piece(&self.memory, piece));
         if let Some(guest) = has {
             guest.piece_held(piece);
@@ -5050,6 +5056,10 @@ impl<H: Host> Space<H> {
     fn wants_beside_now(&mut self, piece: u64) {
         /// How much is given at once, with where it begins a multiple of it.
         const TOGETHER: u64 = 8 * VIEW;
+        // A wide one has all that is near it.
+        if self.memory.piece_len(self.memory.start_of(piece)) > VIEW {
+            return;
+        }
         let (Some(guest), Some(queue)) = (&self.guest, &self.queue) else {
             return;
         };
@@ -5082,6 +5092,7 @@ impl<H: Host> Space<H> {
 
     /// Undoes one [`Space::wants`] of the same piece.
     fn done_with(&mut self, piece: u64) {
+        let piece = self.memory.start_of(piece);
         if (self.guest.as_ref()).is_some_and(|guest| guest.piece_released(piece)) {
             self.change(Change::Take { at: piece });
         }
@@ -5107,20 +5118,26 @@ impl<H: Host> Space<H> {
             Change::Give { .. } => at + PAGE,
             _ => (at + pages * PAGE).min(self.memory.len()),
         };
+        // Looked up once: a piece has its place for as long as the kernel uses any of it.
+        let mut pieces = Vec::new();
+        let mut from = at;
+        while from < end {
+            let piece = self.memory.start_of(from);
+            pieces.push(piece);
+            from = piece + self.memory.piece_len(piece);
+        }
         let mut wanted = Vec::new();
-        let mut piece = at - at % VIEW;
-        while piece < end {
+        for &piece in &pieces {
             if let Some((handle, made)) = guest.piece_to_give(&self.memory, piece) {
                 wanted.push((piece, handle, made));
             }
-            piece += VIEW;
         }
         let stays = matches!(change, Change::Give { stays: true, .. });
         // The change itself comes behind the pieces it needs. One that is a piece is there with it.
         let alone = matches!(change, Change::Give { .. });
         let name = |queue: &Changes| {
             let number = queue.written() + u64::from(!alone);
-            for piece in (at - at % VIEW..end).step_by(VIEW as usize) {
+            for &piece in &pieces {
                 guest.piece_named(piece, number);
                 if !stays {
                     guest.piece_used(piece);
@@ -5860,6 +5877,20 @@ impl<H: Host> Spaces for Guests<H> {
             .collect();
         for (number, space) in spaces {
             self.take_pieces(number, &space, gone, Taking::Gone { stays });
+        }
+    }
+
+    #[cfg(windows)]
+    fn parts_gone(&self, parts: &[(u64, u64)]) {
+        let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
+        for space in spaces {
+            // Asked of the host without the space, which its threads may wait for.
+            let Some(guest) = locked(&space).guest.clone() else {
+                continue;
+            };
+            for &(at, len) in parts {
+                guest.rest_part(at, len);
+            }
         }
     }
 
@@ -7637,6 +7668,9 @@ mod tests {
     }
 
     impl Process for NoProcess {
+        #[cfg(windows)]
+        fn rest_part(&self, _at: u64, _len: u64) {}
+
         fn worked(&self) -> Option<u64> {
             Some(self.ran.load(Ordering::Relaxed))
         }
@@ -8399,6 +8433,9 @@ mod tests {
     }
 
     impl Process for Holder {
+        #[cfg(windows)]
+        fn rest_part(&self, _at: u64, _len: u64) {}
+
         fn channel(&self) -> Arc<Channel> {
             unreachable!("no process starts in these tests")
         }
@@ -8690,6 +8727,9 @@ mod tests {
     }
 
     impl Process for Mover {
+        #[cfg(windows)]
+        fn rest_part(&self, _at: u64, _len: u64) {}
+
         fn channel(&self) -> Arc<Channel> {
             unreachable!("no process starts in these tests")
         }
@@ -10431,6 +10471,9 @@ mod tests {
     }
 
     impl Process for Shifter {
+        #[cfg(windows)]
+        fn rest_part(&self, _at: u64, _len: u64) {}
+
         fn channel(&self) -> Arc<Channel> {
             unreachable!("no process starts in these tests")
         }

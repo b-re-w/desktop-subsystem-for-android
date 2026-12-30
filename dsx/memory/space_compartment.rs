@@ -217,8 +217,8 @@ impl AddressSpace {
         let end = run.at + run.pages * PAGE;
         let mut at = run.at;
         while at < end {
-            let piece = at - at % VIEW;
-            let pages = ((piece + VIEW).min(end) - at) / PAGE;
+            let around = self.pool.piece_around(at);
+            let (piece, pages) = (around.start, (around.end.min(end) - at) / PAGE);
             let count = self.in_pieces.entry(piece).or_default();
             if attached {
                 *count += pages;
@@ -228,7 +228,7 @@ impl AddressSpace {
                     self.in_pieces.remove(&piece);
                 }
             }
-            at = piece + VIEW;
+            at = around.end;
         }
     }
 
@@ -237,12 +237,13 @@ impl AddressSpace {
     fn idle<T: Attach>(&mut self, to: &T, runs: &[(u64, Run)]) -> Result<(), T::Error> {
         let mut idle = BTreeSet::new();
         for (_, run) in runs.iter().filter(|(_, run)| run.from == Source::Pool) {
-            let mut at = run.at - run.at % VIEW;
+            let mut at = run.at;
             while at < run.at + run.pages * PAGE {
-                if !self.in_pieces.contains_key(&at) {
-                    idle.insert(at);
+                let around = self.pool.piece_around(at);
+                if !self.in_pieces.contains_key(&around.start) {
+                    idle.insert(around.start);
                 }
-                at += VIEW;
+                at = around.end;
             }
         }
         for piece in idle {
@@ -289,15 +290,16 @@ impl AddressSpace {
     /// Has the pieces that hold the `len` bytes from `at` looked at by [`AddressSpace::tell_idle`].
     #[cfg(windows)]
     fn look_at(&mut self, at: u64, len: u64) {
-        let pieces = (at - at % VIEW..at + len).step_by(VIEW as usize);
-        self.changed.extend(pieces);
+        for part in (at - at % VIEW..at + len).step_by(VIEW as usize) {
+            self.changed.insert(self.pool.start_of(part));
+        }
     }
 
     /// Notes that the `len` bytes of the pool from `at` have something of the program's from here on.
     #[cfg(windows)]
     fn writes(&mut self, at: u64, len: u64) {
         for piece in (at - at % VIEW..at + len).step_by(VIEW as usize) {
-            self.wrote.insert(piece);
+            self.wrote.insert(self.pool.start_of(piece));
         }
     }
 
@@ -312,11 +314,11 @@ impl AddressSpace {
                 let mut done = 0;
                 while done < len {
                     let at = run.at + done;
-                    let piece = at - at % VIEW;
-                    let here = (piece + VIEW - at).min(len - done);
+                    let around = self.pool.piece_around(at);
+                    let (piece, here) = (around.start, (around.end - at).min(len - done));
                     let memory = Memory {
                         base: self.pool.address(piece),
-                        len: self.pool.piece_len(piece),
+                        len: around.end - piece,
                         write: true,
                     };
                     // SAFETY: the piece is mapped here until the process lets go of it, which
@@ -1131,7 +1133,10 @@ impl AddressSpace {
             if matches!(run.from, Source::File(_)) {
                 // It comes from another view, so its entry is changed here. The kernel's code, which may have
                 // taken that away by now, leaves such pages to a change that it waits for.
-                debug_assert!(!done, "the kernel's code changed a file's page at {start:#x}");
+                debug_assert!(
+                    !done,
+                    "the kernel's code changed a file's page at {start:#x}"
+                );
                 self.put(to, start, run)?;
                 continue;
             }

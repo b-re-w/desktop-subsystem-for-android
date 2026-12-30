@@ -11,6 +11,12 @@
 //! else writes. The maker has a view of each piece all the same, and a process that opens the pool is
 //! given all of them at once, to read.
 //!
+//! What only the kernel uses may come in wide pieces ([`Section::commit_wide`]): one section and one view of
+//! [`WIDE`] bytes, in the maker and in whoever is given it. The host keeps a record of each view in memory that it
+//! cannot page out, as much for a small one as for a large one. Of a wide piece the host sets memory aside for each
+//! [`VIEW`] bytes as they are first committed, and has that back when all of the piece is free; the memory of what is
+//! free in it goes back at once.
+//!
 //! A piece lent to a program of the host is made before anything is written there, so its
 //! section has its pages reserved and committed as they are first touched ([`Section::reserve`]):
 //! lending it sets nothing aside either.
@@ -26,7 +32,7 @@
 //! reading and writing alone, and so are those of a window's own memory.
 
 use super::Block;
-use crate::{PAGE, VIEW};
+use crate::{PAGE, VIEW, WIDE};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
@@ -56,6 +62,19 @@ const COALESCE: u32 = 0x1;
 /// How long a piece is. A call of the host takes about as long for this much as for one page.
 const PART: u64 = VIEW;
 
+/// In the handle of a wide piece, for whoever is given it: the host leaves the two lowest bits of a handle to
+/// the program, and looks at neither.
+const IS_WIDE: usize = 1;
+
+/// The handle that is given for a piece whose handle here is `here`, as the process that is given it has it
+/// under `there`.
+pub(crate) fn as_given(here: usize, there: usize) -> usize {
+    there | here & IS_WIDE
+}
+
+/// How many parts a wide piece has.
+const WIDE_PARTS: u64 = WIDE / PART;
+
 /// Each piece that is made gets a number no other one had, so a view of a piece that went is
 /// never taken for a view of the one made in its place.
 static MADE: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +91,8 @@ struct Piece {
     file: bool,
     // Its section's pages are only reserved, to be lent ([`Section::reserve`]).
     lent: bool,
+    // It has [`WIDE`] bytes, whose parts are committed one by one ([`Section::commit_wide`]).
+    wide: bool,
 }
 
 impl Piece {
@@ -561,7 +582,47 @@ impl Section {
         Some((bytes.start / PART..bytes.end / PART, file))
     }
 
-    /// How many parts the view that begins at `part` is of.
+    /// How many parts the view of `piece` at `part` is of.
+    fn span(&self, part: u64, piece: &Piece) -> u64 {
+        match piece.wide {
+            true => WIDE_PARTS,
+            false => self.parts_from(part),
+        }
+    }
+
+    /// The part where the view that holds part `part` begins, or would.
+    fn first_of(&self, pieces: &BTreeMap<u64, Piece>, part: u64) -> u64 {
+        let first = part - part % WIDE_PARTS;
+        match pieces.get(&first) {
+            Some(piece) if piece.wide => first,
+            _ => self.part_of(part * PART),
+        }
+    }
+
+    /// Where the wide piece that holds `at` begins, if one does.
+    pub(crate) fn wide_at(&self, at: u64) -> Option<u64> {
+        let first = at - at % WIDE;
+        let pieces = self.pieces();
+        (pieces.get(&(first / PART)))
+            .filter(|piece| piece.wide)
+            .map(|_| first)
+    }
+
+    /// An error where any of the `len` bytes from `at` is in a wide piece.
+    pub(crate) fn is_not_wide(&self, at: u64, len: u64) -> Result<()> {
+        let pieces = self.pieces();
+        let firsts = at / WIDE..at.saturating_add(len).div_ceil(WIDE);
+        let mut wide = pieces.range(firsts.start * WIDE_PARTS..firsts.end * WIDE_PARTS);
+        match wide.any(|(_, piece)| piece.wide) {
+            true => Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "what is in a wide piece is the kernel's alone",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// How many parts the view that begins at `part` is of, where it is no wide piece's.
     fn parts_from(&self, part: u64) -> u64 {
         (self.given_block(part))
             .filter(|(parts, _)| parts.start == part)
@@ -579,9 +640,12 @@ impl Section {
         self.block.get()
     }
 
-    /// How long the view that begins at `at` is, where that is of a block that this process was given or
-    /// can be.
+    /// How long the view that begins at `at` is, where that is of a wide piece, or of a block that this
+    /// process was given or can be.
     pub(crate) fn given_block_at(&self, at: u64) -> Option<u64> {
+        if self.wide_at(at) == Some(at) {
+            return Some(WIDE);
+        }
         (self.given_block(at / PART))
             .filter(|(parts, _)| parts.start * PART == at)
             .map(|(parts, _)| (parts.end - parts.start) * PART)
@@ -635,6 +699,7 @@ impl Section {
                 "only the process that made the pool makes its pieces",
             ));
         };
+        self.is_not_wide(block.all.start, block.all.end - block.all.start)?;
         let of = |bytes: Range<u64>| bytes.start / PART..bytes.end / PART;
         let parts = of(block.all.clone());
         let mut pieces = self.pieces();
@@ -653,6 +718,7 @@ impl Section {
                     made,
                     file: true,
                     lent: false,
+                    wide: false,
                 };
                 let from = block.from + (part * PART - block.all.start);
                 // Nobody may write there: others would not have what this process then has.
@@ -707,7 +773,10 @@ impl Section {
     /// Maps `piece` at part `part`, which has none, from byte `from` of its section.
     fn map(&self, part: u64, piece: Piece, from: u64, access: u32) -> Result<()> {
         let at = self.at(part);
-        let len = self.part_len(part) as usize;
+        let len = match piece.wide {
+            true => WIDE,
+            false => self.part_len(part),
+        } as usize;
         // The view needs a placeholder of exactly its size. One that is that already (the part
         // had a piece before, between two that are there) is refused as one that cannot be split.
         match split(at, len) {
@@ -718,9 +787,9 @@ impl Section {
         unsafe { replace(piece.section, at, from, len, access) }
     }
 
-    /// Takes the view of part `part` away, and makes its addresses one placeholder with the
-    /// free ones around them. The caller has taken the part out of `pieces`.
-    fn unmap(&self, pieces: &BTreeMap<u64, Piece>, part: u64) -> Result<()> {
+    /// Takes the view of `piece` at part `part` away, and makes its addresses one placeholder with the
+    /// free ones around them. The caller has taken the piece out of `pieces`.
+    fn unmap(&self, pieces: &BTreeMap<u64, Piece>, part: u64, piece: &Piece) -> Result<()> {
         let view = MEMORY_MAPPED_VIEW_ADDRESS {
             Value: self.at(part).cast(),
         };
@@ -734,10 +803,10 @@ impl Section {
             }
         }
         let before = pieces.range(..part).next_back();
-        let from = before.map_or(0, |(&other, _)| other + self.parts_from(other));
+        let from = before.map_or(0, |(&other, piece)| other + self.span(other, piece));
         let after = pieces.range(part..).next();
         let to = after.map_or(self.len.div_ceil(PART), |(&other, _)| other);
-        if to - from == self.parts_from(part) {
+        if to - from == self.span(part, piece) {
             return Ok(());
         }
         let end = (to * PART).min(self.len);
@@ -755,19 +824,20 @@ impl Section {
         Ok(())
     }
 
-    /// The piece of the part that holds `at`, as this process has it: its handle here and its
-    /// number. `None` when the part has none.
+    /// The piece of the part that holds `at`, as this process has it: its handle here, which says whether it
+    /// is a wide one ([`IS_WIDE`]), and its number. `None` when the part has none.
     pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
-        (self.pieces().get(&(at / PART)))
-            .filter(|piece| !piece.section.is_null())
-            .map(|piece| (piece.section as usize, piece.made))
+        self.with_piece(at, |section, made| (section, made))
     }
 
     /// What `act` makes of what [`Section::piece`] says, while the piece stays as it is.
     pub(crate) fn with_piece<T>(&self, at: u64, act: impl FnOnce(usize, u64) -> T) -> Option<T> {
         let pieces = self.pieces();
-        let piece = pieces.get(&(at / PART))?;
-        (!piece.section.is_null()).then(|| act(piece.section as usize, piece.made))
+        let first = at - at % WIDE;
+        let wide = pieces.get(&(first / PART)).filter(|piece| piece.wide);
+        let piece = wide.or_else(|| pieces.get(&(at / PART)))?;
+        let is_wide = if piece.wide { IS_WIDE } else { 0 };
+        (!piece.section.is_null()).then(|| act(piece.section as usize | is_wide, piece.made))
     }
 
     /// Maps the piece whose handle in this process is `handle` at the part that holds `at`, and
@@ -775,10 +845,14 @@ impl Section {
     ///
     /// # Safety
     ///
-    /// `handle` is this process's own handle of a piece of the pool, of the part's length,
-    /// which nothing else uses or closes.
+    /// `handle` is this process's own handle of a piece of the pool, of the part's length, or of [`WIDE`]
+    /// bytes if it says so ([`as_given`]), which nothing else uses or closes.
     pub(crate) unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
-        let part = self.part_of(at);
+        let (handle, wide) = (handle & !IS_WIDE, handle & IS_WIDE != 0);
+        let part = match wide {
+            true => (at - at % WIDE) / PART,
+            false => self.part_of(at),
+        };
         let (access, from) = match (self.given_block(part), self.block()) {
             (Some((_, true)), Some(block)) => (PAGE_READONLY, block.from),
             (Some(_), _) => (PAGE_READONLY, 0),
@@ -790,14 +864,16 @@ impl Section {
             made: 0,
             file: false,
             lent: false,
+            wide,
         };
-        let old = match pieces.remove(&part) {
-            Some(old) => {
-                old.close();
-                self.unmap(&pieces, part)
+        let mut old = Ok(());
+        for other in part..part + self.span(part, &given) {
+            let first = self.first_of(&pieces, other);
+            if let Some(there) = pieces.remove(&first) {
+                there.close();
+                old = old.and(self.unmap(&pieces, first, &there));
             }
-            None => Ok(()),
-        };
+        }
         let mapped = old.and_then(|()| self.map(part, given, from, access));
         // The view keeps the section: a handle beside it is one more thing the host holds for
         // each piece of each process.
@@ -817,8 +893,8 @@ impl Section {
     /// closes it. Returns its number.
     pub(crate) fn take(&self, at: u64) -> Result<Option<u64>> {
         self.is_no_block(at, 1)?;
-        let part = self.part_of(at);
         let mut pieces = self.pieces();
+        let part = self.first_of(&pieces, at / PART);
         // The image file's views stay as long as the pool.
         if pieces.get(&part).is_none_or(|piece| piece.file) {
             return Ok(None);
@@ -827,17 +903,20 @@ impl Section {
             return Ok(None);
         };
         if let Some(ready) = &self.ready {
-            ready[(part / 64) as usize].fetch_and(!(1 << (part % 64)), Ordering::Release);
+            for part in part..part + self.span(part, &piece) {
+                ready[(part / 64) as usize].fetch_and(!(1 << (part % 64)), Ordering::Release);
+            }
         }
         // First, so that a view that cannot be taken away leaves no handle behind.
         piece.close();
-        self.unmap(&pieces, part)?;
+        self.unmap(&pieces, part, &piece)?;
         Ok(Some(piece.made))
     }
 
     /// Whether this process was given the piece at the part that holds `at`, and has it.
     pub(crate) fn has_given(&self, at: u64) -> bool {
-        self.ready.is_none() && self.pieces().contains_key(&self.part_of(at))
+        let pieces = self.pieces();
+        self.ready.is_none() && pieces.contains_key(&self.first_of(&pieces, at / PART))
     }
 
     /// Where each piece is that this process was given and has. None in the maker.
@@ -857,8 +936,13 @@ impl Section {
         }
     }
 
+    /// Whether any of the piece that holds `at` is.
     pub(crate) fn is_pinned(&self, at: u64) -> bool {
-        self.pinned().contains_key(&(at / PART))
+        let parts = match self.wide_at(at) {
+            Some(first) => first / PART..first / PART + WIDE_PARTS,
+            None => at / PART..at / PART + 1,
+        };
+        self.pinned().range(parts).next().is_some()
     }
 
     pub(crate) fn unpin(&self, at: u64, len: u64) {
@@ -894,13 +978,13 @@ impl Section {
         }
         let mut pieces = self.pieces();
         for part in parts.filter(|&part| !is_ready(ready, part)) {
-            match pieces.get(&part) {
+            match pieces.get(&self.first_of(&pieces, part)) {
                 // The pages of the image file's views are there already.
                 Some(piece) if piece.file => continue,
-                // A piece made for lending ([`Section::reserve`]): its pages are committed in
-                // its own section, so every process that has a view of it has them too.
+                // A piece made for lending ([`Section::reserve`]), or a wide one: its pages are committed
+                // in its own section, so every process that has a view of it has them too.
                 Some(_) => {
-                    // SAFETY: the part's view of a section made with its pages reserved.
+                    // SAFETY: the part is in one view, of a section made with its pages reserved.
                     let done = unsafe {
                         VirtualAlloc(
                             self.at(part).cast(),
@@ -941,23 +1025,78 @@ impl Section {
                 "only the process that made the pool makes its pieces",
             ));
         }
+        // Whoever is lent a piece has all of it.
+        self.is_not_wide(at, 1)?;
         let part = at / PART;
         let mut pieces = self.pieces();
         if pieces.contains_key(&part) {
             return Ok(());
         }
-        let piece = make_reserved(self.part_len(part))?;
+        self.show_reserved(&mut pieces, part, make_reserved(self.part_len(part))?)
+    }
+
+    /// Maps `piece`, whose pages are only reserved, at part `part`, which has none.
+    fn show_reserved(
+        &self,
+        pieces: &mut BTreeMap<u64, Piece>,
+        part: u64,
+        piece: Piece,
+    ) -> Result<()> {
         let access = match self.code {
             true => PAGE_EXECUTE_READWRITE,
             false => PAGE_READWRITE,
         };
         if let Err(error) = self.map(part, piece, 0, access) {
-            // SAFETY: the handle was made above, and nothing else has it.
-            unsafe { CloseHandle(piece.section) };
+            piece.close();
             return Err(error);
         }
         pieces.insert(part, piece);
         Ok(())
+    }
+
+    /// Makes one piece for the [`WIDE`] bytes that hold `at`, and commits none of it: that comes part by
+    /// part, as with any other piece ([`Section::commit`]). Another process is given all of it at once. Whether
+    /// there is one now: not where the pool ends before it does, nor where a part has a piece of its own
+    /// already. For the maker.
+    pub(crate) fn commit_wide(&self, at: u64) -> Result<bool> {
+        if self.ready.is_none() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool makes its pieces",
+            ));
+        }
+        let first = at - at % WIDE;
+        if self.len.checked_sub(first).is_none_or(|left| left < WIDE) {
+            return Ok(false);
+        }
+        let part = first / PART;
+        let mut pieces = self.pieces();
+        if pieces.get(&part).is_some_and(|piece| piece.wide) {
+            return Ok(true);
+        }
+        if pieces.range(part..part + WIDE_PARTS).next().is_some() {
+            return Ok(false);
+        }
+        let section = make_section(WIDE, PAGE_EXECUTE_READWRITE | SEC_RESERVE)?;
+        let piece = Piece {
+            wide: true,
+            ..section
+        };
+        self.show_reserved(&mut pieces, part, piece)?;
+        Ok(true)
+    }
+
+    /// The wide pieces, for the maker: how many there are, and how many bytes the host set aside for them.
+    pub(crate) fn wide(&self) -> (u64, u64) {
+        let Some(ready) = &self.ready else {
+            return (0, 0);
+        };
+        let pieces = self.pieces();
+        let wide = pieces.iter().filter(|(_, piece)| piece.wide);
+        wide.fold((0, 0), |(many, bytes), (&part, _)| {
+            let there = (part..part + WIDE_PARTS).filter(|&part| is_ready(ready, part));
+            (many + 1, bytes + there.count() as u64 * PART)
+        })
     }
 
     /// Shows the `len` bytes of `code` from byte `from` at `at`, a whole part that has no piece
@@ -977,7 +1116,8 @@ impl Section {
             ));
         }
         let mut pieces = self.pieces();
-        if at % PART != 0 || len != self.part_len(part) || pieces.contains_key(&part) {
+        let there = pieces.contains_key(&self.first_of(&pieces, part));
+        if at % PART != 0 || len != self.part_len(part) || there {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "the image file is shown in a whole part that has no piece",
@@ -1005,6 +1145,7 @@ impl Section {
                 made: 0,
                 file: true,
                 lent: false,
+                wide: false,
             },
         );
         Ok(())
@@ -1110,7 +1251,7 @@ impl Section {
         (self.pieces().iter())
             .filter(|(_, piece)| !piece.file)
             .flat_map(|(&part, piece)| {
-                (part..part + self.parts_from(part)).map(|part| (part * PART, piece.lent))
+                (part..part + self.span(part, piece)).map(|part| (part * PART, piece.lent))
             })
             .collect()
     }
@@ -1245,14 +1386,20 @@ impl Section {
             // piece. A view that touched a page keeps its memory for as long as it has the page,
             // so the kernel hides what it shows a second time ([`crate::Window`]) before it frees it.
             self.empty_part(at, len)?;
-            // A piece that is free as a whole goes, and the host has back what it set aside.
-            if len == self.part_len(part) {
+            // A piece that is free as a whole goes, and the host has back what it set aside. Of a wide one
+            // a part cannot: it stays ready, and has zeros or anything it ever had.
+            if len == self.part_len(part) && self.wide_at(at).is_none() {
                 if let Some(made) = self.take(at)? {
                     gone.push((part * PART, made));
                 }
             }
             Ok(())
         })?;
+        for first in (at.div_ceil(WIDE)..(at + len) / WIDE).map(|wide| wide * WIDE) {
+            if self.wide_at(first).is_some() {
+                gone.extend(self.take(first)?.map(|made| (first, made)));
+            }
+        }
         Ok(gone)
     }
 
@@ -1389,6 +1536,7 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
         file: false,
         lent: false,
+        wide: false,
     })
 }
 
@@ -1566,7 +1714,7 @@ impl Drop for Section {
         for part in parts {
             if let Some(piece) = left.remove(&part) {
                 piece.close();
-                let _ = self.unmap(&left, part);
+                let _ = self.unmap(&left, part, &piece);
             }
         }
         // SAFETY: the pool's addresses are one placeholder again, this value's own.

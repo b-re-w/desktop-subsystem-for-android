@@ -331,6 +331,12 @@ pub trait Spaces: Sync {
     /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
+    /// The kernel freed `parts` of wide pieces of its memory, each by where it is and how long, and goes on using
+    /// others of the same pieces ([`dsx_memory::Pool::stays_wide`]): every process that has one holds none of
+    /// those pages from here on. No process runs for it.
+    #[cfg(windows)]
+    fn parts_gone(&self, parts: &[(u64, u64)]);
+
     /// Has `close` take away each of `pieces` of the kernel's memory that holds nothing. Each is where
     /// it is, and a bit for each of its pages whose bytes are elsewhere: the kernel holds those pages,
     /// and has the piece's others, which are free, to itself. `close` is called where the bytes of none
@@ -1137,6 +1143,10 @@ pub const WHOLE: (u64, u64) = (0, 0x7fff_ffff_f000);
 pub const WHOLE: (u64, u64) = (0, 1 << 48);
 
 impl Spaces for NoSpaces {
+    /// No process has any of the kernel's memory.
+    #[cfg(windows)]
+    fn parts_gone(&self, _parts: &[(u64, u64)]) {}
+
     fn begin(&self, _memory: &Arc<Pool>) {}
 
     fn branches(&self) -> u32 {
@@ -1279,6 +1289,10 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
+    /// No process has any of the kernel's memory.
+    #[cfg(windows)]
+    fn parts_gone(&self, _parts: &[(u64, u64)]) {}
+
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
             let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));

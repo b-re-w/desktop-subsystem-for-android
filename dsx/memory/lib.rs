@@ -139,6 +139,11 @@ pub const PAGE: u64 = 4096;
 /// a view only at a multiple of it.
 pub const VIEW: u64 = 64 << 10;
 
+/// How much of what only the kernel uses is one piece of its pool, where that is so ([`Pool::commit_wide`]).
+/// It is a block of pages of Linux's allocator, which keeps what can be moved out of the blocks of what cannot.
+#[cfg(any(windows, target_os = "macos"))]
+pub const WIDE: u64 = 2 << 20;
+
 /// The piece of its own memory that a process has room for at once ([`Change::Whole`]): `HOSTED_WHOLE_SHIFT`.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) const WHOLE: u64 = 64 << 10;

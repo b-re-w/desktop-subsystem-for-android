@@ -61,7 +61,7 @@ impl Lent {
         let mut runs: Vec<Run> = Vec::new();
         for &page in pages {
             let section = (page % PAGE == 0)
-                .then(|| pool.piece(page))
+                .then(|| pool.piece_of_programs(page))
                 .flatten()
                 .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no page of a piece"))?
                 .0 as u64;

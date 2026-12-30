@@ -114,7 +114,7 @@ impl View {
         let sections = pieces
             .iter()
             .map(|&piece| {
-                pool.piece(piece)
+                pool.piece_of_programs(piece)
                     .map(|(section, _)| section)
                     .ok_or_else(|| {
                         Error::new(ErrorKind::NotFound, "a piece of the pool has no memory yet")

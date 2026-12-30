@@ -403,7 +403,7 @@ impl Pool {
     #[cfg(windows)]
     pub fn give_beside(&self, there: &Pool, at: u64) -> Result<()> {
         let (handle, _) = self.piece(at).ok_or(ErrorKind::NotFound)?;
-        let handle = host::again(handle as _)? as usize;
+        let handle = host::as_given(handle, host::again(handle as _)? as usize);
         // SAFETY: the handle was made for this alone.
         unsafe { there.give(at, handle) }
     }
@@ -444,24 +444,66 @@ impl Pool {
         Ok(self)
     }
 
+    /// Has the [`crate::WIDE`] bytes that hold `at` be one piece, for the process that made the pool: another
+    /// process is given all of it at once, with one view, and has every part of it from when that is committed
+    /// ([`Pool::commit`]). None is by this. Whether there is one now: not where the pool ends first, nor where
+    /// there is a piece already.
+    ///
+    /// It is for what only the kernel uses. A process that is given a piece for a page of its program's would
+    /// be given all of that. What is freed in it has its memory go back at once ([`Pool::give_back`]), and the
+    /// host has back what it set aside once all of it is free. Nothing of it is lent ([`Pool::reserve`]).
+    #[cfg(windows)]
+    pub fn commit_wide(&self, at: u64) -> Result<bool> {
+        self.check(at, 1)?;
+        self.host.commit_wide(at)
+    }
+
+    /// How many wide pieces the process that made the pool has, and how many bytes the host set aside for them.
+    #[cfg(windows)]
+    pub fn wide(&self) -> (u64, u64) {
+        self.host.wide()
+    }
+
+    /// Which of the `len` bytes from `at` are in wide pieces that stay when those bytes are given back
+    /// ([`Pool::give_back`]), each run by where it is and how long. Another process that has the piece holds
+    /// their pages until it lets go of them, and the host has their memory back only then: so that comes
+    /// first ([`crate::Peer::rest`]).
+    #[cfg(windows)]
+    pub fn stays_wide(&self, at: u64, len: u64) -> Vec<(u64, u64)> {
+        let (mut from, end) = (at, at.saturating_add(len).min(self.len));
+        let mut stays = Vec::new();
+        while from < end {
+            let next = (from - from % crate::WIDE + crate::WIDE).min(end);
+            if next - from < crate::WIDE && self.host.wide_at(from).is_some() {
+                stays.push((from, next - from));
+            }
+            from = next;
+        }
+        stays
+    }
+
     /// What is one block of the pool, if anything is.
     #[cfg(any(windows, target_os = "macos"))]
     pub fn block(&self) -> Option<&Block> {
         self.host.block()
     }
 
-    /// Where what a process is given for the byte at `at` begins: its piece, or the block it is in.
+    /// Where what a process is given for the byte at `at` begins: its piece, a wide one too, or the block it
+    /// is in.
     pub fn start_of(&self, at: u64) -> u64 {
         #[cfg(any(windows, target_os = "macos"))]
         if let Some((part, _)) = self.host.block().and_then(|block| block.part_at(at)) {
             return part.start;
         }
+        #[cfg(windows)]
+        if let Some(wide) = self.host.wide_at(at) {
+            return wide;
+        }
         at - at % crate::VIEW
     }
 
     /// How many bytes the piece that begins at `at` has: fewer than others only at the end of a
-    /// pool that is no whole number of pieces.
-    #[cfg(any(windows, target_os = "macos"))]
+    /// pool that is no whole number of pieces, and more where it is a wide one ([`Pool::commit_wide`]).
     pub fn piece_len(&self, at: u64) -> u64 {
         // A process that opened the pool has a block as one piece.
         #[cfg(any(windows, target_os = "macos"))]
@@ -472,6 +514,12 @@ impl Pool {
             Some(left) if left > 0 => left.min(crate::VIEW),
             _ => crate::VIEW,
         }
+    }
+
+    /// The bytes of the piece that holds `at`, or would.
+    pub(crate) fn piece_around(&self, at: u64) -> std::ops::Range<u64> {
+        let start = self.start_of(at);
+        start..start + self.piece_len(start)
     }
 
     /// Whether a piece that this process can be given holds `at`.
@@ -488,7 +536,7 @@ impl Pool {
 
     /// The piece of [`crate::VIEW`] bytes that holds the page at `at`, as this process has it:
     /// its handle here, and a number no other piece of this process had. `None` when it has none.
-    /// The handle stays this pool's: another process is given a duplicate.
+    /// The handle stays this pool's: another process is given a duplicate ([`crate::Peer::give_piece`]).
     ///
     /// A place behind the pool and its room is one in the window that was made there
     /// ([`Pool::for_kernel_with_window`]), and the piece is one of the window's own memory.
@@ -502,6 +550,13 @@ impl Pool {
         }
         self.check(at, 1).ok()?;
         self.host.piece(at)
+    }
+
+    /// As [`Pool::piece`], for a piece whose memory goes to a program of the host as a whole. `None` also for a
+    /// wide one ([`Pool::commit_wide`]), where the rest is the kernel's alone.
+    #[cfg(windows)]
+    pub(crate) fn piece_of_programs(&self, at: u64) -> Option<(usize, u64)> {
+        self.piece(at).filter(|_| self.host.wide_at(at).is_none())
     }
 
     /// What `act` makes of the piece that holds the page of the pool's at `at`, as [`Pool::piece`] says it,
@@ -638,6 +693,7 @@ impl Pool {
     #[cfg(windows)]
     pub fn retire(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
         self.check(at, len)?;
+        self.host.is_not_wide(at, len)?;
         if at % VIEW != 0 || len % VIEW != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,

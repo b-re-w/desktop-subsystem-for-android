@@ -578,7 +578,7 @@ impl Waiting {
         if locked(self.watch.child()).try_wait()?.is_some() {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        let piece = changes_at - changes_at % VIEW;
+        let piece = self.pool.start_of(changes_at);
         if changes_at % VIEW + changes_pages * PAGE > VIEW {
             return Err(std::io::Error::other(
                 "a guest process's queue of changes is not inside one piece of the pool",
@@ -587,7 +587,7 @@ impl Waiting {
         let (handle, made) = (self.pool)
             .piece(piece)
             .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
-        self.start.pool = self.peer.give(handle, Right::MapWrite)?;
+        self.start.pool = self.peer.give_piece(handle, Right::MapWrite)?;
         (self.start.changes_at, self.start.changes_pages) = (changes_at, changes_pages);
         (self.input).write_all(self.start.to_line().as_bytes())?;
         self.steps.done("its line");
@@ -718,7 +718,7 @@ impl Guest {
             true => Right::MapRead,
             false => Right::MapWrite,
         };
-        let theirs = self.peer.give(handle, right)?;
+        let theirs = self.peer.give_piece(handle, right)?;
         self.pieces().give(at, made);
         Ok(theirs as u64)
     }
@@ -1066,6 +1066,12 @@ impl crate::guests::Process for Guest {
         })?
     }
 
+    fn rest_part(&self, at: u64, len: u64) {
+        if self.pool_at != 0 && self.has_any_piece(self.pool.start_of(at)) {
+            self.peer.rest(self.pool_at + at, len);
+        }
+    }
+
     fn has_any_piece(&self, piece: u64) -> bool {
         self.pieces().made(piece).is_some()
     }
@@ -1113,9 +1119,16 @@ impl crate::guests::Process for Guest {
         let mut pieces = self.pieces().spare();
         // The kernel's code and constants came as a whole, and stay.
         pieces.retain(|(at, _)| !self.block.contains(at));
-        let places: Vec<u64> = pieces.iter().map(|(at, _)| self.pool_at + at).collect();
+        // Each part of a wide piece is asked about.
+        let parts = |at: u64| (0..self.pool.piece_len(at) / VIEW).map(move |part| at + part * VIEW);
+        let places: Vec<u64> = (pieces.iter())
+            .flat_map(|&(at, _)| parts(at).map(|part| self.pool_at + part))
+            .collect();
         let mut held = self.peer.holds(&places).into_iter();
-        pieces.retain(|_| held.next() == Some(false));
+        pieces.retain(|&(at, _)| {
+            let said = held.by_ref().take(parts(at).count());
+            said.fold(true, |none, held| none & !held)
+        });
         pieces
     }
 
@@ -1160,7 +1173,7 @@ impl crate::guests::Process for Guest {
         // The kernel's code and constants are nobody's to free.
         pieces.retain(|piece| !self.block.contains(piece));
         for piece in &pieces {
-            self.peer.rest(self.pool_at + piece, VIEW);
+            (self.peer).rest(self.pool_at + piece, self.pool.piece_len(*piece));
         }
         // What it had worked before: whatever it touched meanwhile is let go of the next time.
         self.rested.store(worked.unwrap_or(0), Ordering::Relaxed);
