@@ -3,7 +3,8 @@
 
 use dsx_memory::peer::Right;
 use dsx_memory::{
-    Access, AddressSpace, Attach, Change, Lent, Memory, Peer, Pool, Window, PAGE, VIEW, WIDE,
+    Access, AddressSpace, Attach, Change, Changes, Lent, Memory, Peer, Pool, Window, PAGE, VIEW,
+    WIDE,
 };
 use std::cell::RefCell;
 use std::os::windows::io::{BorrowedHandle, RawHandle};
@@ -63,13 +64,13 @@ fn x_nfr5_a_wide_piece_is_one_view_and_its_parts_are_committed_as_they_are_used(
     let pool = Pool::create(3 * WIDE).unwrap();
     assert!(pool.commit_wide(WIDE + 5 * VIEW).unwrap());
     assert!(pool.commit_wide(WIDE).unwrap(), "it is there");
-    assert_eq!(pool.wide(), (1, 0), "nothing is set aside for it yet");
+    assert_eq!(pool.wide_ones(), (1, 0), "nothing is set aside for it yet");
     assert_eq!(pool.start_of(WIDE + 7 * VIEW + PAGE), WIDE);
     assert_eq!(pool.piece_len(WIDE), WIDE);
 
     pool.commit(WIDE + 3 * VIEW, PAGE).unwrap();
     pool.write(WIDE + 3 * VIEW, &[3]).unwrap();
-    assert_eq!(pool.wide(), (1, VIEW));
+    assert_eq!(pool.wide_ones(), (1, VIEW));
     assert_eq!(pool.committed(), VIEW);
 
     let there = Pool::open(pool.len()).unwrap();
@@ -84,7 +85,7 @@ fn x_nfr5_a_wide_piece_is_one_view_and_its_parts_are_committed_as_they_are_used(
     pool.commit(2 * WIDE - VIEW, VIEW).unwrap();
     there.write(2 * WIDE - 1, &[4]).unwrap();
     assert_eq!(byte(&pool, 2 * WIDE - 1), 4);
-    assert_eq!(pool.wide(), (1, 2 * VIEW));
+    assert_eq!(pool.wide_ones(), (1, 2 * VIEW));
 
     // Small ones beside it come and go without it.
     for at in [WIDE - VIEW, 2 * WIDE] {
@@ -120,7 +121,7 @@ fn x_nfr5_what_is_free_in_a_wide_piece_goes_back_and_its_promise_with_the_last_o
     assert_eq!((held(&pool, VIEW), held(&there, VIEW)), (0, 0));
     assert_eq!((held(&pool, 0), held(&there, 2 * VIEW)), (16, 16));
     assert_eq!(byte(&there, 2 * VIEW), 7);
-    assert_eq!(pool.wide(), (1, 3 * VIEW), "the promise stays");
+    assert_eq!(pool.wide_ones(), (1, 3 * VIEW), "the promise stays");
     // The kernel uses it again with no word to the host.
     pool.write(VIEW, &[8]).unwrap();
     assert_eq!(byte(&there, VIEW), 8);
@@ -128,7 +129,7 @@ fn x_nfr5_what_is_free_in_a_wide_piece_goes_back_and_its_promise_with_the_last_o
     // One call that tells of all of it, and of more, ends it. What stays is asked about by itself.
     assert!(pool.stays_wide(0, 2 * WIDE).is_empty());
     assert_eq!(pool.give_back(0, 2 * WIDE).unwrap(), [(0, made)]);
-    assert_eq!((pool.wide(), pool.committed()), ((0, 0), 0));
+    assert_eq!((pool.wide_ones(), pool.committed()), ((0, 0), 0));
     assert_eq!(pool.piece(0), None);
 
     // Small ones can be there then, also where the process still has the old one.
@@ -169,7 +170,7 @@ fn x_nfr5_a_wide_piece_is_the_kernels_alone() {
     assert!(pool.reserve(VIEW, VIEW).is_err());
     assert!(Lent::new(&pool, 0x1000, &[VIEW]).is_err());
     assert!(pool.retire(VIEW, VIEW).is_err());
-    assert_eq!(pool.wide(), (1, 2 * VIEW));
+    assert_eq!(pool.wide_ones(), (1, 2 * VIEW));
     assert!(Lent::new(&pool, 0x1000, &[WIDE + 4 * VIEW]).is_ok());
     let there = Pool::open(pool.len()).unwrap();
     assert!(there.commit_wide(WIDE).is_err(), "only the maker makes any");
@@ -187,9 +188,13 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
     give(&pool, &there, WIDE);
     let made = pool.piece(WIDE).unwrap().1;
 
-    assert_eq!(pool.narrow(WIDE + 9 * VIEW), Some((WIDE, made)));
-    assert_eq!(pool.narrow(WIDE), None, "it is so already");
+    assert!(pool.narrow(0, WIDE).is_empty());
+    assert_eq!(pool.narrow(WIDE + 9 * VIEW, PAGE), [(WIDE, made)]);
+    assert!(pool.narrow(0, 2 * WIDE).is_empty(), "it is so already");
     there.take(WIDE).unwrap();
+    let parts_made = pool.piece(WIDE).unwrap().1;
+    assert_ne!(parts_made, made, "a part is not taken for the whole");
+    let made = parts_made;
     let part = WIDE + 3 * VIEW;
     assert_eq!(
         (pool.start_of(part + 1), pool.piece_len(part)),
@@ -204,7 +209,7 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
     peer().rest(there.address(part) as u64, VIEW);
     assert_eq!(pool.give_back(part, VIEW).unwrap(), [(part, made)]);
     there.take(part).unwrap();
-    assert_eq!(pool.wide(), (1, 4 * VIEW));
+    assert_eq!(pool.wide_ones(), (1, 4 * VIEW));
     pool.write(part, &[6]).unwrap();
     give(&pool, &there, part);
     assert_eq!(byte(&there, part), 6);
@@ -213,9 +218,22 @@ fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
     let gone = pool.give_back(WIDE, WIDE).unwrap();
     let all: Vec<_> = (0..4).map(|at| (WIDE + at * VIEW, made)).collect();
     assert_eq!(gone, all);
-    assert_eq!(pool.wide(), (0, 0));
+    assert_eq!(pool.wide_ones(), (0, 0));
     assert!(pool.commit_wide(WIDE).unwrap());
     assert_eq!(pool.piece_len(WIDE), WIDE);
+}
+
+/// A process reads its queue at any moment, so what that is in is never taken from it.
+#[test]
+fn x_nfr5_a_wide_piece_with_a_queue_in_it_stays_whole() {
+    let pool = Arc::new(Pool::create(WIDE).unwrap());
+    assert!(pool.commit_wide(0).unwrap());
+    pool.commit(5 * VIEW, VIEW).unwrap();
+    let queue = Changes::new(pool.clone(), 5 * VIEW, 1);
+    assert!(pool.narrow(0, PAGE).is_empty());
+    assert_eq!(pool.piece_len(0), WIDE);
+    drop(queue);
+    assert_eq!(pool.narrow(0, PAGE).len(), 1);
 }
 
 /// The kernel shows pages that are not side by side at addresses that are, and tells two pages of one piece

@@ -1480,6 +1480,15 @@ struct hosted_host {
 	 * of timer_asks that is before the first word's.
 	 */
 	unsigned long carries;
+	/*
+	 * memory_wide has the 2 MiB of the kernel's memory from byte `at`, where no part is ready yet, be one piece for every
+	 * guest process: one that is given any of it has all of it, with one view, which costs the host as much as one of
+	 * 64 KiB. The parts are made ready as before (memory_commit). Each stays so until one call of memory_free gives all of
+	 * the 2 MiB back, though the host has the memory of what is free before that. It is for what the kernel alone uses:
+	 * once a page of it is mapped in a program, each process is given 64 KiB of it at a time, as of other memory. Returns
+	 * 0 where the host does nothing of the kind.
+	 */
+	unsigned long (*memory_wide)(unsigned long at);
 };
 
 #endif

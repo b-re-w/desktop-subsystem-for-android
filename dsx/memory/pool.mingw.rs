@@ -36,7 +36,7 @@ use crate::{PAGE, VIEW, WIDE};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_INVALID_ADDRESS, HANDLE,
@@ -124,6 +124,8 @@ pub(crate) struct Section {
     pinned: Mutex<BTreeMap<u64, u64>>,
     // The pieces that others are given at once ([`Section::commit_block`]).
     block: OnceLock<Block>,
+    // Whether a wide piece was ever made: without one nobody has to look for any.
+    has_wide: AtomicBool,
     room: Option<Room>,
 }
 
@@ -480,6 +482,7 @@ impl Section {
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             block: OnceLock::new(),
+            has_wide: AtomicBool::new(false),
             room: None,
         }
     }
@@ -511,6 +514,7 @@ impl Section {
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             block: OnceLock::new(),
+            has_wide: AtomicBool::new(false),
             room,
         })
     }
@@ -544,6 +548,7 @@ impl Section {
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             block: OnceLock::new(),
+            has_wide: AtomicBool::new(false),
             room: None,
         }
     }
@@ -623,19 +628,24 @@ impl Section {
     }
 
     /// The wide piece that holds `at` is given to other processes by its parts from here on, as any other
-    /// piece is, until it goes. Its number and what is in it stay, and it is one view here. Returns where it
-    /// begins and its number, for whoever has it as a whole to let go of it. `None` where there is none, or it
-    /// is given so already.
+    /// piece is, until it goes. What is in it stays, and it is one view here. Its parts have another number than
+    /// it had. Returns where it begins and that number, for whoever has it as a whole to let go of it. `None`
+    /// where there is none, or it is given so already. Nor is one that a queue of changes is in, which a process
+    /// reads whenever it likes: that one is given as a whole for as long as it is there.
     pub(crate) fn narrow(&self, at: u64) -> Option<(u64, u64)> {
         self.ready.as_ref()?;
         let first = at - at % WIDE;
+        if self.wide_at(at).is_some() && self.is_pinned(at) {
+            return None;
+        }
         let mut pieces = self.pieces();
         let piece = pieces.get_mut(&(first / PART))?;
         if !piece.wide || piece.parted {
             return None;
         }
         piece.parted = true;
-        Some((first, piece.made))
+        let made = std::mem::replace(&mut piece.made, MADE.fetch_add(1, Ordering::Relaxed) + 1);
+        Some((first, made))
     }
 
     /// An error where any of the `len` bytes from `at` is in a wide piece.
@@ -1121,7 +1131,13 @@ impl Section {
             ..section
         };
         self.show_reserved(&mut pieces, part, piece)?;
+        self.has_wide.store(true, Ordering::Release);
         Ok(true)
+    }
+
+    /// Whether there may be a wide piece in the maker.
+    pub(crate) fn has_wide(&self) -> bool {
+        self.has_wide.load(Ordering::Acquire)
     }
 
     /// The wide pieces, for the maker: how many there are, and how many bytes the host set aside for them.

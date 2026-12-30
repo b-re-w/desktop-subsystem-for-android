@@ -2,6 +2,8 @@
 #ifndef _ASM_HOSTED_REFUSED_H
 #define _ASM_HOSTED_REFUSED_H
 
+#include <linux/compiler.h>
+#include <linux/gfp_types.h>
 #include <linux/types.h>
 
 /* What the private field of a page says whose memory the host refused as it was allocated. */
@@ -20,6 +22,19 @@ struct hosted_refusal {
  * more to give. From any context.
  */
 bool hosted_commit(unsigned long at, unsigned long length);
+
+/*
+ * `gfp` with what keeps memory that programs may be given out of the blocks of 2 MiB that the kernel's own is in
+ * (mm/own.c). A caller says that it may be a program's by __GFP_HIGHMEM: binder does of its buffers, and pipes,
+ * and so does what is lent to programs of the host (net/link.c).
+ */
+extern bool hosted_wide;
+static inline gfp_t hosted_apart(gfp_t gfp)
+{
+	if (READ_ONCE(hosted_wide) && (gfp & (__GFP_HIGHMEM | __GFP_MOVABLE | __GFP_RECLAIMABLE)) == __GFP_HIGHMEM)
+		gfp |= __GFP_MOVABLE;
+	return gfp;
+}
 
 /* Has the memory of the pages of records from `address` be there, for mm/records.c, the same way. */
 bool hosted_commit_records(unsigned long address, unsigned long length);

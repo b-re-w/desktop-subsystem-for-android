@@ -112,6 +112,8 @@ void hosted_space_waits(struct task_struct *from)
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
+	struct page *queue;
+
 	spin_lock_init(&mm->context.lock);
 	INIT_LIST_HEAD(&mm->context.gathers);
 	mm->context.gathered = 0;
@@ -151,7 +153,9 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.ahead = false;
 	hosted_leave_begin(task, mm);
 	hosted_program_begin(task, mm);
-	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
+	/* The process reads it at any moment, so it is not to lie where pieces are taken from processes. */
+	queue = alloc_pages(GFP_KERNEL | __GFP_HIGHMEM | __GFP_ZERO, HOSTED_QUEUE_ORDER);
+	mm->context.queue = queue ? (unsigned long)page_address(queue) : 0;
 	if (!mm->context.queue) {
 		hosted_program_end(mm);
 		return -ENOMEM;

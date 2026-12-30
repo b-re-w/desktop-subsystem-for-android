@@ -32,12 +32,15 @@
 #include <linux/fsnotify.h>
 #include <linux/gfp.h>
 #include <linux/highmem.h>
+#include <linux/init.h>
+#include <linux/kstrtox.h>
 #include <linux/llist.h>
 #include <linux/log2.h>
 #include <linux/mempool.h>
 #include <linux/migrate.h>
 #include <linux/mm.h>
 #include <linux/mmap_lock.h>
+#include <linux/pageblock-flags.h>
 #include <linux/pagewalk.h>
 #include <linux/pipe_fs_i.h>
 #include <linux/preempt.h>
@@ -49,6 +52,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/shmem_fs.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/splice.h>
@@ -569,6 +573,38 @@ static bool left_alone(struct page *page, int order, unsigned long at, unsigned 
 }
 
 /*
+ * The kernel's own memory comes to guest processes in pieces of 2 MiB (memory_wide()), and not of 64 KiB, with
+ * `hosted_wide=on`. The host keeps a record of each piece that a process has, in memory that it cannot page out, and
+ * a process has some 2,000 of 64 KiB.
+ *
+ * Linux keeps what it cannot move, which is the kernel's own, in blocks of pages of their own, of 2 MiB as well.
+ * So a block is asked for as one as its first page is used. What programs may be given comes from other blocks
+ * (hosted_apart()). Nothing is set apart: a block is the kernel's for as long as it uses any of it.
+ */
+bool hosted_wide __read_mostly;
+
+static int __init wide_ask(char *what)
+{
+	return !kstrtobool(what, &hosted_wide);
+}
+__setup("hosted_wide=", wide_ask);
+
+static void ask_wide(const struct page *page, unsigned long at, unsigned long length)
+{
+	/* A bit for each 64 KiB: a word of 32 for each block. */
+	const u32 *ready = (const u32 *)hosted_host->memory_ready;
+	unsigned long block;
+
+	BUILD_BUG_ON(pageblock_nr_pages != SZ_2M >> PAGE_SHIFT);
+	BUILD_BUG_ON(SZ_2M >> HOSTED_READY_SHIFT != 32);
+	if (get_pageblock_migratetype(page) != MIGRATE_UNMOVABLE)
+		return;
+	for (block = ALIGN_DOWN(at, SZ_2M); block < at + length; block += SZ_2M)
+		if (!READ_ONCE(ready[block / SZ_2M]))
+			hosted_host->memory_wide(block);
+}
+
+/*
  * Has the records of the pages say they are newly allocated, as their pages may have been given
  * back to the host while they were free (records.c), and has the host make the pages ready before
  * the kernel touches them. The host would do it on the touch as well, but it reports that on the
@@ -594,6 +630,8 @@ void arch_alloc_page(struct page *page, int order)
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
 		if (!test_bit(part, ready) || hosted_test_refuses()) {
+			if (READ_ONCE(hosted_wide))
+				ask_wide(page, at, length);
 			if (!hosted_commit(at, length))
 				set_page_private(page, HOSTED_REFUSED);
 			return;

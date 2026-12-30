@@ -638,7 +638,7 @@ static struct link_shared *link_make_shared(struct link_sock *link, unsigned lon
 		goto fail;
 	for (piece = 0; piece < count; piece++) {
 		/* A block starts where a piece does, as its size is a power of two. */
-		struct page *first = alloc_pages(GFP_KERNEL, SHARE_ORDER);
+		struct page *first = alloc_pages(GFP_KERNEL | __GFP_HIGHMEM, SHARE_ORDER);
 
 		if (!first)
 			goto fail;

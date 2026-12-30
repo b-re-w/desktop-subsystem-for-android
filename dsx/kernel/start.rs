@@ -3054,6 +3054,47 @@ fn memory_retire(at: u64, length: u64) {
 }
 
 kernel_abi! {
+/// Has the 2 MiB of the kernel's memory that hold byte `at` be one piece. 0 where that is not so.
+///
+/// On macOS a piece can only go back as a whole, so what is free in one of 2 MiB would stay in the host's memory
+/// for as long as the kernel used any of it. On Linux the processes map the kernel's memory from its file and are
+/// given no pieces.
+fn memory_wide(at: u64) -> u64 {
+    #[cfg(windows)]
+    return mapped().map_or(0, |mapped| {
+        u64::from(mapped.memory.commit_wide(at).unwrap_or(false))
+    });
+    #[cfg(not(windows))]
+    {
+        let _ = at;
+        0
+    }
+}
+}
+
+/// A program is given pages of the kernel's `len` bytes from byte `at`. Where those are in pieces of 2 MiB, other
+/// processes let go of these, and each is given parts of 64 KiB from now on.
+#[cfg(windows)]
+fn programs_have(at: u64, len: u64) {
+    let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
+        return;
+    };
+    let gone = mapped.memory.narrow(at, len);
+    if gone.is_empty() {
+        return;
+    }
+    let (pieces, parts) = mapped.memory.wide_ones();
+    eprintln!(
+        "memory: a program has pages at {at:#x} of the kernel's own memory: {} pieces of 2 MiB go to processes by \
+         their parts from now on. There are {pieces} of 2 MiB now, with {} KiB set aside",
+        gone.len(),
+        parts >> 10,
+    );
+    // It may wait for a process, and whoever maps a page holds locks of the kernel's.
+    crate::aside::does(move || spaces.pieces_gone(&gone));
+}
+
+kernel_abi! {
 /// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them. 0 when
 /// the host has no more memory to give.
 fn memory_commit(at: u64, length: u64) -> u64 {
@@ -3641,6 +3682,8 @@ fn space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32) {
             write: access & ACCESS_WRITE != 0,
             execute: access & ACCESS_EXECUTE != 0,
         };
+        #[cfg(windows)]
+        programs_have(at, pages * dsx_memory::PAGE);
         spaces.map(space, guest, pages, at, access);
     }
 }

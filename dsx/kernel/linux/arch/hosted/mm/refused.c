@@ -419,8 +419,10 @@ static noinline struct page *another(struct page *page, gfp_t gfp, unsigned int 
 struct page *__wrap___alloc_frozen_pages_noprof(gfp_t gfp, unsigned int order, int nid,
 						nodemask_t *nodemask)
 {
-	struct page *page = __real___alloc_frozen_pages_noprof(gfp, order, nid, nodemask);
+	struct page *page;
 
+	gfp = hosted_apart(gfp);
+	page = __real___alloc_frozen_pages_noprof(gfp, order, nid, nodemask);
 	if (page && refused(page))
 		page = another(page, gfp, order, nid, nodemask);
 	return page;

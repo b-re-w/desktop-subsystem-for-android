@@ -462,16 +462,23 @@ impl Pool {
 
     /// A program is to have pages of the wide piece that holds `at`: other processes are given each
     /// [`crate::VIEW`] bytes of it by themselves from here on, as with any other memory of the pool, until all of
-    /// it is free. Returns where it begins and its number, for the processes that have all of it to let go of it
-    /// first ([`Pool::take`]). `None` where there is no such piece.
+    /// it is free. So with each that holds any of the `len` bytes from `at`. Returns where those begin and their
+    /// numbers, for the processes that have all of one to let go of it ([`Pool::take`]).
     #[cfg(windows)]
-    pub fn narrow(&self, at: u64) -> Option<(u64, u64)> {
-        self.host.narrow(at)
+    pub fn narrow(&self, at: u64, len: u64) -> Vec<(u64, u64)> {
+        if !self.host.has_wide() {
+            return Vec::new();
+        }
+        let first = at - at % crate::WIDE;
+        (first..at.saturating_add(len).min(self.len))
+            .step_by(crate::WIDE as usize)
+            .filter_map(|at| self.host.narrow(at))
+            .collect()
     }
 
     /// How many wide pieces the process that made the pool has, and how many bytes the host set aside for them.
     #[cfg(windows)]
-    pub fn wide(&self) -> (u64, u64) {
+    pub fn wide_ones(&self) -> (u64, u64) {
         self.host.wide()
     }
 

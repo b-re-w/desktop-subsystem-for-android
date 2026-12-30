@@ -5151,9 +5151,23 @@ impl<H: Host> Space<H> {
             name(queue);
             return true;
         }
-        // A piece and a stale one it replaces take two places each, and the change one more.
-        if queue.room() < wanted.len() as u64 * 2 + 1 {
+        // A piece and a stale one it replaces take two places each, and so may a wide one that they were parts of;
+        // and the change takes one more.
+        if queue.room() < wanted.len() as u64 * 3 + 1 {
             return false;
+        }
+        // The process had all of a wide piece whose parts it is given now ([`dsx_memory::Pool::narrow`]), and is to let
+        // go of that first: with it would go the parts.
+        #[cfg(windows)]
+        for piece in wanted.iter().map(|&(piece, ..)| piece) {
+            let whole = piece - piece % dsx_memory::WIDE;
+            if whole != piece
+                && guest.has_any_piece(whole)
+                && !guest.holds_piece(&self.memory, whole)
+            {
+                guest.piece_taken(whole);
+                queue.push(Change::Take { at: whole });
+            }
         }
         for (piece, handle, made) in wanted {
             if guest.has_any_piece(piece) {
@@ -8373,6 +8387,8 @@ mod tests {
     /// A process that is given pieces, unless it is to take those before first.
     #[derive(Default)]
     struct Holder {
+        /// Where it has a piece that is not the one there is now.
+        stale: Mutex<Option<u64>>,
         /// What happens once, just before it is looked whether it has a piece that it was given.
         #[cfg(windows)]
         looked: Mutex<Option<Looked>>,
@@ -8547,6 +8563,9 @@ mod tests {
 
         // It is given pieces, so it does not have the whole pool, as a process has by itself.
         fn holds_piece(&self, _pool: &Pool, piece: u64) -> bool {
+            if *locked(&self.stale) == Some(piece) {
+                return false;
+            }
             #[cfg(windows)]
             if self.has_any_piece(piece) {
                 let looked = locked(&self.looked).take();
@@ -9154,6 +9173,27 @@ mod tests {
             at,
             access: Access::READ_WRITE,
         }
+    }
+
+    /// A program is given a page of a wide piece that its process has: the process lets go of all of that before it
+    /// is given the part.
+    #[cfg(windows)]
+    #[test]
+    fn x_nfr5_a_process_lets_go_of_a_wide_piece_before_it_is_given_parts_of_it() {
+        let (mut space, guest) = space_with_pieces();
+        let process = Changes::new(space.memory.clone(), 0, 1);
+        locked(&guest.pieces).give(0, 5);
+        space.change(pools(2 * VIEW));
+        let first = process.take();
+        assert!(matches!(first[..], [Change::Give { at, .. }, _] if at == 2 * VIEW));
+        *locked(&guest.stale) = Some(0);
+        space.change(pools(VIEW));
+        let next = process.take();
+        assert!(matches!(
+            next[..],
+            [Change::Take { at: 0 }, Change::Give { at: VIEW, .. }, _]
+        ));
+        assert!(!guest.has_any_piece(0) && guest.has_any_piece(VIEW));
     }
 
     #[test]
