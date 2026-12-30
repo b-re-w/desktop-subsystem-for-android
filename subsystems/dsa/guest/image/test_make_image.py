@@ -2276,7 +2276,7 @@ on early-init
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
-            for program in ["dsa-power", "dsa-gnss", "dsa-radio", "dsa-bluetooth"]:
+            for program in ["dsa-power", "dsa-radio", "dsa-bluetooth"]:
                 self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
@@ -2900,8 +2900,8 @@ on early-init
                 self.assertNotIn("hardware.thermal", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
                 self.assertEqual(archive.read("VENDOR/bin/hw/dsa-power"), b"\x7fELF power")
-                # One program serves all three (NFR-1).
-                self.assertFalse([name for name in names if "dsa-health" in name])
+                # One program serves all four (NFR-1).
+                self.assertFalse([name for name in names if "dsa-health" in name or "dsa-gnss" in name])
                 self.assertIn("service vendor.dsa-power /vendor/bin/hw/dsa-power",
                               archive.read("VENDOR/etc/init/dsa-power.rc").decode())
                 fragment = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
@@ -2909,7 +2909,8 @@ on early-init
                                   fragment)
                 self.assertEqual(hals, [("android.hardware.power", "5", "IPower/default"),
                                         ("android.hardware.health", "3", "IHealth/default"),
-                                        ("android.hardware.thermal", "3", "IThermal/default")])
+                                        ("android.hardware.thermal", "3", "IThermal/default"),
+                                        ("android.hardware.gnss", "4", "IGnss/default")])
                 fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertIn("vendor/bin/hw/dsa-power 0 2000 755 capabilities=0x0", fs_config)
                 self.assertIn("vendor/etc/init/dsa-power.rc 0 0 644 capabilities=0x0", fs_config)
@@ -2919,8 +2920,9 @@ on early-init
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
-                # The program's one domain serves the other two HALs.
-                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server", "bpfdomain"):
+                # The program's one domain serves the other three HALs, and is not the one a GNSS chip is for.
+                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server",
+                                  "hal_gnss", "hal_gnss_server", "bpfdomain"):
                     self.assertIn(f"(typeattributeset {attribute} (hal_power_default))", policy)
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
@@ -2970,8 +2972,10 @@ on early-init
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
-            gnss = root / "dsa-gnss"
-            gnss.write_bytes(b"\x7fELF gnss")
+            hal = root / "power"
+            hal.mkdir()
+            (hal / "dsa-power").write_bytes(b"\x7fELF power")
+            (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
             with zipfile.ZipFile(source, "w") as archive:
@@ -2990,7 +2994,7 @@ on early-init
                 archive.writestr("VENDOR/etc/selinux/vendor_file_contexts", "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
 
             modified = root / "modified.zip"
-            make_image.modify(source, modified, channeld=channeld, gnss_hal=gnss)
+            make_image.modify(source, modified, channeld=channeld, power_hal=hal)
 
             with zipfile.ZipFile(modified) as archive:
                 names = archive.namelist()
@@ -3002,33 +3006,13 @@ on early-init
                 apexkeys = archive.read("META/apexkeys.txt").decode()
                 self.assertNotIn("cf.gnss", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
-                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-gnss"), b"\x7fELF gnss")
-                self.assertIn("service vendor.dsa-gnss /vendor/bin/hw/dsa-gnss",
-                              archive.read("VENDOR/etc/init/dsa-gnss.rc").decode())
-                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-gnss.xml").decode()
-                self.assertIn("<name>android.hardware.gnss</name>", manifest)
-                self.assertIn("<version>4</version>", manifest)
-                self.assertIn("<fqname>IGnss/default</fqname>", manifest)
-                fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
-                self.assertIn("vendor/bin/hw/dsa-gnss 0 2000 755 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/init/dsa-gnss.rc 0 0 644 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/vintf/manifest/dsa-gnss.xml 0 0 644 capabilities=0x0", fs_config)
-                contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
-                self.assertIn("/vendor/bin/hw/dsa-gnss u:object_r:hal_gnss_default_exec:s0", contexts)
+                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
+                self.assertRegex(manifest, r"<name>android.hardware.gnss</name>\s*<version>4</version>\s*"
+                                           r"<fqname>IGnss/default</fqname>")
+                # It serves the framework, reaches dsa-channeld and hears of its registration in the
+                # one domain of dsa-power. (test_pr4_dsa_power_and_health_hals_replace_cuttlefishs)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn("(allow hal_gnss_server dsa_channel_service (service_manager (find)))", policy)
-                self.assertIn("(allow dsa_channeld hal_gnss_server (binder (call transfer)))", policy)
-                # It subscribes when servicemanager calls it back with the daemon's registration.
-                self.assertIn("(allow servicemanager hal_gnss_server (binder (call transfer)))", policy)
-
-    def test_fr26_the_gnss_hal_needs_the_channel_daemon(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "target-files.zip"
-            with zipfile.ZipFile(source, "w") as archive:
-                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
-            with self.assertRaises(ValueError):
-                make_image.modify(source, root / "modified.zip", gnss_hal=root / "dsa-gnss")
+                self.assertIn("(typeattributeset hal_gnss_server (hal_power_default))", policy)
 
     def test_fr26_dsa_bluetooth_hal_is_installed_lazily_with_the_bluetooth_features(self):
         # Apps see the host's Bluetooth through DSA's HAL: it is installed in the place of
@@ -3557,7 +3541,6 @@ on early-init
         fragments = {
             "camera/dsa-camera.xml": "camera",
             "codec2/dsa-codec2.xml": "codec2",
-            "gnss/dsa-gnss.xml": "gnss",
             "hwcomposer/dsa-hwcomposer.xml": "hwcomposer",
             "power/dsa-power.xml": "power",
             "sensors/dsa-sensors.xml": "sensors",
@@ -3725,8 +3708,8 @@ on early-init
             self.assertIn("vendor_service_contexts does not label", proc.stdout)
             # Without the agent the host never learns of a task, so no window opens.
             self.assertIn("SYSTEM_EXT/priv-app/DsaAgent/DsaAgent.apk is missing", proc.stdout)
-            # Without the GNSS HAL the guest never gets the host's location.
-            self.assertIn("VENDOR/bin/hw/dsa-gnss is missing", proc.stdout)
+            # Without it the guest never gets the host's battery and location.
+            self.assertIn("VENDOR/bin/hw/dsa-power is missing", proc.stdout)
 
     def test_fr3_check_image_rejects_an_agent_not_signed_with_the_platform_key(self):
         check_script = Path(__file__).with_name("check-image.py")
@@ -4275,6 +4258,17 @@ class GuestMemoryTests(unittest.TestCase):
         # control HAL still use the slot they describe.
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
+
+    def test_nfr1_the_program_that_hands_on_random_numbers_is_gone(self):
+        # BoringSSL seeds itself from the kernel where it finds no such program. Both releases have
+        # the same two files, and no other init script names the service.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/prng_seeder.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/prng_seeder"))
+        # What it read is the host's, and so is what the kernel's own random numbers grow from.
+        hosted = Path(__file__).parents[4] / "dsx/kernel/linux/arch/hosted"
+        self.assertIn("return hosted_random(words, count);",
+                      (hosted / "include/asm/archrandom.h").read_text(encoding="utf-8"))
+        self.assertIn("hosted_random(words", (hosted / "kernel/hwrng.c").read_text(encoding="utf-8"))
 
     def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
         # Nothing in Android reads what it gathers.
@@ -7506,14 +7500,47 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertIn("processor_problems(signed, args.arch,", main)
         self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
+    PLAIN, COMPRESSED, INLINE = 0, 3, 2
+    # Fields 2 (file_contexts), 3 (canned_fs_config), 5 (min_sdk_version) and 7 (no_hashtree) of
+    # apex_build_info.pb.
+    BUILD_INFO = b"\x12\x01c" + b"\x1a\x01f" + b"\x2a\x0237" + b"\x38\x01"
+    EROFS_UNCOMPRESSED = b"\x52\x05erofs" + b"\x5a\x04none"
+
     @staticmethod
-    def erofs_apex(build_info, compressed=False):
-        """The virt APEX as Android 17 publishes it: its payload is an erofs."""
+    def small_erofs(files):
+        """An erofs with `files` ({name: how it is kept}) in its root, and the same in its folder
+        "in": the root's names are beside its inode, the folder's in a block."""
+        def names(entries):
+            head, text = b"", b""
+            for name, nid, kind in entries:
+                head += struct.pack("<QHBB", nid, 12 * len(entries) + len(text), kind, 0)
+                text += name.encode()
+            return head + text
+
+        def inode(layout, mode, size, first):
+            return struct.pack("<HHHHIIIIHHI", layout << 1, 0, mode, 1, size, 0, first, 0, 0, 0, 0)
+
+        # The root is number 0, the folder 20 and the files follow it.
+        kept = [(name, 21 + i, 1) for i, name in enumerate(sorted(files))]
+        root = names([(".", 0, 2), ("..", 0, 2)] + kept + [("in", 20, 2)])
+        folder = names([(".", 20, 2), ("..", 0, 2)] + kept)
+        meta = inode(2, stat.S_IFDIR | 0o755, len(root), 0) + root
+        meta = meta.ljust(20 * 32, b"\0") + inode(0, stat.S_IFDIR | 0o755, len(folder), 2)
+        for name in sorted(files):
+            meta += inode(files[name], stat.S_IFREG | 0o644, 5, 3)
+        head = bytearray(4096)
+        struct.pack_into("<I", head, 1024, make_image.EROFS_MAGIC)
+        head[1024 + 12] = 12
+        struct.pack_into("<I", head, 1024 + 40, 1)
+        return bytes(head) + meta.ljust(4096, b"\0") + folder.ljust(4096, b"\0") + b"files".ljust(4096, b"\0")
+
+    @staticmethod
+    def an_apex(build_info, payload, compressed=False):
         apex = io.BytesIO()
         with zipfile.ZipFile(apex, "w") as outer:
             outer.writestr("apex_manifest.pb", b"manifest")
             outer.writestr("apex_build_info.pb", build_info)
-            outer.writestr("apex_payload.img", bytes(1024) + b"\xe2\xe1\xf5\xe0" + bytes(3068))
+            outer.writestr("apex_payload.img", payload)
         if not compressed:
             return apex.getvalue()
         capex = io.BytesIO()
@@ -7521,39 +7548,57 @@ class ListBottomRoomTests(unittest.TestCase):
             outer.writestr("original_apex", apex.getvalue())
         return capex.getvalue()
 
-    def test_nfr1_an_apex_with_an_erofs_payload_gets_an_ext4_whose_files_have_the_hosts_pages(self):
-        # Fields 5 (min_sdk_version), 7 (no_hashtree), 10 (payload_fs_type) and 13
-        # (erofs_pcluster_size) of apex_build_info.pb.
-        before = b"\x2a\x0237" + b"\x38\x01" + b"\x52\x05erofs" + b"\x6a\x0532768"
-        after = b"\x2a\x0237" + b"\x38\x01" + b"\x6a\x0532768" + b"\x52\x04ext4"
+    def apex_packer(self, packed_with, payload):
+        """fake_apex_tools() for an APEX that apexer packs as `payload`; the build information of
+        each is added to `packed_with`."""
         tools = self.fake_apex_tools([])
-        packed_with = []
 
         def run(*cmd, **kw):
             tool = Path(str(cmd[0])).name
             if tool == "deapexer":
                 (Path(cmd[-1]) / "bin").mkdir(parents=True)
                 (Path(cmd[-1]) / "bin/crosvm").write_bytes(b"crosvm")
-                return
-            if tool == "apexer":
+            elif tool == "apexer":
                 packed_with.append(Path(cmd[cmd.index("--build_info") + 1]).read_bytes())
-            tools(*cmd, **kw)
+                Path(cmd[-1]).write_bytes(payload)
+            else:
+                tools(*cmd, **kw)
+        return run
 
-        for compressed, name in ((False, "SYSTEM/apex/com.android.virt.apex"),
-                                 (True, "SYSTEM/apex/com.android.virt.capex")):
+    def payload_problems_of(self, folder, files):
+        signed = Path(folder) / "signed.zip"
+        with zipfile.ZipFile(signed, "w") as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        return make_image.payload_problems(signed)
+
+    def test_nfr1_the_files_of_an_erofs_that_have_no_pages_of_the_host_are_found(self):
+        files = {"code": self.PLAIN, "packed": self.COMPRESSED, "short": self.INLINE, "pieces": 4}
+        self.assertEqual(make_image.erofs_files_without_host_pages(self.small_erofs(files)),
+                         ["in/packed", "in/short", "packed", "short"])
+        self.assertEqual(make_image.erofs_files_without_host_pages(self.small_erofs({"code": self.PLAIN})), [])
+
+    def test_nfr1_an_erofs_that_is_mounted_through_a_loop_device_becomes_an_ext4(self):
+        # Fields 10 (payload_fs_type) and 13 (erofs_pcluster_size).
+        before = self.BUILD_INFO + b"\x52\x05erofs" + b"\x6a\x0532768"
+        after = self.BUILD_INFO + b"\x6a\x0532768" + b"\x52\x04ext4"
+        packed_with = []
+        # Android 16 mounts no erofs from a file, and no Android an APEX that is compressed.
+        for compressed, name, names in (
+                (False, "SYSTEM/apex/com.android.virt.apex", set()),
+                (True, "SYSTEM/apex/com.android.virt.capex", {make_image.APEXD_TRIES_MOUNT})):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
-                    patch.object(make_image, "run", run):
-                apex = self.erofs_apex(before, compressed)
-                edited = make_image.with_ext4_payload(apex, name, Path(tmp) / "otatools", Path(tmp))
+                    patch.object(make_image, "run", self.apex_packer(packed_with, b"ext4")):
+                otatools = Path(tmp) / "otatools"
+                apex = self.an_apex(before, self.small_erofs({"code": self.PLAIN}), compressed)
+                edited = make_image.with_host_paged_payload(apex, name, names, otatools, Path(tmp))
                 self.assertEqual(packed_with.pop(), after)
                 # A second look finds nothing left to do, and the image's own check nothing wrong.
-                self.assertEqual(make_image.with_ext4_payload(edited, name, Path(tmp) / "otatools", Path(tmp)), edited)
+                self.assertEqual(make_image.with_host_paged_payload(edited, name, names, otatools, Path(tmp)), edited)
                 self.assertEqual(packed_with, [])
-                signed = Path(tmp) / "signed.zip"
-                for data, problems in ((edited, 0), (apex, 1)):
-                    with zipfile.ZipFile(signed, "w") as z:
-                        z.writestr(name, data)
-                    self.assertEqual(len(make_image.erofs_payload_problems(signed)), problems)
+                others = dict.fromkeys(names, b"")
+                self.assertEqual(self.payload_problems_of(tmp, {name: edited, **others}), [])
+                self.assertEqual(len(self.payload_problems_of(tmp, {name: apex, **others})), 1)
                 if compressed:
                     with zipfile.ZipFile(io.BytesIO(edited)) as outer:
                         edited = outer.read("original_apex")
@@ -7561,19 +7606,70 @@ class ListBottomRoomTests(unittest.TestCase):
                     # Signing packs the payload again by the build information in the APEX.
                     self.assertEqual(outer.read("apex_build_info.pb"), after)
                     self.assertEqual(outer.getinfo("apex_payload.img").compress_type, zipfile.ZIP_STORED)
-                    with zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
-                        self.assertEqual(payload.read("bin/crosvm"), b"crosvm")
 
-    def test_nfr1_only_an_apex_with_an_erofs_payload_is_packed_again(self):
-        ext4 = self.bluetooth_apex(b"app")
-        erofs = self.erofs_apex(b"")
-        with patch.object(make_image, "run") as run:
-            self.assertEqual(make_image.with_ext4_payload(ext4, "a.apex", Path("otatools"), Path(".")), ext4)
-            # Without otatools nothing can pack it.
-            self.assertEqual(make_image.with_ext4_payload(erofs, "a.apex", None, Path(".")), erofs)
+    def test_xnfr5_an_apex_that_android_mounts_from_its_file_needs_no_loop_device(self):
+        after = self.BUILD_INFO + self.EROFS_UNCOMPRESSED
+        plain = self.small_erofs({"code": self.PLAIN})
+        names = {make_image.APEXD_TRIES_MOUNT}
+        packed_with = []
+        for what, info, payload in (
+                ("an ext4", self.BUILD_INFO, b"ext4"),
+                ("an erofs that is compressed", self.BUILD_INFO + b"\x52\x05erofs" + b"\x6a\x0532768",
+                 self.small_erofs({"code": self.COMPRESSED})),
+                ("an erofs with bytes beside an inode", after, self.small_erofs({"code": self.INLINE}))):
+            for name in ("SYSTEM/apex/com.android.virt.apex", "VENDOR/apex/com.android.hardware.audio.apex"):
+                with self.subTest(what=what, name=name), tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(make_image, "run", self.apex_packer(packed_with, plain)):
+                    otatools = Path(tmp) / "otatools"
+                    apex = self.an_apex(info, payload)
+                    edited = make_image.with_host_paged_payload(apex, name, names, otatools, Path(tmp))
+                    self.assertEqual(packed_with, [after])
+                    packed_with.clear()
+                    self.assertEqual(
+                        make_image.with_host_paged_payload(edited, name, names, otatools, Path(tmp)), edited)
+                    self.assertEqual(packed_with, [])
+                    others = dict.fromkeys(names, b"")
+                    self.assertEqual(self.payload_problems_of(tmp, {name: edited, **others}), [])
+                    self.assertEqual(len(self.payload_problems_of(tmp, {name: apex, **others})), 1)
+
+    def test_xnfr5_an_apex_that_cannot_be_packed_again_stays_as_it_is(self):
+        names = {make_image.APEXD_TRIES_MOUNT}
+        keys = ('name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED"\n'
+                'name="com.android.art.apex" public_key="a.avbpubkey" private_key="a.pem"\n')
+        presigned = make_image.presigned_apexes(keys)
+        self.assertEqual(presigned, {"com.android.apex.cts.shim.apex"})
+        shim, art = "SYSTEM/apex/com.android.apex.cts.shim.apex", "SYSTEM/apex/com.android.art.apex"
+        apex = self.an_apex(self.BUILD_INFO, b"ext4")
+        with patch.object(make_image, "run") as run, tempfile.TemporaryDirectory() as tmp:
+            otatools = Path("otatools")
+            self.assertEqual(
+                make_image.with_host_paged_payload(apex, shim, names, otatools, Path("."), presigned), apex)
+            # One whose build information has neither labels nor owners.
+            bare = self.an_apex(b"\x2a\x0237", b"ext4")
+            self.assertEqual(make_image.with_host_paged_payload(bare, art, names, otatools, Path(".")), bare)
+            # Android 16's image, and one that no otatools are there for.
+            self.assertEqual(make_image.with_host_paged_payload(apex, art, set(), otatools, Path(".")), apex)
+            self.assertEqual(make_image.with_host_paged_payload(apex, art, names, None, Path(".")), apex)
+            files = {shim: apex, make_image.APEXD_TRIES_MOUNT: b"", make_image.APEX_KEYS: keys.encode()}
+            self.assertEqual(self.payload_problems_of(tmp, files), [])
+            self.assertEqual(len(self.payload_problems_of(tmp, {**files, art: apex})), 1)
         run.assert_not_called()
         main = inspect.getsource(make_image.main)
-        self.assertIn("problems += erofs_payload_problems(signed)", main)
+        self.assertIn("problems += payload_problems(signed)", main)
+        self.assertLess(main.index("give_apexes_whole_pages(otatools)"), main.index("modify(target_files"))
+
+    @unittest.skipIf(sys.platform == "win32", "the otatools run on Linux")
+    def test_nfr1_only_the_payload_of_an_apex_is_made_with_whole_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "bin/mkfs.erofs"
+            tool.parent.mkdir()
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8", newline="\n")
+            tool.chmod(0o755)
+            make_image.give_apexes_whole_pages(tmp)
+            for image, added in (("/t/content dir/apex_payload.img", ["-Enoinline_data"]), ("/t/system.img", [])):
+                given = ["-C", "4096", image, "/t/input"]
+                out = subprocess.run([tool, *given], check=True, capture_output=True, text=True).stdout
+                self.assertEqual(out.splitlines(), added + given)
 
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
@@ -10038,10 +10134,12 @@ on post-fs-data
                     "restorecon_recursive /data/system/environ", "restorecon_recursive /data/misc/odsign",
                     "restorecon_recursive /data/misc/odrefresh",
                     "restorecon_recursive /data/misc/apexdata/com.android.art",
+                    # Neither reads a flag or a module's SDK version, so they are made beside both.
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "setprop init.svc.derive_classpath stopped", "start derive_classpath",
                     "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
                     "wait_for_prop init.svc.derive_sdk stopped",
-                    "setprop init.svc.art_boot stopped", "start art_boot",
-                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.derive_classpath stopped", "load_exports /data/system/environ/classpath",
                     "wait_for_prop init.svc.art_boot stopped", "start odsign",
                     # vold's work on user 0's storage goes on beside odsign.
                     *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
@@ -10058,12 +10156,12 @@ on post-fs-data
                 made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
                 self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
-                                 len(make_image.WORK_BESIDE) + 2)
+                                 len(make_image.WORK_BESIDE) + 3)
                 unlocked = made.replace(b"    setprop keystore.boot_level 1000000000\n", b"")
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: unlocked),
                                  ["init.rc does not wait for odsign to be done with its key, and lock it, before "
                                   "the zygote starts"])
-        for needed in ["start odsign", "init_user0", "wait_for_prop odsign.key.done 1"]:
+        for needed in ["start odsign", "init_user0", "exec_start derive_classpath", "wait_for_prop odsign.key.done 1"]:
             with self.assertRaises(ValueError):
                 make_image.with_work_beside(self.WAITED_17.replace(f"    {needed}\n", ""))
 
@@ -10330,8 +10428,8 @@ on early-init
         disk = dict(sections)[f"{on} && property:ro.boot.dsa.widevine_image=disk"]
         self.assertIn(make_image.ADDONS_MOUNT.replace("/mnt/dsa-addons", "/mnt/vendor/dsa-widevine-disk"), disk)
         # Laid over /vendor/apex at early-init, with the vendor's own beneath it.
-        self.assertEqual([c for c in dict(sections)[on] if c.startswith("mount ")],
-                         [make_image.WIDEVINE_OVERLAY])
+        # The kernel mounts no erofs from a file in an overlay, so apexd is told first to use loop devices.
+        self.assertEqual(dict(sections)[on], [make_image.WIDEVINE_THROUGH_LOOPS, make_image.WIDEVINE_OVERLAY])
         self.assertTrue(on.startswith("on early-init "), on)
         # Every action waits for the host's word; nothing else mounts.
         for trigger, commands in sections:
@@ -10430,6 +10528,10 @@ on early-init
         before = dict(files, **{make_image.INIT_RC: self.ANDROID_17_INIT_RC.encode()})
         self.assertTrue(any("before apexd-bootstrap" in p
                             for p in make_image.widevine_problems(list(before), before.__getitem__)))
+        from_files = dict(files, **{make_image.INIT_RC: spliced.replace(
+            f"    {make_image.WIDEVINE_THROUGH_LOOPS}\n", "").encode()})
+        self.assertTrue(any("use loop devices" in p
+                            for p in make_image.widevine_problems(list(from_files), from_files.__getitem__)))
         # What dev.14 had: the fragment's actions at post-fs, after apexd-bootstrap.
         old = self.ANDROID_17_INIT_RC + "\n" + fragment.replace("on early-init", "on post-fs")
         late = dict(files, **{make_image.INIT_RC: old.encode()})
