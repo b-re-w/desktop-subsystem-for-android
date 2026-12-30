@@ -235,7 +235,8 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 	return done;
 }
 
-bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long at, unsigned int access)
+bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long pages, unsigned long at,
+		       unsigned int access)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
@@ -249,7 +250,7 @@ bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long 
 	(void)READ_ONCE(*(const unsigned long *)__va(at));
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_shows(queue, guest, at, access);
+	done = hosted_queue_shows(queue, guest, pages, at, access);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;

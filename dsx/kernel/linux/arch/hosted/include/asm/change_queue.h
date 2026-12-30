@@ -946,12 +946,12 @@ HOSTED_STATIC bool hosted_queue_copied_file(struct hosted_queue *queue, unsigned
 }
 
 /*
- * Has the process have the kernel's page at `at` at `guest`, not to be written. The caller touched the page just
- * before, so that the process was given its piece. False when there is no room for that, or on a host whose processes
+ * Has the process have the kernel's `pages` pages from `at`, all of one piece, at `guest`, not to be written. The
+ * caller touched one of them just before, so that the process was given the piece. False when there is no room for that, or on a host whose processes
  * have the kernel's memory in another way.
  */
-HOSTED_STATIC bool hosted_queue_shows(struct hosted_queue *queue, unsigned long guest, unsigned long at,
-				      unsigned int access)
+HOSTED_STATIC bool hosted_queue_shows(struct hosted_queue *queue, unsigned long guest, unsigned long pages,
+				      unsigned long at, unsigned int access)
 {
 	unsigned long piece = (at >> HOSTED_WHOLE_SHIFT) % HOSTED_QUEUE_SHOWN, written;
 	bool done;
@@ -963,7 +963,7 @@ HOSTED_STATIC bool hosted_queue_shows(struct hosted_queue *queue, unsigned long 
 	if (done) {
 		/* First: who finds the change queued finds the bit as well. */
 		HOSTED_STORE(queue->shown[piece / 64], HOSTED_LOAD(queue->shown[piece / 64]) | 1UL << piece % 64);
-		hosted_queue_put(queue, written, guest, 1, at, access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_SHOWN);
+		hosted_queue_put(queue, written, guest, pages, at, access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_SHOWN);
 	}
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;

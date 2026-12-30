@@ -503,6 +503,49 @@ static void check_where(const struct run *run)
 	}
 }
 
+/*
+ * Whether the page at `at` is a program's own that lies in the kernel's memory, as one that others have too does, or
+ * the page of zeros. The caller read its number from the tables with mm->context.lock held, and has that still.
+ * Whoever puts the page into a process's memory takes it out of the tables first (go_home() in mm/own.c), and needs
+ * the lock to tell the host of that: so the page stays where it is until the host heard of it here.
+ */
+static bool in_kernels(unsigned long at)
+{
+	if (at >= hosted_host->memory_size || !pfn_valid(at >> PAGE_SHIFT))
+		return false;
+	return is_zero_pfn(at >> PAGE_SHIFT) ||
+	       (PageAnon(pfn_to_page(at >> PAGE_SHIFT)) && !hosted_page_elsewhere(__va(at)));
+}
+
+/*
+ * How many of the run's pages, the first ones, the kernel's code in the program's compartment had its process attach
+ * by itself. Of those the process had from its maker some may be its own and others in the kernel's memory.
+ */
+static unsigned long run_queued(const struct run *run)
+{
+	unsigned long done = 0;
+
+	if (run->at >= hosted_host->memory_size)
+		return hosted_queue_file(run->mm, run->guest, run->pages, run->at, run->access);
+	while (done < run->pages && hosted_is_inside()) {
+		unsigned long at = run->at + (done << PAGE_SHIFT), guest = run->guest + (done << PAGE_SHIFT);
+		unsigned long here = 0, most = min(run->pages - done, (SZ_64K - at % SZ_64K) >> PAGE_SHIFT);
+
+		/* No program writes to one that others have too: each gets one of its own then. */
+		if (!(run->access & HOSTED_ACCESS_WRITE))
+			while (here < most && in_kernels(at + (here << PAGE_SHIFT)))
+				here++;
+		if (here && !hosted_queue_show(run->mm, guest, here, at, run->access))
+			break;
+		if (!here)
+			here = hosted_queue_own(run->mm, guest, run->pages - done, at, run->access);
+		if (!here)
+			break;
+		done += here;
+	}
+	return done;
+}
+
 static void run_end(struct run *run)
 {
 	unsigned long queued;
@@ -515,13 +558,7 @@ static void run_end(struct run *run)
 	run->calls++;
 	run->told += run->access ? run->pages : 0;
 	if (run->access) {
-		/* The page of zeros is nobody's, and no program writes to it: each gets one of its own then. */
-		if (run->pages == 1 && is_zero_pfn(run->at >> PAGE_SHIFT))
-			queued = hosted_queue_show(run->mm, run->guest, run->at, run->access);
-		else if (run->at < hosted_host->memory_size)
-			queued = hosted_queue_own(run->mm, run->guest, run->pages, run->at, run->access);
-		else
-			queued = hosted_queue_file(run->mm, run->guest, run->pages, run->at, run->access);
+		queued = run_queued(run);
 		if (queued < run->pages)
 			hosted_host->space_map(run->space, run->guest + (queued << PAGE_SHIFT),
 					       run->pages - queued,
@@ -875,6 +912,34 @@ bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool wr
 		      hosted_page_elsewhere(page_to_virt(page));
 	}
 	local_irq_restore(flags);
+	return has;
+}
+
+bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long flags, name, from, at = 0;
+	struct mm_struct *mm = vma->vm_mm;
+	bool file = false, has = false;
+	pmd_t *pmd;
+
+	/* The processor of an ARM64 host has to see code anew, which the kernel's process does. */
+	if (userfaultfd_armed(vma) || (IS_ENABLED(CONFIG_HOSTED_ARM64) && (vma->vm_flags & VM_EXEC)))
+		return false;
+	/* As in hosted_space_has(). */
+	local_irq_save(flags);
+	pmd = table_of(mm, address);
+	if (pmd && !pmd_leaf(pmdp_get_lockless(pmd))) {
+		pte_t entry = entry_of(pmd, address);
+
+		at = pte_pfn(entry) << PAGE_SHIFT;
+		if (unused(entry) && pte_present(entry)) {
+			file = at >= hosted_host->memory_size;
+			has = !file && !(pte_write(entry) && pte_dirty(entry)) && in_kernels(at);
+		}
+	}
+	local_irq_restore(flags);
+	if (file)
+		has = hosted_place_file(at, &name, &from) && hosted_queue_has_file(mm, name);
 	return has;
 }
 

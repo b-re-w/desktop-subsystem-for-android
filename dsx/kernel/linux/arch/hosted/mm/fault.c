@@ -94,7 +94,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			break;
 		/* To leave now has nobody wait for what the fault holds, and no part of it is done twice. */
 		fresh = own && (brings_new_page(vma, address, access) ||
-				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE));
+				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE) ||
+				(!(access & HOSTED_ACCESS_WRITE) && hosted_space_inherited(vma, address)));
 		if (own && hosted_is_inside() && !fresh) {
 			enum hosted_file_touch how = HOSTED_FILE_NONE;
 
