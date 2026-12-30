@@ -1472,17 +1472,19 @@ struct hosted_host {
 	unsigned long memory_waits;
 	unsigned long (*memory_aside)(unsigned long *calls, unsigned long count, unsigned long *done, unsigned long task);
 	/*
-	 * 1 where the thread of a program that sleeps in its compartment may wait there in the place of its processor. In
-	 * the words of timer_asks where a processor says that it sleeps it writes 2 then, and who rings that thread writes 3.
-	 * hosted_ring takes as many numbers more, for the threads that carry the processors, and one behind those for
-	 * who keeps the timers' time: with a time in a word of timer_asks that is before the first word's.
+	 * Not 0 where the thread of a program that sleeps in its compartment may wait there in the place of its processor.
+	 * In the words of timer_asks where a processor says that it sleeps it writes 2 then, and who rings that thread
+	 * writes 3. What hosted_ring takes for that is in the processor's last word there, where the host writes it: a
+	 * thread that waited so before may still take a ring, and the next one has another number then. With 0 none is to
+	 * wait so for now. What `carries` is itself hosted_ring takes for who keeps the timers' time: with a time in a word
+	 * of timer_asks that is before the first word's.
 	 */
 	unsigned long carries;
 	/*
-	 * Rings the program's thread that carries `processor`, for a wake that the kernel's process makes: hosted_ring
-	 * does the same in a compartment.
+	 * Rings the program's thread that carries a processor, for a wake that the kernel's process makes: hosted_ring does
+	 * the same in a compartment, with the same `number`.
 	 */
-	void (*carrier_ring)(unsigned long processor);
+	void (*carrier_ring)(unsigned long number);
 	/*
 	 * 1 where a thread that is about to sleep in its processor's place may be left to ring another one as it does:
 	 * the number to ring, plus 1, is above the lower 32 bits of the word that says what it waits on.
