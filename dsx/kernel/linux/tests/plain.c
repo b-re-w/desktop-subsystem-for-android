@@ -320,7 +320,8 @@ static char filled(long at)
 /*
  * Makes a file such as a linker is given, with a table that writes to `count` of the pages, in no order that the
  * pages have, a few times to each and now and then to one of before. With `packed` the table is one of words with
- * bits (DT_RELR), and in the pages' order, as such are. Without `known` its headers are none.
+ * bits (DT_RELR), and in the pages' order, as such are: with 2 it is named as Android's older libraries do. Without
+ * `known` its headers are none.
  */
 static long make_loaded(const char *path, long count, int packed, int known)
 {
@@ -369,9 +370,9 @@ static long make_loaded(const char *path, long count, int packed, int known)
 	words[23] = words[24] = 1024;
 	words[26] = words[27] = 3 * 16;
 	/* Its tags. */
-	words[128] = packed ? 36 : 7;
+	words[128] = packed == 2 ? 0x6fffe000 : packed ? 36 : 7;
 	words[129] = TABLE;
-	words[130] = packed ? 35 : 8;
+	words[130] = packed == 2 ? 0x6fffe001 : packed ? 35 : 8;
 	words[131] = (word)entries * (packed ? 8 : 24);
 	GIVES(call(PWRITE, file, (long)words, PAGE, 0, 0, 0), PAGE);
 	GIVES(call(PWRITE, file, (long)table, sizeof(table), TABLE, 0, 0), sizeof(table));
@@ -462,6 +463,76 @@ static long loads(long file, long count, int packed, long *early)
 	return took;
 }
 
+enum { ODD_LENGTH, LONGER_THAN_THE_FILE, ELSEWHERE, NO_BITS, PAST_THE_END, WILD_PLACES, WILD_PARTS, IN_ITSELF, WRONGS };
+
+/*
+ * nfr4_a_wrong_table_has_no_page_copied: what a file says of its table is wrong in one way, or the table has no end or
+ * leads out of the file. The program writes to 40 pages, finds there what it has to, and has no other copied.
+ */
+static void is_misled(unsigned int wrong)
+{
+	static unsigned char wrote[LOADED];
+	static word words[TABLE_PAGES * PAGE / 8] __attribute__((aligned(4096)));
+	const word full = TABLE_PAGES * PAGE, count = sizeof(words) / sizeof(*words);
+	word tags[6] = { 36, TABLE, 35, full, 0, 0 }, at, wild[2] = { 0x7ffffffffffff000UL, ~0UL };
+	long file = make_loaded("/data/loaded", 40, 1, 1), page, byte, beyond, pagemap;
+	char *base, *part;
+
+	if (wrong == ODD_LENGTH)
+		tags[3] = full - 3;
+	if (wrong == LONGER_THAN_THE_FILE)
+		tags[3] = 1UL << 27;
+	if (wrong == ELSEWHERE)
+		tags[1] = 0xfffffffffffff000UL;
+	if (wrong == IN_ITSELF)
+		tags[1] = PART;
+	if (wrong == NO_BITS || wrong == PAST_THE_END) {
+		for (at = 0; at < count; at++)
+			words[at] = wrong == NO_BITS ? 1 : ~0UL;
+		/* The page that is written to first, from which each word leads further away. */
+		if (wrong == PAST_THE_END)
+			words[0] = PART + (LOADED - 1) * PAGE;
+		GIVES(call(PWRITE, file, (long)words, sizeof(words), TABLE, 0, 0), sizeof(words));
+	}
+	if (wrong == WILD_PLACES) {
+		tags[0] = 7;
+		tags[2] = 8;
+		tags[3] = full / 24 * 24;
+		memset(table, 0, sizeof(table));
+		for (at = 0; at < ENTRIES; at++)
+			table[at] = (struct entry){ at ? ~0UL << 40 | at << 12 : PART + (LOADED - 1) * PAGE, 8, 0 };
+		GIVES(call(PWRITE, file, (long)table, sizeof(table), TABLE, 0, 0), sizeof(table));
+	}
+	GIVES(call(PWRITE, file, (long)tags, sizeof(tags), 1024, 0, 0), sizeof(tags));
+	/* p_vaddr and p_memsz of the second part: together more than there are addresses. */
+	if (wrong == WILD_PARTS) {
+		GIVES(call(PWRITE, file, (long)&wild[0], 8, 17 * 8, 0, 0), 8);
+		GIVES(call(PWRITE, file, (long)&wild[1], 8, 20 * 8, 0, 0), 8);
+	}
+	base = (char *)MUST(call(MMAP, 0, LOADED_LENGTH, 1, PRIVATE, file, 0));
+	part = base + PART;
+	GIVES(call(MMAP, (long)part, LOADED * PAGE, 3, PRIVATE | 16, file, PART), (long)part);
+	memset(wrote, 0, sizeof(wrote));
+	for (page = LOADED - 1; page > LOADED - 1 - 40 * 7; page -= 7) {
+		*(volatile word *)(part + page * PAGE + 8) = (word)page;
+		wrote[page] = 1;
+	}
+	pagemap = MUST(open_file("/proc/self/pagemap", 0));
+	GIVES(copied_pages(pagemap, part, wrote, &beyond), 40);
+	GIVES(beyond, 0);
+	for (page = 0; page < LOADED; page++)
+		for (byte = 0; byte < PAGE; byte++) {
+			if (wrote[page] && byte >= 8 && byte < 16)
+				continue;
+			CHECK(part[page * PAGE + byte] == filled(PART + page * PAGE + byte));
+		}
+	for (page = LOADED - 1; page > LOADED - 1 - 40 * 7; page -= 7)
+		CHECK(*(volatile word *)(part + page * PAGE + 8) == (word)page);
+	close_file(pagemap);
+	close_file(file);
+	MUST(call(MUNMAP, (long)base, LOADED_LENGTH, 0, 0, 0, 0));
+}
+
 /*
  * nfr4_the_pages_that_a_linker_writes_come_before_it_writes_there: with a table that the kernel knows, pages are
  * there before they are written, and none that is not written. A file without one has a page copied for each write.
@@ -470,17 +541,19 @@ static void is_loaded(void)
 {
 	static const long counts[] = { 12, 80, 320, LOADED };
 	unsigned int which;
-	long early, file, took[3];
+	long early, file, took[4];
 
 	MUST(call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0));
 	for (which = 0; which < sizeof(counts) / sizeof(*counts); which++) {
 		long count = counts[which], turn;
 
-		for (turn = 0; turn < 3; turn++) {
-			/* Without a table, with one, and with a packed one. */
-			file = make_loaded("/data/loaded", count, turn == 2, turn);
-			took[turn] = loads(file, count, turn == 2, &early);
-			took[turn] = loads(file, count, turn == 2, &early);
+		for (turn = 0; turn < 4; turn++) {
+			int packed = turn < 2 ? 0 : (int)turn - 1;
+
+			/* Without a table, with one, with a packed one, and with one that has Android's number. */
+			file = make_loaded("/data/loaded", count, packed, turn != 0);
+			took[turn] = loads(file, count, packed, &early);
+			took[turn] = loads(file, count, packed, &early);
 			if (!turn)
 				GIVES(early, 0);
 			else
@@ -490,9 +563,12 @@ static void is_loaded(void)
 		say_number("plain: a linker writes to ", count);
 		say_number(" pages of a file in ", took[0]);
 		say_number(" us where the kernel knows no table, in ", took[1]);
-		say_number(" us with one, and in ", took[2]);
-		say(" us with a packed one\n");
+		say_number(" us with one, in ", took[2]);
+		say_number(" us with a packed one, and in ", took[3]);
+		say(" us with Android's\n");
 	}
+	for (which = 0; which < WRONGS; which++)
+		is_misled(which);
 	MUST(call(UNLINKAT, AT_CWD, (long)"/data/loaded", 0, 0, 0, 0));
 	MUST(call(UMOUNT, (long)"/proc", 0, 0, 0, 0, 0));
 }

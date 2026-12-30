@@ -18,6 +18,8 @@
  *
  * Two kinds of tables are known: one entry of 24 bytes for each place (DT_RELA), and words with a bit for each place
  * (DT_RELR). A linker goes through the second one first, and one that does it the other way round is followed too.
+ * Android had the second one before it had a number of its own, and what still has to run there says it by the older
+ * number (DT_ANDROID_RELR): the words are the same.
  */
 
 #include <linux/atomic.h>
@@ -54,6 +56,8 @@
 #define DT_RELRSZ	35
 #define DT_RELR		36
 #endif
+#define DT_ANDROID_RELR		0x6fffe000
+#define DT_ANDROID_RELRSZ	0x6fffe001
 
 /* Where the linker is in a table: what is before was written, as far as is known. */
 struct place {
@@ -214,9 +218,9 @@ static void tables(struct hosted_links *links, unsigned long at, unsigned long c
 			return;
 		if (tag.d_tag == DT_NULL)
 			break;
-		if (tag.d_tag == DT_RELR)
+		if (tag.d_tag == DT_RELR || tag.d_tag == DT_ANDROID_RELR)
 			packed = tag.d_un.d_ptr;
-		else if (tag.d_tag == DT_RELRSZ)
+		else if (tag.d_tag == DT_RELRSZ || tag.d_tag == DT_ANDROID_RELRSZ)
 			packed_length = tag.d_un.d_val;
 		else if (tag.d_tag == DT_RELA)
 			plain = tag.d_un.d_ptr;
