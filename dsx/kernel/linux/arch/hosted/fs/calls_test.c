@@ -40,6 +40,7 @@
 
 #include <linux/atomic.h>
 #include <linux/fs.h>
+#include <linux/hash.h>
 #include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/ktime.h>
@@ -217,9 +218,70 @@ static void count_written(unsigned long open)
 		xa_store(&written_files, open, xa_mk_value(1), GFP_NOFS | __GFP_NOFAIL);
 }
 
+/*
+ * The pages that read() had the host read last, each at the place that its number gives it: another page of that
+ * place takes it. 768 KiB, of a kernel that is made to be measured alone.
+ */
+#define PLACES		(1U << 15)
+
+static struct {
+	u64 page;
+	u64 when;
+	pid_t program;
+} last_read[PLACES];
+static DEFINE_SPINLOCK(last_lock);
+
+/* Reads of up to 4 pages, and longer ones. */
+enum { SHORT, LONG, LENGTHS };
+/* A page that the same program had read up to a second, ten and a hundred before, or longer ago; one of another. */
+enum { SECOND, TEN, HUNDRED, LONGER, OTHERS, AGES };
+
+static struct counted reads_of[LENGTHS];
+static atomic64_t pages_of[LENGTHS], again[LENGTHS][AGES];
+
+void data_test_reads(unsigned long ino, unsigned long index, unsigned int count, u64 began)
+{
+	int length = count > 4 ? LONG : SHORT;
+	u64 now = hosted_spent_now();
+	unsigned int at;
+
+	atomic64_inc(&reads_of[length].times);
+	atomic64_add(now - began, &reads_of[length].took);
+	atomic64_add(count, &pages_of[length]);
+	for (at = 0; at < count; at++) {
+		/* No file is so long that this names two of its pages alike, or two files' as long as those are few. */
+		u64 page = ((u64)ino << 32 | (u32)(index + at)) + 1, ago;
+		u32 place = hash_64(page, ilog2(PLACES));
+		int age = -1;
+
+		spin_lock(&last_lock);
+		if (last_read[place].page == page) {
+			ago = (now - last_read[place].when) / NSEC_PER_SEC;
+			if (last_read[place].program != task_tgid_nr(current))
+				age = OTHERS;
+			else
+				age = ago < 1 ? SECOND : ago < 10 ? TEN : ago < 100 ? HUNDRED : LONGER;
+		}
+		last_read[place].page = page;
+		last_read[place].when = now;
+		last_read[place].program = task_tgid_nr(current);
+		spin_unlock(&last_lock);
+		if (age >= 0)
+			atomic64_inc(&again[length][age]);
+	}
+}
+
 void data_test_say(void)
 {
 	unsigned int what;
+
+	for (what = 0; what < LENGTHS; what++)
+		pr_info("hosted_spent: read() of files of /data, %s: %lld times in %lld us, %lld pages; read before by the same program within 1 s %lld, 10 s %lld, 100 s %lld, longer ago %lld, and by another %lld\n",
+			what == SHORT ? "up to 4 pages" : "more",
+			atomic64_read(&reads_of[what].times), atomic64_read(&reads_of[what].took) / NSEC_PER_USEC,
+			atomic64_read(&pages_of[what]), atomic64_read(&again[what][SECOND]),
+			atomic64_read(&again[what][TEN]), atomic64_read(&again[what][HUNDRED]),
+			atomic64_read(&again[what][LONGER]), atomic64_read(&again[what][OTHERS]));
 
 	for (what = 0; what < SINCE_START; what++)
 		pr_info("hosted_spent: the host's files %s: %lld in %lld us, %lld us at most\n", since_start[what],
