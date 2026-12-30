@@ -194,6 +194,9 @@ pub struct Counts {
     pub wrong: u64,
     /// Those the kernel had begun already.
     pub begun: u64,
+    /// How many children waited until the process of the one before had emptied itself, and how many
+    /// microseconds together.
+    pub waited: (u64, u64),
 }
 
 struct State<W> {
@@ -618,6 +621,7 @@ impl<W: Send + 'static> Ahead<W> {
     /// one that is not done yet. `None` when one is to be made now.
     pub fn take(&self, space: u64, program: Option<&Arc<Running>>) -> Option<W> {
         let mut state = self.state();
+        let mut waited = None;
         loop {
             let at = (state.ones.iter()).position(|one| one.whom == For::Space(space))?;
             let waits = match state.ones[at].stage {
@@ -626,9 +630,16 @@ impl<W: Send + 'static> Ahead<W> {
                 Stage::Emptying(_, process) => Some(Some(noted(process, Wait::Empty))),
                 _ => None,
             };
+            if let Some(Some(_)) = &waits {
+                waited.get_or_insert_with(Instant::now);
+            }
             if let Some(_waits) = waits {
                 state = (self.changed.wait(state)).unwrap_or_else(PoisonError::into_inner);
                 continue;
+            }
+            if let Some(since) = waited {
+                state.counts.waited.0 += 1;
+                state.counts.waited.1 += since.elapsed().as_micros() as u64;
             }
             let one = state.ones.swap_remove(at);
             let same = one.program.as_ref().map(Arc::as_ptr) == program.map(Arc::as_ptr);

@@ -2480,13 +2480,15 @@ impl<H: Host> Guests<H> {
         let table = table.unwrap_or_default();
         eprintln!(
             "{said}{table}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
-             them",
+             them; {} children waited {} us for the one before to be gone from theirs",
             self.reached.say(),
             self.bursts.say(),
             counts.made,
             counts.used,
             counts.wrong,
-            counts.begun
+            counts.begun,
+            counts.waited.0,
+            counts.waited.1
         );
     }
 
