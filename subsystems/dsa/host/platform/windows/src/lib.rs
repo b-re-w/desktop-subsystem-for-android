@@ -111,6 +111,8 @@ pub mod jump_list;
 pub mod kernel_process;
 #[cfg(windows)]
 pub mod machine_user_folder;
+#[cfg(windows)]
+pub mod memory_steps;
 pub mod monitors;
 pub mod org_policy;
 pub use dsa_host_windows_base::paths;

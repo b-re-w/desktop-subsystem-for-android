@@ -1108,6 +1108,15 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
 /// [`serve`] once the process is set up.
 fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
+    let steps = {
+        let build = build.to_string();
+        crate::memory_steps::MemorySteps::wanted(move |line| eprintln!("{build}: {line}"))
+    };
+    let after = |step: &str| {
+        if let Some(steps) = &steps {
+            steps.after(step);
+        }
+    };
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
     eprintln!(
@@ -1190,6 +1199,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     }) {
         eprintln!("{build}: {line}");
     }
+    after("the settings, the images' folder and the hypervisor");
     let image_updates_available = updates.is_some() && config.image_updates_available();
     let kernel_disks = start_kernel_disks(&config, updates.as_ref(), build);
     // The system disk of a new image is made as soon as the image is there, in the background,
@@ -1212,6 +1222,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             eprintln!("{build}: starting the update check failed: {error}");
         }
     }
+    after("the disks and the update check");
     let program = match config.program_settings(crate::VERSION) {
         Ok(program) => program,
         Err(error) => {
@@ -1272,6 +1283,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             power.host_clock_changed(before, after);
         });
     }
+    after("the computer's power");
     let identity_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     let translator_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     let factory_config = config.clone();
@@ -1424,6 +1436,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             Arc::new(move |line: &str| eprintln!("{build}: {line}")),
         )
     };
+    after("the users' files in the file explorer");
     if !beside_installation {
         take_old_trace_markers(&config, &*store, build);
         move_user_disks(&config, build);
@@ -1560,6 +1573,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         }
     }
     let service = Arc::new(service);
+    after("the rest of the service");
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
