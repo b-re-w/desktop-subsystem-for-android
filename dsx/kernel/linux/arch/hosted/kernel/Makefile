@@ -10,6 +10,10 @@ obj-$(CONFIG_HOSTED_TEST_APART) += apart_test.o
 obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o waits.o
 obj-$(CONFIG_HOSTED_TEST_ANSWERS) += answers.o
 obj-$(CONFIG_TTY) += console.o
+# The host's serial ports. Linux's own drivers have these terminals where the kernel has USB.
+ifeq ($(CONFIG_TTY)$(CONFIG_NET)$(CONFIG_USB),yy)
+obj-y += serial.o
+endif
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_HOSTED_LOCK_WAIT) += lock_wait.o
 obj-$(CONFIG_HOSTED_TEST_LOCK_WAIT) += lock_wait_test.o

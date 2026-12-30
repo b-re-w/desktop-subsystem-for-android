@@ -1090,7 +1090,7 @@ static const struct file_operations link_file_ops = {
  * The programs of the host only the kernel itself connects to: the guest's programs reach them
  * through a device of the kernel's own, so they get none here.
  */
-static const char *const kernel_links[] = { HOSTED_GRAPHICS_MEMORY_LINK };
+static const char *const kernel_links[] = { HOSTED_GRAPHICS_MEMORY_LINK, HOSTED_SERIAL_LINK };
 
 static bool hosted_link_is_kernels(const char *name, unsigned long length)
 {
