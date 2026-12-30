@@ -13,7 +13,7 @@ struct task_struct;
 static inline bool hosted_in_front(unsigned long state)
 {
 	return state == HOSTED_STATE_FRONT || state == HOSTED_STATE_NOTICED ||
-	       state == HOSTED_STATE_UNSEEN;
+	       state == HOSTED_STATE_UNSEEN || state == HOSTED_STATE_SOUND;
 }
 
 /* Tells the host what the guest thinks of the process of an address space (mm/state.c). */

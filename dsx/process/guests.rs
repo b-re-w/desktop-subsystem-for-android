@@ -2853,17 +2853,21 @@ impl<H: Host> Guests<H> {
             }
             // Asked for each: the user may have started something meanwhile.
             let sounds = dsx_hal::audio::plays();
-            let guest = {
+            let in_use = dsx_hal::audio::in_use();
+            let (guest, carries) = {
                 let space = locked(&space);
                 let known = match says {
                     true => cold::Known::Said(space.state),
                     false => cold::Known::Ran(!still.contains(&number)),
                 };
-                (space.guest.clone()).filter(|_| cold::may_go(known, sounds))
+                let guest = (space.guest.clone()).filter(|_| cold::may_go(known, sounds, in_use));
+                (guest, known == cold::Known::Said(State::Sound))
             };
             let Some(guest) = guest else {
                 continue;
             };
+            // A sound that begins meanwhile needs the rest of what carries it at once.
+            let goes_on = || goes_on() && !(carries && dsx_hal::audio::in_use());
             match guest.put_away(&goes_on) {
                 Ok((bytes, whole)) => cold.tally.went(number, bytes, whole),
                 Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {
@@ -8028,6 +8032,7 @@ mod tests {
             State::Front,
             State::Noticed,
             State::Unseen,
+            State::Sound,
             State::Background,
             State::Cached,
         ];
@@ -8048,9 +8053,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         guests.put_away(1);
-        assert_eq!(left(), [20; 5], "the user opened an app meanwhile");
+        assert_eq!(left(), [20; 6], "the user opened an app meanwhile");
         guests.put_away(0);
-        assert_eq!(left(), [20, 20, 0, 0, 0]);
+        assert_eq!(left(), [20, 20, 0, 0, 0, 0]);
     }
 
     /// Android's screen goes off some seconds before it dozes, and it works for that in between.
