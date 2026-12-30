@@ -89,6 +89,7 @@ static DEFINE_PER_CPU(u64, touched[HOSTED_SPENT_TOUCHES]);
 /* How many touches of files had pages further on mapped with them, and how many KiB. */
 static DEFINE_PER_CPU(u64, further_times);
 static DEFINE_PER_CPU(u64, further_kib);
+static DEFINE_PER_CPU(u64, file_touches[HOSTED_FILE_TOUCHES]);
 static DEFINE_PER_CPU(struct did, ciphered[HOSTED_SPENT_CIPHERS]);
 static DEFINE_PER_CPU(struct did, compared);
 
@@ -200,6 +201,25 @@ void hosted_spent_further(unsigned long bytes)
 		return;
 	this_cpu_inc(further_times);
 	this_cpu_add(further_kib, bytes >> 10);
+}
+
+void hosted_spent_file(enum hosted_file_touch how)
+{
+	if (how < HOSTED_FILE_TOUCHES)
+		this_cpu_inc(file_touches[how]);
+}
+
+static void say_file_touches(void)
+{
+	u64 all[HOSTED_FILE_TOUCHES] = {};
+	unsigned int which, cpu;
+
+	for_each_possible_cpu(cpu)
+		for (which = 0; which < HOSTED_FILE_TOUCHES; which++)
+			all[which] += READ_ONCE(per_cpu(file_touches[which], cpu));
+	pr_info("hosted_spent: touched in a compartment, of files that are only read: %llu ended there, %llu left as no program had the page before, %llu as the process had no handle of the file, %llu for something else\n",
+		all[HOSTED_FILE_DONE], all[HOSTED_FILE_FIRST], all[HOSTED_FILE_NO_HANDLE],
+		all[HOSTED_FILE_REST]);
 }
 
 static void say_touched(char *line)
@@ -902,6 +922,7 @@ void hosted_spent_say(void)
 	}
 	pr_info("hosted_spent: %u more calls took %llu us of %llu us\n", little, us(rest), us(whole));
 	say_touched(line);
+	say_file_touches();
 	say_queued(line);
 	kfree(line);
 	say_inside();

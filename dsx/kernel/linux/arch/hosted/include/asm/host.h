@@ -536,6 +536,16 @@ void hosted_pieces_interrupt(void);
 void hosted_pieces_exit(struct mm_struct *mm);
 void hosted_goes_interrupt(void);
 /*
+ * Which file the host shows at `at`, behind the kernel's memory, by what the kernel called it (file_show), and which
+ * of its bytes. False when that is not known. The caller has a page of it.
+ */
+bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from);
+/*
+ * The page `index` of a file that uses the host's own pages (DAX), if some program had it already, or NULL. It stays
+ * as long as the caller has the lock of `mapping` by which none is taken away.
+ */
+struct page *hosted_file_page(struct address_space *mapping, pgoff_t index);
+/*
  * Nobody looks at the guest any more: the pieces go of files of the host that no program has a page of, and the
  * records of their pages. Says how many went. May wait.
  */
@@ -564,6 +574,16 @@ static inline void hosted_pieces_exit(struct mm_struct *mm)
 
 static inline void hosted_goes_interrupt(void)
 {
+}
+
+static inline bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from)
+{
+	return false;
+}
+
+static inline struct page *hosted_file_page(struct address_space *mapping, pgoff_t index)
+{
+	return NULL;
 }
 
 static inline unsigned long hosted_pieces_rest(void)

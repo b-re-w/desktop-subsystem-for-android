@@ -1135,6 +1135,11 @@ struct Space<H: Host> {
     gate: Arc<Mutex<()>>,
     /// The files whose pages the process may have: the handle here, and the process's own.
     files: BTreeMap<(u32, bool), u32>,
+    /// Those of them that it reads, by the kernel's names, for the kernel's code in its compartment to attach
+    /// pages of ([`Changes::names_files`]).
+    named: Vec<(u64, u32)>,
+    /// Whether the queue says so already.
+    names_told: bool,
     /// The first late change waits for the process to take the files it was given before
     /// ([`Process::give_file`]).
     files_full: bool,
@@ -4451,6 +4456,8 @@ impl<H: Host> Space<H> {
             passing: false,
             gate: Arc::default(),
             files: BTreeMap::new(),
+            named: Vec::new(),
+            names_told: true,
             files_full: false,
             host_at: None,
             keeps_thread: false,
@@ -4501,6 +4508,10 @@ impl<H: Host> Space<H> {
             false => Opens::No,
             true => self.offers(base),
         };
+        if !std::mem::replace(&mut self.names_told, true) {
+            // SAFETY: as above.
+            unsafe { Changes::names_files(base, &self.named) };
+        }
         // SAFETY: as above.
         unsafe { Changes::open(base, open) };
         drop(turn);
@@ -4817,10 +4828,17 @@ impl<H: Host> Space<H> {
             return Ok(None);
         };
         let write = access.write && process.files_say_who_writes();
+        let name = (!write).then(|| self.memory.name_of(file)).flatten();
         let file = match self.files.entry((file, write)) {
             Entry::Occupied(given) => *given.get(),
             Entry::Vacant(place) => match process.give_file(file, write) {
-                Ok(theirs) => *place.insert(theirs),
+                Ok(theirs) => {
+                    place.insert(theirs);
+                    if let Some(name) = name {
+                        self.names_file(name, theirs);
+                    }
+                    theirs
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     return Err(FilesFull)
                 }
@@ -4835,6 +4853,31 @@ impl<H: Host> Space<H> {
             at,
             access,
         }))
+    }
+
+    /// The kernel's code in the process's compartment may attach pages of the file that the kernel calls
+    /// `name`, which is `theirs` to the process, from the next turn on. Of a file that grew the process has
+    /// more than one handle, each for what the file had then: that code goes by none of them.
+    fn names_file(&mut self, name: u64, theirs: u32) {
+        self.names_told = false;
+        match self.named.iter().position(|(other, _)| *other == name) {
+            Some(known) => self.named[known].1 = 0,
+            None if self.named.len() < dsx_memory::QUEUE_FILES => self.named.push((name, theirs)),
+            None => {}
+        }
+    }
+
+    /// Takes the file out of those that the process was given. Its handles there, of what it reads and of what
+    /// it writes. The kernel's code queues no page of it once this returned.
+    fn forgets_file(&mut self, file: u32) -> [Option<u32>; 2] {
+        let theirs = [false, true].map(|write| self.files.remove(&(file, write)));
+        let known = self.named.len();
+        self.named.retain(|(_, handle)| Some(*handle) != theirs[0]);
+        if self.named.len() != known {
+            self.names_told = false;
+            self.in_turn(|_| ());
+        }
+        theirs
     }
 
     /// The process, for something that may still ask it when its program ended ([`Space::outlived`]).
@@ -6180,7 +6223,7 @@ impl<H: Host> Spaces for Guests<H> {
         let had: Vec<_> = (spaces.into_iter())
             .filter_map(|(number, space)| {
                 let mut space = locked(&space);
-                let theirs = [false, true].map(|write| space.files.remove(&(file, write)));
+                let theirs = space.forgets_file(file);
                 theirs.iter().any(Option::is_some).then_some(())?;
                 Some((number, space.guest.clone()?, theirs))
             })
@@ -6314,6 +6357,8 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let homed = self.adopt(to, &mut next, claim.as_ref());
         next.files = std::mem::take(&mut old.files);
+        next.named = std::mem::take(&mut old.named);
+        next.names_told = false;
         if let Some((space, _)) = self.held().threads.get_mut(&thread) {
             *space = to;
         }
@@ -8905,6 +8950,32 @@ mod tests {
         space.passing = true;
         space.change(Change::Unmap { guest: 0, pages: 1 });
         assert_eq!(said(), 0);
+    }
+
+    /// The kernel's code in the compartment hears of a file that the process has a handle of, and no more of one
+    /// that the process is about to lose.
+    #[test]
+    fn x_fr33_the_kernels_code_hears_which_files_the_process_has() {
+        let (mut space, _guest) = space_with_pieces();
+        space.inside = true;
+        space.queue = Some(space.new_queue());
+        let first = space.memory.address(10 * 8).cast::<AtomicU64>();
+        let said = |file: usize| {
+            // SAFETY: the words behind the first ten of the queue, which is in the pool's first page.
+            let words = unsafe { [&*first.add(2 * file), &*first.add(2 * file + 1)] };
+            words.map(|word| word.load(Ordering::Acquire))
+        };
+        space.files = [((FILE, false), TO_READ), ((FILE + 1, false), 30)].into();
+        space.names_file(5, TO_READ);
+        space.names_file(6, 30);
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!([said(0), said(1)], [[5, TO_READ.into()], [6, 30]]);
+        assert_eq!(space.forgets_file(FILE), [Some(TO_READ), None]);
+        assert_eq!([said(0), said(1)], [[6, 30], [0, 0]]);
+        // The file grew, and the process has another handle for what it has now.
+        space.names_file(6, 31);
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!(said(0)[1], 0, "neither is for all of the file");
     }
 
     /// Where processes keep their own pages in slots, the kernel's code in the compartment takes those that

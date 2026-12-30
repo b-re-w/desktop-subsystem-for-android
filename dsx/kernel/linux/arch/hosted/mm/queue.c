@@ -9,6 +9,7 @@
 #include <linux/irqflags.h>
 #include <linux/mm_types.h>
 #include <linux/sched.h>
+#include <linux/sizes.h>
 #include <linux/spinlock.h>
 
 #include <asm/barrier.h>
@@ -231,6 +232,50 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 		WRITE_ONCE(door->owes, 1);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) &&
+	       hosted_queue_handle(queue, name);
+}
+
+unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest, unsigned long pages,
+				unsigned long at, unsigned int access)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long done = 0;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || (access & HOSTED_ACCESS_WRITE) ||
+	    !READ_ONCE(queue->open))
+		return 0;
+	while (done < pages) {
+		unsigned long here = at + (done << PAGE_SHIFT), name, from, next, further, flags;
+		/* To the end of what the host shows with it. */
+		unsigned long many = min(pages - done, (SZ_64K - here % SZ_64K) >> PAGE_SHIFT);
+		bool queued;
+
+		if (!hosted_place_file(here, &name, &from))
+			break;
+		/* Pieces of a file that lie side by side here may be far apart in it. */
+		while (done + many < pages &&
+		       hosted_place_file(here + (many << PAGE_SHIFT), &next, &further) &&
+		       next == name && further == from + (many << PAGE_SHIFT))
+			many += min(pages - done - many, SZ_64K >> PAGE_SHIFT);
+		local_irq_save(flags);
+		WRITE_ONCE(door->turn, 1);
+		queued = hosted_queue_of_file(queue, name, guest + (done << PAGE_SHIFT), many, from, access);
+		WRITE_ONCE(door->turn, 0);
+		local_irq_restore(flags);
+		if (!queued)
+			break;
+		done += many;
+	}
 	return done;
 }
 

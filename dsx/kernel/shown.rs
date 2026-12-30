@@ -63,7 +63,7 @@ impl Shown {
             Some(place) => Ok(place),
             None => FileMemory::of(file, write).map(|memory| {
                 held.push(Held {
-                    memory: Arc::new(memory),
+                    memory: Arc::new(memory.named(name)),
                     pieces: 0,
                 });
                 held.len() - 1

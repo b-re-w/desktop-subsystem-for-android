@@ -135,6 +135,9 @@ struct hosted_change {
 	unsigned long flags;
 };
 
+/* A guest's system is in few files. The pages of any other the host has the process get. */
+#define HOSTED_QUEUE_FILES	4
+
 struct hosted_queue {
 	/* How many changes were queued since the queue was made, and how many of them are applied. */
 	unsigned long written;
@@ -168,6 +171,15 @@ struct hosted_queue {
 	 * pages the process is to give back that no thread leaves the compartment for (hosted_queue_gone()).
 	 */
 	unsigned long entered, left, took, owed;
+	/*
+	 * Files of the host's that the process has a handle of, to read them: what the kernel called each as it had
+	 * the host show it (file_show), and the process's handle. A place with no name is free. The host writes them
+	 * with the lock of the queue, and takes one out before the process loses the handle.
+	 */
+	struct hosted_queue_file {
+		unsigned long name;
+		unsigned long handle;
+	} files[HOSTED_QUEUE_FILES];
 	struct hosted_change changes[];
 };
 
@@ -190,6 +202,8 @@ struct hosted_offers {
 
 /* What a change is: pages that the process gets, as asm/host.h has the access. */
 #define HOSTED_CHANGE_MAP	(1UL << 8)
+/* They are a file's, from byte `at` of it on. The process's handle of it is in the upper half. */
+#define HOSTED_CHANGE_FILE	(1UL << 9)
 /* They are the process's own, at this place of its own memory, in pages. */
 #define HOSTED_CHANGE_OWN	(1UL << 10)
 #define HOSTED_CHANGE_SLOT	32
@@ -854,6 +868,39 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
 						 HOSTED_CHANGE_NOTED);
 	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/* The process's handle of the file that the kernel called `name`, or 0. In the lock, or for a guess. */
+HOSTED_STATIC unsigned long hosted_queue_handle(const struct hosted_queue *queue, unsigned long name)
+{
+	unsigned int at;
+
+	for (at = 0; name && at < HOSTED_QUEUE_FILES; at++)
+		if (HOSTED_LOAD(queue->files[at].name) == name)
+			return HOSTED_LOAD(queue->files[at].handle);
+	return 0;
+}
+
+/*
+ * Has the process get the `pages` pages from byte `from` of the file that the kernel called `name` at `guest`, as
+ * `access` says, which is not to write. The process makes the view that they are in, so its thread leaves its
+ * compartment for them, and nobody in the kernel's process is woken. False when the host is to be told.
+ */
+HOSTED_STATIC bool hosted_queue_of_file(struct hosted_queue *queue, unsigned long name, unsigned long guest,
+					unsigned long pages, unsigned long from, unsigned int access)
+{
+	unsigned long written, handle;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	handle = hosted_queue_handle(queue, name);
+	done = handle && hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, guest, pages, from,
+				 access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

@@ -85,6 +85,8 @@ pub struct Pool {
     // By its place in the room, what each piece shows: the file's handle, and where in it the
     // piece begins.
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
+    // What the kernel calls the files in the room that it named, by their handles.
+    names: Mutex<BTreeMap<u32, u64>>,
     // By its place in the pool, what each piece of the kernel's image file shows: the file's
     // handle, and where in it the piece begins ([`Pool::show_code`]).
     code: Mutex<BTreeMap<u64, (u32, u64)>>,
@@ -270,6 +272,7 @@ impl Pool {
             #[cfg(any(windows, target_os = "macos"))]
             reach: len,
             files: Mutex::default(),
+            names: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
             #[cfg(unix)]
@@ -319,6 +322,7 @@ impl Pool {
             len,
             room: 0,
             files: Mutex::default(),
+            names: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
             #[cfg(unix)]
@@ -819,6 +823,9 @@ impl Pool {
         self.host
             .show_file(piece, file.handle(), from, len, write)?;
         files.insert(piece, (file.handle(), from));
+        if file.name() != 0 {
+            self.names().insert(file.handle(), file.name());
+        }
         Ok(len.div_ceil(PAGE) * PAGE)
     }
 
@@ -827,8 +834,22 @@ impl Pool {
     pub fn hide_file(&self, at: u64) -> Result<()> {
         let piece = self.room_piece(at)?;
         let mut files = self.files();
-        files.remove(&piece);
+        if let Some((file, _)) = files.remove(&piece) {
+            if files.values().all(|(other, _)| *other != file) {
+                self.names().remove(&file);
+            }
+        }
         self.host.hide_file(piece)
+    }
+
+    /// What the kernel calls the file whose handle in this process is `file`, some of which is shown in the
+    /// room ([`crate::FileMemory::named`]). `None` for one that it gave no name.
+    pub fn name_of(&self, file: u32) -> Option<u64> {
+        self.names().get(&file).copied()
+    }
+
+    fn names(&self) -> MutexGuard<'_, BTreeMap<u32, u64>> {
+        self.names.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// What is shown at `at`: in the room, the file's handle in this process

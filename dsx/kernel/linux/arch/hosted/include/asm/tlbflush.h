@@ -10,6 +10,8 @@
 
 #include <linux/types.h>
 
+#include <asm/spent.h>
+
 struct hosted_mapped;
 struct hosted_run;
 struct mm_struct;
@@ -78,6 +80,12 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address, bool 
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+/*
+ * In the program's compartment, for a fault that reads or runs such a page: maps and attaches it, with those around
+ * it, when a program had it before. No file system is asked, nor the host. The caller holds the lock of the address
+ * space, and leaves the compartment for the fault unless this says HOSTED_FILE_DONE.
+ */
+enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned long address);
 /*
  * After a fault that read a page of any other file: where the program goes through the file, maps and attaches
  * more of its pages that are in the kernel's cache than the memory manager did.

@@ -515,7 +515,10 @@ static void run_end(struct run *run)
 	run->calls++;
 	run->told += run->access ? run->pages : 0;
 	if (run->access) {
-		queued = hosted_queue_own(run->mm, run->guest, run->pages, run->at, run->access);
+		if (run->at < hosted_host->memory_size)
+			queued = hosted_queue_own(run->mm, run->guest, run->pages, run->at, run->access);
+		else
+			queued = hosted_queue_file(run->mm, run->guest, run->pages, run->at, run->access);
 		if (queued < run->pages)
 			hosted_host->space_map(run->space, run->guest + (queued << PAGE_SHIFT),
 					       run->pages - queued,
@@ -1113,6 +1116,93 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 	hosted_spent_further(start - min(from, start) + max(to, end) - end);
 	sync(mm, min(from, start), max(to, end), HOSTED_SPENT_FAULT, false);
 	return true;
+}
+
+/* Maps the page of the file at `address`, if a program had it before, where nothing is mapped. */
+static enum hosted_file_touch enter_cached(struct vm_area_struct *vma, unsigned long address)
+{
+	struct page *page = hosted_file_page(vma->vm_file->f_mapping, linear_page_index(vma, address));
+	struct vm_fault fault = { .vma = vma, .address = address };
+	vm_fault_t answer;
+
+	if (!page)
+		return HOSTED_FILE_FIRST;
+	/* As the file system's own fault does it (dax_fault_iter()). */
+	folio_ref_inc(page_folio(page));
+	answer = vmf_insert_page_mkwrite(&fault, page, false);
+	folio_put(page_folio(page));
+	return answer == VM_FAULT_NOPAGE ? HOSTED_FILE_DONE : HOSTED_FILE_REST;
+}
+
+/* Maps those from `at` up to `end` that are not mapped, up to one that no program had: where it ends. */
+static unsigned long cached_up(struct vm_area_struct *vma, unsigned long at, unsigned long end)
+{
+	while (at < end && (!hosted_page_none(vma->vm_mm, at) || enter_cached(vma, at) == HOSTED_FILE_DONE))
+		at += PAGE_SIZE;
+	return at;
+}
+
+/* As cached_up(), those before `at` down to `start`. */
+static unsigned long cached_down(struct vm_area_struct *vma, unsigned long at, unsigned long start)
+{
+	while (at > start && (!hosted_page_none(vma->vm_mm, at - PAGE_SIZE) ||
+			      enter_cached(vma, at - PAGE_SIZE) == HOSTED_FILE_DONE))
+		at -= PAGE_SIZE;
+	return at;
+}
+
+/*
+ * The pages of a system's libraries and programs are the host's own, and once a program had one the kernel knows
+ * where it is without the file system: the next program's fault puts that into its tables, and into the queue of what
+ * its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
+ * asked for with the program's rights as it was mapped.
+ *
+ * Whoever takes a page away from a file has the lock of its pages for that (file_leaves() in fs/pieces.c). A piece
+ * that the file has a page of does not go, so nothing else has to be held.
+ */
+enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start, end, low, high, from, to, name, at;
+	struct mm_struct *mm = vma->vm_mm;
+	struct address_space *mapping;
+	enum hosted_file_touch how;
+	struct page *page;
+
+	if (!vma->vm_file || !vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
+		return HOSTED_FILE_NONE;
+	address &= PAGE_MASK;
+	if (userfaultfd_armed(vma) || !hosted_page_none(mm, address))
+		return HOSTED_FILE_REST;
+	mapping = vma->vm_file->f_mapping;
+	if (!filemap_invalidate_trylock_shared(mapping))
+		return HOSTED_FILE_REST;
+	page = hosted_file_page(mapping, linear_page_index(vma, address));
+	if (!page)
+		how = HOSTED_FILE_FIRST;
+	else if (!hosted_place_file(page_to_pfn(page) << PAGE_SHIFT, &name, &at) ||
+		 !hosted_queue_has_file(mm, name))
+		how = HOSTED_FILE_NO_HANDLE;
+	else
+		how = enter_cached(vma, address);
+	if (how != HOSTED_FILE_DONE)
+		goto out;
+	start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	/* Without a gap, so that the host is told of nothing that is not there. */
+	high = cached_up(vma, address + PAGE_SIZE, end);
+	low = cached_down(vma, address, start);
+	if (low == start && high == end) {
+		further(vma, address, &from, &to);
+		if (to > end)
+			high = cached_up(vma, end, to);
+		if (from < start)
+			low = cached_down(vma, start, from);
+		hosted_spent_further(start - low + high - end);
+	}
+	sync(mm, low, high, HOSTED_SPENT_FAULT, false);
+out:
+	filemap_invalidate_unlock_shared(mapping);
+	return how;
 }
 
 /* Has the pages of the file mapped from `start` to `end` that are in the kernel's cache. */
