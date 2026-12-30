@@ -125,7 +125,12 @@ pub struct SpentSince {
     ended: BTreeMap<u32, (u64, Counts)>,
     /// The cycles of all threads on a processor since the first, and of those of processes that ended.
     whole: [u64; 2],
+    /// What was spent until each mark that was only noted, by its name.
+    noted: Vec<(String, Gathered)>,
 }
+
+/// More marks than this are not noted between two that are told of. Each keeps the numbers of every thread.
+const NOTED: usize = 16;
 
 /// What a thread was on a processor for, in cycles.
 fn cycles(counts: &Counts) -> u64 {
@@ -160,15 +165,39 @@ impl SpentSince {
     /// The kernel is asked for the names with nothing held. A processor that lets go of a thread adds what it
     /// spent ([`SpentSince::ended`]). One that waited for that would take no interrupts until the kernel
     /// answered, and the kernel may need that very processor to.
+    ///
+    /// What was noted ([`SpentSince::note`]) comes first, each until its mark, and then the rest until the
+    /// mark `until`, if this is asked at one.
     pub fn say(
         spent: &Mutex<Self>,
+        until: Option<&str>,
         threads: Vec<(u64, u32, Counts)>,
         names: impl FnOnce() -> BTreeMap<u64, (u32, String)>,
     ) -> String {
         let locked = || spent.lock().unwrap_or_else(|held| held.into_inner());
         let gathered = locked().gather(threads);
         let names = names();
-        locked().told(gathered, &names)
+        let mut spent = locked();
+        let mut said = String::new();
+        for (name, gathered) in std::mem::take(&mut spent.noted) {
+            let _ = writeln!(said, "spent: until {name}");
+            said += &spent.told(gathered, &names, false);
+        }
+        if let Some(name) = until {
+            let _ = writeln!(said, "spent: until {name}");
+        }
+        said + &spent.told(gathered, &names, true)
+    }
+
+    /// Keeps what was spent until the mark `name`, to be told of when this is next asked. What is told takes
+    /// long to put together, and the kernel is asked for names: where one mark follows another in a
+    /// tenth of a second, the second would measure that.
+    pub fn note(spent: &Mutex<Self>, name: String, threads: Vec<(u64, u32, Counts)>) {
+        let mut spent = spent.lock().unwrap_or_else(|held| held.into_inner());
+        if spent.noted.len() < NOTED {
+            let gathered = spent.gather(threads);
+            spent.noted.push((name, gathered));
+        }
     }
 
     fn gather(&mut self, threads: Vec<(u64, u32, Counts)>) -> Gathered {
@@ -195,7 +224,14 @@ impl SpentSince {
         }
     }
 
-    fn told(&mut self, gathered: Gathered, names: &BTreeMap<u64, (u32, String)>) -> String {
+    /// `last` is for the one that ends now: what is counted for the whole guest since it was last said goes
+    /// with that.
+    fn told(
+        &mut self,
+        gathered: Gathered,
+        names: &BTreeMap<u64, (u32, String)>,
+        last: bool,
+    ) -> String {
         let Gathered { asked, processes } = gathered;
         let mut processes: Vec<_> = (processes.into_iter())
             .map(|(host, process)| {
@@ -228,13 +264,15 @@ impl SpentSince {
             }
             said.push('\n');
         }
-        let [pages, there] = [&EMPTIED, &THERE].map(|sum| sum.swap(0, Relaxed));
-        let _ = writeln!(
-            said,
-            "spent: {pages} pages of the kernel's memory let go of as their bytes went to a \
-             process, {there} of them there"
-        );
-        said += &crate::spent_running::said();
+        if last {
+            let [pages, there] = [&EMPTIED, &THERE].map(|sum| sum.swap(0, Relaxed));
+            let _ = writeln!(
+                said,
+                "spent: {pages} pages of the kernel's memory let go of as their bytes went to a \
+                 process, {there} of them there"
+            );
+            said += &crate::spent_running::said();
+        }
         // Each of those said its own numbers as it ended.
         let (there, gone): (Vec<_>, Vec<_>) =
             (processes.into_iter()).partition(|(_, process, _)| process.space.is_some());
@@ -628,8 +666,20 @@ const NUMBERS: usize = 8;
 /// What a line of the kernel's messages holds before the name of a mark.
 const MARK: &str = "spent at ";
 
-/// Finds the marks in what the kernel writes: the lines with [`MARK`] in them, whose rest is the
-/// mark's name.
+/// The same for a mark that is only noted.
+const NOTE: &str = "spent noted at ";
+
+/// How far the guest is, by its name for that.
+#[derive(Debug, PartialEq)]
+pub enum Mark {
+    /// What was spent until here is told now, with what was noted before.
+    Told(String),
+    /// It is kept until the next that is told ([`SpentSince::note`]).
+    Noted(String),
+}
+
+/// Finds the marks in what the kernel writes: the lines with [`MARK`] or [`NOTE`] in them, whose rest is
+/// the mark's name.
 #[derive(Default)]
 pub struct Marks {
     /// The line the kernel has not ended yet.
@@ -638,14 +688,16 @@ pub struct Marks {
 
 impl Marks {
     /// The marks of the lines that `text`, the kernel's next bytes, ends.
-    pub fn of(&mut self, text: &[u8]) -> Vec<String> {
+    pub fn of(&mut self, text: &[u8]) -> Vec<Mark> {
         let mut marks = Vec::new();
         for piece in text.split_inclusive(|&byte| byte == b'\n') {
             self.line.extend_from_slice(piece);
             if piece.ends_with(b"\n") {
                 let line = String::from_utf8_lossy(&self.line);
-                if let Some((_, name)) = line.split_once(MARK) {
-                    marks.push(name.trim_end().to_string());
+                if let Some((_, name)) = line.split_once(NOTE) {
+                    marks.push(Mark::Noted(name.trim_end().to_string()));
+                } else if let Some((_, name)) = line.split_once(MARK) {
+                    marks.push(Mark::Told(name.trim_end().to_string()));
                 }
                 self.line.clear();
             }
@@ -1105,7 +1157,7 @@ mod tests {
             channel.call(call(39)).unwrap();
         }
         channel.did(Work::Ran, 2 * LITTLE);
-        let first = SpentSince::say(&since, vec![(5, 1234, channel.counts())], names);
+        let first = SpentSince::say(&since, None, vec![(5, 1234, channel.counts())], names);
         assert!(first.contains("process 42 settings (host 1234)"), "{first}");
         assert!(first.contains("calls 100 "), "{first}");
 
@@ -1143,7 +1195,7 @@ mod tests {
         };
         channel.passed(Why::Touched, passes);
         channel.passed(Why::Touched, passes);
-        let second = SpentSince::say(&since, vec![(5, 1234, channel.counts())], names);
+        let second = SpentSince::say(&since, None, vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
@@ -1201,12 +1253,39 @@ mod tests {
     #[test]
     fn nfr4_the_guest_marks_how_far_its_start_is_in_the_kernels_messages() {
         let mut marks = Marks::default();
-        assert_eq!(marks.of(b"[ 1.5] init: started\n[ 2.0] spent"), [""; 0]);
-        assert_eq!(marks.of(b" at zygote: 13160"), [""; 0]);
+        assert_eq!(marks.of(b"[ 1.5] init: started\n[ 2.0] spent"), []);
+        assert_eq!(marks.of(b" at zygote: 13160"), []);
         assert_eq!(
-            marks.of(b"\r\n[ 3.0] other\n[ 4.0] spent at ready\n[ 5"),
-            ["zygote: 13160", "ready"]
+            marks.of(b"\r\n[ 3.0] other\n[ 4.0] spent at ready\n[ 4.5] spent noted at bound\n[ 5"),
+            [
+                Mark::Told("zygote: 13160".into()),
+                Mark::Told("ready".into()),
+                Mark::Noted("bound".into())
+            ]
         );
+    }
+
+    #[test]
+    fn nfr4_what_was_spent_until_a_noted_mark_is_told_with_the_next_that_is_told() {
+        let channel = channel();
+        let since = Mutex::new(SpentSince::default());
+        let threads = || vec![(5, 1234, channel.counts())];
+        channel.call(call(39)).unwrap();
+        SpentSince::note(&since, "bound".into(), threads());
+        channel.call(call(39)).unwrap();
+        channel.call(call(39)).unwrap();
+        let said = SpentSince::say(&since, Some("drawn"), threads(), names);
+        let (first, second) = said.split_once("spent: until drawn\n").expect(&said);
+        assert!(first.starts_with("spent: until bound\n"), "{first}");
+        assert!(first.contains("calls 1 "), "{first}");
+        assert!(second.contains("calls 2 "), "{second}");
+        // What the whole guest has only one count of goes with the last.
+        assert!(!first.contains("let go of as their bytes"), "{first}");
+        assert!(second.contains("let go of as their bytes"), "{second}");
+        // It is told once.
+        let said = SpentSince::say(&since, None, threads(), names);
+        assert!(!said.contains("spent: until"), "{said}");
+        channel.close();
     }
 
     #[test]
@@ -1220,10 +1299,10 @@ mod tests {
             names()
         };
         let threads = vec![(5, 1234, channel.counts())];
-        let said = SpentSince::say(&since, threads, ended);
+        let said = SpentSince::say(&since, None, threads, ended);
         assert!(said.contains("calls 1 "), "{said}");
         // It is said once, though it ended after it was looked at.
-        let said = SpentSince::say(&since, Vec::new(), names);
+        let said = SpentSince::say(&since, None, Vec::new(), names);
         assert!(!said.contains("calls 1 "), "{said}");
         channel.close();
     }
@@ -1233,11 +1312,11 @@ mod tests {
         let channel = channel();
         let since = Mutex::new(SpentSince::default());
         channel.call(call(39)).unwrap();
-        SpentSince::say(&since, vec![(5, 1234, channel.counts())], names);
+        SpentSince::say(&since, None, vec![(5, 1234, channel.counts())], names);
         channel.call(call(39)).unwrap();
         channel.did(Work::Ran, 2 * LITTLE);
         since.lock().unwrap().ended(1234, &channel.counts());
-        let said = SpentSince::say(&since, Vec::new(), names);
+        let said = SpentSince::say(&since, None, Vec::new(), names);
         assert!(
             said.contains("spent: 1 processes that ended, 1 threads: "),
             "{said}"
@@ -1256,14 +1335,14 @@ mod tests {
         };
         let small = busy(2 * LITTLE);
         let large = (5000, 5000, busy(3000 * LITTLE));
-        let alone = SpentSince::say(&Mutex::default(), vec![large.clone()], names);
+        let alone = SpentSince::say(&Mutex::default(), None, vec![large.clone()], names);
         let mut threads: Vec<_> = (0..3000).map(|n| (n, n as u32, small.clone())).collect();
         threads.push(large);
         let since = Mutex::new(SpentSince::default());
         for host in 6000..6500 {
             since.lock().unwrap().ended(host, &small);
         }
-        let said = SpentSince::say(&since, threads, names);
+        let said = SpentSince::say(&since, None, threads, names);
         assert!(said.contains("spent: 500 processes that ended, 500 threads: "));
         assert!(said.contains("(host 5000)"), "{said}");
         assert!(said.contains("spent: 3000 more processes, each busy less than "));

@@ -23,9 +23,18 @@ EVENTS = """\
 I/boot_progress_start: 13160
 I/wm_activity_launch_time: [0,1,a.home/.H,1553]
 I/wm_boot_animation_done: 44667
-I/wm_create_activity: [0,1,2,a/.B,x,,,0]
-I/wm_create_activity: [0,1,2,a/.C,x,,,0]
-I/wm_activity_launch_time: [0,1,a/.B,300]
+I/am_proc_start: [0,70,10055,a,broadcast,{a/.R}]
+I/wm_create_activity: [0,15,2,a/.B,x,,,0]
+I/wm_create_activity: [0,16,2,a/.C,x,,,0]
+I/am_proc_start: [0,80,10056,b,service,{b/.S}]
+I/am_proc_start: [0,81,10055,a,top-activity,{a/.B}]
+I/am_proc_bound: [0,80,b]
+I/am_proc_bound: [0,81,a]
+I/wm_on_create_called: [9,b.H,performCreate,5]
+I/wm_on_create_called: [15,a.B,performCreate,173]
+I/wm_on_resume_called: [15,a.B,RESUME_ACTIVITY,17]
+I/wm_on_resume_called: [15,a.B,RESUME_ACTIVITY,1]
+I/wm_activity_launch_time: [0,15,a/.B,300]
 I/wm_activity_launch_time: [0,1,a/.C,300]
 """
 
@@ -76,6 +85,19 @@ class BootRecordTests(unittest.TestCase):
                          ["wm_boot_animation_done", "wm_create_activity", "wm_activity_launch_time"])
         # A kernel program made to be tested finds the same ends in the kernel's messages.
         self.assertEqual((self.root / "kmsg").read_text().splitlines()[0], "<0>spent at I/boot_progress_start: 13160")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("awk"), "needs a POSIX shell")
+    def test_nfr4_the_parts_of_the_first_apps_opening_are_noted_and_told_at_its_end(self):
+        self.recorded()
+        # Only the opened app's own, and each once: what a mark costs is not in the next one.
+        self.assertEqual((self.root / "kmsg").read_text().splitlines()[2:], [
+            "<0>spent noted at I/wm_create_activity: [0,15,2,a/.B,x,,,0]",
+            "<0>spent noted at I/am_proc_start: [0,81,10055,a,top-activity,{a/.B}]",
+            "<0>spent noted at I/am_proc_bound: [0,81,a]",
+            "<0>spent noted at I/wm_on_create_called: [15,a.B,performCreate,173]",
+            "<0>spent noted at I/wm_on_resume_called: [15,a.B,RESUME_ACTIVITY,17]",
+            "<0>spent at I/wm_activity_launch_time: [0,15,a/.B,300]",
+        ])
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("awk"), "needs a POSIX shell")
     def test_nfr4_the_tool_reads_what_the_script_writes(self):

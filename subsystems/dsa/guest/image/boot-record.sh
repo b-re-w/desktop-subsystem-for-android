@@ -8,6 +8,11 @@
 # scripts/boot-record.py lays them out. Each end is also a line "spent at <event>" in the
 # kernel's messages, for a kernel program made to be tested; "<0>" shows it at every console level.
 #
+# The parts of the first app's opening follow each other in tenths of a second, and what such a kernel
+# tells at a mark takes longer. So "spent noted at <event>" has it keep its numbers there, and tell them
+# when the app is on the screen: from the app's activity, its process, the process's first word to the
+# system, and the ends of onCreate and onResume.
+#
 # It ends when the first app that starts after the boot animation is on the screen.
 #
 # Its two arguments, the folder of the processes and the kernel's messages, are for its test.
@@ -18,6 +23,7 @@
         boot_progress_pms_system_scan_start boot_progress_pms_data_scan_start \
         boot_progress_pms_scan_end boot_progress_pms_ready boot_progress_ams_ready \
         boot_progress_enable_screen wm_boot_animation_done wm_create_activity \
+        am_proc_start am_proc_bound wm_on_create_called wm_on_resume_called \
         wm_activity_launch_time &
     echo "logcat $!"
     wait
@@ -84,13 +90,30 @@ function record(stage,    line, file, now, n, f, rest, at, name, pid, ran, sys, 
     event = $1
     sub(/^I\//, "", event)
     sub(/ *:$/, "", event)
+    if (event ~ /^(am_proc_|wm_on_)/) {
+        # Of the app that is opened, by the name of its process or the number of its activity.
+        its = event ~ /^am_/ ? index($0, "," app ",") + index($0, "," app "]") : index($0, "[" activity ",")
+        if (started && !(event in noted) && its) {
+            noted[event] = 1
+            print "<0>spent noted at " $0 > kmsg
+            fflush(kmsg)
+        }
+        next
+    }
     if (event == "wm_create_activity" || event == "wm_activity_launch_time") {
         # The apps of the start itself are a part of its stages.
         if (!shown || (event == "wm_create_activity") == started)
             next
         started = 1
     }
-    print "<0>spent at " $0 > kmsg
+    if (event == "wm_create_activity") {
+        # "[0,<activity>,<task>,<package>/<class>,..."
+        split($0, f, ",")
+        activity = f[2]
+        app = f[4]
+        sub(/\/.*/, "", app)
+    }
+    print (event == "wm_create_activity" ? "<0>spent noted at " : "<0>spent at ") $0 > kmsg
     fflush(kmsg)
     record(event)
     if (event == "wm_boot_animation_done")

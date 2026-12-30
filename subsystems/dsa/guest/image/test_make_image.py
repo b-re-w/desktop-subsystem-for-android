@@ -5868,6 +5868,8 @@ class TouchLatencyTests(unittest.TestCase):
         marks = (root / "dsx/process/spent_since.rs").read_text(encoding="utf-8")
         self.assertIn('const MARK: &str = "spent at ";', marks)
         self.assertIn("spent at ", script)
+        self.assertIn('const NOTE: &str = "spent noted at ";', marks)
+        self.assertIn("spent noted at ", script)
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             self.assertEqual(archive.read(make_image.BOOT_RECORD).decode().replace("\r\n", "\n"), script)
             self.assertIn("system/etc/dsa/boot-record.sh 0 0 644 capabilities=0x0",

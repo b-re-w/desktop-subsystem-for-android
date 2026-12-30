@@ -2451,9 +2451,29 @@ impl<H: Host> Guests<H> {
 
     /// Says where the time of every thread of the guest went since this was asked before, and
     /// asks none of them. `names` gives the guest's number and the name of the process of each
-    /// space, after the threads were looked at. It may take long, and holds nobody up.
+    /// space, after the threads were looked at. It may take long, and holds nobody up. `until` is the
+    /// mark that it is asked at.
     #[cfg(feature = "settle-dump")]
-    pub fn say_spent(&self, names: impl FnOnce() -> BTreeMap<u64, (u32, String)>) {
+    pub fn say_spent(
+        &self,
+        until: Option<&str>,
+        names: impl FnOnce() -> BTreeMap<u64, (u32, String)>,
+    ) {
+        let threads = self.threads_counted();
+        let said = crate::spent_since::SpentSince::say(&self.spent, until, threads, names);
+        self.said_spent(said);
+    }
+
+    /// Keeps where that time went until the mark `name`, which [`Guests::say_spent`] says later.
+    #[cfg(feature = "settle-dump")]
+    pub fn note_spent(&self, name: String) {
+        let threads = self.threads_counted();
+        crate::spent_since::SpentSince::note(&self.spent, name, threads);
+    }
+
+    /// What each thread of the guest has counted, with its space and its process of the host's.
+    #[cfg(feature = "settle-dump")]
+    fn threads_counted(&self) -> Vec<(u64, u32, dsx_syscall::channel::counts::Counts)> {
         let spaces: Vec<_> = (self.held().spaces.iter())
             .map(|(&number, space)| (number, space.clone()))
             .collect();
@@ -2465,7 +2485,11 @@ impl<H: Host> Guests<H> {
                 threads.push((space, host, channel.counts()));
             }
         }
-        let said = crate::spent_since::SpentSince::say(&self.spent, threads, names);
+        threads
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn said_spent(&self, said: String) {
         let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
         let table = self.owners.get().map(|owners| {

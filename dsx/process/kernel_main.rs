@@ -1127,7 +1127,7 @@ pub fn run(program: &Kernel<'_>, given: Vec<OsString>, test_words: &str) -> u32 
     #[cfg(feature = "settle-dump")]
     let mut marks = crate::spent_since::Marks::default();
     #[cfg(feature = "settle-dump")]
-    let (marked, spent_at) = std::sync::mpsc::channel::<String>();
+    let (marked, spent_at) = std::sync::mpsc::channel::<crate::spent_since::Mark>();
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
     let mut show = |text: &[u8]| {
@@ -1177,11 +1177,11 @@ pub fn run(program: &Kernel<'_>, given: Vec<OsString>, test_words: &str) -> u32 
     // At a mark of the start only the names are asked for: that every process looks at what it holds takes
     // up to seconds there, and what the marks measure would be that.
     #[cfg(feature = "settle-dump")]
-    let say_spent = move |with_held: bool| {
-        guests.say_spent(|| {
-            let told = match with_held {
-                true => asked(guests).0,
-                false => {
+    let say_spent = move |until: Option<&str>| {
+        guests.say_spent(until, || {
+            let told = match until {
+                None => asked(guests).0,
+                Some(_) => {
                     dsx_kernel::start::census(CENSUS_WAIT, Default::default()).unwrap_or_default()
                 }
             };
@@ -1195,14 +1195,16 @@ pub fn run(program: &Kernel<'_>, given: Vec<OsString>, test_words: &str) -> u32 
         .name("kernel spent marks".into())
         .spawn(move || {
             for mark in spent_at {
-                eprintln!("spent: until {mark}");
-                say_spent(false);
+                match mark {
+                    crate::spent_since::Mark::Told(name) => say_spent(Some(&name)),
+                    crate::spent_since::Mark::Noted(name) => guests.note_spent(name),
+                }
             }
         })
         .ok();
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
-        say_spent(true);
+        say_spent(None);
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
