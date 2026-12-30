@@ -11,6 +11,13 @@
 //! Then the answer does one thing of the way in and out a few times more, and what each costs is said by
 //! itself: a change of page tables that keeps what was looked up and one that does not, clearing the
 //! processor's buffers, changing GS there and back, and a copy of a call's registers.
+//!
+//! Last, what guards the kernel on the way in and out (`door_x86_64.rs`, and `branches_x86_64.S` of the
+//! kernel), each part by itself and in turn: how the history of branches is filled for either kind of Intel's
+//! processors, the wait at its end, a way to a function and back that the processor cannot foresee, calls and
+//! returns by the image's functions, and clearing the processor's buffers with either kind of selector. They
+//! are done one after the other here, so the processor foresees the branches of the image's functions better
+//! than in the kernel: what those take is this or more.
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 fn main() {
@@ -68,6 +75,201 @@ mod windows {
         21, 0, 0, 0, 0xF3, 0x48, 0xA5, 0x48, 0x81, 0xC4, 0, 1, 0, 0, 0x4C, 0x89, 0xC7,
     ];
     const TIMES: u8 = 10;
+    /// How often what guards the kernel is measured, each part in its turn.
+    const TURNS_OF_ALL: usize = 5;
+
+    // As the way in has them, each a function that begins a cache line.
+    core::arch::global_asm!(
+        ".balign 64, 0xCC",
+        "cost_fills_long:",
+        "mov ecx, 12",
+        "call 31f",
+        "jmp 35f",
+        ".balign 64, 0xCC",
+        ".skip 27, 0xCC",
+        "31:",
+        "call 32f",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 14, 0xCC",
+        "32:",
+        "mov eax, 7",
+        "33:",
+        "jmp 34f",
+        "nop",
+        "34:",
+        "sub eax, 1",
+        "jnz 33b",
+        "sub ecx, 1",
+        "jnz 31b",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 29, 0xCC",
+        "35:",
+        "lfence",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_fills_long_end:",
+        "cost_fills_short:",
+        "mov ecx, 5",
+        "call 31f",
+        "jmp 35f",
+        ".balign 64, 0xCC",
+        ".skip 27, 0xCC",
+        "31:",
+        "call 32f",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 14, 0xCC",
+        "32:",
+        "mov eax, 5",
+        "33:",
+        "jmp 34f",
+        "nop",
+        "34:",
+        "sub eax, 1",
+        "jnz 33b",
+        "sub ecx, 1",
+        "jnz 31b",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 29, 0xCC",
+        "35:",
+        "lfence",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_fills_short_end:",
+        "cost_waits:",
+        "lfence",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_waits_end:",
+        // The way in goes to the kernel's function so, and what it pushed for the way back is no call's
+        // either: neither return is foreseen.
+        "cost_unforeseen:",
+        "lea rax, [rip + 5f]",
+        "push rax",
+        "lea rdx, [rip + 4f]",
+        "call 3f",
+        "2:",
+        "pause",
+        "lfence",
+        "jmp 2b",
+        ".balign 64, 0xCC",
+        ".skip 28, 0xCC",
+        "3:",
+        "mov [rsp], rdx",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 32, 0xCC",
+        "4:",
+        "ret",
+        "int3",
+        "5:",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_unforeseen_end:",
+        // The same there and back by a call.
+        "cost_calls:",
+        "call 4f",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 32, 0xCC",
+        "4:",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_calls_end:",
+        // By a register, as the table of calls has them.
+        "cost_calls_by:",
+        "lea r11, [rip + 4f]",
+        "call 6f",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 32, 0xCC",
+        "6:",
+        "jmp r11",
+        "int3",
+        ".balign 64, 0xCC",
+        ".skip 32, 0xCC",
+        "4:",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_calls_by_end:",
+        // The processor's buffers cleared by a selector of nothing, as the way out has it, and by one of a
+        // segment that is there.
+        "cost_clears_none:",
+        "push 0",
+        "verw word ptr [rsp]",
+        "pop rax",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_clears_none_end:",
+        "cost_clears:",
+        "mov eax, ss",
+        "push rax",
+        "verw word ptr [rsp]",
+        "pop rax",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_clears_end:",
+        "cost_returns:",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_returns_end:",
+        "cost_returns_by:",
+        "jmp 5f",
+        ".balign 64, 0xCC",
+        ".skip 32, 0xCC",
+        "5:",
+        "ret",
+        "int3",
+        ".balign 64, 0xCC",
+        "cost_returns_by_end:",
+    );
+
+    /// The instructions between two of those names.
+    macro_rules! function {
+        ($begin:ident, $end:ident) => {{
+            extern "C" {
+                static $begin: u8;
+                static $end: u8;
+            }
+            let (begin, end) = (&raw const $begin, &raw const $end);
+            // SAFETY: the bytes between the two names are this program's, and never written.
+            unsafe { std::slice::from_raw_parts(begin, end as usize - begin as usize) }
+        }};
+    }
+
+    /// Where such a function is in the piece of the answer's code.
+    const FUNCTION_AT: usize = 0x400;
+
+    /// The answer after `function` was called [`TIMES`] times.
+    fn after_calls(function: &[u8]) -> Vec<u8> {
+        // What `after` puts before a step: the call's own end is five bytes further.
+        let to = FUNCTION_AT as u32 - (6 + 5);
+        let mut call = vec![0xE8];
+        call.extend(to.to_le_bytes());
+        let mut code = after(&call);
+        code.resize(FUNCTION_AT, 0xCC);
+        code.extend(function);
+        code
+    }
 
     /// The answer after `step` was done [`TIMES`] times.
     /// mov r9d, TIMES; again: step; dec r9d; jnz again
@@ -121,6 +323,62 @@ mod windows {
         ] {
             let one = (median(&after(step)) - nothing) / f64::from(TIMES);
             println!("{what:<43} {one:>7.1}");
+        }
+        println!("of what guards the kernel, ns for one beside an empty function:");
+        let functions = [
+            ("", function!(cost_returns, cost_returns_end)),
+            (
+                "the history filled, 12 times 7",
+                function!(cost_fills_long, cost_fills_long_end),
+            ),
+            (
+                "the history filled, 5 times 5",
+                function!(cost_fills_short, cost_fills_short_end),
+            ),
+            ("the wait at its end", function!(cost_waits, cost_waits_end)),
+            (
+                "there and back, neither foreseen",
+                function!(cost_unforeseen, cost_unforeseen_end),
+            ),
+            (
+                "there and back by a call",
+                function!(cost_calls, cost_calls_end),
+            ),
+            (
+                "by a call of what a register has",
+                function!(cost_calls_by, cost_calls_by_end),
+            ),
+            (
+                "a return by the image's function",
+                function!(cost_returns_by, cost_returns_by_end),
+            ),
+            (
+                "buffers cleared, selector of nothing",
+                function!(cost_clears_none, cost_clears_none_end),
+            ),
+            (
+                "buffers cleared, a segment's selector",
+                function!(cost_clears, cost_clears_end),
+            ),
+        ];
+        // In turn, as the processor's clock changes meanwhile.
+        let mut took = functions.map(|_| Vec::new());
+        for _ in 0..TURNS_OF_ALL {
+            let turn = functions.map(|(_, function)| median(&after_calls(function)));
+            for (took, one) in took.iter_mut().zip(turn) {
+                took.push((one - turn[0]) / f64::from(TIMES));
+            }
+        }
+        println!("{:<43} {:>7} {:>7} {:>7}", "", "least", "median", "most");
+        for ((what, _), mut took) in functions.into_iter().zip(took).skip(1) {
+            took.sort_by(f64::total_cmp);
+            let last = TURNS_OF_ALL - 1;
+            println!(
+                "{what:<43} {:>7.1} {:>7.1} {:>7.1}",
+                took[0],
+                took[last / 2],
+                took[last]
+            );
         }
     }
 
