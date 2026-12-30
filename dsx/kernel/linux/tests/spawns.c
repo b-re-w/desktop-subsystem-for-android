@@ -17,8 +17,8 @@
  * (arch/hosted/kernel/steps_test.c), so the parts here are as many children as there.
  *
  * What a maker has and does in a whole system comes one by one after that, each with a maker of its own that starts
- * copies: 4 MiB that it wrote, 400 mappings, eight threads that wait, and children that become another user, whose
- * host processes the next child may not have. Last come four makers at the same time.
+ * copies: 4 MiB that it wrote, 400 mappings, eight threads that wait, and children that become another user or that a
+ * signal ends, whose host processes the next child may not have. Last come four makers at the same time.
  *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
  * with status 1 otherwise, at which the kernel panics.
@@ -36,7 +36,7 @@ typedef unsigned long word;
 
 #if defined(__x86_64__)
 
-enum { WRITE = 1, CLONE = 56, EXECVE = 59, WAIT = 61, MMAP = 9, SETRESUID = 117, PAUSE = 34,
+enum { WRITE = 1, CLONE = 56, EXECVE = 59, WAIT = 61, MMAP = 9, SETRESUID = 117, PAUSE = 34, GETPID = 39, KILL = 62,
         REBOOT = 169, CLOCK_GETTIME = 228, EXIT_ALL = 231 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -64,7 +64,7 @@ __asm__(
 #elif defined(__aarch64__)
 
 enum { WRITE = 64, EXIT_ALL = 94, CLOCK_GETTIME = 113, REBOOT = 142, CLONE = 220, EXECVE = 221, WAIT = 260,
-       MMAP = 222, SETRESUID = 147, PAUSE = 73 };	/* ppoll() of nothing, for good */
+       MMAP = 222, SETRESUID = 147, GETPID = 172, KILL = 129, PAUSE = 73 };	/* ppoll() of nothing, for good */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -246,7 +246,7 @@ static void spawn_borrowing(void)
 #define MAKERS 4
 
 /* What the makers of the second part have. */
-enum has { PLAIN, MEMORY, MAPPED, THREADED, OTHERS, BESIDE, HAS };
+enum has { PLAIN, MEMORY, MAPPED, THREADED, OTHERS, KILLED, BESIDE, HAS };
 
 static char *map(word pages, int access)
 {
@@ -322,6 +322,20 @@ static void spawn_other(void)
 		fail("a child that became another user ended in another way");
 }
 
+/* A child that a signal ends stays the same user, and its host process is no process for the next one either. */
+static void spawn_killed(void)
+{
+	int status = -1;
+	long made = call(CLONE, SIGCHLD, 0, 0, 0, 0, 0);
+
+	if (made == 0) {
+		call(KILL, call(GETPID, 0, 0, 0, 0, 0, 0), 9, 0, 0, 0, 0);
+		end(1);
+	}
+	if (made < 0 || call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || (status & 0x7f) != 9)
+		fail("a child that a signal was to end ended in another way");
+}
+
 static void say_each(const char *what, long began, long count)
 {
 	say("spawns: ");
@@ -355,6 +369,8 @@ static void maker(enum has has, const char *what)
 	for (at = 0; at < (word)count; at++) {
 		if (has == OTHERS)
 			spawn_other();
+		else if (has == KILLED)
+			spawn_killed();
 		else
 			spawn(0);
 	}
@@ -366,7 +382,7 @@ static void by_maker(void)
 {
 	static const char *const makers[HAS] = {
 		"copies of a child", "copies of 4 MiB", "copies of 400 mappings",
-		"copies beside 8 threads", "copies that become another user", "copies by 4 makers at once",
+		"copies beside 8 threads", "copies that become another user", "copies that a signal ends", "copies by 4 makers at once",
 	};
 	int has, count, at;
 
