@@ -15,7 +15,7 @@
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
  * be made again from the files, and by what their mappings are, with how many mappings there are; how many threads and cgroups there are, and what each takes;
  * what the kernel's own threads are for; where sysfs and the cgroups have many files; and the
- * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
+ * pieces and the pages of records by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
  * It keeps nothing between two times. While it looks it takes a bit for each page of the kernel's memory.
@@ -110,6 +110,12 @@ static const char *const names[USES] = {
 #define AREAS		64
 /* Pieces with at most so many pages that keep them are told by what those pages are. */
 #define FEW		4
+/* So many records of pages are in a page, or in a part of one where a record is of another length. */
+#define RECORDS		(PAGE_SIZE / sizeof(struct page))
+
+/* Pages of records by how many of the pages they are of are used: up to so many. */
+static const unsigned int used_up_to[] = { 4, RECORDS / 4, RECORDS * 3 / 4, RECORDS };
+#define USED_GROUPS	ARRAY_SIZE(used_up_to)
 
 struct resident {
 	unsigned long pages;
@@ -141,6 +147,14 @@ struct resident {
 	unsigned long pieces[PIECE + 1], pieces_keep_in[PIECE + 1], pieces_idle_in[PIECE + 1];
 	/* What the pages are that keep pieces with FEW of them at most, and how many pieces have one. */
 	unsigned long few[USES], few_pieces[USES];
+
+	/* The page of records that is looked at: how many of its pages are used, and for what. */
+	unsigned long record;
+	unsigned int used, used_for[USES];
+	/* Whether a free block begins there, whose first record is read. */
+	bool begins;
+	/* Pages of records in each group, what the pages of theirs are for, and those with a free block's first alone. */
+	unsigned long records[USED_GROUPS], records_for[USED_GROUPS][USES], only_first;
 };
 
 static bool is_ready(unsigned long pfn)
@@ -254,6 +268,26 @@ static void end_piece(struct resident *it)
 	memset(it->keeps, 0, sizeof(it->keeps));
 }
 
+/* The page of records that was looked at is over. */
+static void end_record(struct resident *it)
+{
+	unsigned int group;
+	enum use use;
+
+	if (it->used) {
+		for (group = 0; it->used > used_up_to[group]; group++)
+			;
+		it->records[group]++;
+		for (use = 0; use < USES; use++)
+			it->records_for[group][use] += it->used_for[use];
+	} else if (it->begins) {
+		it->only_first++;
+	}
+	it->used = 0;
+	it->begins = false;
+	memset(it->used_for, 0, sizeof(it->used_for));
+}
+
 static void note(struct resident *it, enum use use, unsigned long pfn, struct page *page)
 {
 	unsigned long piece = ALIGN_DOWN(pfn, PIECE);
@@ -262,6 +296,14 @@ static void note(struct resident *it, enum use use, unsigned long pfn, struct pa
 	if (piece != it->piece) {
 		end_piece(it);
 		it->piece = piece;
+	}
+	if (pfn / RECORDS != it->record) {
+		end_record(it);
+		it->record = pfn / RECORDS;
+	}
+	if (use != USE_FREE) {
+		it->used++;
+		it->used_for[use]++;
 	}
 	it->all[use]++;
 	it->committed[use] += is_ready(pfn);
@@ -302,11 +344,15 @@ static void look(struct resident *it)
 		} else {
 			use = use_of(it, pfn, page);
 		}
-		for (i = 0; i < pages; i++)
+		for (i = 0; i < pages; i++) {
 			note(it, use, pfn + i, page);
+			/* The allocator reads the first record of a free block, and no other of it. */
+			it->begins |= !i && use == USE_FREE && pfn_to_online_page(pfn);
+		}
 		rcu_read_unlock();
 	}
 	end_piece(it);
+	end_record(it);
 }
 
 /* How many free pages the processors keep on lists of their own. */
@@ -378,6 +424,31 @@ static void say_pieces(const struct resident *it)
 		if (it->few[use])
 			pr_info("resident: in the pieces that 1 to %u pages keep: %6lu pages in %6lu pieces are %s\n",
 				FEW, it->few[use], it->few_pieces[use], names[use]);
+}
+
+/*
+ * How full the pages of records are, as a page of them stays for one page that is used. Those inside large free
+ * blocks went back, and are in no number here.
+ */
+static void say_records(const struct resident *it)
+{
+	unsigned long all = 0;
+	unsigned int group;
+	enum use use;
+
+	for (group = 0; group < USED_GROUPS; group++)
+		all += it->records[group];
+	pr_info("resident: records: %lu pages of them have a page that is used (%lu KiB), and %lu more only the first of a free block\n",
+		all, KIB(all), it->only_first);
+	for (group = 0; group < USED_GROUPS; group++) {
+		pr_info("resident: records: %6lu pages of them have %2u to %2lu used pages of %lu\n", it->records[group],
+			group ? used_up_to[group - 1] + 1 : 1, (unsigned long)used_up_to[group], RECORDS);
+		/* Of the emptier ones, what their pages are for: some uses can go elsewhere. */
+		for (use = 0; use < USES && group < 2; use++)
+			if (it->records_for[group][use])
+				pr_info("resident: records: %6lu pages in those are %s\n",
+					it->records_for[group][use], names[use]);
+	}
 }
 
 /* What a mapping of a process is, as far as its file or its name says. */
@@ -724,7 +795,7 @@ static void say(struct work_struct *work)
 	if (!it)
 		return;
 	it->pages = PFN_DOWN(hosted_host->memory_size);
-	it->asked = it->piece = ULONG_MAX;
+	it->asked = it->piece = it->record = ULONG_MAX;
 	it->mapped = kvcalloc(BITS_TO_LONGS(it->pages), sizeof(long), GFP_KERNEL);
 	it->there = kmalloc(pageblock_nr_pages, GFP_KERNEL);
 	if (it->mapped && it->there) {
@@ -738,6 +809,7 @@ static void say(struct work_struct *work)
 		say_all_files("sysfs", kernfs_root(kernel_kobj->sd));
 		say_all_files("the cgroups", cgrp_dfl_root.kf_root);
 		say_pieces(it);
+		say_records(it);
 		say_sites();
 	}
 	kfree(it->there);
