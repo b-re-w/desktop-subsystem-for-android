@@ -35,6 +35,7 @@
 #define pr_fmt(fmt) "hosted_loop: " fmt
 
 #include <linux/blkdev.h>
+#include <linux/cred.h>
 #include <linux/dax.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -547,11 +548,54 @@ int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super, u
 	return __real_get_tree_bdev_flags(fc, fill_erofs, flags);
 }
 
+#ifdef CONFIG_OVERLAY_FS
+/* fs/overlayfs/overlayfs.h, which is made for overlayfs's own files alone. What the first answers is unused. */
+unsigned int ovl_path_realdata(struct dentry *dentry, struct path *path);
+const struct cred *ovl_override_creds(struct super_block *sb);
+
+/*
+ * A file of an overlayfs is a file of one of its layers, and an EROFS is mounted from no file system that
+ * lies on another one. So it gets the layer's own file, opened as overlayfs opens it itself, for who made the
+ * overlayfs. Who mounts the EROFS has opened the file of the overlayfs already and may read it. A layer that
+ * lies on another file system itself is left to the EROFS to refuse.
+ */
+static int open_in_layer(struct erofs_sb_info *sbi)
+{
+	struct file *file = sbi->dif0.file, *own;
+	const struct cred *before;
+	struct path path = {};
+
+	if (!file || file_inode(file)->i_sb->s_magic != OVERLAYFS_SUPER_MAGIC)
+		return 0;
+	ovl_path_realdata(file->f_path.dentry, &path);
+	if (!path.dentry || path.dentry->d_sb->s_stack_depth)
+		return 0;
+	before = ovl_override_creds(file_inode(file)->i_sb);
+	own = dentry_open(&path, O_RDONLY | O_LARGEFILE, current_cred());
+	revert_creds(before);
+	if (IS_ERR(own))
+		return PTR_ERR(own);
+	sbi->dif0.file = own;
+	fput(file);
+	return 0;
+}
+#else
+static int open_in_layer(struct erofs_sb_info *sbi)
+{
+	return 0;
+}
+#endif
+
 /* An EROFS that is mounted from a file. */
 int __wrap_get_tree_nodev(struct fs_context *fc, fill_super_t fill_super)
 {
+	int error;
+
 	if (strcmp(fc->fs_type->name, "erofs"))
 		return __real_get_tree_nodev(fc, fill_super);
+	error = open_in_layer(fc->s_fs_info);
+	if (error)
+		return error;
 	WRITE_ONCE(erofs_fill, fill_super);
 	return __real_get_tree_nodev(fc, fill_erofs);
 }

@@ -4,8 +4,12 @@
  * goes while the kernel runs.
  */
 
+#include <linux/log2.h>
+#include <linux/math.h>
 #include <linux/memblock.h>
+#include <linux/memory.h>
 #include <linux/memory_hotplug.h>
+#include <linux/minmax.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 #include <linux/sizes.h>
@@ -99,6 +103,21 @@ void *__init __wrap_alloc_large_system_hash(const char *name, unsigned long buck
 }
 
 #ifdef CONFIG_MEMORY_HOTPLUG
+/* No more than these are there at the start. */
+#define MOST_BLOCKS	32
+
+/*
+ * What programs see of the memory in /sys/devices/system/memory: a device for each block of it, with
+ * some fifteen files, about 4 KiB of the kernel's memory. A block is one section by itself, and a
+ * computer of 32 GiB has 252 of those. So a block has as many sections as it takes to have few blocks.
+ * Nothing here goes by them, as memory that comes later is no block: it is a device's.
+ */
+unsigned long memory_block_size_bytes(void)
+{
+	return max(1UL << SECTION_SIZE_BITS,
+		   roundup_pow_of_two(DIV_ROUND_UP(hosted_host->memory_size, MOST_BLOCKS)));
+}
+
 /*
  * Memory that comes later is in the addresses that follow the kernel's own, where the host
  * shows a part of a file when it is asked to. So there is nothing to map here: the kernel only
