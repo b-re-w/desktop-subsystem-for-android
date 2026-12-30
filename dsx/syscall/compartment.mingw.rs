@@ -867,6 +867,19 @@ unsafe impl partition::Hypervisor for Partition {
                 };
                 self.set_value(index, name, value)?;
             }
+        } else {
+            // No state segment, as nothing here has a stack in one. A processor begins with one of 64 KiB, and
+            // would look in the program's memory for the ports that the program may use.
+            let mut held = WHV_X64_SEGMENT_REGISTER {
+                Limit: crate::door::STATE_SEGMENT_LIMIT,
+                ..Default::default()
+            };
+            held.Anonymous.Attributes = STATE_SEGMENT;
+            self.set_value(
+                index,
+                WHvX64RegisterTr,
+                WHV_REGISTER_VALUE { Segment: held },
+            )?;
         }
         Ok(())
     }
