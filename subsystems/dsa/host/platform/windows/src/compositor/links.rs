@@ -6,7 +6,6 @@
 //! checked itself go to the shell: given a file path or another scheme, the shell would run a
 //! program, and an app in Android must never be able to do that.
 
-use dsa_host_core::links::web_url;
 use std::sync::Arc;
 
 use dsa_transport::Connector;
@@ -16,40 +15,7 @@ use crate::compositor::log::{note, CompositorLogger};
 /// The build the window manager names itself by when it watches links.
 const BUILD: &str = "dsa-wm links";
 
-pub use dsa_host_core::links::LinkOpener;
-
-/// Opens links in the user's default browser through the shell.
-pub struct ShellOpener;
-
-impl LinkOpener for ShellOpener {
-    fn open(&mut self, url: &str) -> Result<(), String> {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let url = web_url(url)?;
-        let verb: Vec<u16> = "open\0".encode_utf16().collect();
-        let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: NUL-terminated strings that outlive the call; no window owns it.
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        // ShellExecuteW reports success with a value above 32.
-        if result as isize > 32 {
-            Ok(())
-        } else {
-            Err(format!(
-                "the shell did not open the link (error {})",
-                result as isize
-            ))
-        }
-    }
-}
+pub use dsa_host_core::links::{HostBrowser, LinkOpener};
 
 /// Watches the links of the user's Android through `connector` and opens each with `opener`,
 /// until `stop` is set.

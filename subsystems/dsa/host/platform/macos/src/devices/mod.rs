@@ -191,7 +191,7 @@ mod lender {
             let (connector, starts, stop, log) =
                 (connect(), starts(&socket), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-links", &Arc::clone(&log), move || {
-                super::links::follow(connector, starts, &mut super::links::MacOpener, stop, log)
+                super::links::follow(connector, starts, &mut super::links::HostBrowser, stop, log)
             }));
         }
         if which.settings {

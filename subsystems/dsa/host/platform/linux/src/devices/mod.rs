@@ -139,7 +139,7 @@ pub fn start_followers(
         let (connector, starts, stop, log) =
             (connect(), starts(&socket), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-links", &Arc::clone(&log), move || {
-            links::follow(connector, starts, &mut links::XdgOpener, stop, log)
+            links::follow(connector, starts, &mut links::HostBrowser, stop, log)
         }));
     }
     if which.settings {

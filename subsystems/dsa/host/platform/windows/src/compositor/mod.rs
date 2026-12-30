@@ -326,7 +326,7 @@ impl Compositor {
             gpu_resets_seen: Arc::new(dsa_host_core::queue::Bells::default()),
             window_sized: None,
             start_menu: crate::start_menu::StartMenuSetup::default_for_user(programs),
-            link_opener: Some(Box::new(links::ShellOpener)),
+            link_opener: Some(Box::new(links::HostBrowser)),
             share_clipboard: true,
             show_notifications: true,
             show_widgets: true,
