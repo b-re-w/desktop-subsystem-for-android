@@ -27,6 +27,7 @@
 #include <linux/bitmap.h>
 #include <linux/cgroup.h>
 #include <linux/cpumask.h>
+#include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/kernfs.h>
 #include <linux/kobject.h>
@@ -44,6 +45,7 @@
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/stat.h>
 #include <linux/sched/task.h>
@@ -54,6 +56,7 @@
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
 
+#include <asm/change_queue.h>
 #include <asm/host.h>
 #include <asm/own.h>
 #include <asm/records.h>
@@ -113,6 +116,10 @@ static const char *const names[USES] = {
 /* So many records of pages are in a page, or in a part of one where a record is of another length. */
 #define RECORDS		(PAGE_SIZE / sizeof(struct page))
 
+/* So many processes are told apart, in all and in one block. */
+#define OWNERS		1024
+#define OWNERS_SEEN	64
+
 /* Pages of records by how many of the pages they are of are used: up to so many. */
 static const unsigned int used_up_to[] = { 4, RECORDS / 4, RECORDS * 3 / 4, RECORDS };
 #define USED_GROUPS	ARRAY_SIZE(used_up_to)
@@ -155,6 +162,16 @@ struct resident {
 	bool begins;
 	/* Pages of records in each group, what the pages of theirs are for, and those with a free block's first alone. */
 	unsigned long records[USED_GROUPS], records_for[USED_GROUPS][USES], only_first;
+
+	/*
+	 * The pages in processes' own memory. Each lies there where it is in the kernel's, so a process takes a page
+	 * of the host's page tables, and one of the hypervisor's, for each 2 MiB in which it has one.
+	 */
+	unsigned long own_block, own, own_blocks;
+	unsigned long own_seen[OWNERS_SEEN];
+	unsigned int own_seen_count;
+	/* How many each has, by the lowest bits of the host's number for its space. */
+	unsigned int own_of[OWNERS];
 };
 
 static bool is_ready(unsigned long pfn)
@@ -288,6 +305,30 @@ static void end_record(struct resident *it)
 	memset(it->used_for, 0, sizeof(it->used_for));
 }
 
+/* A page whose bytes are in the memory of the process that uses it. */
+static void note_own(struct resident *it, unsigned long pfn)
+{
+	unsigned long block = ALIGN_DOWN(pfn, SZ_2M >> PAGE_SHIFT), space;
+	struct hosted_owner *owner = hosted_owner_of(PFN_PHYS(pfn));
+	unsigned int i;
+
+	if (!owner)
+		return;
+	space = READ_ONCE(owner->space);
+	if (block != it->own_block) {
+		it->own_block = block;
+		it->own_seen_count = 0;
+	}
+	it->own++;
+	it->own_of[space % OWNERS]++;
+	for (i = 0; i < it->own_seen_count; i++)
+		if (it->own_seen[i] == space)
+			return;
+	it->own_blocks++;
+	if (it->own_seen_count < OWNERS_SEEN)
+		it->own_seen[it->own_seen_count++] = space;
+}
+
 static void note(struct resident *it, enum use use, unsigned long pfn, struct page *page)
 {
 	unsigned long piece = ALIGN_DOWN(pfn, PIECE);
@@ -317,6 +358,8 @@ static void note(struct resident *it, enum use use, unsigned long pfn, struct pa
 	}
 	if (use == USE_SLAB)
 		note_slab(it, page, in);
+	if (use == USE_AWAY)
+		note_own(it, pfn);
 }
 
 static void look(struct resident *it)
@@ -449,6 +492,20 @@ static void say_records(const struct resident *it)
 				pr_info("resident: records: %6lu pages in those are %s\n",
 					it->records_for[group][use], names[use]);
 	}
+}
+
+/* How far from each other the pages in processes' own memory lie. */
+static void say_own(const struct resident *it)
+{
+	unsigned long least = 0, processes = 0;
+	unsigned int i;
+
+	for (i = 0; i < OWNERS; i++) {
+		processes += !!it->own_of[i];
+		least += DIV_ROUND_UP(it->own_of[i], SZ_2M >> PAGE_SHIFT);
+	}
+	pr_info("resident: own memory: %lu KiB of %lu processes, in %lu pieces of 2 MiB that a process has a page in; side by side they would be in %lu\n",
+		KIB(it->own), processes, it->own_blocks, least);
 }
 
 /* What a mapping of a process is, as far as its file or its name says. */
@@ -788,6 +845,120 @@ static void say_all_files(const char *of, struct kernfs_root *root)
 	up_read(&root->kernfs_rwsem);
 }
 
+/* A process whose threads all wait this long has its compartment given up by the host. */
+#define COMPARTMENT_RESTS	(30ULL * NSEC_PER_SEC)
+
+/*
+ * Which processes ran lately, so that the host has a compartment for them still, and which thread was the last. When
+ * a thread ran last is as the scheduler has it, by the processor's clock it ran on.
+ */
+static void say_awake(void)
+{
+	unsigned int awake = 0, asleep = 0, ran;
+	struct task_struct *task, *thread;
+	char last_name[TASK_COMM_LEN];
+	u64 now, at, last;
+
+	rcu_read_lock();
+	for_each_process(task) {
+		if (task->flags & PF_KTHREAD || !READ_ONCE(task->mm))
+			continue;
+		now = sched_clock();
+		last = 0;
+		ran = 0;
+		last_name[0] = '\0';
+		for_each_thread(task, thread) {
+			at = READ_ONCE(thread->on_cpu) ? now : READ_ONCE(thread->se.exec_start);
+			ran += at + COMPARTMENT_RESTS > now;
+			if (at >= last) {
+				last = at;
+				strscpy(last_name, thread->comm);
+			}
+		}
+		if (!ran) {
+			asleep++;
+			continue;
+		}
+		awake++;
+		pr_info("resident: awake: %-15s %5d: %3u of its %3d threads ran within 30 s, %s last, %llu ms ago\n",
+			task->comm, task_tgid_nr(task), ran, get_nr_threads(task), last_name,
+			now > last ? div_u64(now - last, NSEC_PER_MSEC) : 0);
+	}
+	rcu_read_unlock();
+	pr_info("resident: awake: %u processes ran within 30 s, and %u did not\n", awake, asleep);
+}
+
+/* What is worth a line of its own of the memory that programs share, in pages: 1 MiB. */
+#define MUCH_SHARED	(SZ_1M >> PAGE_SHIFT)
+
+/* A file of shared memory: its name, and one of the programs that map it. */
+static void say_shared_file(struct inode *inode)
+{
+	struct address_space *mapping = inode->i_mapping;
+	struct dentry *name = d_find_any_alias(inode);
+	char mapper[TASK_COMM_LEN] = "nobody";
+	struct vm_area_struct *vma;
+	unsigned int mappings = 0;
+
+	i_mmap_lock_read(mapping);
+	vma_interval_tree_foreach(vma, &mapping->i_mmap, 0, ULONG_MAX) {
+#ifdef CONFIG_MEMCG
+		struct task_struct *owner;
+
+		if (!mappings) {
+			rcu_read_lock();
+			owner = rcu_dereference(vma->vm_mm->owner);
+			if (owner)
+				strscpy(mapper, owner->comm);
+			rcu_read_unlock();
+		}
+#endif
+		mappings++;
+	}
+	i_mmap_unlock_read(mapping);
+	pr_info("resident: shared: %7lu KiB in %pd (number %lu of %s), with %u mappings, the first of %s\n",
+		KIB(READ_ONCE(mapping->nrpages)), name, inode->i_ino, inode->i_sb->s_id, mappings, mapper);
+	dput(name);
+}
+
+static void say_shared_in(struct super_block *sb, void *data)
+{
+	struct inode *inode, *before = NULL;
+
+	spin_lock(&sb->s_inode_list_lock);
+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
+		if (READ_ONCE(inode->i_mapping->nrpages) < MUCH_SHARED)
+			continue;
+		spin_lock(&inode->i_lock);
+		if (inode->i_state & (I_FREEING | I_WILL_FREE | I_NEW)) {
+			spin_unlock(&inode->i_lock);
+			continue;
+		}
+		__iget(inode);
+		spin_unlock(&inode->i_lock);
+		spin_unlock(&sb->s_inode_list_lock);
+		/* It is held, so the list goes on from it. */
+		iput(before);
+		before = inode;
+		say_shared_file(inode);
+		cond_resched();
+		spin_lock(&sb->s_inode_list_lock);
+	}
+	spin_unlock(&sb->s_inode_list_lock);
+	iput(before);
+}
+
+/* The largest files of shared memory: of tmpfs, and those without a folder, as memfd's. */
+static void say_shared(void)
+{
+	struct file_system_type *type = get_fs_type("tmpfs");
+
+	if (!type)
+		return;
+	iterate_supers_type(type, say_shared_in, NULL);
+	put_filesystem(type);
+}
+
 static void say(struct work_struct *work)
 {
 	struct resident *it = kvzalloc(sizeof(*it), GFP_KERNEL);
@@ -795,7 +966,7 @@ static void say(struct work_struct *work)
 	if (!it)
 		return;
 	it->pages = PFN_DOWN(hosted_host->memory_size);
-	it->asked = it->piece = it->record = ULONG_MAX;
+	it->asked = it->piece = it->record = it->own_block = ULONG_MAX;
 	it->mapped = kvcalloc(BITS_TO_LONGS(it->pages), sizeof(long), GFP_KERNEL);
 	it->there = kmalloc(pageblock_nr_pages, GFP_KERNEL);
 	if (it->mapped && it->there) {
@@ -810,6 +981,9 @@ static void say(struct work_struct *work)
 		say_all_files("the cgroups", cgrp_dfl_root.kf_root);
 		say_pieces(it);
 		say_records(it);
+		say_own(it);
+		say_awake();
+		say_shared();
 		say_sites();
 	}
 	kfree(it->there);
