@@ -1,7 +1,8 @@
-//! Which pages this process holds on Windows: those in its working set, which are in use to the
+//! Which pages a process holds on Windows: those in its working set, which are in use to the
 //! host for as long as they are there.
 
 use crate::{PAGE, VIEW};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::ProcessStatus::{
     K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
 };
@@ -16,6 +17,12 @@ pub(crate) const FEW: usize = 16;
 /// The pages this process holds of each view that begins at one of `bases`, the first in the
 /// lowest bit. What is not there is not held. No more than [`FEW`] of them.
 pub(crate) fn held(bases: &[*const u8]) -> [u16; FEW] {
+    // SAFETY: the pseudo handle of this process needs no closing.
+    held_by(unsafe { GetCurrentProcess() }, bases)
+}
+
+/// As [`held`], of what `process` holds. None of its threads runs for it. One that is gone holds none.
+pub(crate) fn held_by(process: HANDLE, bases: &[*const u8]) -> [u16; FEW] {
     let mut pages = [0; FEW];
     // SAFETY: the structure is plain data, and zero is a valid value of it.
     let mut asked: [PSAPI_WORKING_SET_EX_INFORMATION; FEW * PAGES] = unsafe { std::mem::zeroed() };
@@ -27,11 +34,11 @@ pub(crate) fn held(bases: &[*const u8]) -> [u16; FEW] {
     ) {
         one.VirtualAddress = at.cast_mut().cast();
     }
-    // SAFETY: the buffer is `asked`, of the size given, and the process is this one. The call
-    // reads no address in it.
+    // SAFETY: the buffer is `asked`, of the size given. The call reads no address in it, and
+    // refuses a handle that is of no process.
     let told = unsafe {
         K32QueryWorkingSetEx(
-            GetCurrentProcess(),
+            process,
             asked.as_mut_ptr().cast(),
             size_of_val(asked) as u32,
         )

@@ -75,6 +75,20 @@ pub struct Held {
     pub pages: u16,
 }
 
+/// A part of a file, or of the pool, that a process shows, and where: what somebody else needs to see for
+/// itself which pages of it the process holds. One of no bytes says only where the file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// The file, as [`Held::file`] has it.
+    pub file: u32,
+    /// How many bytes it has.
+    pub len: u32,
+    /// Where it begins in the file, a multiple of [`crate::VIEW`].
+    pub at: u64,
+    /// Its first byte in the process's memory.
+    pub base: u64,
+}
+
 /// How much of a file one view of a guest process shows. Making a view, attaching it and letting go
 /// of it are each a call to the host whatever its length, so one serves the pages of a file that
 /// lie near each other. It is no longer because the host has a page of tables for each 2 MiB of

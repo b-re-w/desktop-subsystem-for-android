@@ -709,10 +709,16 @@ pub trait Process: Send + Sync + 'static {
     /// detach the last page of the file.
     fn take_file(&self, _file: u32) {}
 
-    /// The pages that the process holds of files, by its own names for them, and of the pool, on a
-    /// host where the processes say them ([`Host::TELLS_HELD`]). An error when the process is gone.
-    fn held(&self) -> std::io::Result<Vec<file::Held>> {
+    /// Asks the process which parts of files it shows, by its own names for them, and where, on a
+    /// host where the processes say it ([`Host::TELLS_HELD`]). It wakes for that. An error when it is gone.
+    fn shown(&self) -> std::io::Result<Vec<file::Shown>> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// The pages that the process holds of these parts, and of the pool. It does not run for this, and one
+    /// that is gone holds none. Asked only for what [`Process::shown`] said.
+    fn held(&self, _shown: &[file::Shown]) -> Vec<file::Held> {
+        Vec::new()
     }
 
     /// Has the process hold no page of the files it only reads, until it touches it again, on a
@@ -1133,6 +1139,9 @@ struct Space<H: Host> {
     passing: bool,
     /// Held while `passing`. Taken before the space.
     gate: Arc<Mutex<()>>,
+    /// Which parts of files the process said it shows, and how many changes it had applied then: it shows the
+    /// same until it applies another ([`crate::held`]). None until somebody asks what it holds.
+    shown: Option<(u64, Arc<[file::Shown]>)>,
     /// The files whose pages the process may have: the handle here, and the process's own.
     files: BTreeMap<(u32, bool), u32>,
     /// The first late change waits for the process to take the files it was given before
@@ -2942,7 +2951,7 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Asks each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
+    /// Counts for each process in its turn. Nothing that a guest's fault waits for is held meanwhile.
     fn ask_held(&self) -> InMemory {
         let spaces: Vec<Arc<Mutex<Space<H>>>> = self.held().spaces.values().cloned().collect();
         let mut once = BTreeMap::<(u32, u64), u16>::new();
@@ -2952,11 +2961,8 @@ impl<H: Host> Guests<H> {
             .flat_map(|memory| H::pieces(memory))
             .collect();
         for space in spaces {
-            let Some(guest) = locked(&space).guest.clone() else {
-                continue;
-            };
             // What a process that is gone held is not held any more.
-            let Ok(held) = guest.held() else {
+            let Some(held) = Self::held_in(&space) else {
                 continue;
             };
             let ours: BTreeMap<u32, u32> = (locked(&space).files.iter())
@@ -2964,7 +2970,10 @@ impl<H: Host> Guests<H> {
                 .collect();
             #[cfg(feature = "settle-dump")]
             uses.process(
-                guest.given().len(),
+                locked(&space)
+                    .guest
+                    .as_ref()
+                    .map_or(0, |it| it.given().len()),
                 (held.iter())
                     .filter(|one| one.file == file::POOL)
                     .map(|one| (one.at, one.pages)),
@@ -3002,6 +3011,32 @@ impl<H: Host> Guests<H> {
             }
         }
         all
+    }
+
+    /// The pages that the process of `space` holds. It is asked only when it may show other parts of files
+    /// than it said last: that wakes it, with all that it then has in memory again, and to look at the
+    /// guest's memory is not to change it.
+    fn held_in(space: &Mutex<Space<H>>) -> Option<Vec<file::Held>> {
+        let (guest, applied, known) = {
+            let space = locked(space);
+            // Read before it is asked: what it applies meanwhile has it asked again the next time.
+            let applied = space.queue.as_ref().map(Changes::applied);
+            let known = (space.shown.as_ref()).filter(|(then, _)| Some(*then) == applied);
+            let known = known.map(|(_, shown)| shown.clone());
+            (space.guest.clone()?, applied, known)
+        };
+        if let Some(shown) = known {
+            return Some(guest.held(&shown));
+        }
+        let shown: Arc<[_]> = guest.shown().ok()?.into();
+        {
+            let mut space = locked(space);
+            // It may be another program's by now, and what it shows with it.
+            let same = (space.guest.as_ref()).is_some_and(|now| Arc::ptr_eq(now, &guest));
+            space.shown =
+                (applied.filter(|_| same && !space.passing)).map(|at| (at, shown.clone()));
+        }
+        Some(guest.held(&shown))
     }
 
     fn held(&self) -> MutexGuard<'_, Held<H>> {
@@ -4435,6 +4470,7 @@ impl<H: Host> Space<H> {
             queue_at,
             queue_pages,
             queue: None,
+            shown: None,
             queue_held: Arc::new(QueueHeld {
                 at: queue_at,
                 closed: AtomicBool::new(false),
@@ -7443,6 +7479,8 @@ mod tests {
         holds: Option<Vec<file::Held>>,
         /// Held while it does not answer.
         silent: Arc<Mutex<()>>,
+        /// How often it was asked which parts of files it shows.
+        asked: AtomicU64,
         /// How often it let go of files' pages.
         let_go: Arc<AtomicU64>,
         /// How many of the processes do so now, and the most that did at once.
@@ -7515,10 +7553,15 @@ mod tests {
             0
         }
 
-        fn held(&self) -> std::io::Result<Vec<file::Held>> {
+        fn shown(&self) -> std::io::Result<Vec<file::Shown>> {
             drop(locked(&self.silent));
+            self.asked.fetch_add(1, Ordering::Relaxed);
             let gone = std::io::ErrorKind::BrokenPipe;
-            self.holds.clone().ok_or_else(|| gone.into())
+            (self.holds.as_ref().map(|_| Vec::new())).ok_or_else(|| gone.into())
+        }
+
+        fn held(&self, _shown: &[file::Shown]) -> Vec<file::Held> {
+            self.holds.clone().unwrap_or_default()
         }
 
         fn rest_files(&self) -> std::io::Result<()> {
@@ -7929,6 +7972,55 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(held(soon), Some(all));
+    }
+
+    /// To be asked wakes a process, and has all in memory again that it needs for the answer.
+    #[test]
+    fn nfr1_a_process_is_asked_what_it_shows_again_only_once_it_applied_a_change() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+        pool.commit(0, VIEW).unwrap();
+        guests.begin(&pool);
+        let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+        let process = |pages| {
+            Arc::new(NoProcess {
+                holds: Some(vec![part(file::POOL, VIEW, pages)]),
+                ..NoProcess::default()
+            })
+        };
+        let first = process(0b0001);
+        {
+            let mut space = locked(&space);
+            space.queue = Some(Changes::new(pool.clone(), 0, 1));
+            space.guest = Some(first.clone());
+        }
+        let held = || {
+            let all = guests.in_memory(Duration::from_secs(20)).unwrap().unwrap();
+            while guests.asking.try_lock().is_err() {
+                std::thread::yield_now();
+            }
+            all.kernel / PAGE
+        };
+        let asked = |process: &NoProcess| process.asked.load(Ordering::Relaxed);
+        // With the two pages of that piece that this process holds.
+        assert_eq!([held(), held(), held()], [3; 3]);
+        assert_eq!(asked(&first), 1);
+        let change = Change::Unmap { guest: 0, pages: 1 };
+        assert!(locked(&space).queue.as_ref().unwrap().push(change));
+        held();
+        assert_eq!(asked(&first), 1, "it has not applied it yet");
+        Changes::new(pool.clone(), 0, 1).apply(|taken| taken.for_each(drop));
+        assert_eq!([held(), held()], [3; 2]);
+        assert_eq!(asked(&first), 2);
+        // Another process in the space is asked for itself.
+        let second = process(0b1001);
+        {
+            let mut space = locked(&space);
+            space.guest = Some(second.clone());
+            space.shown = None;
+        }
+        assert_eq!([held(), held()], [4; 2]);
+        assert_eq!((asked(&first), asked(&second)), (2, 1));
     }
 
     #[test]
