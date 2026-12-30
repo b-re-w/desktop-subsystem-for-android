@@ -578,6 +578,12 @@ impl Changes {
         (self.word(VISITS) as *const AtomicU64).cast()
     }
 
+    /// Whether a call of the program's may have filled a new page of the process's own that is attached nowhere yet.
+    #[cfg(windows)]
+    pub fn fills(&self) -> bool {
+        self.word(VISITS + 3).load(Ordering::Acquire) >> u32::BITS != 0
+    }
+
     /// Whether a change that was queued so far is still to be applied, by whoever asks. It is not only
     /// that a piece could not be named ([`Changes::tell_idle`]): the kernel alone can change that, and has
     /// to hear from a thread first.

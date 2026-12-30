@@ -655,6 +655,15 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(())
     }
 
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        // Whoever makes the partition again waits for this.
+        let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
+        self.rests().then(work)
+    }
+
     /// The page tables, unfolded if the compartment rested since they were last used. No
     /// partition has them while they are folded: the next one is given where they are now.
     pub fn ways(&self) -> MutexGuard<'_, Ways<H::Format>> {
