@@ -80,14 +80,15 @@ use dsa_host_core::clock_trace::ClockTrace;
 use dsa_host_core::crash_record::Records;
 
 /// Gives back the service's free heap memory and empties its working set once each time the
-/// user's Android begins to rest, and once each time it settles stopped (as [`Presence`] says), until
-/// the session is gone. What the service needs again faults back in from the standby list.
+/// user's Android settles stopped (as [`Presence`] says), until the session is gone. What the
+/// service needs again faults back in; nothing a running Android uses is touched, since none
+/// runs.
 ///
 /// The thread sleeps until the session changes state, which the session rings where it
 /// changes it, or until the stop settles; the session rings once more as it goes away.
 ///
 /// [`Presence`]: dsa_host_core::android_presence::Presence
-fn trim_while_unused(session: std::sync::Weak<Session>) {
+fn trim_while_stopped(session: std::sync::Weak<Session>) {
     let changed = dsa_host_core::queue::Bell::new();
     match session.upgrade() {
         Some(session) => session.ring_on_change(&changed),
@@ -95,15 +96,13 @@ fn trim_while_unused(session: std::sync::Weak<Session>) {
     }
     let mut seen = 0;
     let mut presence = dsa_host_core::android_presence::Presence::new();
-    let mut rest = dsa_host_core::android_presence::RestBegins::default();
     loop {
         let Some(session) = session.upgrade() else {
             return;
         };
-        let state = session.state();
+        presence.observe(Some(session.state()), Instant::now());
         drop(session);
-        presence.observe(Some(state), Instant::now());
-        if presence.release_due(Instant::now()) | rest.seen(state) {
+        if presence.release_due(Instant::now()) {
             crate::compositor::trim::give_back_minimized();
         }
         changed.wait_until(&mut seen, presence.release_at());
@@ -795,17 +794,17 @@ fn serve_android(
     if let Some(power) = power {
         power.attach(&session);
     }
-    // Once this user's Android rests or has stopped, the buffers the service filled for it (its
-    // start, its console, its streams, its files) are free but stay committed in the heap and
-    // resident in the working set: they go back, once for each rest and each stop.
+    // Once this user's Android has stopped, the buffers the service filled for it (its
+    // console, its streams, its files) are free but stay committed in the heap and resident in
+    // the working set: they go back, once for each stop.
     {
         let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
         if let Err(error) = std::thread::Builder::new()
             .name("dsa-idle-trim".into())
-            .spawn(move || trim_while_unused(watched))
+            .spawn(move || trim_while_stopped(watched))
         {
             eprintln!(
-                "{user_name}: memory: cannot give back memory while Android is not used: {error}"
+                "{user_name}: memory: cannot give back memory while Android is stopped: {error}"
             );
         }
     }
