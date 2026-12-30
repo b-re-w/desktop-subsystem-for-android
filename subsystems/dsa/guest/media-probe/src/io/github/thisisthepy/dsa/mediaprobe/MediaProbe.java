@@ -57,6 +57,9 @@ import java.util.List;
  *
  * The "drm" check ({@link DrmCheck}) says whether the app sees Widevine, and at which security
  * level.
+ *
+ * The "first_sound" check ({@link FirstSound}) says how late a sound comes after a long silence. The
+ * "kind" argument is "notification" or "app".
  */
 public final class MediaProbe extends Instrumentation {
     static final String TAG = "DsaMediaProbe";
@@ -80,6 +83,8 @@ public final class MediaProbe extends Instrumentation {
     private String address;
     /** The certificate file the "https" check looks for in Android's folders, if any. */
     private String certificate;
+    /** The sound the "first_sound" check plays. */
+    private String kind = "app";
 
     /** One access unit an encoder produced. */
     static final class Unit {
@@ -110,6 +115,7 @@ public final class MediaProbe extends Instrumentation {
         if (arguments != null) {
             address = arguments.getString("address");
             certificate = arguments.getString("certificate");
+            kind = arguments.getString("kind", kind);
         }
         start();
     }
@@ -136,6 +142,8 @@ public final class MediaProbe extends Instrumentation {
                 HttpsCheck.run(url, address, certificate, results);
             } else if (check.equals("drm")) {
                 DrmCheck.run(results);
+            } else if (check.equals("first_sound")) {
+                FirstSound.run(getTargetContext(), kind, results);
             } else {
                 results.putString("error", "no check named " + check);
             }
