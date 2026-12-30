@@ -35,6 +35,8 @@ fn main() {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod probe {
     use super::ran::cycles_a_nanosecond;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
     use std::ptr::null;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -474,7 +476,7 @@ mod probe {
 
     /// How many pages the hypervisor has of the host, for everything it runs.
     fn pages() -> i64 {
-        let told = std::process::Command::new("typeperf")
+        let told = Command::new("typeperf")
             .args(["-sc", "1", r"\Hyper-V Hypervisor\Total Pages"])
             .output()
             .expect("typeperf runs");
@@ -486,10 +488,27 @@ mod probe {
             .unwrap_or_else(|| panic!("typeperf said: {told}")) as i64
     }
 
+    /// What another run of this program is started with to be one that has a partition, before its features.
+    const HOLDS: &str = "holds";
+
+    /// Has a partition of `features` with 2 processors, the first of which ran, until nobody has the other end of the
+    /// input any more. A process has the memory of one partition at a time.
+    fn holds(features: u64) {
+        let partition = Partition::new(features, WHvX64LocalApicEmulationModeNone, 2)
+            .unwrap_or_else(|(call, code)| panic!("{call}: {code:#x}"));
+        // Without the calls it leaves at the first instruction that is about them, which is a run as well.
+        partition.run(0, CODE, 0, 0);
+        println!("made");
+        std::io::stdin()
+            .read_line(&mut String::new())
+            .expect("the input ends");
+    }
+
     /// What the hypervisor keeps of the computer's memory for a partition with the calls and for one without. Each
     /// twice, in turns: what else runs on the computer changes the count too.
     fn takes_memory() {
         const PARTITIONS: i64 = 16;
+        let program = std::env::current_exe().expect("this program has a name");
         for (what, features) in [
             ("without", 0),
             ("with", NEEDED),
@@ -497,21 +516,31 @@ mod probe {
             ("with", NEEDED),
         ] {
             let before = pages();
-            let made: Vec<_> = (0..PARTITIONS)
+            let mut have: Vec<_> = (0..PARTITIONS)
                 .map(|_| {
-                    let made = Partition::new(features, WHvX64LocalApicEmulationModeNone, 2);
-                    let made = made.unwrap_or_else(|(call, code)| panic!("{call}: {code:#x}"));
-                    if features != 0 {
-                        made.run(0, CODE, 0, 0);
-                    }
-                    made
+                    let mut child = Command::new(&program)
+                        .args([HOLDS, &features.to_string()])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .expect("this program runs again");
+                    let mut said = String::new();
+                    let output = child.stdout.take().expect("it has an output");
+                    BufReader::new(output)
+                        .read_line(&mut said)
+                        .expect("it says something");
+                    assert_eq!(said.trim(), "made", "one {what} the calls has no partition");
+                    child
                 })
                 .collect();
             println!(
                 "a partition of 2 processors {what} the calls that flush: {:.1} pages of the hypervisor's",
                 (pages() - before) as f64 / PARTITIONS as f64
             );
-            drop(made);
+            for child in &mut have {
+                // Which closes its input first.
+                assert!(child.wait().expect("it ends").success());
+            }
         }
     }
 
@@ -545,6 +574,10 @@ mod probe {
     }
 
     pub fn main() {
+        if std::env::args().nth(1).as_deref() == Some(HOLDS) {
+            let features = std::env::args().nth(2).and_then(|word| word.parse().ok());
+            return holds(features.expect("which features"));
+        }
         let readers = (std::env::args().nth(1))
             .and_then(|count| count.parse().ok())
             .unwrap_or(3u32);
