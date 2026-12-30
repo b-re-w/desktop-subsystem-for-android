@@ -54,6 +54,17 @@ const SHORT_REST: Duration = Duration::from_micros(100);
 const SOON: u32 = 10;
 const WHILE: Duration = Duration::from_secs(1);
 
+/// The variables of a guest process that have it do, with `off`, as before its threads shared processors sooner
+/// ([`SHORT_REST`]), and keep a partition with many that nobody uses
+/// ([`crate::partition::Compartment::rest_with_many`]). For whoever looks for a fault.
+const SHARED: &str = "DSX_PROCESSORS_SHARED";
+pub(crate) const RESTED: &str = "DSX_PROCESSORS_RESTED";
+
+/// Whether the variable `name` leaves on what it stands for.
+pub(crate) fn is_on(name: &str) -> bool {
+    std::env::var_os(name).is_none_or(|said| said != "off")
+}
+
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
 /// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
@@ -318,6 +329,8 @@ pub struct Processors {
     /// How many threads the host runs at once. With as many processors one more is made only while all of them
     /// are used: a thread that the host has wait may have what the others wait for.
     at_once: usize,
+    /// Whether threads share processors sooner ([`SHARED`]).
+    shared: bool,
     /// Whether a processor answers only the host thread that made it.
     bound: bool,
     /// Whether a processor that is made forgets the ways of the page tables before it runs.
@@ -348,6 +361,7 @@ impl Processors {
             start: Instant::now(),
             most: H::most().min(ROOM as u32),
             at_once: at_once(),
+            shared: is_on(SHARED),
             bound: H::BOUND,
             forgets_first: H::FORGETS_FIRST,
             live: AtomicU32::new(0),
@@ -626,10 +640,10 @@ impl Processors {
             let full = refused || self.made() == self.most as usize;
             let now = self.now();
             // While somebody makes one, whichever comes to rest first is had sooner than another one.
-            let shares = full || looking.making || self.made() >= self.at_once;
+            let shares = full || (self.shared && (looking.making || self.made() >= self.at_once));
             let rest = match shares {
                 true => Duration::ZERO,
-                false if looking.soon.may(now) => SHORT_REST,
+                false if self.shared && looking.soon.may(now) => SHORT_REST,
                 false => REST,
             };
             if let Some((index, processor, holder)) = self.resting(rest.as_nanos() as u64, |_| true)

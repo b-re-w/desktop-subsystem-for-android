@@ -714,7 +714,10 @@ impl<H: Hypervisor> Compartment<H> {
     pub fn rest_with_many(&self, long: Duration, still: Duration) -> Result<bool, Error> {
         let idle = |one: &Partition<H>| one.processors.idle_for(long);
         // Where processors are bound each goes by itself.
-        if H::BOUND || self.partition().as_ref().map_or(0, idle) < MANY {
+        if H::BOUND
+            || !crate::processors::is_on(crate::processors::RESTED)
+            || self.partition().as_ref().map_or(0, idle) < MANY
+        {
             return Ok(false);
         }
         self.rest(still)
