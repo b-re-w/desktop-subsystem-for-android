@@ -189,6 +189,13 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// no memory that it needs for that; it forgets once that is attached.
     fn forget(&self, index: u32) -> Result<Option<u64>, Error>;
 
+    /// Whether code in ring 0 can have every processor of the partition forget where the page tables led, without
+    /// leaving. Asked once a processor was made.
+    #[cfg(target_arch = "x86_64")]
+    fn flushes(&self) -> bool {
+        false
+    }
+
     /// As [`Hypervisor::forget`], for a thread that changes to other page tables before anything else
     /// ([`Thread::forgets_itself`]). False where that is not enough this time.
     fn forgets_with_tables(&self, index: u32) -> bool;
@@ -267,16 +274,20 @@ pub(crate) enum Ran<L> {
 #[derive(Clone, Copy)]
 pub(crate) struct Visits<'a>(&'a [AtomicU64; 3]);
 
+/// What somebody who hides entries counts as in [`Visits`]: the kernel's code sees that it is no thread, and that no
+/// flush makes up for it.
+const HIDES: u64 = 1 << 32;
+
 impl Visits<'_> {
-    /// A thread begins to run on a processor, or somebody else is about to have entries be other than the
-    /// kernel's code finds them.
-    fn begin(self) {
-        self.0[0].fetch_add(1, Ordering::SeqCst);
+    /// A thread begins to run on a processor (1), or somebody is about to have entries be other than the kernel's
+    /// code finds them ([`HIDES`]).
+    fn begin(self, who: u64) {
+        self.0[0].fetch_add(who, Ordering::SeqCst);
     }
 
     /// The same is over.
-    fn end(self) {
-        self.0[1].fetch_add(1, Ordering::SeqCst);
+    fn end(self, who: u64) {
+        self.0[1].fetch_add(who, Ordering::SeqCst);
     }
 
     /// How often the kernel's code took something away.
@@ -583,7 +594,7 @@ impl<H: Hypervisor> Compartment<H> {
     pub(crate) fn hide(&self, at: u64) -> Result<(), Error> {
         let mut ways = self.ways();
         if let (false, Some(visits)) = (ways.hides, self.visits()) {
-            visits.begin();
+            visits.begin(HIDES);
             ways.hides = true;
         }
         let hidden = ways.tables.hide(at);
@@ -595,7 +606,7 @@ impl<H: Hypervisor> Compartment<H> {
     fn show(&self, ways: &mut Ways<H::Format>) {
         ways.show();
         if let (true, Some(visits)) = (std::mem::take(&mut ways.hides), self.visits()) {
-            visits.end();
+            visits.end(HIDES);
         }
     }
 
@@ -653,6 +664,22 @@ impl<H: Hypervisor> Compartment<H> {
             *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
         }
         Ok(())
+    }
+
+    /// Whether the kernel's code can have every processor forget by itself ([`Hypervisor::flushes`]). Not while the
+    /// compartment rests.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn flushes(&self) -> bool {
+        (self.partition().as_ref()).is_some_and(|one| one.hypervisor.flushes())
+    }
+
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        // Whoever makes the partition again waits for this.
+        let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
+        self.rests().then(work)
     }
 
     /// The page tables, unfolded if the compartment rested since they were last used. No
@@ -1079,6 +1106,15 @@ impl<H: Hypervisor> Compartment<H> {
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
+    /// As [`Compartment::detach_part`] of bytes that are all attached, but for what the kernel's code took out of the
+    /// tables itself and could not say.
+    pub fn detach_all_of(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        self.show(&mut ways);
+        ways.not_given(guest, len);
+        ways.stale |= ways.tables.gone(guest, guest + len);
+    }
+
     /// The kernel's code wrote the entries of the `len` bytes at `guest` into the tables itself.
     pub fn noted(&self, guest: u64, len: u64) {
         let mut ways = self.ways();
@@ -1204,6 +1240,8 @@ impl<H: Hypervisor> Compartment<H> {
             forgets: std::cell::Cell::default(),
             #[cfg(target_arch = "x86_64")]
             tables: std::cell::Cell::default(),
+            #[cfg(target_arch = "x86_64")]
+            flushes: std::cell::Cell::default(),
             affinity: PhantomData,
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
@@ -1302,6 +1340,9 @@ pub struct Thread<'a, H: Hypervisor> {
     /// What [`Thread::goes_by`] said.
     #[cfg(target_arch = "x86_64")]
     tables: std::cell::Cell<Option<std::ptr::NonNull<[u64; 2]>>>,
+    /// Where it finds whether it can have every processor forget by itself ([`Hypervisor::flushes`]).
+    #[cfg(target_arch = "x86_64")]
+    flushes: std::cell::Cell<Option<std::ptr::NonNull<u16>>>,
     affinity: PhantomData<H::Affinity>,
     #[cfg(feature = "counts")]
     left_for_host: std::cell::Cell<u64>,
@@ -1409,9 +1450,9 @@ impl<H: Hypervisor> Thread<'_, H> {
         let processor = held.processor();
         processor.inside.store(true, Ordering::SeqCst);
         let visits = compartment.visits();
-        visits.inspect(|visits| visits.begin());
+        visits.inspect(|visits| visits.begin(1));
         let left = self.run_inside(&held);
-        visits.inspect(|visits| visits.end());
+        visits.inspect(|visits| visits.end(1));
         processor.inside.store(false, Ordering::SeqCst);
         #[cfg(feature = "counts")]
         self.counts_hypervisor(&held);
@@ -1455,6 +1496,11 @@ impl<H: Hypervisor> Thread<'_, H> {
         if let Some(tables) = self.tables.get() {
             // SAFETY: the words are there as long as the thread, whose code does not run.
             unsafe { tables.write_volatile(held.partition().hypervisor.tables(held.index)) };
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(flushes) = self.flushes.get() {
+            // SAFETY: as above.
+            unsafe { flushes.write_volatile(held.partition().hypervisor.flushes().into()) };
         }
         let clock = H::clock();
         let now = u64::from(clock);
@@ -1622,13 +1668,19 @@ impl<H: Hypervisor> Thread<'_, H> {
 
     /// The thread's code takes what it gives the processor to change its page tables from `words`: first
     /// the guest kernel's, then the process's ([`Hypervisor::tables`]). They are written before each run,
-    /// since they are another processor's as the thread comes to one.
+    /// since they are another processor's as the thread comes to one. So is `flushes`: not 0 where the code can have
+    /// every processor forget the tables ([`Hypervisor::flushes`]).
     ///
     /// # Safety
-    /// `words` stay valid as long as the thread is there, and nobody else writes them.
+    /// `words` and `flushes` stay valid as long as the thread is there, and nobody else writes them.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn goes_by(&self, words: std::ptr::NonNull<[u64; 2]>) {
+    pub unsafe fn goes_by(
+        &self,
+        words: std::ptr::NonNull<[u64; 2]>,
+        flushes: std::ptr::NonNull<u16>,
+    ) {
         self.tables.set(Some(words));
+        self.flushes.set(Some(flushes));
     }
 
     pub fn get(&self, registers: &[H::Reg]) -> Result<Vec<u64>, Error> {
@@ -2026,9 +2078,9 @@ mod tests {
         // One that looks for the page it touched counts as there until the entries are.
         compartment.hide(0).unwrap();
         compartment.hide(0).unwrap();
-        assert_eq!(seen(), [5, 4, 1]);
+        assert_eq!(seen(), [HIDES + 4, 4, 1]);
         compartment.show_all();
-        assert_eq!(seen(), [5, 5, 1]);
+        assert_eq!(seen(), [HIDES + 4, HIDES + 4, 1]);
         let told = || compartment.forgets.load(Ordering::SeqCst);
         compartment.settle().unwrap();
         let before = told();

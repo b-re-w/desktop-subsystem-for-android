@@ -64,13 +64,20 @@ fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WOR
         }
         at = registers[RSI];
     }
+    // It goes on as if the call was back, with what rax has: the answer, or that there was none.
+    let calls = Doorway::is_calling(at);
+    if calls {
+        const R9: usize = 9;
+        const _: () = assert!(matches!(x86_64::FRAME[R9], Reg::R9));
+        at = registers[R9];
+    }
     if at >= x86_64::RING0_BASE {
         return None;
     }
     let mut words = [0; LEFT_WORDS];
     words[..LEFT_OWN].copy_from_slice(&registers[..LEFT_OWN]);
     words[x86_64::FRAME_RIP] = at;
-    words[RSP] = stack;
+    words[RSP] = if calls { stack + 8 } else { stack };
     (words[LEFT_OWN], words[LEFT_OWN + 1]) = (address, code);
     // The bases that the thread's own code has, while it is in the kernel's.
     words[LEFT_OWN + 2..].copy_from_slice(&registers[LEFT_OWN..]);
@@ -289,6 +296,13 @@ impl Compartment {
         let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
         vec![
             (x86_64::ENTRY_PAGE + at as u64, code),
+            (
+                door::FLUSHES_AT,
+                door::FLUSHES
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .collect(),
+            ),
             (x86_64::ENTRY_PAGE + segments_at as u64, segments),
             (x86_64::ENTRY_PAGE + gate_at as u64, gate.to_vec()),
             (x86_64::RING0_TABLE + 8, entry.to_vec()),
@@ -387,6 +401,13 @@ impl Compartment {
             // SAFETY: the caller's contract is this method's own.
             unsafe { kernel.shares(base) };
         }
+    }
+
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg(windows)]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        self.host.as_it_rests(work)
     }
 
     /// Counts at `visits` ([`dsx_memory::Changes::visits`]) who is in the compartment, for the kernel's code there.
@@ -997,11 +1018,15 @@ impl Thread<'_> {
                     == std::mem::offset_of!(Slot, user_tables)
             )
         };
-        // SAFETY: a field of the slot, which is there as long as the compartment. The way in and out only
+        // SAFETY: fields of the slot, which is there as long as the compartment. The way in and out only
         // reads them, and nobody else writes them while the thread is there.
         unsafe {
             let tables = (&raw mut (*slot).kernel_tables).cast();
-            (self.host).goes_by(std::ptr::NonNull::new_unchecked(tables));
+            let flushes = &raw mut (*slot).flushes;
+            (self.host).goes_by(
+                std::ptr::NonNull::new_unchecked(tables),
+                std::ptr::NonNull::new_unchecked(flushes),
+            );
         }
         self.enters = true;
         self.arm()
@@ -1611,7 +1636,7 @@ impl Thread<'_> {
     }
 
     /// Has the slot say `hears` ([`Slot::hears`]), and returns what it said.
-    fn replace_hears(&self, hears: u32) -> u32 {
+    fn replace_hears(&self, hears: u16) -> u16 {
         let Some(slot) = self.slot else {
             return 0;
         };
@@ -1981,7 +2006,7 @@ impl dsx_memory::Attach for Compartment {
     }
 
     fn detach(&self, guest: u64, len: u64) -> Result<(), Error> {
-        self.host.detach_part(guest, len);
+        self.host.detach_all_of(guest, len);
         Ok(())
     }
 
@@ -2015,5 +2040,29 @@ impl dsx_memory::Attach for Compartment {
 
     fn empties(&self, memory: Memory) -> Result<(), Error> {
         self.host.empties(memory)
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// A thread that was stopped in the hypervisor's code goes on behind the call, with its answer or without one.
+    #[test]
+    fn nfr4_a_thread_that_calls_the_hypervisor_goes_on_behind_the_call() {
+        let mut registers = vec![0; LEFT_WORDS - 2];
+        registers[0] = 1;
+        registers[4] = 0x1000;
+        registers[9] = 0x7777;
+        registers[x86_64::FRAME_RIP] = x86_64::RING0_BASE + door::CALLS_PAGE + 3;
+        let words = words_of(&registers, 0, 0).unwrap();
+        assert_eq!((words[0], words[4]), (1, 0x1008));
+        assert_eq!(words[x86_64::FRAME_RIP], 0x7777);
+        registers[x86_64::FRAME_RIP] = 0x5555;
+        let words = words_of(&registers, 0, 0).unwrap();
+        assert_eq!((words[4], words[x86_64::FRAME_RIP]), (0x1000, 0x5555));
+        // The rest of ring 0's own addresses is no place to go on at.
+        registers[x86_64::FRAME_RIP] = x86_64::RING0_BASE + door::CALLS_PAGE + x86_64::PAGE;
+        assert_eq!(words_of(&registers, 0, 0), None);
     }
 }

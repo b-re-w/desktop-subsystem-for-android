@@ -117,7 +117,10 @@ pub(crate) struct Slot {
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
     /// are not there.
-    pub hears: u32,
+    pub hears: u16,
+    /// Not 0 when the kernel's code can have every processor of the compartment forget the page tables
+    /// ([`FLUSHES_AT`]).
+    pub flushes: u16,
     /// The address of the last page fault.
     pub address: u64,
     /// The address of [`FRAME_END`]: the stack that the processor takes for a page fault. It finds it
@@ -159,6 +162,10 @@ const _: () = assert!(
     "the kernel writes elsewhere that a thread is to leave"
 );
 const _: () = assert!(
+    std::mem::offset_of!(Slot, flushes) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_FLUSHES"),
+    "the kernel looks elsewhere for whether the processors can be told to forget"
+);
+const _: () = assert!(
     std::mem::offset_of!(Slot, code) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_RINGS"),
     "the kernel writes elsewhere which processor it wakes"
 );
@@ -176,6 +183,23 @@ pub(crate) const USER_SS: u64 = crate::x86_64::SELECTOR_USER_DATA as u64;
 
 /// Where the instructions are in the page of the system call target.
 const AT: u64 = 0x200;
+
+/// Where the hypervisor puts its own code that calls it, a page that nothing else is at. Ring 0 alone has a way there,
+/// under the process's tables and the kernel's: the program can neither read nor run it. The instruction in it
+/// is refused outside of ring 0 (an invalid opcode).
+pub(crate) const CALLS_PAGE: u64 = 0x5000;
+/// What the one call takes that the kernel's code makes, behind the entry page's first instructions: the page tables,
+/// which are not looked at with the flags that stand behind them, for all processors and all tables, and then the
+/// processors, which are not looked at either. No program has a way to it.
+pub(crate) const FLUSHES_AT: u64 = ENTRY_PAGE + 0x10;
+pub(crate) const FLUSHES: [u64; 3] = [0, 1 | 2, 0];
+const _: () = assert!(CALLS_PAGE >= crate::x86_64::FIXED_LEN && CALLS_PAGE + PAGE <= SLOTS);
+const _: () = assert!(FLUSHES_AT + 24 <= ENTRY_PAGE + SEGMENTS_AT);
+const _: () = assert!(
+    RING0_BASE + CALLS_PAGE == said(KERNELS_DOOR, "HOSTED_CALLS_PAGE")
+        && FLUSHES_AT == said(KERNELS_DOOR, "HOSTED_FLUSHES_AT"),
+    "the kernel calls the hypervisor elsewhere"
+);
 const BASE: u64 = RING0_BASE + ENTRY_PAGE + AT;
 // The first of them is what the kernel's code goes to by its address.
 const _: () = assert!(
@@ -704,7 +728,7 @@ core::arch::global_asm!(
     "dsx_door_heard:",
     "test byte ptr [rsp + {from}], 3",
     "jz 12f",
-    "cmp dword ptr [rsp + {hears}], 0",
+    "cmp word ptr [rsp + {hears}], 0",
     "je 9f",
     "test byte ptr [rsp + {code}], {wrote}",
     "jz 9f",
@@ -929,6 +953,12 @@ impl Doorway {
     pub(crate) fn takes_tables_again(&self, at: u64) -> Option<u64> {
         let from = at.wrapping_sub(TAKES_TABLES);
         self.tables.contains(&from).then_some(from)
+    }
+
+    /// Whether `at` is in the hypervisor's code that calls it ([`CALLS_PAGE`]). The kernel's code came there with where
+    /// it goes on in r9, which is on top of its stack too until it is back.
+    pub(crate) fn is_calling(at: u64) -> bool {
+        (RING0_BASE + CALLS_PAGE..RING0_BASE + CALLS_PAGE + PAGE).contains(&at)
     }
 
     /// Whether `at` is in [`Doorway::out`], or on the way back from there to that code: all that the kernel's

@@ -126,6 +126,32 @@ fn has_numbers() -> bool {
     })
 }
 
+/// What a partition needs for its ring 0 to have every processor forget the page tables, and nothing else that the
+/// hypervisor has for a guest: that there is a hypervisor and which one, the two registers by which it is called,
+/// and the calls that flush. In the order of the platform's `WHV_SYNTHETIC_PROCESSOR_FEATURES`. The code's `cpuid`
+/// leaves the compartment and says what the host's processor does, as without them.
+const FEATURES_TO_FLUSH: u64 = 1 | 1 << 1 | 1 << 7 | 1 << 25;
+
+/// Whether the platform gives a partition that.
+fn offers_flushes() -> bool {
+    static OFFERS: OnceLock<bool> = OnceLock::new();
+    *OFFERS.get_or_init(|| {
+        // How many words follow, and the one there is.
+        let mut banks = [0u64; 2];
+        let mut written = 0u32;
+        // SAFETY: the buffer is as long as is said.
+        let code = unsafe {
+            WHvGetCapability(
+                WHvCapabilityCodeSyntheticProcessorFeaturesBanks,
+                banks.as_mut_ptr().cast(),
+                size_of_val(&banks) as u32,
+                &mut written,
+            )
+        };
+        code >= 0 && banks[1] & FEATURES_TO_FLUSH == FEATURES_TO_FLUSH
+    })
+}
+
 /// The controls of a processor that a partition has only when it asks for them by name: what keeps ring 3
 /// from choosing where ring 0 branches to, with its other thread's (IBRS, STIBP), what makes the processor
 /// forget all of that (IBPB), what has loads wait for the stores before them (SSBD), and whether the first
@@ -216,6 +242,8 @@ pub struct Partition {
     inside: bool,
     /// Which of the [`PAIRS`] each processor has now. None where a processor has no numbers.
     pairs: Box<[AtomicU16]>,
+    /// Whether the kernel's code can have every processor forget by a call of the hypervisor's.
+    flushes: AtomicBool,
     /// How many programs the partition had before, and at which of them each processor forgot what the one
     /// before had taught it of where code branches to. None where the hypervisor has no way to have it forget.
     programs: AtomicU32,
@@ -753,6 +781,7 @@ unsafe impl partition::Hypervisor for Partition {
                 first: Mutex::new(None),
                 inside,
                 pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
+                flushes: AtomicBool::new(false),
                 programs: AtomicU32::new(0),
                 forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
                     .map(|_| AtomicU32::new(0))
@@ -817,6 +846,17 @@ unsafe impl partition::Hypervisor for Partition {
                 made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
                 made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)
             })?;
+            if inside && offers_flushes() {
+                // How many words follow, and the one there is. A host that refuses it does without.
+                let features = [1u64, FEATURES_TO_FLUSH];
+                let given = made.steps.time("features", || {
+                    made.property(
+                        WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
+                        &features,
+                    )
+                });
+                made.flushes.store(given.is_ok(), Ordering::Relaxed);
+            }
             made.steps.time("WHvSetupPartition", || {
                 check("WHvSetupPartition", WHvSetupPartition(handle))
             })?;
@@ -929,6 +969,15 @@ unsafe impl partition::Hypervisor for Partition {
         }
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
+            if self.flushes.load(Ordering::Relaxed) {
+                // Both are the partition's. The first says that a system of an open source runs there, Linux, and
+                // has to be there before the page of the calls is.
+                let word = |word: u64| WHV_REGISTER_VALUE { Reg64: word };
+                let page = crate::door::CALLS_PAGE | 1;
+                let said = (self.set_value(0, WHvRegisterGuestOsId, word(0x81 << 56)))
+                    .and_then(|()| self.set_value(0, WHvX64RegisterHypercall, word(page)));
+                self.flushes.store(said.is_ok(), Ordering::Relaxed);
+            }
         }
         if self.inside {
             // The same for every thread, so they are the processor's and no thread's own.
@@ -1150,6 +1199,10 @@ unsafe impl partition::Hypervisor for Partition {
         registers.extend(again.map(|from| (Reg::Rip, Value::Word(from))));
         partition::Hypervisor::set(self, index, &registers)?;
         Ok(None)
+    }
+
+    fn flushes(&self) -> bool {
+        self.flushes.load(Ordering::Relaxed)
     }
 
     fn forgets_with_tables(&self, index: u32) -> bool {
@@ -2107,6 +2160,103 @@ mod tests {
         );
         assert_eq!(goes(&mut thread, 0), DONE);
         assert_eq!(word(VIEW + 8), 0xC000);
+    }
+
+    /// The hypervisor's calls are for the kernel's code. A program that makes one is told that it knows no such
+    /// instruction, as on the computer itself, and the page with the hypervisor's code and what the call takes are
+    /// not there for it, neither to read nor to run.
+    #[test]
+    fn x_nfr3_a_program_cannot_call_the_hypervisor() {
+        const CODE_AT: u64 = 0x40_0000;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let maker = dsx_memory::Pool::create(4 * dsx_memory::VIEW).unwrap();
+        let kernel = Kernel {
+            base: 0x12_3456_0000,
+            len: maker.len(),
+            code: 0..PIECE,
+            constants: PIECE..2 * PIECE,
+            maps: None,
+        };
+        let Some(compartment) = crate::Compartment::resting_with(kernel).unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        let mut text = Pages::new(64);
+        // vmcall and vmmcall, each processor maker's own; at 16: mov rax, [rbx]; at 32: jmp rbx; at 40: mov [rbx], rax
+        let bytes = text.bytes_mut();
+        bytes[..3].copy_from_slice(&[0x0F, 0x01, 0xC1]);
+        bytes[8..11].copy_from_slice(&[0x0F, 0x01, 0xD9]);
+        bytes[16..19].copy_from_slice(&[0x48, 0x8B, 0x03]);
+        bytes[32..34].copy_from_slice(&[0xFF, 0xE3]);
+        bytes[40..43].copy_from_slice(&[0x48, 0x89, 0x03]);
+        let (memory, len) = (bytes.as_mut_ptr(), text.len());
+        // SAFETY: the pages outlive the compartment's last run.
+        unsafe { compartment.attach(CODE_AT, memory, len, Access::READ_EXECUTE) }.unwrap();
+        let mut thread = compartment.thread(CODE_AT, 0x70_0000).unwrap();
+        let mut goes = |ip: u64, rbx: u64| {
+            (thread.set(&[
+                (Reg::Rip, Value::Word(CODE_AT + ip)),
+                (Reg::Rbx, Value::Word(rbx)),
+                (Reg::Rcx, Value::Word(2)),
+                (Reg::Rdx, Value::Word(crate::door::FLUSHES_AT)),
+                (Reg::R8, Value::Word(0)),
+            ]))
+            .unwrap();
+            thread.run().unwrap()
+        };
+        for call in [0, 8] {
+            assert_eq!(goes(call, 0), Exit::Fault { vector: 6 });
+        }
+        for at in [crate::door::CALLS_PAGE, crate::door::FLUSHES_AT] {
+            let address = crate::x86_64::RING0_BASE + at;
+            for ip in [16, 32, 40] {
+                let refused = |exit| matches!(exit, Exit::Memory { address: is, write, .. } if is == address && write == (ip == 40));
+                let exit = goes(ip, address);
+                assert!(refused(exit), "{exit:x?} at {address:#x}");
+            }
+        }
+    }
+
+    /// The kernel's code can have the processors forget, and make none of the hypervisor's other calls: the
+    /// hypervisor says that it may not, or that there is no such call. With any other answer it had looked at what the
+    /// call takes, so that the call was let through.
+    #[test]
+    fn x_nfr3_the_kernels_code_makes_no_other_call_of_the_hypervisors() {
+        const NO_SUCH_CALL: u64 = 2;
+        const DENIED: u64 = 6;
+        // mov rcx, [rdi + 104]; mov edx, FLUSHES_AT; xor r8d, r8d; mov eax, 0xFFFF; mov r10, CALLS_PAGE; call r10;
+        // mov [rdi + 80], rax; ret
+        let mut code = vec![0x48, 0x8B, 0x4F, 0x68, 0xBA];
+        code.extend((crate::door::FLUSHES_AT as u32).to_le_bytes());
+        code.extend([0x45, 0x31, 0xC0, 0xB8, 0xFF, 0xFF, 0, 0, 0x49, 0xBA]);
+        code.extend((crate::x86_64::RING0_BASE + crate::door::CALLS_PAGE).to_le_bytes());
+        code.extend([0x41, 0xFF, 0xD2, 0x48, 0x89, 0x47, 0x50, 0xC3]);
+        with_door(&code, CALLS, |compartment, thread, _, _| {
+            if !offers_flushes() {
+                return eprintln!("skipped: this computer's hypervisor has no such call");
+            }
+            let mut before = thread.frame().unwrap();
+            // The processor is there once a thread ran.
+            let first = thread.run();
+            assert!(compartment.host.flushes(), "it was refused: {first:x?}");
+            let mut answers = |call: u64| {
+                before[6] = call;
+                thread.set_frame(&before).unwrap();
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                thread.frame().unwrap()[0] & 0xFFFF
+            };
+            assert_eq!(answers(2), 0, "the processors were not told to forget");
+            // To interrupt the other processors, to send a message and an event to another partition, and to read
+            // and write a processor's registers, each of one.
+            let others = [0x0B, 0x5C, 0x5D, 0x50 | 1 << 32, 0x51 | 1 << 32];
+            let answered = others.map(|call| (call & 0xFFFF, answers(call)));
+            assert!(
+                (answered.iter()).all(|(_, answer)| [NO_SUCH_CALL, DENIED].contains(answer)),
+                "each call and what it was answered: {answered:x?}"
+            );
+        });
     }
 
     /// A page of the kernel's that nobody used has no memory, and to take it up would give it some.

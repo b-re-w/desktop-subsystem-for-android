@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	19
+#define WAYS	21
 #define TOLD	true
 #define AC	0x40000
 
@@ -161,6 +161,8 @@ static const char *wrong_fixups(void)
 	if (goes_on(goes_to(way_in(hosted_direct_taken)), 0, 0, &old, &open, 0) != 1 ||
 	    goes_on(goes_to(way_in(hosted_direct_room)), 0, 0, &old, &open, 0) != 1)
 		return "a page that the program has is said to be gone, or to have room";
+	if (goes_on(goes_to(way_in(hosted_direct_flush)), 0, 0, &old, &open, 0) != 1)
+		return "processors that were not told to forget are said to have forgotten";
 	if (goes_on(goes_to(way_in(hosted_direct_unwritten)), 0, 0, &old, &open, 0) != 1)
 		return "a page that can be written is said to be one that can only be read";
 	if (goes_on(goes_to(way_in(hosted_direct_show)), 0, 0, &old, &open, 0) != 1)
@@ -200,7 +202,7 @@ static const char *wrong_outside(void)
 		return "a page of a program's is filled outside";
 	if (hosted_entry_new(PAGE_SIZE, PAGE_SIZE) || hosted_entry_of_room(PAGE_SIZE) ||
 	    hosted_entry_taken(PAGE_SIZE) || hosted_entry_written(PAGE_SIZE) ||
-	    hosted_entry_unwritten(PAGE_SIZE))
+	    hosted_entry_unwritten(PAGE_SIZE) || hosted_entries_forgotten(true) || hosted_entries_forgotten(false))
 		return "the compartment's tables are written outside";
 	memset(registers, 0x5a, sizeof(registers));
 #ifdef CONFIG_HOSTED_ARM64

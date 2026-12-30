@@ -116,6 +116,8 @@ pub struct AddressSpace {
     runs: Runs,
     // The views of files that pages are attached from, each with how many.
     views: BTreeMap<ViewKey, (View, u64)>,
+    /// The piece of the process's own memory that has memory ready for pages the kernel's code attaches next.
+    filled: Option<u64>,
     // What was attached went, or may be written no more, and no thread was told yet either.
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
@@ -187,6 +189,7 @@ impl AddressSpace {
             own,
             runs: Runs::default(),
             views: BTreeMap::new(),
+            filled: None,
             left: false,
             refused: false,
             copied: None,
@@ -768,7 +771,10 @@ impl AddressSpace {
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
             match one.whole {
-                Some(fill) if there => to.has_room(one.guest, fill),
+                Some(fill) if there => {
+                    self.fills(one.run.at, fill);
+                    to.has_room(one.guest, fill);
+                }
                 Some(fill) => self.make_whole(to, one.guest, one.run.at, fill)?,
                 None => {}
             }
@@ -1106,8 +1112,55 @@ impl AddressSpace {
             Err(why) if is_refusal(&why) => {}
             done => {
                 done?;
+                self.fills(at, fill);
                 to.has_room(guest, fill);
             }
+        }
+        Ok(())
+    }
+
+    /// The process has memory ready for the pages behind the one at `at` of its own memory, with `fill`.
+    fn fills(&mut self, at: u64, fill: bool) {
+        if fill {
+            self.filled = Some(at - at % WHOLE);
+        }
+    }
+
+    /// Gives the host back what the process has memory ready for and nothing attached from, and has it promise that
+    /// anew: the kernel's code goes on to attach these pages. For a process whose code does not run and cannot begin
+    /// to meanwhile, that applied all `changes`. Those pages are zeros, before and after.
+    ///
+    /// The host could give the promise to somebody else in between, if it has none left. Then this fails, and the
+    /// process cannot go on.
+    #[cfg(windows)]
+    pub fn unfill(&mut self, changes: &Changes) -> std::io::Result<()> {
+        if changes.applied() != changes.written() || changes.fills() {
+            return Ok(());
+        }
+        let (Some(first), Some(own)) = (self.filled.take(), &self.own) else {
+            return Ok(());
+        };
+        let end = (first + WHOLE).min(self.pool.len());
+        if !crate::refusal::has_room(end - first) {
+            return Ok(());
+        }
+        let mut there = [false; (WHOLE / PAGE) as usize];
+        for (_, run) in self.runs.all().filter(|(_, run)| run.from == Source::Own) {
+            for at in (run.at..run.at + run.pages * PAGE).step_by(PAGE as usize) {
+                if (first..end).contains(&at) {
+                    there[((at - first) / PAGE) as usize] = true;
+                }
+            }
+        }
+        let mut unused = Gone::default();
+        for at in (first..end).step_by(PAGE as usize) {
+            if !there[((at - first) / PAGE) as usize] {
+                unused.add(at, PAGE);
+            }
+        }
+        for (at, len) in unused.all() {
+            own.drop_pages(at, len)?;
+            own.have(at, len)?;
         }
         Ok(())
     }
@@ -1223,6 +1276,7 @@ impl AddressSpace {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
         self.in_pieces.clear();
+        self.filled = None;
         self.idle(to, &of_pool)?;
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]

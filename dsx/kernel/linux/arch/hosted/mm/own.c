@@ -937,9 +937,11 @@ void arch_free_page(struct page *page, int order)
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
 	/* It was filled and did not go to the program after all: the process gives back what it has there. */
 	if (!order && at && current->thread.filled == at && current->mm)
 		hosted_owner_goes(at, current->mm->context.space - 1, 0);
+#endif
 	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
 		return;
 	/* At its start the kernel frees all of its memory here once, which is no process's. */
@@ -1223,6 +1225,16 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
  * them. The host copies such a page from the one to the other while the task is in here, and the
  * kernel has no memory put behind the new one (hosted_page_to_fill()).
  */
+static void hosted_fills(bool fills, bool begin)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	struct hosted_queue *queue = fills ? (struct hosted_queue *)current->mm->context.queue : NULL;
+
+	if (queue)
+		atomic_add(begin ? 1 : -1, (atomic_t *)&queue->fills);
+#endif
+}
+
 ssize_t __real_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
 ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
@@ -1236,7 +1248,9 @@ ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_
 	/* Another process may bring the pages: they are not in the memory of the one that runs. */
 	current->thread.fills_pages = hosted_host->page_owners && current->thread.guest &&
 				      ctx->mm == current->mm;
+	hosted_fills(current->thread.fills_pages, true);
 	copied = __real_mfill_atomic_copy(ctx, dst_start, src_start, len, flags);
+	hosted_fills(current->thread.fills_pages, false);
 	current->thread.fills_pages = false;
 	current->thread.filled = 0;
 	return copied;

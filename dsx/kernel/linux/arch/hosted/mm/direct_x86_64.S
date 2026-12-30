@@ -478,6 +478,54 @@ SYM_FUNC_START(hosted_direct_show)
 SYM_FUNC_END(hosted_direct_show)
 	WAY	.Lshow_begin, .Lshow_end, hosted_entry_not
 
+/*
+ * unsigned long hosted_direct_flush(bool asks)
+ *
+ * The hypervisor's own code makes the call, at an address that ring 0 of every compartment has. A thread may leave
+ * there, as one that waits for the others does: the host has it go on behind the call, which %r9 says, with %rax as
+ * it is. That is the answer once there is one, and before that the 1 of here, which is no success. A far return
+ * gets there, which no processor foresees.
+ */
+SYM_FUNC_START(hosted_direct_flush)
+	movl	$1, %eax
+.Lflush_begin:
+	movl	%cs, %ecx
+	testb	$3, %cl
+	jnz	.Lflush_not
+	cmpw	$0, %gs:HOSTED_SLOT_FLUSHES
+	je	.Lflush_not
+	testb	%dil, %dil
+	jnz	.Lflush_can
+	/* HvCallFlushVirtualAddressSpace, and where in the compartment is what it takes. */
+	movl	$2, %ecx
+	movl	$HOSTED_FLUSHES_AT, %edx
+	xorl	%r8d, %r8d
+	leaq	.Lflush_end(%rip), %r9
+	movabsq	$HOSTED_CALLS_PAGE, %r10
+	movl	%cs, %r11d
+	movq	%rsp, %rsi
+.Lflush_pushes:
+	pushq	%r9
+	pushq	%r11
+	pushq	%r10
+	lretq
+.Lflush_end:
+	movzwl	%ax, %eax
+	RET
+.Lflush_can:
+	xorl	%eax, %eax
+.Lflush_not:
+	RET
+SYM_FUNC_END(hosted_direct_flush)
+	WAY	.Lflush_begin, .Lflush_pushes, hosted_entry_not
+	WAY	.Lflush_pushes, .Lflush_end, hosted_flush_pushed
+
+SYM_CODE_START(hosted_flush_pushed)
+	movq	%rsi, %rsp
+	movl	$1, %eax
+	RET
+SYM_CODE_END(hosted_flush_pushed)
+
 SYM_CODE_START(hosted_entry_not)
 	movl	$1, %eax
 	RET

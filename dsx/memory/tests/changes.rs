@@ -152,23 +152,23 @@ fn x_fr33_a_queue_that_both_sides_write_is_one_queue() {
     // To be read and written, mapped, and the process's own.
     let flags = 1 | 2 | 1 << 8 | 1 << 10 | (at / PAGE) << 32;
     for (field, what) in [guest, 1, at, flags].into_iter().enumerate() {
-        write(6 + 4 * (number % read(3)) + field as u64, what);
+        write(10 + 4 * (number % read(3)) + field as u64, what);
     }
     write(0, number + 1);
     // Two pages that are not written any more.
     for (field, what) in [guest, 2, 0, 1 << 16].into_iter().enumerate() {
-        write(6 + 4 * ((number + 1) % read(3)) + field as u64, what);
+        write(10 + 4 * ((number + 1) % read(3)) + field as u64, what);
     }
     // One where nothing is any more.
     for (field, what) in [guest, 1, 0, 0].into_iter().enumerate() {
-        write(6 + 4 * ((number + 2) % read(3)) + field as u64, what);
+        write(10 + 4 * ((number + 2) % read(3)) + field as u64, what);
     }
     // The memory of two pages of the process's own goes back.
     for (field, what) in [0, 2, at, 1 << 12 | (at / PAGE) << 32]
         .into_iter()
         .enumerate()
     {
-        write(6 + 4 * ((number + 3) % read(3)) + field as u64, what);
+        write(10 + 4 * ((number + 3) % read(3)) + field as u64, what);
     }
     assert!(kernel.drops_applied());
     write(0, number + 4);

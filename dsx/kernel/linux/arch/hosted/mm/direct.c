@@ -97,6 +97,15 @@ unsigned long hosted_entry_of_room(unsigned long beside)
 #endif
 }
 
+bool hosted_entries_forgotten(bool asks)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() && !hosted_direct_flush(asks);
+#else
+	return false;
+#endif
+}
+
 bool hosted_entry_taken(unsigned long guest)
 {
 #ifdef CONFIG_HOSTED_X86_64

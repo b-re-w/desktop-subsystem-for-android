@@ -55,6 +55,14 @@
 #define HOSTED_DOOR_OUT		18446743523953750528
 /* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
 #define HOSTED_SLOT_RINGS	0
+/*
+ * On x86-64, a word that is not 0 where the kernel's code can have the hypervisor make every processor of the
+ * compartment forget the page tables (Slot::flushes); where its code for that is, 0xffffff8000005000; and where in
+ * the compartment is what the call takes.
+ */
+#define HOSTED_SLOT_FLUSHES	110
+#define HOSTED_CALLS_PAGE	18446743523953758208
+#define HOSTED_FLUSHES_AT	12304
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */
