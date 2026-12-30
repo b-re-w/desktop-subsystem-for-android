@@ -17,7 +17,7 @@
 //! sends a report that changes ([`raw_input`]); raw input also says when one arrives or leaves.
 //! With none connected, or one connected and left alone, nothing is read. Windows.Gaming.Input,
 //! GameInput and the watch of the batteries bring a dozen of Windows' libraries and their threads,
-//! so they are there only while raw input knows of a controller ([`HostPads`]). Only if Windows gives
+//! so they are there only while Windows has a device that may be a controller ([`devices`]). Only if Windows gives
 //! neither (raw input cannot be registered) is a connected controller read every few
 //! milliseconds, and nothing is read while none is.
 //!
@@ -28,6 +28,9 @@
 //! of its battery strength through raw input), when a controller arrives, when the Games page
 //! opens, and with input at most every [`BATTERY_ON_INPUT`].
 
+// Which devices may be controllers, and when one comes or goes.
+#[path = "gamepads/devices.mingw.rs"]
+pub mod devices;
 // GameInput, which says when a controller sends new input.
 #[path = "gamepads/game_input.mingw.rs"]
 pub mod game_input;
@@ -318,8 +321,16 @@ pub fn read(
         Ok(raw_input) => (Some(raw_input), None),
         Err(why) => (None, Some(why)),
     };
+    let news = match devices::News::start(ear.clone()) {
+        Ok(news) => Some(news),
+        Err(why) => {
+            log(&format!("gamepads: {why}"));
+            None
+        }
+    };
     let mut pads = HostPads {
         ear: ear.clone(),
+        news,
         log,
         raw_input,
         watch: None,
@@ -327,9 +338,12 @@ pub fn read(
         xinput: XInputPads::default(),
         raw: RawPads::default(),
     };
-    if let Some(why) = raw_refused {
-        // Nothing says when the first controller comes, so what else does is there from now on.
+    if pads.news.is_none() || raw_refused.is_some() {
+        // Without the one nothing says when the first controller comes, and without the other nothing says
+        // when it sends input, so what else does is there from now on.
         pads.watch();
+    }
+    if let Some(why) = raw_refused {
         log(&if pads.has_readings() {
             format!("gamepads: {why}; no controller's own battery report is heard")
         } else {
@@ -840,12 +854,12 @@ impl Drop for BatteryReports {
 /// Every controller the user has: the Xbox ones through XInput, the rest through
 /// Windows.Gaming.Input.
 ///
-/// Windows lists every controller that either sees among raw input's, as a joystick or a game pad (one on
-/// the XInput driver with its HID collection), and says when one comes. While it lists none, nothing else
-/// is asked or loaded.
+/// While Windows has no device that may be a controller ([`devices::any_controller`]), nothing else is asked
+/// or loaded. It says when one comes ([`devices::News`]).
 struct HostPads<'a> {
     ear: PadEar,
     log: &'a dyn Fn(&str),
+    news: Option<devices::News>,
     raw_input: Option<raw_input::RawInput>,
     watch: Option<Watch>,
     /// Whether the log says what Windows cannot tell of already.
@@ -908,8 +922,8 @@ impl GamepadSource for HostPads<'_> {
     }
 
     fn arrived(&mut self) {
-        if self.raw_input.is_some() {
-            match raw_input::any_controller() {
+        if self.news.is_some() && self.raw_input.is_some() {
+            match devices::any_controller() {
                 true if self.watch.is_none() => self.watch(),
                 true => {}
                 false => {

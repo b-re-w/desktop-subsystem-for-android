@@ -37,10 +37,9 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::{
-    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices,
-    HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RIDEV_DEVNOTIFY,
-    RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RID_DEVICE_INFO,
-    RID_INPUT, RIM_TYPEHID,
+    GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDI_DEVICENAME,
+    RIDI_PREPARSEDDATA, RID_INPUT, RIM_TYPEHID,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
@@ -52,6 +51,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const GENERIC_DESKTOP: u16 = 0x01;
 const JOYSTICK: u16 = 0x04;
 const GAME_PAD: u16 = 0x05;
+/// The usage page of numbered buttons.
+const BUTTON: u16 = 0x09;
 
 /// Where a HID device reports its battery: the Generic Device Controls page's Battery
 /// Strength.
@@ -293,56 +294,17 @@ fn device_path(handle: HANDLE) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..end]))
 }
 
-/// Whether Windows has any controller now: a joystick or a game pad among raw input's devices. `true` when
-/// it does not say, so that nobody's controller is missed.
-pub fn any_controller() -> bool {
-    let each = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
-    let mut count = 0u32;
-    // SAFETY: asks only for the number of devices.
-    if unsafe { GetRawInputDeviceList(null_mut(), &mut count, each) } == u32::MAX {
-        return true;
-    }
-    // Room for some that come meanwhile.
-    count += 16;
-    // SAFETY: plain structures Windows fills in.
-    let mut devices: Vec<RAWINPUTDEVICELIST> = vec![unsafe { std::mem::zeroed() }; count as usize];
-    // SAFETY: room for `count` devices.
-    let got = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, each) };
-    if got == u32::MAX {
-        return true;
-    }
-    devices.truncate(got as usize);
-    (devices.iter())
-        .filter(|device| device.dwType == RIM_TYPEHID)
-        .any(|device| usage(device.hDevice).is_none_or(is_controller))
+/// Whether a HID device reports what a controller does: buttons, or axes, a hat, a wheel or pedals.
+pub(super) fn has_controls(handle: HANDLE) -> bool {
+    Device::open(handle).is_none_or(|device| {
+        let buttons = device.buttons.iter().any(|cap| cap.UsagePage == BUTTON);
+        buttons || (device.values.iter()).any(|cap| controls_page(cap.UsagePage))
+    })
 }
 
-/// Whether a HID device of this usage page and usage is a controller.
-pub fn is_controller((page, usage): (u16, u16)) -> bool {
-    page == GENERIC_DESKTOP && (usage == JOYSTICK || usage == GAME_PAD)
-}
-
-/// The usage page and usage of a HID device.
-fn usage(handle: HANDLE) -> Option<(u16, u16)> {
-    // SAFETY: a plain structure Windows fills in, which it takes only with its size set.
-    let mut info: RID_DEVICE_INFO = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
-    let mut size = info.cbSize;
-    // SAFETY: the buffer is the structure, of the size given.
-    let got = unsafe {
-        GetRawInputDeviceInfoW(
-            handle,
-            RIDI_DEVICEINFO,
-            std::ptr::addr_of_mut!(info).cast(),
-            &mut size,
-        )
-    };
-    if got == u32::MAX || got == 0 {
-        return None;
-    }
-    // SAFETY: a HID device's, whose part of the union this is.
-    let hid = unsafe { info.Anonymous.hid };
-    Some((hid.usUsagePage, hid.usUsage))
+/// Whether the values of a usage page are a controller's: Generic Desktop, simulation or game controls.
+fn controls_page(page: u16) -> bool {
+    matches!(page, GENERIC_DESKTOP | 0x02 | 0x05)
 }
 
 /// What the window's thread keeps between messages.
@@ -669,17 +631,6 @@ mod tests {
             Changed::default()
         );
         assert!(last.take(vec![(Field::Value(0), Vec::new(), 11)]).input);
-    }
-
-    #[test]
-    fn nfr1_only_a_joystick_or_a_game_pad_is_a_controller() {
-        assert!(is_controller((0x01, 0x05)) && is_controller((0x01, 0x04)));
-        // A mouse, a keyboard, a touchpad and a vendor's own collection.
-        for other in [(0x01, 0x02), (0x01, 0x06), (0x0D, 0x05), (0xFF00, 0x04)] {
-            assert!(!is_controller(other), "{other:?}");
-        }
-        // Windows answers for the devices this computer has, whichever they are.
-        let _ = any_controller();
     }
 
     #[test]
