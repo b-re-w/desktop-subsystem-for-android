@@ -45,12 +45,18 @@ pub struct Figures {
     /// The pages of files of the host that programs of the guest have in place, which are none of
     /// the kernel's memory.
     pub files_in_place: u64,
+    /// Programs' own memory that is not in their processes, as several have it since one made the others.
+    pub programs: u64,
+    /// The kernel's image, and what it took as it started.
+    pub itself: u64,
+    /// The records of the kernel's pages.
+    pub page_records: u64,
 }
 
 impl Figures {
     /// The kernel's words, in the order of `mm/census.c`. `None` for any other number of them.
     fn from_words(words: &[u64]) -> Option<Self> {
-        let &[shared_memory, files, names, records, page_tables, stacks, per_processor, lent, free, files_in_place] =
+        let &[shared_memory, files, names, records, page_tables, stacks, per_processor, lent, free, files_in_place, programs, itself, page_records] =
             words
         else {
             return None;
@@ -66,6 +72,9 @@ impl Figures {
             lent,
             free,
             files_in_place,
+            programs,
+            itself,
+            page_records,
         })
     }
 }

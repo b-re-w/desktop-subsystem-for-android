@@ -352,11 +352,29 @@
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>太小而无法归还给这台计算机的空闲碎片</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Android 程序启动时就有的内存</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>自应用启动器创建程序以来，各程序共有的部分</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>内核本身</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>内核的代码以及启动时准备的内容</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>关于内存的记录</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>内核对其每一页内存所做的记录</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>内核的其余部分</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>内核的代码，以及没有计数器说明的部分</value>
+    <value>其他各行都没有列出的部分</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>程序与内核共享的内存</value>

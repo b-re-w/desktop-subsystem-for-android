@@ -2578,8 +2578,8 @@ message GuestProcess {
   sint32 oom_score_adj = 5;
 }
 
-// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
-// the memory of the one process that uses it is in none of them.
+// What the guest's kernel uses its memory for, in KiB, as far as that is in the host's memory: each
+// page once. A page that lives in the memory of the one process that uses it is in none of them.
 message KernelMemoryUse {
   // Memory that programs of the guest made to share.
   uint64 shared_memory_kb = 1;
@@ -2599,6 +2599,13 @@ message KernelMemoryUse {
   uint64 lent_kb = 8;
   // Free pieces too small for the host to take back.
   uint64 free_kb = 9;
+  // Programs' own memory that is not in their processes, as several have had it together since one
+  // of them made the others.
+  uint64 programs_kb = 10;
+  // The kernel's image, and what it took as it started.
+  uint64 itself_kb = 11;
+  // What it notes of each page of its memory.
+  uint64 page_records_kb = 12;
 }
 
 // The guest's memory as its kernel's process counts it, each page once however many processes

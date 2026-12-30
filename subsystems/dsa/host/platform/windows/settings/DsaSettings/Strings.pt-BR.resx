@@ -352,11 +352,29 @@ Se bcdedit mostrar "hypervisorlaunchtype Off", execute "bcdedit /set hypervisorl
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Pedaços livres pequenos demais para devolver a este computador</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Memória com que os programas do Android começaram</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>O que os programas têm em comum desde que o iniciador de apps os criou</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>O próprio kernel</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>O código dele e o que preparou ao iniciar</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Notas sobre a memória</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>O que o kernel sabe de cada página da memória dele</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Todo o resto do kernel</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>O código dele e o que nenhum contador mostra</value>
+    <value>O que nenhuma das outras linhas nomeia</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Memória compartilhada por programas e kernel</value>

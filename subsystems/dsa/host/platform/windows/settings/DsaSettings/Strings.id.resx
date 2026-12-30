@@ -352,11 +352,29 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Potongan kosong yang terlalu kecil untuk dikembalikan ke komputer ini</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Memori awal program Android</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>Yang dimiliki bersama oleh program sejak pemulai aplikasi membuatnya</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>Kernel itu sendiri</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>Kodenya, dan yang disiapkannya saat mulai</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Catatan tentang memori</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>Yang diketahui kernel tentang setiap halaman memorinya</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Selebihnya di kernel</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>Kodenya dan yang tidak disebut penghitung mana pun</value>
+    <value>Yang tidak disebut oleh baris lainnya</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Memori bersama program dan kernel</value>

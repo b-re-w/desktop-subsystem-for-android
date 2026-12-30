@@ -352,11 +352,29 @@
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Свободные куски, слишком мелкие, чтобы вернуть их этому компьютеру</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Память, с которой начали программы Android</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>То, что у программ общее с момента их создания средством запуска приложений</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>Само ядро</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>Его код и то, что оно подготовило при запуске</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Заметки о памяти</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>Что ядро знает о каждой странице своей памяти</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Всё остальное в ядре</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>Его код и то, что не показывает ни один счётчик</value>
+    <value>То, чего не называет ни одна другая строка</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Общая память программ и ядра</value>

@@ -352,11 +352,29 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Morceaux libres trop petits pour être rendus à cet ordinateur</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Mémoire avec laquelle les programmes d'Android ont démarré</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>Ce que les programmes ont en commun depuis que le lanceur d'apps les a créés</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>Le noyau lui-même</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>Son code et ce qu'il a préparé à son démarrage</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Notes sur la mémoire</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>Ce que le noyau sait de chaque page de sa mémoire</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Tout le reste du noyau</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>Son code et ce qu'aucun compteur ne nomme</value>
+    <value>Ce qu'aucune des autres lignes ne nomme</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Mémoire partagée par les programmes et le noyau</value>

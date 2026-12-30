@@ -693,6 +693,9 @@ fn kernel_memory(
             per_processor_kb: has.per_processor,
             lent_kb: has.lent,
             free_kb: has.free,
+            programs_kb: has.programs,
+            itself_kb: has.itself,
+            page_records_kb: has.page_records,
         }),
         files_in_place_kb: held.ok().flatten().map_or(0, |held| held.files >> 10),
         processes: (told.processes.into_iter())

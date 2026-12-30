@@ -352,11 +352,29 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Bu bilgisayara geri verilemeyecek kadar küçük boş parçalar</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Android programlarının başladığı bellek</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>Uygulama başlatıcı onları oluşturduğundan beri programların ortak kullandığı</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>Çekirdeğin kendisi</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>Kodu ve başlarken hazırladıkları</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Bellekle ilgili notlar</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>Çekirdeğin belleğinin her sayfası hakkında bildikleri</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Çekirdekteki diğer her şey</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>Kodu ve hiçbir sayacın adını vermediği kısım</value>
+    <value>Diğer satırların hiçbirinin adlandırmadığı</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Programların ve çekirdeğin paylaştığı bellek</value>

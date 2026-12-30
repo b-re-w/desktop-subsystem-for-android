@@ -4727,85 +4727,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sein Code und was kein Zähler nennt"
+            "value": "Was keine der anderen Zeilen nennt"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Its code and what no counter names"
+            "value": "What none of the other rows names"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Su código y lo que ningún contador nombra"
+            "value": "Lo que no nombra ninguna de las otras filas"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Son code et ce qu'aucun compteur ne nomme"
+            "value": "Ce qu'aucune des autres lignes ne nomme"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kodenya dan yang tidak disebut penghitung mana pun"
+            "value": "Yang tidak disebut oleh baris lainnya"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il suo codice e ciò che nessun contatore nomina"
+            "value": "Ciò che nessuna delle altre righe nomina"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "カーネルのコードと、どのカウンターにも出ないもの"
+            "value": "ほかのどの行にも当てはまらないもの"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "커널의 코드와 어떤 계수기에도 잡히지 않는 부분입니다"
+            "value": "다른 줄에 들어가지 않는 부분입니다"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O código dele e o que nenhum contador mostra"
+            "value": "O que nenhuma das outras linhas nomeia"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Его код и то, что не показывает ни один счётчик"
+            "value": "То, чего не называет ни одна другая строка"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kodu ve hiçbir sayacın adını vermediği kısım"
+            "value": "Diğer satırların hiçbirinin adlandırmadığı"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mã của nhân và phần không bộ đếm nào nêu tên"
+            "value": "Phần mà không dòng nào khác nêu tên"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "内核的代码，以及没有计数器说明的部分"
+            "value": "其他各行都没有列出的部分"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "核心的程式碼，以及沒有計數器說明的部分"
+            "value": "其他各列都沒有列出的部分"
           }
         }
       }
@@ -82790,6 +82790,540 @@
           "stringUnit": {
             "state": "translated",
             "value": "按下效果"
+          }
+        }
+      }
+    },
+    "MemoryRow_forked_memory": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicher, mit dem Androids Programme begannen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory Android's programs began with"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memoria con la que empezaron los programas de Android"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mémoire avec laquelle les programmes d'Android ont démarré"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memori awal program Android"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memoria con cui sono partiti i programmi di Android"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Androidのプログラムが最初から持つメモリ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 프로그램이 처음부터 가진 메모리"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memória com que os programas do Android começaram"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Память, с которой начали программы Android"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android programlarının başladığı bellek"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bộ nhớ ban đầu của các chương trình Android"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 程序启动时就有的内存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 程式啟動時就有的記憶體"
+          }
+        }
+      }
+    },
+    "MemoryRow_forked_memory_Text": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Was Programme gemeinsam haben, seit der App-Starter sie erzeugt hat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What programs have had together since the app starter made them"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que los programas tienen en común desde que el iniciador de apps los creó"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce que les programmes ont en commun depuis que le lanceur d'apps les a créés"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yang dimiliki bersama oleh program sejak pemulai aplikasi membuatnya"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciò che i programmi hanno in comune da quando l'avvio app li ha creati"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリの起動役が作ったときからプログラムが共有しているもの"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 시작 도우미가 만들 때부터 프로그램들이 함께 가진 부분입니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O que os programas têm em comum desde que o iniciador de apps os criou"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "То, что у программ общее с момента их создания средством запуска приложений"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulama başlatıcı onları oluşturduğundan beri programların ortak kullandığı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phần các chương trình dùng chung từ khi trình khởi động ứng dụng tạo ra chúng"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自应用启动器创建程序以来，各程序共有的部分"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自應用程式啟動器建立程式以來，各程式共有的部分"
+          }
+        }
+      }
+    },
+    "MemoryRow_kernel_itself": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Kernel selbst"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The kernel itself"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El propio kernel"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le noyau lui-même"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kernel itu sendiri"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il kernel stesso"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カーネル自体"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커널 자체"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O próprio kernel"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Само ядро"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çekirdeğin kendisi"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chính nhân hệ điều hành"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内核本身"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核心本身"
+          }
+        }
+      }
+    },
+    "MemoryRow_kernel_itself_Text": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sein Code und was er beim Start eingerichtet hat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Its code, and what it set up as it started"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su código y lo que preparó al arrancar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son code et ce qu'il a préparé à son démarrage"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kodenya, dan yang disiapkannya saat mulai"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il suo codice e ciò che ha preparato all'avvio"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カーネルのコードと、起動時に用意したもの"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커널의 코드와 시작할 때 마련한 것입니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O código dele e o que preparou ao iniciar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Его код и то, что оно подготовило при запуске"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kodu ve başlarken hazırladıkları"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mã của nhân và những gì nhân chuẩn bị khi khởi động"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内核的代码以及启动时准备的内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核心的程式碼以及啟動時準備的內容"
+          }
+        }
+      }
+    },
+    "MemoryRow_page_records": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notizen über den Speicher"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notes about the memory"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notas sobre la memoria"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notes sur la mémoire"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catatan tentang memori"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note sulla memoria"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモリについての記録"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메모리에 관한 기록"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notas sobre a memória"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заметки о памяти"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bellekle ilgili notlar"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghi chú về bộ nhớ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于内存的记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關於記憶體的記錄"
+          }
+        }
+      }
+    },
+    "MemoryRow_page_records_Text": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Was der Kernel über jede Seite seines Speichers weiß"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What the kernel knows of each page of its memory"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que el kernel sabe de cada página de su memoria"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce que le noyau sait de chaque page de sa mémoire"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yang diketahui kernel tentang setiap halaman memorinya"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciò che il kernel sa di ogni pagina della sua memoria"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カーネルがメモリの各ページについて記録していること"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커널이 메모리의 쪽마다 적어 두는 것입니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O que o kernel sabe de cada página da memória dele"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Что ядро знает о каждой странице своей памяти"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çekirdeğin belleğinin her sayfası hakkında bildikleri"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Những gì nhân biết về từng trang bộ nhớ của mình"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内核对其每一页内存所做的记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核心對其每一頁記憶體所做的記錄"
           }
         }
       }

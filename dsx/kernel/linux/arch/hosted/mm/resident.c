@@ -65,26 +65,7 @@
 #include "../fs/places.h"
 #include "../../../fs/kernfs/kernfs-internal.h"
 #include "../../../mm/slab.h"
-
-enum use {
-	USE_VMALLOC,
-	USE_SLAB,
-	USE_LARGE_KMALLOC,
-	USE_TABLES,
-	USE_ANONYMOUS,
-	USE_ANONYMOUS_FORKED,
-	USE_AWAY,
-	USE_SHMEM,
-	USE_BUFFERS,
-	USE_FILES,
-	USE_NOBODY,
-	USE_RESERVED,
-	USE_DRIVERS,
-	USE_OTHER,
-	/* From here on nothing keeps the page. */
-	USE_FREE,
-	USES,
-};
+#include "uses.h"
 
 static const char *const names[USES] = {
 	[USE_VMALLOC]		= "vmalloc (stacks, per-CPU)",
@@ -188,35 +169,7 @@ static int note_mapped(pte_t *pte, unsigned long address, void *data)
 
 static enum use use_of(struct resident *it, unsigned long pfn, struct page *page)
 {
-	struct folio *folio = page_folio(page);
-	struct address_space *mapping;
-
-	if (test_bit(pfn, it->mapped))
-		return USE_VMALLOC;
-	if (PageReserved(page))
-		return USE_RESERVED;
-	if (folio_test_slab(folio))
-		return USE_SLAB;
-	if (folio_test_large_kmalloc(folio))
-		return USE_LARGE_KMALLOC;
-	if (PageTable(page))
-		return USE_TABLES;
-	if (!folio_ref_count(folio))
-		return USE_NOBODY;
-	if (hosted_page_elsewhere(page_address(page)))
-		return USE_AWAY;
-	if (folio_test_anon(folio))
-		return folio_mapcount(folio) > 1 ? USE_ANONYMOUS_FORKED : USE_ANONYMOUS;
-	/* Read once, and the inode with it: a file that goes meanwhile leaves its memory be. */
-	mapping = folio_mapping(folio);
-	if (mapping) {
-		struct inode *host = READ_ONCE(mapping->host);
-
-		if (folio_test_swapbacked(folio))
-			return USE_SHMEM;
-		return host && S_ISBLK(host->i_mode) ? USE_BUFFERS : USE_FILES;
-	}
-	return folio_mapped(folio) ? USE_DRIVERS : USE_OTHER;
+	return test_bit(pfn, it->mapped) ? USE_VMALLOC : hosted_use(page);
 }
 
 static void note_slab(struct resident *it, struct page *page, bool in)

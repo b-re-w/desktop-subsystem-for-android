@@ -34,7 +34,7 @@ fn nfr1_a_process_that_runs_another_program_is_told_by_its_new_name() {
 #[test]
 fn nfr1_the_kernels_figures_are_taken_in_their_order() {
     let census = Census::new();
-    let words: Vec<u64> = (1..=10).collect();
+    let words: Vec<u64> = (1..=13).collect();
     let told = census.ask(SOON, || {
         census.begin();
         census.end(&words);
@@ -54,6 +54,10 @@ fn nfr1_the_kernels_figures_are_taken_in_their_order() {
         [7, 8, 9]
     );
     assert_eq!(figures.files_in_place, 10);
+    assert_eq!(
+        [figures.programs, figures.itself, figures.page_records],
+        [11, 12, 13]
+    );
 }
 
 #[test]

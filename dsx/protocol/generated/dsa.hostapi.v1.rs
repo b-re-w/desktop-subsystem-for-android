@@ -2842,8 +2842,8 @@ pub struct GuestProcess {
     #[prost(sint32, tag = "5")]
     pub oom_score_adj: i32,
 }
-/// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
-/// the memory of the one process that uses it is in none of them.
+/// What the guest's kernel uses its memory for, in KiB, as far as that is in the host's memory: each
+/// page once. A page that lives in the memory of the one process that uses it is in none of them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct KernelMemoryUse {
     /// Memory that programs of the guest made to share.
@@ -2873,6 +2873,16 @@ pub struct KernelMemoryUse {
     /// Free pieces too small for the host to take back.
     #[prost(uint64, tag = "9")]
     pub free_kb: u64,
+    /// Programs' own memory that is not in their processes, as several have had it together since one
+    /// of them made the others.
+    #[prost(uint64, tag = "10")]
+    pub programs_kb: u64,
+    /// The kernel's image, and what it took as it started.
+    #[prost(uint64, tag = "11")]
+    pub itself_kb: u64,
+    /// What it notes of each page of its memory.
+    #[prost(uint64, tag = "12")]
+    pub page_records_kb: u64,
 }
 /// The guest's memory as its kernel's process counts it, each page once however many processes
 /// show it.

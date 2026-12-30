@@ -167,6 +167,9 @@ fn nfr1_the_parts_add_up_to_the_total_and_are_sorted_by_size() {
                 per_processor_kb: 2 * MIB,
                 lent_kb: 40 * MIB,
                 free_kb: 25 * MIB,
+                programs_kb: 36 * MIB,
+                itself_kb: 18 * MIB,
+                page_records_kb: 14 * MIB,
             }),
             files_in_place_kb: 70 * MIB,
             processes: guests,
@@ -206,8 +209,12 @@ fn nfr1_the_parts_add_up_to_the_total_and_are_sorted_by_size() {
         Some(32),
         "with what each processor has"
     );
-    // What no counter names is said to be that.
-    assert_eq!(of_kernel("kernel_rest"), Some(500 - 382));
+    // What the kernel has beside its records of the guest's programs has names of its own.
+    assert_eq!(of_kernel("forked_memory"), Some(36));
+    assert_eq!(of_kernel("kernel_itself"), Some(18));
+    assert_eq!(of_kernel("page_records"), Some(14));
+    // What nobody named is said to be that.
+    assert_eq!(of_kernel("kernel_rest"), Some(500 - 382 - 36 - 18 - 14));
 }
 
 #[test]

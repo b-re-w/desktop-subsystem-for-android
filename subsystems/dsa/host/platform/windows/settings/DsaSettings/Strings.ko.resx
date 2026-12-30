@@ -352,11 +352,29 @@ bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcded
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>너무 작아서 이 컴퓨터에 돌려줄 수 없는 빈 조각입니다</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Android 프로그램이 처음부터 가진 메모리</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>앱 시작 도우미가 만들 때부터 프로그램들이 함께 가진 부분입니다</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>커널 자체</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>커널의 코드와 시작할 때 마련한 것입니다</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>메모리에 관한 기록</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>커널이 메모리의 쪽마다 적어 두는 것입니다</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>그 밖의 커널 메모리</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>커널의 코드와 어떤 계수기에도 잡히지 않는 부분입니다</value>
+    <value>다른 줄에 들어가지 않는 부분입니다</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>프로그램과 커널이 함께 쓰는 메모리</value>

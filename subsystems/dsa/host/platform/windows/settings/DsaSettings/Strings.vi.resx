@@ -352,11 +352,29 @@ Nếu bcdedit hiển thị "hypervisorlaunchtype Off", hãy chạy "bcdedit /set
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>Các mảnh trống quá nhỏ để trả lại cho máy tính này</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Bộ nhớ ban đầu của các chương trình Android</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>Phần các chương trình dùng chung từ khi trình khởi động ứng dụng tạo ra chúng</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>Chính nhân hệ điều hành</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>Mã của nhân và những gì nhân chuẩn bị khi khởi động</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>Ghi chú về bộ nhớ</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>Những gì nhân biết về từng trang bộ nhớ của mình</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>Mọi thứ khác trong nhân</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>Mã của nhân và phần không bộ đếm nào nêu tên</value>
+    <value>Phần mà không dòng nào khác nêu tên</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>Bộ nhớ chương trình và nhân dùng chung</value>

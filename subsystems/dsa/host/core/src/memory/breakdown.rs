@@ -86,7 +86,10 @@ pub const DESCRIPTIONS: &[Description] = descriptions! {
     "thread_stacks", "Kernel stacks", "What the kernel needs for each thread while it works for it";
     "lent", "Lent to the graphics renderer", "Pictures and commands that Android and DSA's own programs both use";
     "held_free", "Held, not in use", "Free pieces that are too small to give back to this computer";
-    "kernel_rest", "Everything else in the kernel", "Its code and what no counter names";
+    "forked_memory", "Memory Android's programs began with", "What programs have had together since the app starter made them";
+    "kernel_itself", "The kernel itself", "Its code, and what it set up as it started";
+    "page_records", "Notes about the memory", "What the kernel knows of each page of its memory";
+    "kernel_rest", "Everything else in the kernel", "What none of the other rows names";
     "kernel_all", "Memory Android's programs and its kernel share", "The kernel has not said yet what it is used for";
     "system_server", "Android system", "Keeps apps, windows, notifications and permissions working";
     "surfaceflinger", "Screen composer", "Puts together what each window shows";
@@ -413,6 +416,9 @@ fn kernel_rows(in_use_kb: u64, used_for: Option<&types::KernelMemoryUse>) -> Vec
             take("kernel_records", has.records_kb + has.per_processor_kb);
             take("page_tables", has.page_tables_kb);
             take("thread_stacks", has.stacks_kb);
+            take("forked_memory", has.programs_kb);
+            take("kernel_itself", has.itself_kb);
+            take("page_records", has.page_records_kb);
             take("kernel_rest", in_use_kb);
         }
     }

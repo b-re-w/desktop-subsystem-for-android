@@ -352,11 +352,29 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
   <data name="MemoryRow_held_free_Text" xml:space="preserve">
     <value>小さすぎてこのコンピューターに返せない空き</value>
   </data>
+  <data name="MemoryRow_forked_memory" xml:space="preserve">
+    <value>Androidのプログラムが最初から持つメモリ</value>
+  </data>
+  <data name="MemoryRow_forked_memory_Text" xml:space="preserve">
+    <value>アプリの起動役が作ったときからプログラムが共有しているもの</value>
+  </data>
+  <data name="MemoryRow_kernel_itself" xml:space="preserve">
+    <value>カーネル自体</value>
+  </data>
+  <data name="MemoryRow_kernel_itself_Text" xml:space="preserve">
+    <value>カーネルのコードと、起動時に用意したもの</value>
+  </data>
+  <data name="MemoryRow_page_records" xml:space="preserve">
+    <value>メモリについての記録</value>
+  </data>
+  <data name="MemoryRow_page_records_Text" xml:space="preserve">
+    <value>カーネルがメモリの各ページについて記録していること</value>
+  </data>
   <data name="MemoryRow_kernel_rest" xml:space="preserve">
     <value>カーネルのその他すべて</value>
   </data>
   <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
-    <value>カーネルのコードと、どのカウンターにも出ないもの</value>
+    <value>ほかのどの行にも当てはまらないもの</value>
   </data>
   <data name="MemoryRow_kernel_all" xml:space="preserve">
     <value>プログラムとカーネルが共有するメモリ</value>
