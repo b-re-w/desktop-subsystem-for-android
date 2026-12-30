@@ -17,7 +17,8 @@
 /*
  * Whether a touch ends with a new page of the program's own, which the kernel's code brings in the
  * program's compartment. Pages of files, those that others have too and those that are elsewhere are
- * brought or copied by the host's part of the kernel's process.
+ * brought or copied by the host's part of the kernel's process, but for one of a file that is only read and that
+ * a program had before (hosted_space_cached()).
  */
 static bool brings_new_page(struct vm_area_struct *vma, unsigned long address, unsigned int access)
 {
@@ -95,7 +96,15 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		fresh = own && (brings_new_page(vma, address, access) ||
 				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE));
 		if (own && hosted_is_inside() && !fresh) {
+			enum hosted_file_touch how = access & HOSTED_ACCESS_WRITE ? HOSTED_FILE_NONE :
+							hosted_space_cached(vma, address);
+
+			hosted_spent_file(how);
+			if (how == HOSTED_FILE_DONE)
+				hosted_spent_touched(__pte(0), hosted_page_entry(mm, address), false, false, 0);
 			mmap_read_unlock(mm);
+			if (how == HOSTED_FILE_DONE)
+				return 0;
 			hosted_go_outside();
 			error = -EFAULT;
 			continue;

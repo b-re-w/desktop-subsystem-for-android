@@ -27,9 +27,14 @@ use std::sync::Arc;
 // kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
 // changes the queue holds, and how many were queued up to the last that is more than a note
 // ([`Changes::hold`]), and how many up to the last with which that code gave pages back
-// ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]). Then the
-// records. The kernel has the same as `struct hosted_queue`.
-const HEADER: u64 = 10;
+// ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]), and which files
+// the process has a handle of ([`Changes::names_files`]). Then the records. The kernel has the same as
+// `struct hosted_queue`.
+const HEADER: u64 = FILE_WORDS + 2 * FILES as u64;
+/// Where the files begin.
+const FILE_WORDS: u64 = 10;
+/// How many files that code can be told of: `HOSTED_QUEUE_FILES`.
+pub const FILES: usize = 4;
 /// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
@@ -278,6 +283,28 @@ impl Changes {
         // SAFETY: the word is in those pages, and both sides reach it as an atomic alone.
         let word = unsafe { &*Self::halves(base)[1].cast::<AtomicU32>() };
         word.store(open as u32, Ordering::Release);
+    }
+
+    /// Says to the kernel's code in the process's compartment which files the process has a handle of, to
+    /// read them, in the queue that begins at `base`: the kernel's name of each, and the handle. For who has
+    /// [`Changes::turn`]. No more than [`FILES`] are said, and none that was said before and is not in `files`.
+    ///
+    /// # Safety
+    ///
+    /// `base` is the beginning of a queue's pages, committed ones of the kernel's memory.
+    pub unsafe fn names_files(base: *mut u8, files: &[(u64, u32)]) {
+        for index in 0..FILES {
+            let (name, handle) = files.get(index).copied().unwrap_or((0, 0));
+            let at = base
+                .cast::<AtomicU64>()
+                .wrapping_add(FILE_WORDS as usize + 2 * index);
+            // SAFETY: both words are in those pages, and both sides reach them as atomics alone.
+            let (named, held) = unsafe { (&*at, &*at.wrapping_add(1)) };
+            // Who looks without the lock finds no name with another file's handle.
+            named.store(0, Ordering::Release);
+            held.store(handle.into(), Ordering::Release);
+            named.store(name, Ordering::Release);
+        }
     }
 
     fn capacity_of(pages: u64) -> u64 {

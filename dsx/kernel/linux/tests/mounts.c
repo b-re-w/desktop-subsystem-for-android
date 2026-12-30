@@ -45,17 +45,19 @@ typedef unsigned int half;
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, CLOSE = 3, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
+enum { READ = 0, WRITE = 1, CLOSE = 3, MMAP = 9, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
 	register long r10 __asm__("r10") = d;
 	register long r8 __asm__("r8") = e;
+	/* The sixth, which only a mapping has here: from the beginning of a file. */
+	register long r9 __asm__("r9") = 0;
 	long result;
 
 	__asm__ volatile("syscall" : "=a" (result)
-			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8)
+			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
 			 : "rcx", "r11", "memory");
 	return result;
 }
@@ -71,7 +73,7 @@ __asm__(
 #elif defined(__aarch64__)
 
 enum { IOCTL = 29, MKNODAT = 33, MKDIRAT = 34, UMOUNT = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57,
-       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, WAIT = 260 };
+       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, MMAP = 222, WAIT = 260 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
@@ -81,9 +83,11 @@ static long call(long number, long a, long b, long c, long d, long e)
 	register long x2 __asm__("x2") = c;
 	register long x3 __asm__("x3") = d;
 	register long x4 __asm__("x4") = e;
+	/* The sixth, which only a mapping has here: from the beginning of a file. */
+	register long x5 __asm__("x5") = 0;
 
 	__asm__ volatile("svc #0" : "+r" (x0)
-			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4) : "memory");
+			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
 	return x0;
 }
 
@@ -269,6 +273,50 @@ static void node_of(const char *path, const char *number)
 	must(call(MKNODAT, AT_CWD, (long)path, DISK, (long)(part[0] << 8 | part[1]), 0), path);
 }
 
+/*
+ * One program after another maps the same file, whose pages are the host's own. The first has each brought by the
+ * file system, and those after it get what the kernel knows by then: each reads what a read gives, the pages one
+ * after the other and then from the last one back.
+ */
+#define MAPPED 64
+#define MAPPERS 3
+
+static void programs_map_a_file(const char *path)
+{
+	static char page[PAGE] __attribute__((aligned(PAGE)));
+	long file = must(open_file(path, 0), path), child;
+	word which, at, number;
+	int ended;
+
+	for (which = 0; which < MAPPERS; which++) {
+		child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0), "a program that maps a file");
+		if (!child) {
+			/* PROT_READ, MAP_PRIVATE. */
+			const char *map = (const char *)must(call(MMAP, 0, MAPPED * PAGE, 1, 2, file), "a file to map");
+			long own = must(open_file(path, 0), path);
+			word wrong = 0;
+
+			for (number = 0; number < MAPPED; number++) {
+				const char *there = map + (which & 1 ? MAPPED - 1 - number : number) * PAGE;
+
+				wrong += there[0] < '0' || there[0] > '9';
+			}
+			for (number = 0; number < MAPPED; number++) {
+				must(call(READ, own, (long)page, PAGE, 0, 0) == PAGE ? 0 : -1, "the file");
+				for (at = 0; at < PAGE; at++)
+					wrong += page[at] != map[number * PAGE + at];
+			}
+			for (;;)
+				call(EXIT_ALL, wrong != 0, 0, 0, 0, 0);
+		}
+		ended = -1;
+		must(call(WAIT, child, (long)&ended, 0, 0, 0), "the program that maps a file");
+		must(ended ? -1 : 0, "a program that has another file's bytes in a mapping");
+	}
+	call(CLOSE, file, 0, 0, 0, 0);
+	say("mounts: each program that maps a file has the file's bytes\n");
+}
+
 static void disks_come_and_go(void)
 {
 	static char page[PAGE] __attribute__((aligned(PAGE)));
@@ -289,6 +337,7 @@ static void disks_come_and_go(void)
 	file = must(open_file("/later/numbers.txt", 0), "a file of it");
 	must(call(READ, file, (long)page, sizeof(page), 0, 0) == sizeof(page) ? 0 : -1, "the file");
 	must(begins(page, "0000000\n") ? 0 : -1, "what the file holds");
+	programs_map_a_file("/later/numbers.txt");
 	must(tell(REMOVE, "later\n") == -EBUSY ? 0 : -1, "a mounted disk that was not to go");
 	call(CLOSE, file, 0, 0, 0, 0);
 	must(call(UMOUNT, (long)"/later", 0, 0, 0, 0), "the disk, to unmount");

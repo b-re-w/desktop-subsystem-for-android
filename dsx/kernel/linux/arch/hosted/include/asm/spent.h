@@ -83,6 +83,21 @@ enum hosted_spent_touch {
 	HOSTED_SPENT_TOUCHES,
 };
 
+/* How a program's touch of a page of a file that is only read ended in its compartment (mm/space.c). */
+enum hosted_file_touch {
+	/* There, with nobody in the kernel's process woken. */
+	HOSTED_FILE_DONE,
+	/* It left: no program had the page before. */
+	HOSTED_FILE_FIRST,
+	/* It left: the program's process has no handle of the file, as with the first page that it gets of one. */
+	HOSTED_FILE_NO_HANDLE,
+	/* It left for something else, as a lock that somebody has. */
+	HOSTED_FILE_REST,
+	HOSTED_FILE_TOUCHES,
+	/* It is no such page, and not counted. */
+	HOSTED_FILE_NONE = HOSTED_FILE_TOUCHES,
+};
+
 /* What is encrypted or decrypted a page at a time: what files of /data hold, and a disk of the guest's. */
 enum hosted_spent_cipher {
 	HOSTED_SPENT_FILE_READ,
@@ -185,6 +200,7 @@ void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned l
 void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault);
 /* With a touch of a file's page, `bytes` further on were mapped too, or none (mm/space.c). */
 void hosted_spent_further(unsigned long bytes);
+void hosted_spent_file(enum hosted_file_touch how);
 /* What the tables hold for the page at `address`, with the lock of the address space (mm/space.c). */
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address);
 /* How many pages the host was told of for `why` since the start, and how many it was known to know. */
@@ -269,6 +285,10 @@ static inline void hosted_spent_told(enum hosted_spent_why why, unsigned long ru
 }
 
 static inline void hosted_spent_further(unsigned long bytes)
+{
+}
+
+static inline void hosted_spent_file(enum hosted_file_touch how)
 {
 }
 

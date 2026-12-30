@@ -21,6 +21,8 @@ struct pieces {
 	const char *name;
 	/* What the file holds comes to the host's disk a piece at a time, once it is asked for. */
 	bool come;
+	/* Its number among all whose pieces are shown, or 0 while it has none. */
+	u32 number;
 	/* Its number among those that come, and the day of the marks of what was used (file_used). */
 	u32 id;
 	u32 day;
