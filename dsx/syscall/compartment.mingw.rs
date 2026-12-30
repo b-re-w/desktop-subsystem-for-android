@@ -6,6 +6,7 @@
 #![allow(non_upper_case_globals)]
 
 use crate::counter::{host as counter, Unsure};
+use crate::defences::Way;
 use crate::host_calls::{self, Kind};
 use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Ran};
@@ -146,8 +147,17 @@ struct Features {
     features: [u64; 2],
 }
 
+/// Whether the processor refuses a read of ring 3's before it hands on anything of what is there (RDCL_NO), as
+/// a partition has it without asking.
+const REFUSES_FIRST: u64 = 1 << 51;
+
 /// Which of [`CONTROLS`] this computer's hypervisor has for a partition.
 fn controls() -> u64 {
+    offered() & CONTROLS
+}
+
+/// The first word of the features that the hypervisor has for a partition, or none.
+fn offered() -> u64 {
     static HAS: OnceLock<u64> = OnceLock::new();
     *HAS.get_or_init(|| {
         let mut has = Features::default();
@@ -164,7 +174,7 @@ fn controls() -> u64 {
         if code < 0 {
             0
         } else {
-            has.features[0] & CONTROLS
+            has.features[0]
         }
     })
 }
@@ -199,13 +209,37 @@ fn wanted() -> u64 {
     stays_on(controls()) | if waits { LOADS_WAIT } else { 0 }
 }
 
+/// What a processor needs as a thread comes to it from another one, by where the thread stands.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GoesOn {
+    /// It is to forget where code branched to.
+    forgets: bool,
+    /// The control that the way into the kernel turns on is to be on, or off. `None` where it is always the same.
+    apart: Option<bool>,
+}
+
+/// Of a thread whose page tables are at `cr3`. One in the middle of the kernel's code came by the way in on
+/// the processor it had before, and another thread's own code may have run on this one since that did. A
+/// history that is to be filled is full of the host's own branches by then.
+fn goes_on(way: Way, cr3: u64) -> GoesOn {
+    let in_kernels = cr3 & TABLES == crate::inside::TOP;
+    GoesOn {
+        forgets: way == Way::Unforeseen && in_kernels,
+        apart: (way == Way::KeepsApart).then_some(in_kernels),
+    }
+}
+
 /// What this computer's processors need of the kernel's code in a compartment.
 pub fn defences() -> crate::defences::Defences {
     static NEEDED: OnceLock<crate::defences::Defences> = OnceLock::new();
     *NEEDED.get_or_init(|| {
         let has = controls();
         let keeps_apart = stays_on(has) & 1 != 0;
-        crate::defences::Defences::here([keeps_apart, has & IBRS != 0])
+        crate::defences::Defences::here([
+            keeps_apart,
+            has & IBRS != 0,
+            offered() & REFUSES_FIRST != 0,
+        ])
     })
 }
 
@@ -357,6 +391,21 @@ impl Partition {
         if u64::from(has.load(Ordering::Relaxed)) != wanted {
             self.set_word(index, WHvX64RegisterSpecCtrl, wanted)?;
             has.store(wanted as u8, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Has processor `index` be guarded as `needs` says, for a thread that comes to it.
+    fn guards_again(&self, index: u32, needs: GoesOn) -> Result<(), Error> {
+        if needs.forgets && controls() & IBPB != 0 {
+            self.set_word(index, WHvX64RegisterPredCmd, 1)?;
+        }
+        if let Some(apart) = needs.apart {
+            // The way back turns it off by itself, and what the processor has beside it stays.
+            self.set_word(index, WHvX64RegisterSpecCtrl, wanted() | u64::from(apart))?;
+            if let Some(has) = self.guards.get(index as usize) {
+                has.store(wanted() as u8, Ordering::Relaxed);
+            }
         }
         Ok(())
     }
@@ -1025,6 +1074,9 @@ unsafe impl partition::Hypervisor for Partition {
                 values.0[RIP_AT].Reg64 = from;
             }
         }
+        // SAFETY: the register is a word.
+        let cr3 = unsafe { values.0[CR3_AT].Reg64 };
+        self.guards_again(index, goes_on(defences().way, cr3))?;
         // Before the area: they say which parts of it there are.
         self.set_values(index, &values)?;
         self.set_area(index, &area)
@@ -3696,6 +3748,29 @@ mod tests {
             assert_eq!(thread.run().unwrap(), RETURNED);
             assert_eq!(on(thread), before);
         });
+    }
+
+    /// A thread in the middle of the kernel's code is guarded on the processor that it goes on at, as the way in
+    /// did it on the one before.
+    #[test]
+    fn x_fr33_the_kernels_code_goes_on_guarded_on_another_processor() {
+        let (kernels, programs) = (crate::inside::TOP | 7, TOP_TABLE | 6);
+        for way in [Way::Plain, Way::FillsHistory { rounds: 5, of: 5 }] {
+            assert_eq!(goes_on(way, kernels), GoesOn::default());
+        }
+        let forgets = |forgets| GoesOn {
+            forgets,
+            apart: None,
+        };
+        assert_eq!(goes_on(Way::Unforeseen, kernels), forgets(true));
+        assert_eq!(goes_on(Way::Unforeseen, programs), forgets(false));
+        for (cr3, on) in [(kernels, true), (programs, false)] {
+            let apart = GoesOn {
+                forgets: false,
+                apart: Some(on),
+            };
+            assert_eq!(goes_on(Way::KeepsApart, cr3), apart);
+        }
     }
 
     /// A program that asks for it has its loads wait from its next run on, and the next program does not.
