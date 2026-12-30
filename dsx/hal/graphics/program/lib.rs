@@ -10,7 +10,8 @@
 //! - [`words`]: the GPU asked for and the GPU it runs on, in the messages between the two.
 //! - [`vulkan_driver`]: which Vulkan of the host it runs on.
 //! - [`held`]: what it holds in memory, for the log.
-//! - `client` and `process`: the two sides on this host.
+//! - `client` and `process`: the two sides on this host; `launch` starts the one from the other on a
+//!   Unix host.
 //!
 //! A subsystem gives its names ([`names::use_names`]) and its way of listening for the guest; its
 //! renderer program is a `main` that calls `process::run`.
@@ -22,18 +23,33 @@ pub mod supervise;
 pub mod vulkan_driver;
 pub mod words;
 
+#[cfg(target_os = "macos")]
+#[path = "adapter.macos.rs"]
+pub mod adapter;
 #[cfg(windows)]
 #[path = "adapter.mingw.rs"]
 pub mod adapter;
+#[cfg(target_os = "macos")]
+#[path = "client.macos.rs"]
+pub mod client;
 #[cfg(windows)]
 #[path = "client.mingw.rs"]
 pub mod client;
 #[cfg(windows)]
 #[path = "committed.mingw.rs"]
 pub mod committed;
+#[cfg(unix)]
+#[path = "launch.posix.rs"]
+pub mod launch;
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
 pub mod lent;
+#[cfg(unix)]
+#[path = "lent.posix.rs"]
+pub mod lent;
+#[cfg(target_os = "macos")]
+#[path = "process.macos.rs"]
+pub mod process;
 #[cfg(windows)]
 #[path = "process.mingw.rs"]
 pub mod process;
