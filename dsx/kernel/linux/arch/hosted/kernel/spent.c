@@ -277,6 +277,8 @@ static void say_queued(char *line)
  */
 #define LEFTS	8192
 #define LEFTS_SAID	32
+/* Of what is new since the host asked last, as in one part of a measurement. */
+#define LEFTS_SINCE	96
 
 struct left_at {
 	/*
@@ -285,6 +287,8 @@ struct left_at {
 	 */
 	unsigned long key;
 	atomic_long_t times;
+	/* As it was when the host asked last. Only who says it writes this. */
+	unsigned long said;
 };
 
 #define LEFT_ROW	10
@@ -382,6 +386,33 @@ static void say_left(void)
 	}
 	pr_info("hosted_left: %lu times in all of these, and %ld at places without room; row %lu is for touches\n",
 		said, atomic_long_read(&left_beside), hosted_syscall_count + ROW_MEMORY);
+}
+
+/* The same of the times that came since the host asked last, which are few beside all since the guest began. */
+static void say_left_since(void)
+{
+	unsigned long all = 0, few = 0;
+	unsigned int at, lines = 0;
+
+	for (at = 0; at < LEFTS; at++) {
+		unsigned long key = READ_ONCE(lefts[at].key);
+		unsigned long place = (key & ~LEFT_USED) >> LEFT_ROW;
+		unsigned long times = atomic_long_read(&lefts[at].times), since = times - lefts[at].said;
+
+		if (!since)
+			continue;
+		lefts[at].said = times;
+		all += since;
+		/* What the rest of the guest does meanwhile is mostly one of these. */
+		if (since < 16 || lines == LEFTS_SINCE) {
+			few += since;
+			continue;
+		}
+		pr_info("hosted_since: row %lu left %lu times at vmlinux+0x%lx\n", key & ((1UL << LEFT_ROW) - 1),
+			since, place ? place - 1 : 0);
+		lines++;
+	}
+	pr_info("hosted_since: %lu times in all, %lu of them at places that are not named here\n", all, few);
 }
 
 /* The running processor's sums of what the current task does. NULL before there are any. */
@@ -770,6 +801,34 @@ static u64 row_took(unsigned int number)
 	return all;
 }
 
+/* How often the kernel's code in the compartments came to its end and left, for a row, as the host asked last. */
+static struct {
+	u64 inside, left;
+} *rows_said;
+
+static void say_rows_since(void)
+{
+	unsigned int cpu, number;
+
+	for (number = 0; rows_said && number < hosted_syscall_count + ROWS; number++) {
+		struct did inside = {}, left = {};
+
+		for_each_possible_cpu(cpu) {
+			const struct row *theirs = per_cpu(rows, cpu);
+
+			if (!theirs)
+				continue;
+			sum_did(&inside, &theirs[number].inside);
+			sum_did(&left, &theirs[number].left);
+		}
+		if (inside.times - rows_said[number].inside + left.times - rows_said[number].left >= 16)
+			pr_info("hosted_since: row %u came to its end %llu times and left %llu times\n", number,
+				inside.times - rows_said[number].inside, left.times - rows_said[number].left);
+		rows_said[number].inside = inside.times;
+		rows_said[number].left = left.times;
+	}
+}
+
 static void say_row(unsigned int number, char *line)
 {
 	struct row all = {};
@@ -906,6 +965,8 @@ void hosted_spent_say(void)
 	kfree(line);
 	say_inside();
 	say_left();
+	say_rows_since();
+	say_left_since();
 	for (why = 0; why < HOSTED_SPENT_WHYS; why++) {
 		struct told all = told_of(why);
 
@@ -922,6 +983,9 @@ void hosted_spent_say(void)
 static int __init spent_start(void)
 {
 	unsigned int cpu;
+
+	/* Without it the rows say no more than their sums. */
+	rows_said = kcalloc(hosted_syscall_count + ROWS, sizeof(*rows_said), GFP_KERNEL);
 
 	/* A processor without room for its sums counts nothing. */
 	for_each_possible_cpu(cpu)

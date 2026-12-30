@@ -1487,8 +1487,12 @@ static ssize_t data_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		for (i = 0; !err && i < count; i = run) {
 			for (run = i; run < count && !cached[run]; run++)
 				;
-			if (run > i)
+			if (run > i) {
+				u64 began = hosted_spent_now();
+
 				err = data_read_pages(inode, host, first + i, pages + i, run - i, true);
+				data_test_read(inode->i_ino, first + i, run - i, began);
+			}
 			while (run < count && cached[run])
 				run++;
 		}
