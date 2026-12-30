@@ -116,7 +116,7 @@ pub(crate) struct Slot {
     /// code instead, where the word on top of its stack says.
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's touches of pages that
-    /// are not there, whatever it wanted of them.
+    /// are not there, whatever it wanted of them, and of its writes to those it may only read.
     pub hears: u32,
     /// The address of the last page fault.
     pub address: u64,
@@ -706,8 +706,12 @@ core::arch::global_asm!(
     "jz 12f",
     "cmp dword ptr [rsp + {hears}], 0",
     "je 9f",
-    "test byte ptr [rsp + {code}], {not_missing}",
+    "test byte ptr [rsp + {code}], {hosts}",
+    "jnz 9f",
+    "test byte ptr [rsp + {code}], {there}",
     "jz 13f",
+    "test byte ptr [rsp + {code}], {wrote}",
+    "jnz 13f",
     // The host is told. When it changed none of the registers the thread goes on behind this.
     "9:",
     "hlt",
@@ -768,7 +772,9 @@ core::arch::global_asm!(
     on = const std::mem::offset_of!(Slot, ss),
     hears = const std::mem::offset_of!(Slot, hears),
     touch = const ASKED_TOUCH,
-    not_missing = const FAULT_THERE | FAULT_BROKEN | FAULT_KEY,
+    hosts = const FAULT_BROKEN | FAULT_KEY,
+    there = const FAULT_THERE,
+    wrote = const FAULT_WROTE,
     user_flags = const USER_FLAGS,
     flags_fixed = const FLAGS_FIXED,
     ss = const USER_SS,
@@ -959,9 +965,10 @@ impl Doorway {
     }
 }
 
-/// Bits of the processor's error code of a page fault: the page is there, the code was ring 3's, the tables are not
-/// ones, and the page's protection key refused it.
+/// Bits of the processor's error code of a page fault: the page is there, it was written to, the code was ring 3's,
+/// the tables are not ones, and the page's protection key refused it.
 const FAULT_THERE: u32 = 1;
+const FAULT_WROTE: u32 = 1 << 1;
 pub(crate) const FAULT_RING3: u32 = 1 << 2;
 const FAULT_BROKEN: u32 = 1 << 3;
 const FAULT_KEY: u32 = 1 << 5;

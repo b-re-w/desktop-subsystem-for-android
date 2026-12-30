@@ -531,10 +531,9 @@ static unsigned long run_queued(const struct run *run)
 		unsigned long at = run->at + (done << PAGE_SHIFT), guest = run->guest + (done << PAGE_SHIFT);
 		unsigned long here = 0, most = min(run->pages - done, (SZ_64K - at % SZ_64K) >> PAGE_SHIFT);
 
-		/* No program writes to one that others have too: each gets one of its own then. */
-		if (!(run->access & HOSTED_ACCESS_WRITE))
-			while (here < most && in_kernels(at + (here << PAGE_SHIFT)))
-				here++;
+		/* One that may be written is this program's alone. The page of zeros never is. */
+		while (here < most && in_kernels(at + (here << PAGE_SHIFT)))
+			here++;
 		if (here && !hosted_queue_show(run->mm, guest, here, at, run->access))
 			break;
 		if (!here)
@@ -907,9 +906,15 @@ bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool wr
 					    pte_page(entry) : NULL;
 
 		has = page && PageAnon(page) && !folio_test_large(page_folio(page)) &&
-		      (!write || pte_write(entry) || PageAnonExclusive(page)) &&
-		      !hosted_page_elsewhere_for(page_to_virt(page), mm) &&
-		      hosted_page_elsewhere(page_to_virt(page));
+		      !hosted_page_elsewhere_for(page_to_virt(page), mm);
+		if (has && !hosted_page_elsewhere(page_to_virt(page))) {
+			/* One that may be written already is touched in vain, which the kernel's process sees to. */
+			has = write && !pte_write(entry) && !(IS_ENABLED(CONFIG_HOSTED_ARM64) && (vma->vm_flags & VM_EXEC));
+		}
+		/* Whoever had it too is gone where nothing but these tables holds it, as do_wp_page() finds. */
+		if (has && write)
+			has = pte_write(entry) || PageAnonExclusive(page) ||
+			      folio_ref_count(page_folio(page)) == 1;
 	}
 	local_irq_restore(flags);
 	return has;

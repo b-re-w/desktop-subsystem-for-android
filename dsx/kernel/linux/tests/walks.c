@@ -818,6 +818,12 @@ static void inherits(void)
 		fail("a child that reads first");
 	has(pages, 0, all / 4, 0, "a child's child wrote where nothing was");
 	has(pages, all / 4, all, 1, "a child wrote to what its maker had");
+	/* They are nobody else's any more. */
+	for (at = 0; at < all; at++)
+		*(volatile word *)(pages + at * PAGE) = 4;
+	for (at = 0; at < all; at++)
+		if (*(volatile word *)(pages + at * PAGE) != 4)
+			fail("a write to a page that the children had is not there");
 	unmap(pages, all);
 	new = map(all);
 	has(new, 0, all, 0, "new memory holds what other processes had");

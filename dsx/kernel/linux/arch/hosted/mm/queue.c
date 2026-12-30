@@ -244,7 +244,7 @@ bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long 
 	bool done;
 
 	/* As above, the look brings the queue. */
-	if (!hosted_is_inside() || mm != current->mm || (access & HOSTED_ACCESS_WRITE) || !READ_ONCE(queue->open))
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
 		return false;
 	/* And this one the piece of the page, which the process then has for the kernel's code as well. */
 	(void)READ_ONCE(*(const unsigned long *)__va(at));

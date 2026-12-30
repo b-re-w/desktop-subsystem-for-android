@@ -946,7 +946,7 @@ HOSTED_STATIC bool hosted_queue_copied_file(struct hosted_queue *queue, unsigned
 }
 
 /*
- * Has the process have the kernel's `pages` pages from `at`, all of one piece, at `guest`, not to be written. The
+ * Has the process have the kernel's `pages` pages from `at`, all of one piece, at `guest`, as `access` says. The
  * caller touched one of them just before, so that the process was given the piece. False when there is no room for that, or on a host whose processes
  * have the kernel's memory in another way.
  */

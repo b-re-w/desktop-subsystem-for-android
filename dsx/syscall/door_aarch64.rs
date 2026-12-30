@@ -3,9 +3,9 @@
 //! While a thread runs its own code, the processor's stack pointer for EL1 is the address of the thread's
 //! [`Slot`]. An exception of that code comes to the vector for EL0, which has a branch to these
 //! instructions in place of its `hvc`. They look what it was. A system call goes in, and so does a write to
-//! a page that is not there while the thread is to hear of them ([`Slot::hears`]). Everything else leaves
-//! the compartment at once, with every register as the code had it ([`Doorway::tell`]). The kernel's own
-//! code is at EL1, whose vectors stay as they are and leave the compartment.
+//! a page that is not there or may only be read while the thread is to hear of them ([`Slot::hears`]), and a
+//! read of one that is not there. Everything else leaves the compartment at once, with every register as the
+//! code had it ([`Doorway::tell`]). The kernel's own code is at EL1, whose vectors stay as they are and leave the compartment.
 //!
 //! The instructions and the slots are in the upper half of the addresses, which has them at the same place
 //! for the program and for the kernel ([`crate::inside::aarch64`]). Both halves are changed together: the
@@ -69,7 +69,7 @@ pub(crate) struct Slot {
     pub state: u64,
     pub enter: u64,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's reads and writes of pages that
-    /// are not there.
+    /// are not there, and of its writes to those it may only read.
     pub hears: u64,
     /// Not 0 when the thread is to leave its compartment before its own code goes on. The host and the
     /// kernel's code write the first, and the way in for a touch the second.
@@ -195,7 +195,12 @@ macro_rules! way {
             // Nothing leads there, as `aarch64::abort` tells it.
             "ubfx x1, x0, 0, 6",
             "cmp x1, 12",
+            "b.lo 6f",
+            // Or it is there, and was written to where it may only be read.
+            "cmp x1, 16",
             "b.hs 9f",
+            "tbz x0, 6, 9f",
+            "6:",
             "ldr x1, [sp, {hears}]",
             "cbz x1, 9f",
             "movz x1, {touch}",
@@ -1016,6 +1021,14 @@ pub(crate) mod tests {
         cpu.set(offset_of!(Slot, hears), 1);
         assert_eq!(cpu.run(), Left::Enters);
         assert_eq!((cpu.x[1], cpu.x[2]), (WRITE, 0x70_0008));
+        // One that is there and may only be read, at each level that a table says so.
+        for level in 0..4 {
+            let refused = WRITE & !0x3F | 0b00_1100 | level;
+            let mut cpu = Cpu::raised(refused);
+            cpu.set(offset_of!(Slot, hears), 1);
+            assert_eq!(cpu.run(), Left::Enters);
+            assert_eq!((cpu.x[1], cpu.x[2]), (refused, 0x70_0008));
+        }
         // It is no call.
         assert_eq!(cpu.kernels(REGISTERS + FIRST + 8), u64::MAX);
         // The host has something to do before the thread touches it again.
@@ -1029,10 +1042,11 @@ pub(crate) mod tests {
     #[test]
     fn x_nfr5_what_the_kernels_code_does_not_hear_of_leaves_with_the_registers_as_they_were() {
         let hearing = [
-            // A fetch, a page that may not be written, the cache's maintenance, a table that is missing for the
-            // tables, and an instruction that is none.
+            // A fetch, a page that may not be read, one whose bytes the memory does not give, the cache's
+            // maintenance, a table that is missing for the tables, and an instruction that is none.
             aarch64::EC_INSTRUCTION_ABORT << 26 | 0b00_0111,
-            WRITE & !0x3F | 0b00_1111,
+            WRITE & !(0x3F | 1 << 6) | 0b00_1111,
+            WRITE & !0x3F | 0b01_0000,
             WRITE | 1 << 8,
             WRITE | 1 << 7,
             0,
