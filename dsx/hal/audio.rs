@@ -1361,8 +1361,12 @@ fn serve_output(
                         if stats.received_frames > logged_frames {
                             logged_frames = stats.received_frames;
                             log(&format!(
-                                "audio stream {name} is idle: {} frames received, peak {}",
-                                stats.received_frames, stats.peak
+                                "audio stream {name} is idle: {} frames received, peak {}, {} \
+                                 frames of underrun, {} skipped by the guest",
+                                stats.received_frames,
+                                stats.peak,
+                                stats.underrun_frames,
+                                stats.gap_frames
                             ));
                         }
                     }
