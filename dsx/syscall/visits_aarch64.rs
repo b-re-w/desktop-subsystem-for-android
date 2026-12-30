@@ -180,7 +180,7 @@ impl Visits {
         self.read().enter != 0
     }
 
-    /// Whether the kernel's code hears of the thread's writes to pages that are not there.
+    /// Whether the kernel's code hears of the thread's reads and writes of pages that are not there.
     pub(super) fn hears_touches(&self, hears: bool) {
         self.write(Slot {
             hears: hears.into(),

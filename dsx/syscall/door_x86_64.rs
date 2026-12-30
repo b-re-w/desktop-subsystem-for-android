@@ -115,8 +115,8 @@ pub(crate) struct Slot {
     /// back with the registers on its kernel stack. [`GOES_ON`] behind [`Doorway::gone`] has it go on in that
     /// code instead, where the word on top of its stack says.
     pub back: u16,
-    /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
-    /// are not there.
+    /// Not 0 when the kernel's code in the compartment is to hear of the thread's touches of pages that
+    /// are not there, whatever it wanted of them.
     pub hears: u32,
     /// The address of the last page fault.
     pub address: u64,
@@ -706,9 +706,7 @@ core::arch::global_asm!(
     "jz 12f",
     "cmp dword ptr [rsp + {hears}], 0",
     "je 9f",
-    "test byte ptr [rsp + {code}], {wrote}",
-    "jz 9f",
-    "test byte ptr [rsp + {code}], {no_new_page}",
+    "test byte ptr [rsp + {code}], {not_missing}",
     "jz 13f",
     // The host is told. When it changed none of the registers the thread goes on behind this.
     "9:",
@@ -770,8 +768,7 @@ core::arch::global_asm!(
     on = const std::mem::offset_of!(Slot, ss),
     hears = const std::mem::offset_of!(Slot, hears),
     touch = const ASKED_TOUCH,
-    wrote = const FAULT_WROTE,
-    no_new_page = const FAULT_THERE | FAULT_BROKEN | FAULT_RAN | FAULT_KEY,
+    not_missing = const FAULT_THERE | FAULT_BROKEN | FAULT_KEY,
     user_flags = const USER_FLAGS,
     flags_fixed = const FLAGS_FIXED,
     ss = const USER_SS,
@@ -962,14 +959,11 @@ impl Doorway {
     }
 }
 
-/// The bits of the processor's error code of a page fault: the page is there, it was written to, the
-/// code was ring 3's, the tables are not ones, an instruction was taken from it, and its protection key
-/// refused it.
+/// Bits of the processor's error code of a page fault: the page is there, the code was ring 3's, the tables are not
+/// ones, and the page's protection key refused it.
 const FAULT_THERE: u32 = 1;
-pub(crate) const FAULT_WROTE: u32 = 1 << 1;
 pub(crate) const FAULT_RING3: u32 = 1 << 2;
 const FAULT_BROKEN: u32 = 1 << 3;
-const FAULT_RAN: u32 = 1 << 4;
 const FAULT_KEY: u32 = 1 << 5;
 
 /// The exception that the compartment has a handler for: a page fault. Every other one leaves it.

@@ -68,7 +68,7 @@ pub(crate) struct Slot {
     pub stack: u64,
     pub state: u64,
     pub enter: u64,
-    /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
+    /// Not 0 when the kernel's code in the compartment is to hear of the thread's reads and writes of pages that
     /// are not there.
     pub hears: u64,
     /// Not 0 when the thread is to leave its compartment before its own code goes on. The host and the
@@ -188,8 +188,8 @@ macro_rules! way {
             "b.eq 1f",
             "cmp x1, {data}",
             "b.ne 9f",
-            // It wrote, the cache's maintenance did not, and no table of the tables was missing.
-            "tbz x0, 6, 9f",
+            // It was read or written, not by the cache's maintenance, and no table of the tables was missing. Code
+            // that is not there is for the host, whose part of the kernel has the processor see it anew.
             "tbnz x0, 8, 9f",
             "tbnz x0, 7, 9f",
             // Nothing leads there, as `aarch64::abort` tells it.
@@ -1005,7 +1005,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn x_fr33_a_write_to_a_page_that_is_not_there_goes_in_when_the_thread_hears_of_them() {
+    fn x_fr33_a_touch_of_a_page_that_is_not_there_goes_in_when_the_thread_hears_of_them() {
+        let read = WRITE & !(1 << 6);
+        let mut cpu = Cpu::raised(read);
+        cpu.set(offset_of!(Slot, hears), 1);
+        assert_eq!(cpu.run(), Left::Enters);
+        assert_eq!((cpu.x[1], cpu.x[2]), (read, 0x70_0008));
+
         let mut cpu = Cpu::raised(WRITE);
         cpu.set(offset_of!(Slot, hears), 1);
         assert_eq!(cpu.run(), Left::Enters);
@@ -1023,9 +1029,8 @@ pub(crate) mod tests {
     #[test]
     fn x_nfr5_what_the_kernels_code_does_not_hear_of_leaves_with_the_registers_as_they_were() {
         let hearing = [
-            // A read, a fetch, a page that may not be written, the cache's maintenance, a table that is
-            // missing for the tables, and an instruction that is none.
-            WRITE & !(1 << 6),
+            // A fetch, a page that may not be written, the cache's maintenance, a table that is missing for the
+            // tables, and an instruction that is none.
             aarch64::EC_INSTRUCTION_ABORT << 26 | 0b00_0111,
             WRITE & !0x3F | 0b00_1111,
             WRITE | 1 << 8,
