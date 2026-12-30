@@ -60,7 +60,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	vm_fault_t fault;
 	int error = -EFAULT, again;
 	vm_fault_t major = 0;
-	pte_t before;
+	pte_t before, after;
+	struct hosted_touch touch;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -75,8 +76,12 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		flags |= FAULT_FLAG_INSTRUCTION;
 		needs = VM_EXEC;
 	}
+	if (own)
+		hosted_touch_begins(&touch);
 	for (;;) {
 		mmap_read_lock(mm);
+		if (own)
+			hosted_touch_step(&touch, HOSTED_TOUCH_LOCKED);
 		vma = find_vma(mm, address);
 		if (!vma)
 			break;
@@ -97,6 +102,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (own && hosted_is_inside() && !fresh) {
 			mmap_read_unlock(mm);
 			hosted_go_outside();
+			hosted_touch_step(&touch, HOSTED_TOUCH_HANDED);
 			error = -EFAULT;
 			continue;
 		}
@@ -116,7 +122,11 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			hosted_page_none(mm, address) && hosted_walk_begins(vma, address, &run);
 		if (walks)
 			current->thread.run = &run;
+		if (own)
+			hosted_touch_step(&touch, HOSTED_TOUCH_LOOKED);
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		if (own)
+			hosted_touch_step(&touch, HOSTED_TOUCH_HANDLED);
 		current->thread.mapped = NULL;
 		/*
 		 * The host is told once the lock of the table is free, so that no other thread waits for the
@@ -148,6 +158,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (fault & VM_FAULT_COMPLETED) {
 			if (own)
 				hosted_spent_touched(before, before, false, false, fault);
+			if (own)
+				hosted_touch_ends(&touch, before, before, false, false, fault);
 			return 0;
 		}
 		if (fault & VM_FAULT_RETRY) {
@@ -169,8 +181,9 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 				error = -EIO;
 			break;
 		}
+		after = hosted_page_entry(mm, address);
 		if (own)
-			hosted_spent_touched(before, hosted_page_entry(mm, address),
+			hosted_spent_touched(before, after,
 					     vma_is_anonymous(vma), access & HOSTED_ACCESS_WRITE,
 					     fault | major);
 		/*
@@ -199,6 +212,9 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		again = unused || attached ? hosted_user_page_again(address) : 0;
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
+		if (own)
+			hosted_touch_ends(&touch, before, after, vma_is_anonymous(vma),
+					  access & HOSTED_ACCESS_WRITE, fault | major);
 		mmap_read_unlock(mm);
 		if (again < 0)
 			return again == -ENOMEM ? again : -EIO;

@@ -92,6 +92,19 @@ static DEFINE_PER_CPU(u64, further_kib);
 static DEFINE_PER_CPU(struct did, ciphered[HOSTED_SPENT_CIPHERS]);
 static DEFINE_PER_CPU(struct did, compared);
 
+/* Touches of one kind that were handled in one place, and what they are made of, on the counter. */
+struct touch_row {
+	u64 times;
+	u64 took[HOSTED_TOUCH_STEPS];
+	/* How many of them the program was seen to go on after. */
+	u64 back;
+	/* Within the steps: calls of the host, telling it, and waiting for a processor. ns, the counter's and ns. */
+	u64 asked, told, queued;
+};
+
+/* Those that the kernel's code handled in the compartment, and those that its process did. */
+static DEFINE_PER_CPU(struct touch_row, touch_rows[2 * HOSTED_SPENT_TOUCHES]);
+
 static const char *const cipher_names[HOSTED_SPENT_CIPHERS] = {
 	[HOSTED_SPENT_FILE_READ]	= "files read",
 	[HOSTED_SPENT_FILE_WRITTEN]	= "files written",
@@ -192,6 +205,75 @@ static enum hosted_spent_touch touch_of(pte_t before, pte_t after, bool anonymou
 void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault)
 {
 	this_cpu_inc(touched[touch_of(before, after, anonymous, write, fault)]);
+}
+
+void hosted_touch_begins(struct hosted_touch *touch)
+{
+	*touch = (struct hosted_touch){
+		.last = hosted_spent_counter(),
+		.queued = current->sched_info.run_delay,
+		/* A program that has no way into the kernel's code is in the kernel's process from the start. */
+		.outside = !hosted_is_inside(),
+	};
+	current->thread.touch_times = (struct hosted_touch_times){};
+}
+
+void hosted_touch_step(struct hosted_touch *touch, enum hosted_touch_step step)
+{
+	u64 now = hosted_spent_counter();
+
+	/* Either way of 0 it is not known, and counts as nothing. */
+	if (now && touch->last && now > touch->last)
+		touch->took[step] += now - touch->last;
+	touch->last = now;
+	/* It may leave at any place, and one that did goes on outside until it is over. */
+	touch->outside |= !hosted_is_inside();
+}
+
+void hosted_touch_ends(struct hosted_touch *touch, pte_t before, pte_t after, bool anonymous, bool write,
+		       vm_fault_t fault)
+{
+	struct hosted_touch_times *times = &current->thread.touch_times;
+	struct touch_row *row;
+	unsigned long flags;
+	unsigned int which, step;
+
+	hosted_touch_step(touch, HOSTED_TOUCH_AFTER);
+	which = touch_of(before, after, anonymous, write, fault) + (touch->outside ? HOSTED_SPENT_TOUCHES : 0);
+	local_irq_save(flags);
+	row = this_cpu_ptr(&touch_rows[which]);
+	row->times++;
+	for (step = 0; step < HOSTED_TOUCH_BACK; step++)
+		row->took[step] += touch->took[step];
+	row->asked += times->asked;
+	row->told += times->told;
+	row->queued += current->sched_info.run_delay - touch->queued;
+	local_irq_restore(flags);
+	times->ended = touch->outside ? touch->last : 0;
+	times->row = which + 1;
+}
+
+void hosted_touch_told(u64 began)
+{
+	u64 now = hosted_spent_counter();
+
+	if (began && now > began)
+		current->thread.touch_times.told += now - began;
+}
+
+/* The program went on at `resumed` on the counter, after a touch that the kernel's process handled. */
+static void touch_back(u64 resumed)
+{
+	struct hosted_touch_times *times = &current->thread.touch_times;
+	unsigned long flags;
+
+	if (times->ended && resumed > times->ended) {
+		local_irq_save(flags);
+		this_cpu_add(touch_rows[times->row - 1].took[HOSTED_TOUCH_BACK], resumed - times->ended);
+		this_cpu_inc(touch_rows[times->row - 1].back);
+		local_irq_restore(flags);
+	}
+	times->ended = 0;
 }
 
 void hosted_spent_further(unsigned long bytes)
@@ -501,6 +583,7 @@ void hosted_spent_enters(long number)
 	else if (resumed)
 		add_did(this_cpu_ptr(&programs_after), resumed, now);
 	times->returned = 0;
+	touch_back(resumed);
 	WRITE_ONCE(door->resumed, 0);
 	if (unlikely(!cost->times) && now) {
 		u64 before = now, least = U64_MAX;
@@ -576,6 +659,7 @@ void hosted_spent_stopped(void)
 		add_did(this_cpu_ptr(&programs_after), resumed, left);
 		local_irq_restore(flags);
 	}
+	touch_back(resumed);
 	WRITE_ONCE(door->resumed, 0);
 	/* The program goes on some time after the kernel's process let it. */
 	current->thread.inside_times.returned = 0;
@@ -589,6 +673,8 @@ void hosted_spent_did(enum hosted_spent_what what, u64 since)
 	unsigned long flags;
 	struct row *row;
 
+	if (now > since)
+		current->thread.touch_times.asked += now - since;
 	local_irq_save(flags);
 	row = here();
 	if (row) {
@@ -745,6 +831,45 @@ static unsigned long long counted_us(u64 counts)
 	unsigned long frequency = hosted_host->counter_frequency;
 
 	return frequency ? mul_u64_u64_div_u64(counts, USEC_PER_SEC, frequency) : 0;
+}
+
+/*
+ * What the touches of each kind are made of, in the mean, since the start: in ns, as most steps are shorter than a
+ * microsecond in the compartments. What the host was asked and told, and the wait for a processor, are in the steps.
+ */
+static void say_touches(void)
+{
+	unsigned long frequency = hosted_host->counter_frequency;
+	unsigned int which, step, cpu;
+
+	for (which = 0; frequency && which < 2 * HOSTED_SPENT_TOUCHES; which++) {
+		struct touch_row all = {};
+		u64 mean[HOSTED_TOUCH_STEPS], told;
+
+		for_each_possible_cpu(cpu) {
+			const struct touch_row *theirs = per_cpu_ptr(&touch_rows[which], cpu);
+
+			all.times += READ_ONCE(theirs->times);
+			all.back += READ_ONCE(theirs->back);
+			all.asked += READ_ONCE(theirs->asked);
+			all.told += READ_ONCE(theirs->told);
+			all.queued += READ_ONCE(theirs->queued);
+			for (step = 0; step < HOSTED_TOUCH_STEPS; step++)
+				all.took[step] += READ_ONCE(theirs->took[step]);
+		}
+		if (!all.times)
+			continue;
+		for (step = 0; step < HOSTED_TOUCH_STEPS; step++)
+			mean[step] = div64_u64(mul_u64_u64_div_u64(all.took[step], NSEC_PER_SEC, frequency),
+					       step == HOSTED_TOUCH_BACK ? max(all.back, 1ULL) : all.times);
+		told = mul_u64_u64_div_u64(all.told, NSEC_PER_SEC, frequency);
+		pr_info("hosted_touch: %s, %s: %llu times; handed over %llu ns, lock %llu, look %llu, memory manager %llu, after it %llu, back in the program %llu (%llu times seen); in these the host was asked for %llu ns and told for %llu, and waited %llu for a processor\n",
+			which < HOSTED_SPENT_TOUCHES ? "inside" : "outside", touch_names[which % HOSTED_SPENT_TOUCHES],
+			all.times, mean[HOSTED_TOUCH_HANDED], mean[HOSTED_TOUCH_LOCKED], mean[HOSTED_TOUCH_LOOKED],
+			mean[HOSTED_TOUCH_HANDLED], mean[HOSTED_TOUCH_AFTER], mean[HOSTED_TOUCH_BACK], all.back,
+			div64_u64(all.asked, all.times), div64_u64(told, all.times),
+			div64_u64(all.queued, all.times));
+	}
 }
 
 /* What all of the kernel's code in the compartments took, and what the programs' did. */
@@ -961,6 +1086,7 @@ void hosted_spent_say(void)
 	}
 	pr_info("hosted_spent: %u more calls took %llu us of %llu us\n", little, us(rest), us(whole));
 	say_touched(line);
+	say_touches();
 	say_queued(line);
 	kfree(line);
 	say_inside();

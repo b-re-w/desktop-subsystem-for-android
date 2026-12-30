@@ -689,6 +689,7 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 {
 	struct run run = { .mm = mm, .space = mm->context.space };
 	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
+	u64 began = hosted_spent_counter();
 	unsigned long next;
 
 	if (!run.space)
@@ -710,6 +711,7 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 	}
 	run_end(&run);
 	hosted_spent_told(why, run.calls, run.told, run.passed);
+	hosted_touch_told(began);
 }
 
 /* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */

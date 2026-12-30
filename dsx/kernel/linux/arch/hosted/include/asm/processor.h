@@ -127,6 +127,15 @@ struct hosted_inside_times {
 	unsigned int row;
 };
 
+/* Of the program's touches of its memory (kernel/spent.c). */
+struct hosted_touch_times {
+	/* When the last one that the kernel's process handled was over, on the counter, and its row there plus 1. */
+	u64 ended;
+	unsigned int row;
+	/* What the task had the host do and told it of since it began: ns of the clock, and the counter's. */
+	u64 asked, told;
+};
+
 struct hosted_waiting {
 	/* When it began to sleep within a request; 0 when it does not. */
 	u64 began;
@@ -311,6 +320,7 @@ struct thread_struct {
 	struct hosted_waiting waiting;
 	/* When it came and went between its program's code and the kernel's (kernel/spent.c). */
 	struct hosted_inside_times inside_times;
+	struct hosted_touch_times touch_times;
 #endif
 };
 

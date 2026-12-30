@@ -118,9 +118,42 @@ enum hosted_spent_queue {
 	HOSTED_SPENT_QUEUES,
 };
 
+/* What a touch of a program's memory is made of, one behind the other (mm/fault.c). */
+enum hosted_touch_step {
+	/* From when its thread left the compartment until the kernel's process goes on with it. */
+	HOSTED_TOUCH_HANDED,
+	/* Until it has the lock of the address space. */
+	HOSTED_TOUCH_LOCKED,
+	/* Until the memory manager begins, and what that does. */
+	HOSTED_TOUCH_LOOKED,
+	HOSTED_TOUCH_HANDLED,
+	/* What follows, as telling the host. */
+	HOSTED_TOUCH_AFTER,
+	/* Until the program goes on. */
+	HOSTED_TOUCH_BACK,
+	HOSTED_TOUCH_STEPS,
+};
+
 struct hosted_queue;
 
 #ifdef CONFIG_HOSTED_TEST_SPENT
+/* A touch that is handled now: when its last step ended, on the counter, and how long each took so far. */
+struct hosted_touch {
+	u64 last;
+	u64 took[HOSTED_TOUCH_STEPS];
+	u64 queued;
+	bool outside;
+};
+
+void hosted_touch_begins(struct hosted_touch *touch);
+/* The step ends now. One that comes again, as when a touch is handled once more, is added. */
+void hosted_touch_step(struct hosted_touch *touch, enum hosted_touch_step step);
+/* It was handled, and is what hosted_spent_touched() would say of it. */
+void hosted_touch_ends(struct hosted_touch *touch, pte_t before, pte_t after, bool anonymous, bool write,
+		       vm_fault_t fault);
+/* The host was told of a part of an address space since `began`, on the counter. */
+void hosted_touch_told(u64 began);
+
 /*
  * Of the `pages` pages from `at`, at `guest` in the host's space `space`, the first `done` went into
  * `queue`. Each of those is counted, and why the next one did not go.
@@ -201,6 +234,31 @@ void hosted_spent_compared(unsigned long pieces, u64 since);
 /* Says all of it in the kernel's log, since the start. */
 void hosted_spent_say(void);
 #else
+struct hosted_touch {
+};
+
+static inline void hosted_touch_begins(struct hosted_touch *touch)
+{
+}
+
+static inline void hosted_touch_step(struct hosted_touch *touch, enum hosted_touch_step step)
+{
+}
+
+static inline void hosted_touch_ends(struct hosted_touch *touch, pte_t before, pte_t after, bool anonymous,
+				     bool write, vm_fault_t fault)
+{
+}
+
+static inline void hosted_touch_told(u64 began)
+{
+}
+
+static inline u64 hosted_spent_counter(void)
+{
+	return 0;
+}
+
 static inline void hosted_spent_queued(const struct hosted_queue *queue, unsigned long space,
 				       unsigned long guest, unsigned long pages, unsigned long at,
 				       unsigned long done)
