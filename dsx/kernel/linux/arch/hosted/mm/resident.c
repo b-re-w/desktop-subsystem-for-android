@@ -644,6 +644,8 @@ struct tables {
 	/* Those with entries of one kind alone, those with that kind among others, and all mappings. */
 	unsigned long alone[KINDS], among[KINDS], mappings[KINDS];
 	unsigned long mixed, spaces, bytes;
+	/* Mappings of no file that nobody may touch, as between the parts of a library, and those under 64 KiB. */
+	unsigned long closed, closed_small;
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
@@ -743,8 +745,13 @@ static void say_tables(void)
 		{
 			VMA_ITERATOR(each, mm, 0);
 
-			for_each_vma(each, vma)
+			for_each_vma(each, vma) {
 				tables.mappings[kind_of(vma)]++;
+				if (vma->vm_file || vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC))
+					continue;
+				tables.closed++;
+				tables.closed_small += vma_pages(vma) < 16;
+			}
 		}
 		tables.spaces++;
 		tables.bytes += mm_pgtables_bytes(mm);
@@ -763,6 +770,8 @@ static void say_tables(void)
 		pr_info("resident: lowest page tables for %-32s %8lu KiB alone, %8lu KiB among others; %8lu mappings\n",
 			kinds[kind], TABLES_KIB(tables.alone[kind]), TABLES_KIB(tables.among[kind]),
 			tables.mappings[kind]);
+	pr_info("resident: %lu mappings of no file are open to nobody, %lu of them under 64 KiB\n",
+		tables.closed, tables.closed_small);
 }
 
 /* The places in the source that hold the most, in a kernel that knows them (tests/sites.config). */
