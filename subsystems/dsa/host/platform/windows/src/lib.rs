@@ -123,6 +123,8 @@ pub mod portable;
 pub use dsa_host_windows_base::power;
 #[cfg(windows)]
 pub use dsa_host_windows_base::profile;
+#[cfg(windows)]
+pub mod remembered_links;
 pub mod render_gpu;
 pub mod renderer;
 pub mod root_approval;
