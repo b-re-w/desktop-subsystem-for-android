@@ -794,10 +794,14 @@ static void inherits(void)
 			has(pages, all / 4, all, 1, "a write of another process shows in one that read before");
 			for (at = half; at < all; at++)
 				*(volatile word *)(pages + at * PAGE) = 3;
+			writes(pages, 0, all / 4);
+			has(pages, 0, all / 4, 1, "a write where a child of a child found nothing");
+			has(pages, all / 4, half, 1, "a write of a child of a child went further");
 			*turn = 3;
 			until(turn, 4);
 			for (at = half; at < all; at++)
-				if (*(volatile word *)(pages + at * PAGE) != 3)
+				if (*(volatile word *)(pages + at * PAGE) != 3 ||
+				    *(volatile word *)(pages + at * PAGE + PAGE - sizeof(word)) != mark(at))
 					fail("a page that was read first is not what its process wrote");
 			end(0);
 		}

@@ -42,6 +42,11 @@ void hosted_page_to_fill(void *page);
  * its page of that (thread.copies_file).
  */
 bool hosted_page_filled_of_file(void *to, const void *from);
+/*
+ * As hosted_page_filled_of_file(), with a page of the kernel's memory, which the program has beside others
+ * (hosted_space_parts()).
+ */
+bool hosted_page_filled_of_kernels(void *to, const void *from);
 /* Whether the kernel's code in the compartment of `mm` gives its process new pages by itself. */
 bool hosted_page_rooms(const struct mm_struct *mm);
 

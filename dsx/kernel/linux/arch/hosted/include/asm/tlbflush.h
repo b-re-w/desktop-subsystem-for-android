@@ -76,6 +76,12 @@ bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool wr
  */
 bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address);
 /*
+ * In the program's compartment, for a write: whether the program has at `address` a page that others may have too and
+ * that lies in the kernel's memory, or the page of zeros, and the fault can be handled there with
+ * thread.copies_file set. For a program with one thread, as hosted_space_copies().
+ */
+bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address);
+/*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
  * page, attaches every page of its table that the driver put there. With `told` the fault told the host of
  * the page already. False for other memory.

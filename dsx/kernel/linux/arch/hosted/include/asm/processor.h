@@ -168,6 +168,8 @@ struct thread_struct {
 	 * (hosted_space_copies()).
 	 */
 	bool copies_file;
+	/* The program has that copy where the page was already, though not yet by the kernel's tables. */
+	bool copied_there;
 	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */
 	unsigned long filled;
 	/*

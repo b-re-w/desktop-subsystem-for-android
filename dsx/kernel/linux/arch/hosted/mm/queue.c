@@ -212,6 +212,52 @@ bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long fro
 	return entry && hosted_direct_fill(from, entry, begun);
 }
 
+bool hosted_queue_fill_of_kernels(struct mm_struct *mm, unsigned long guest, unsigned long at, const void *from,
+				  bool *begun, bool *there)
+{
+	unsigned long entry;
+	bool told;
+
+	*begun = false;
+	*there = false;
+	if (mm != current->mm || !hosted_is_inside())
+		return false;
+	entry = entry_in_room(mm, at, &told);
+	if (!entry && !told) {
+		/* The process says what its entry is once the page is somewhere, and the one place it may be is its own. */
+		spin_lock(&mm->context.lock);
+		*there = hosted_queue_own(mm, guest, 1, at, HOSTED_ACCESS_READ | HOSTED_ACCESS_WRITE) == 1;
+		spin_unlock(&mm->context.lock);
+		if (!*there)
+			return false;
+	}
+	if (!entry && hosted_queue_waits(mm) && !hosted_ring(HOSTED_RINGS_CHANGES))
+		return false;
+	if (!entry)
+		entry = entry_in_room(mm, at, &told);
+	return entry && hosted_direct_fill_of_kernels(from, entry, begun);
+}
+
+void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return;
+	spin_lock(&mm->context.lock);
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	/* The page that says where the room is goes last (hosted_queue_unmap()). */
+	if (mm->context.room_guest != guest || mm->context.room_entry)
+		takes(queue, guest, 1, true);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	spin_unlock(&mm->context.lock);
+}
+
 bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;

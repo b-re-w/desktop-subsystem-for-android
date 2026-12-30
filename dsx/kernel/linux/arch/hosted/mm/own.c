@@ -1370,6 +1370,35 @@ bool hosted_page_filled_of_file(void *to, const void *from)
 #endif
 }
 
+bool hosted_page_filled_of_kernels(void *to, const void *from)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	struct thread_struct *thread = &current->thread;
+	unsigned long at = __pa(to), guest = thread->touched;
+	struct mm_struct *mm = current->mm;
+	bool begun, there;
+
+	if (!hosted_is_inside() || !thread->copies_file || !guest || !hosted_page_fills(to, PAGE_SIZE) ||
+	    at < thread->room_from || at + PAGE_SIZE > thread->room_to || __pa(from) >= hosted_host->memory_size ||
+	    hosted_page_elsewhere(from))
+		return false;
+	if (hosted_queue_fill_of_kernels(mm, guest, at, from, &begun, &there)) {
+		thread->filled = at;
+		thread->copied_there = there;
+		return true;
+	}
+	/* What the program had is there again before the new page is as new as it was. */
+	if (there)
+		hosted_space_sync(mm, guest, guest + PAGE_SIZE);
+	if (there || begun) {
+		hosted_owner_goes(at, mm->context.space - 1, 0);
+		hosted_host->page_drop(at, 1);
+		clear_for_one(to);
+	}
+#endif
+	return false;
+}
+
 bool hosted_page_filled(void *to, const void *from)
 {
 	if (!hosted_page_fills(to, PAGE_SIZE))

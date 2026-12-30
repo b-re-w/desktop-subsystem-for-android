@@ -45,6 +45,19 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
  */
 bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages);
 /*
+ * In the compartment of `mm`, whose only thread writes to its page at `guest`: fills the new page at `at` of the
+ * kernel's, which is of the piece that new pages of the process come from, with the page of the kernel's memory at
+ * `from`. The first page of a piece is put at `guest` for that, which `*there` says: until the kernel's tables have
+ * it, that has to be undone if they do not come to. `*begun` as for hosted_direct_fill().
+ */
+bool hosted_queue_fill_of_kernels(struct mm_struct *mm, unsigned long guest, unsigned long at, const void *from,
+				  bool *begun, bool *there);
+/*
+ * In the compartment of `mm`, whose only thread is the current one: has the program have nothing at `guest`, where
+ * that can be done at once. Otherwise what was there is there until something comes in its place.
+ */
+void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest);
+/*
  * In the compartment of `mm`: has its process have the `pages` pages of the kernel's memory from `at`, all of one piece
  * and none of them a process's own, at `guest`. False when the host is to be told. With mm->context.lock
  * held.
@@ -96,6 +109,9 @@ static inline bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest,
 static inline bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
 {
 	return false;
+}
+static inline void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
+{
 }
 static inline bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long pages,
 				     unsigned long at, unsigned int access)

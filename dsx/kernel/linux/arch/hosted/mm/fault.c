@@ -104,7 +104,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			else if (hosted_space_copies(vma, address))
 				how = HOSTED_FILE_COPIED;
 			hosted_spent_file(how);
-			copies = how == HOSTED_FILE_COPIED;
+			copies = how == HOSTED_FILE_COPIED ||
+				 ((access & HOSTED_ACCESS_WRITE) && hosted_space_parts(vma, address));
 			if (how == HOSTED_FILE_DONE)
 				hosted_spent_touched(__pte(0), hosted_page_entry(mm, address), false, false, 0);
 			if (!copies) {
@@ -141,6 +142,18 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (copies) {
 			current->thread.fills_pages = false;
 			current->thread.copies_file = false;
+			/* It came to nothing, as when the kernel took the page away meanwhile: the program has what the tables say. */
+			if (current->thread.copied_there &&
+			    hosted_page_number(mm, address) != current->thread.filled >> PAGE_SHIFT) {
+				bool gone = fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY);
+
+				if (gone)
+					mmap_read_lock(mm);
+				hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
+				if (gone)
+					mmap_read_unlock(mm);
+			}
+			current->thread.copied_there = false;
 			current->thread.filled = 0;
 			copies = false;
 		}

@@ -948,6 +948,38 @@ bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address)
 	return has;
 }
 
+/*
+ * The first write after a fork to a page that both have. The memory manager copies it into a new one, which the
+ * kernel's code fills where the program will have it. The process of an ARM64 host puts its new pages into its tables
+ * itself, so only the page of zeros is parted from there: a new page is zeros already.
+ */
+bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long flags, at;
+	bool parts = false;
+	pmd_t *pmd;
+
+	if ((vma->vm_flags & (VM_SHARED | VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB)) || userfaultfd_armed(vma) ||
+	    (IS_ENABLED(CONFIG_HOSTED_ARM64) && (vma->vm_flags & VM_EXEC)) || atomic_read(&mm->mm_users) != 1 ||
+	    !hosted_page_rooms(mm))
+		return false;
+	/* As in hosted_space_has(). */
+	local_irq_save(flags);
+	pmd = table_of(mm, address);
+	if (pmd && !pmd_leaf(pmdp_get_lockless(pmd))) {
+		pte_t entry = entry_of(pmd, address);
+
+		at = pte_pfn(entry) << PAGE_SHIFT;
+		if (pte_present(entry) && !pte_write(entry) && in_kernels(at))
+			parts = is_zero_pfn(at >> PAGE_SHIFT) ||
+				(IS_ENABLED(CONFIG_HOSTED_X86_64) &&
+				 !folio_test_large(page_folio(pfn_to_page(at >> PAGE_SHIFT))));
+	}
+	local_irq_restore(flags);
+	return parts;
+}
+
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
 {
 	pmd_t *pmd = table_of(mm, address);
@@ -2088,10 +2120,16 @@ void flush_tlb_mm(struct mm_struct *mm)
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
-	/* The one thread that could use it waits for what comes in its place (hosted_space_copies()). */
-	if (current->thread.copies_file && current->thread.filled && vma->vm_mm == current->mm &&
-	    (address & PAGE_MASK) == current->thread.touched)
+	/*
+	 * The one thread that could use it waits for what comes in its place (hosted_space_copies()). A new page goes there
+	 * without the thread's leaving where nothing is.
+	 */
+	if (current->thread.copies_file && (current->thread.filled || hosted_is_inside()) &&
+	    vma->vm_mm == current->mm && (address & PAGE_MASK) == current->thread.touched) {
+		if (!current->thread.copied_there)
+			hosted_queue_makes_way(vma->vm_mm, address & PAGE_MASK);
 		return;
+	}
 	take_away(vma->vm_mm, address, address + PAGE_SIZE, HOSTED_SPENT_FLUSH_PAGE);
 }
 
