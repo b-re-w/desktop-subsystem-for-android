@@ -2309,6 +2309,9 @@ pub struct Guests<H: Host = ThisHost> {
     not_found: AtomicU64,
     /// [`Guests::pieces_asked_for`].
     asked_for: AtomicU64,
+    /// For how long the threads that did so waited in all, in nanoseconds, and both as they were at the last rest.
+    asked_ns: AtomicU64,
+    asked_until: Mutex<(u64, u64)>,
     /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
     inside: AtomicBool,
     /// What each process may use of the host, by its space. `None` where nothing is refused by app.
@@ -2396,6 +2399,8 @@ impl<H: Host> Guests<H> {
             cold: Mutex::default(),
             not_found: AtomicU64::new(0),
             asked_for: AtomicU64::new(0),
+            asked_ns: AtomicU64::new(0),
+            asked_until: Mutex::default(),
             inside: AtomicBool::new(false),
             allowed: None,
             #[cfg(feature = "settle-dump")]
@@ -2855,7 +2860,8 @@ impl<H: Host> Guests<H> {
     /// reaches for a piece again when it needs it, which takes two threads woken for some pieces together.
     ///
     /// Before [`Process::rest_pieces`], by which the next time knows what was touched meanwhile. For as long as
-    /// `goes_on` says so: an app that the user opens is not to wait for this.
+    /// `goes_on` says so, which is asked every [`AT_A_TIME`] pieces: an app that the user opens is not to wait for
+    /// this, and what has not gone by then stays.
     fn take_unused(&self, spaces: &[(u64, Arc<Mutex<Space<H>>>)], goes_on: impl Fn() -> bool) {
         let (began, mut went, mut had) = (std::time::Instant::now(), 0, 0);
         for (number, space) in spaces {
@@ -2866,11 +2872,26 @@ impl<H: Host> Guests<H> {
                 continue;
             };
             let unused = guest.unused_pieces();
-            if unused.is_empty() {
-                continue;
+            had += usize::from(!unused.is_empty());
+            for few in unused.chunks(AT_A_TIME) {
+                if !goes_on() {
+                    break;
+                }
+                went += self.take_pieces(*number, space, few, Taking::Unused);
             }
-            went += self.take_pieces(*number, space, &unused, Taking::Unused);
-            had += 1;
+        }
+        let asked = (
+            self.pieces_asked_for(),
+            self.asked_ns.load(Ordering::Relaxed),
+        );
+        let before = std::mem::replace(&mut *locked(&self.asked_until), asked);
+        if asked.0 != before.0 {
+            eprintln!(
+                "memory: since the last rest the kernel's code in the processes reached for pieces {} times, and \
+                 waited {} us for them",
+                asked.0 - before.0,
+                (asked.1 - before.1) / 1000
+            );
         }
         if went != 0 {
             eprintln!(
@@ -3344,6 +3365,7 @@ impl<H: Host> Guests<H> {
             return false;
         };
         self.asked_for.fetch_add(1, Ordering::Relaxed);
+        let _waits = Waits(&self.asked_ns, std::time::Instant::now());
         let whole = from % VIEW == 0;
         let from = memory.start_of(from);
         let made = || {
@@ -4418,6 +4440,20 @@ impl<H: Host> Guests<H> {
         }
     }
 }
+
+/// Adds how long it is there to a count of nanoseconds.
+struct Waits<'a>(&'a AtomicU64, std::time::Instant);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let waited = self.1.elapsed().as_nanos() as u64;
+        self.0.fetch_add(waited, Ordering::Relaxed);
+    }
+}
+
+/// How many pieces a process is made to let go of at a time as the guest rests ([`Guests::take_unused`]): some
+/// tenths of a millisecond, for which its space is held and what its threads ask waits.
+const AT_A_TIME: usize = 32;
 
 /// Why pieces of the kernel's memory are taken from a process ([`Guests::take_pieces`]).
 #[derive(Clone, Copy)]
