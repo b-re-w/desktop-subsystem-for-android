@@ -908,6 +908,8 @@ unsigned long hosted_pieces_rest(void)
 	struct pieces *pieces;
 	void *entry;
 
+	/* First, as the records of their places are among those that go below. */
+	hosted_shown_rest();
 	mutex_lock(&coming_lock);
 	xa_for_each(&coming, id, pieces) {
 		xa_for_each(&pieces->shown, number, entry) {

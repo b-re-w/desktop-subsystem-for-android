@@ -541,6 +541,17 @@ void hosted_goes_interrupt(void);
  */
 bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from);
 /*
+ * The files of the guest's own whose pages are the host's, and which the guest alone changes (fs/pages.c). Whether
+ * `vma` maps one to be read, and its page `index` if the host shows that now, which it does as long as the caller has
+ * the lock of the file's mapping by which none is taken away.
+ */
+bool hosted_shown_reads(const struct vm_area_struct *vma);
+struct page *hosted_shown_page(const struct vm_area_struct *vma, pgoff_t index);
+/* As hosted_place_file(), for a page of any file of fs/pages.c. */
+bool hosted_shown_place(unsigned long at, unsigned long *name, unsigned long *from);
+/* The guest rests, or memory is short: none of them stays shown that no program has mapped. May wait. */
+void hosted_shown_rest(void);
+/*
  * The page `index` of a file that uses the host's own pages (DAX), if some program had it already, or NULL. It stays
  * as long as the caller has the lock of `mapping` by which none is taken away.
  */

@@ -60,6 +60,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        MINCORE = 27, NANOSLEEP = 35, FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, CLOCK_GETTIME = 228,
+       CLONE = 56, WAIT = 61,
        UNLINKAT = 263, RING_SETUP = 425, RING_REGISTER = 427, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316, SYNCFS = 306 };
 
 /* struct stat */
@@ -96,7 +97,8 @@ __asm__(
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
-       NANOSLEEP = 101, CLOCK_GETTIME = 113, FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
+       NANOSLEEP = 101, CLOCK_GETTIME = 113, CLONE = 220, WAIT = 260,
+       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MINCORE = 232, MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276, SYNCFS = 267, RING_SETUP = 425, RING_REGISTER = 427 };
 
@@ -623,6 +625,131 @@ static long told(const char *name)
 	for (at += (long)letters; at < length && text[at] >= '0' && text[at] <= '9'; at++)
 		value = value * 10 + text[at] - '0';
 	return value;
+}
+
+/* -------- programs that are started again and again -------- */
+
+/* As long as runc and containerd's shim are, in pieces of 64 KiB. */
+#define RUNC 176L
+#define SHIM 128L
+
+/*
+ * One start of the program at `path`, of `pieces` pieces: a process of its own that maps it, reads something in each
+ * piece, writes to 40 of the last pages, as such programs do, and ends. How long all of that took.
+ */
+static long starts(const char *path, long pieces, char letter)
+{
+	long took = -micros(), made, at, status = 0;
+
+	/* SIGCHLD */
+	made = MUST(call(CLONE, 17, 0, 0, 0, 0, 0));
+	if (!made) {
+		long file = MUST(open_file(path, 0));
+		/* To be read and run, but for the last five pieces, which it writes to. */
+		volatile char *code = (volatile char *)MUST(call(MMAP, 0, pieces * PIECE, 5, PRIVATE, file, 0));
+		volatile char *own = code + (pieces - 5) * PIECE;
+		int right = 1;
+
+		MUST(call(MMAP, (long)own, 5 * PIECE, 3, PRIVATE | 16, file, (pieces - 5) * PIECE));
+		for (at = 0; at < pieces; at++)
+			right &= code[at * PIECE + 77] == (char)(letter + at % 20);
+		for (at = 0; at < 40; at++)
+			own[at * 2 * PAGE] = 1;
+		for (;;)
+			call(EXIT_ALL, !right, 0, 0, 0, 0, 0);
+	}
+	GIVES(call(WAIT, made, (long)&status, 0, 0, 0, 0), made);
+	GIVES((int)status, 0);
+	return took + micros();
+}
+
+static void make_program(const char *path, long pieces, char letter)
+{
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), at;
+
+	for (at = 0; at < pieces; at++)
+		put(file, at * PIECE, (char)(letter + at % 20), PIECE);
+	close_file(file);
+}
+
+/*
+ * nfr4_a_program_that_is_started_again_has_its_file_shown_once: docker run starts runc four times and the shim three,
+ * in this order. The host is asked for each piece of their files the first time and not again. What is changed of
+ * such a file meanwhile is what the next program has.
+ */
+static void starts_again(void)
+{
+	static const char order[] = "ssrrrsr";
+	long asked, round, at, took, first = 0, least = 0, file;
+	char *shown;
+
+	MUST(call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0));
+	make_program("/data/runc", RUNC, 'a');
+	make_program("/data/shim", SHIM, 'A');
+	asked = told("shown ");
+	for (round = 0; round < 6; round++) {
+		took = 0;
+		for (at = 0; order[at]; at++)
+			took += order[at] == 'r' ? starts("/data/runc", RUNC, 'a') : starts("/data/shim", SHIM, 'A');
+		if (!round)
+			first = took;
+		else if (round == 1 || took < least)
+			least = took;
+		GIVES(told("shown ") - asked, RUNC + SHIM);
+	}
+	say_number("plain: runc four times and the shim three, each a process of its own, in ", first);
+	say_number(" us the first time and in ", least);
+	say(" us after that\n");
+
+	/* A write is there for the next one, and so is an end that moved. */
+	file = MUST(open_file("/data/shim", READ_WRITE));
+	put(file, 3 * PIECE, '!', PIECE);
+	shown = map(file, 4 * PIECE, PRIVATE);
+	CHECK(shown[3 * PIECE + 5] == '!' && shown[5] == 'A');
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, file, PIECE + 10, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, file, 4 * PIECE, 0, 0, 0, 0));
+	shown = map(file, 4 * PIECE, PRIVATE);
+	CHECK(shown[PIECE + 9] == 'B' && !shown[PIECE + 10] && !shown[3 * PIECE + 5]);
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	/* One that is longer by a write has the new part shown too. */
+	put(file, 4 * PIECE, '?', PAGE);
+	shown = map(file, 5 * PIECE, PRIVATE);
+	CHECK(shown[4 * PIECE + 5] == '?');
+	MUST(call(MUNMAP, (long)shown, 5 * PIECE, 0, 0, 0, 0));
+	/* One that is written in memory, after it stayed. */
+	shown = map(file, 4 * PIECE, SHARED);
+	shown[2 * PIECE] = '#';
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	GIVES(call(PREAD, file, (long)bytes, 1, 2 * PIECE, 0, 0), 1);
+	CHECK(bytes[0] == '#');
+	close_file(file);
+
+	/* Not more than 1024 pieces stay: the files that were used the longest ago go. */
+	CHECK(told(" stay ") >= RUNC);
+	file = MUST(open_file("/data/many", READ_WRITE | MADE | EMPTIED));
+	MUST(call(FTRUNCATE, file, 1000 * PIECE, 0, 0, 0, 0));
+	shown = map(file, 1000 * PIECE, PRIVATE);
+	for (at = 0; at < 1000; at++)
+		CHECK(!((volatile char *)shown)[at * PIECE]);
+	MUST(call(MUNMAP, (long)shown, 1000 * PIECE, 0, 0, 0, 0));
+	for (at = 0; told(" stay ") > 1024; at++) {
+		const long moment[2] = { 0, 10000000 };
+
+		CHECK(at < 1000);
+		call(NANOSLEEP, (long)moment, 0, 0, 0, 0, 0);
+	}
+	/* What went is shown again when it is used. */
+	asked = told("shown ");
+	starts("/data/runc", RUNC, 'a');
+	GIVES(told("shown ") - asked, RUNC);
+	/* A file that is no more is shown to nobody. */
+	close_file(file);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/many", 0, 0, 0, 0));
+	CHECK(told(" stay ") < 1000);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/runc", 0, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/shim", 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/proc", 0, 0, 0, 0, 0));
 }
 
 #define LARGE MIB
@@ -1371,6 +1498,7 @@ void begin(void)
 	check_lent();
 	check_in_order();
 	is_loaded();
+	starts_again();
 	check_times();
 	check_holes();
 	check_room();

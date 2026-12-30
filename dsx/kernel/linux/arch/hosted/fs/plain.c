@@ -373,6 +373,7 @@ static long plain_put(struct inode *inode, loff_t pos, const char *bytes, size_t
 		mutex_unlock(&di->shown.showing);
 	} else {
 		filemap_invalidate_lock(inode->i_mapping);
+		WRITE_ONCE(di->shown.mixed, true);
 		answer = pos >= size ? plain_extend(inode, host, pos, length) :
 				       plain_clean_tail(inode, host) ?: limit_take(inode, pos, end);
 		if (!answer) {
@@ -495,6 +496,7 @@ static int plain_room(struct file *file, pgoff_t first)
 }
 
 static const struct shown_operations plain_shown = {
+	.stayed	= data_host_idle,
 	.open	= plain_shown_open,
 	.begin	= plain_begin,
 	.room	= plain_room,
