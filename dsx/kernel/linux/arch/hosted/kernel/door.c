@@ -441,7 +441,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	hosted_shown_visit();
 	*regs = *at;
 	number = syscall_get_nr(current, regs);
-	hosted_spent_enters(number);
+	hosted_spent_enters(hosted_spent_call(regs));
 	syscall_get_arguments(current, regs, arguments);
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
@@ -592,7 +592,7 @@ bool hosted_went_outside(unsigned long irqs_on)
 	hosted_spent_leaves();
 	/* Of a call of the host's and of hosted_go_outside(), whoever called that. */
 	hosted_spent_left(at_touch(current) ? HOSTED_SPENT_MEMORY :
-					      syscall_get_nr(current, &thread->regs),
+					      hosted_spent_call(&thread->regs),
 			  hosted_spent_place(host_call(ip) || hosted_door_went(ip) ?
 						     hosted_door_caller(words) : ip, sp));
 	/* The rest of the program's registers were in thread->regs as the call began. */

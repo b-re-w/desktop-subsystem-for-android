@@ -40,12 +40,16 @@
 
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/later.h>
 #include <asm/queue.h>
 #include <asm/sections.h>
 #include <asm/spent.h>
 #include <asm/stack.h>
 #include <asm/syscall.h>
+#include <asm/unistd.h>
 #include <asm/vectors.h>
+
+#include <uapi/linux/android/binder.h>
 
 #include "../fs/calls_test.h"
 
@@ -80,8 +84,8 @@ struct told {
 	u64 known;
 };
 
-/* The rows after those of the calls: touches of memory, all else a thread leaves for, and no request. */
-enum { ROW_MEMORY, ROW_REST, ROW_NONE, ROWS };
+/* The rows after those of the calls: touches of memory, all else a thread leaves for, binder, and no request. */
+enum { ROW_MEMORY, ROW_REST, ROW_BINDER, ROW_NONE, ROWS };
 
 static DEFINE_PER_CPU(struct row *, rows);
 static DEFINE_PER_CPU(struct told, told[HOSTED_SPENT_WHYS]);
@@ -293,10 +297,23 @@ struct left_at {
 static struct left_at lefts[LEFTS];
 static atomic_long_t left_beside = ATOMIC_LONG_INIT(0);
 
+long hosted_spent_call(struct pt_regs *regs)
+{
+	long number = syscall_get_nr(current, regs);
+	unsigned long arguments[6];
+
+	if (number != __NR_ioctl)
+		return number;
+	syscall_get_arguments(current, regs, arguments);
+	return (unsigned int)arguments[1] == BINDER_WRITE_READ ? HOSTED_SPENT_BINDER : number;
+}
+
 static unsigned int row_of(long number)
 {
 	if (number == HOSTED_SPENT_MEMORY)
 		return hosted_syscall_count + ROW_MEMORY;
+	if (number == HOSTED_SPENT_BINDER)
+		return hosted_syscall_count + ROW_BINDER;
 	if (number < 0 || number >= hosted_syscall_count)
 		return hosted_syscall_count + ROW_REST;
 	return number;
@@ -806,7 +823,8 @@ static void say_row(unsigned int number, char *line)
 		snprintf(name, sizeof(name), "call %u", number);
 	else
 		strscpy(name, number == hosted_syscall_count + ROW_MEMORY ? "touches" :
-			      number == hosted_syscall_count + ROW_REST ? "other" : "no request");
+			      number == hosted_syscall_count + ROW_REST ? "other" :
+			      number == hosted_syscall_count + ROW_BINDER ? "binder" : "no request");
 	pr_info("hosted_spent: %s: %llu times, ran %llu us, waited %llu us for a processor, slept %llu us in %llu of them\n",
 		name, all.times, us(all.ran), us(all.queued), us(all.slept), all.sleepers);
 	if (length)
@@ -917,6 +935,7 @@ void hosted_spent_say(void)
 	say_bytes();
 	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS))
 		data_test_say();
+	hosted_later_say();
 }
 
 static int __init spent_start(void)

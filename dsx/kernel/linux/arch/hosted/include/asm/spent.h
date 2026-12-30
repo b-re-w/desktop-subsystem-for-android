@@ -32,12 +32,21 @@ enum hosted_spent_what {
 	HOSTED_SPENT_WHATS,
 };
 
+struct pt_regs;
+
 #ifdef CONFIG_HOSTED_TEST_SPENT
+/* What the call in `regs` is counted as: its number, or HOSTED_SPENT_BINDER. */
+long hosted_spent_call(struct pt_regs *regs);
 /* The code of a call, HOSTED_SPENT_MEMORY or another request left its compartment at `at` in the middle. */
 void hosted_spent_left(long number, unsigned long at);
 /* The place that one is told by, of code at `at` with its stack at `sp`: who asked for a lock, for a lock's. */
 unsigned long hosted_spent_place(unsigned long at, unsigned long sp);
 #else
+static inline long hosted_spent_call(struct pt_regs *regs)
+{
+	return 0;
+}
+
 static inline void hosted_spent_left(long number, unsigned long at)
 {
 }
@@ -95,6 +104,8 @@ enum hosted_spent_cipher {
 /* What a thread left for that is no system call. */
 #define HOSTED_SPENT_MEMORY	(-1L)
 #define HOSTED_SPENT_REST	(-2L)
+/* The call of binder's that sends and takes requests: the most made ioctl(), and unlike all others. */
+#define HOSTED_SPENT_BINDER	(-3L)
 
 /* What became of a page that the kernel's code in a compartment was to put into its process's queue. */
 enum hosted_spent_queue {
