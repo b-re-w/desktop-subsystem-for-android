@@ -602,6 +602,13 @@ EDITED_JARS = [SERVICES_JAR]
 # services_profile_extra), and fetch.sh downloads them beside the build's other inputs.
 # profman turns them into the binary profile dex2oat reads; should it fail, services.jar is
 # compiled with speed, which compiles all of what speed-profile compiles.
+#
+# That profile alone leaves almost all of the system server interpreted: it names 2,900 of the
+# 126,000 methods services.jar has code for (Android 17), those that stay hot on a phone in use,
+# and not one onStart, onBootPhase or method of SystemServer, which a start runs once each. So the
+# jar's other methods are added to it (whole_jar_profile). Only code is added: the classes the
+# profile names, which the app image holds in memory, stay the published ones, and dex2oat puts
+# the published methods, marked for the start as well, before the added ones.
 SERVICES_PROFILE_INPUT = "services_profile"
 
 # Cuttlefish's logger writes to a virtio console DSA does not have, so it exits as soon as
@@ -3121,12 +3128,9 @@ def dex_ids(dex):
     return refs, method_shorty, fields
 
 
-def dex_methods(dex):
-    """{"Lclass;->name": [(code_off, shorty)]} for each method a dex file defines with code,
-    and the "Lclass;->name" of each method it refers to, by method index."""
-    refs, method_shorty, _ = dex_ids(dex)
+def dex_defined_methods(dex):
+    """The method index and the code's offset of each method a dex file defines with code."""
     class_count, class_off = struct.unpack_from("<2I", dex, 96)
-    defined = {}
     for i in range(class_count):
         data_off = struct.unpack_from("<I", dex, class_off + 32 * i + 24)[0]
         if not data_off:
@@ -3146,8 +3150,42 @@ def dex_methods(dex):
                 _, at = _uleb128(dex, at)
                 code_off, at = _uleb128(dex, at)
                 if code_off:
-                    defined.setdefault(refs[index], []).append((code_off, method_shorty[index]))
+                    yield index, code_off
+
+
+def dex_methods(dex):
+    """{"Lclass;->name": [(code_off, shorty)]} for each method a dex file defines with code,
+    and the "Lclass;->name" of each method it refers to, by method index."""
+    refs, method_shorty, _ = dex_ids(dex)
+    defined = {}
+    for index, code_off in dex_defined_methods(dex):
+        defined.setdefault(refs[index], []).append((code_off, method_shorty[index]))
     return defined, refs
+
+
+def dex_method_signatures(dex):
+    """The "Lclass;->name(Lparameter;)Lresult;" of each method a dex file defines with code, as
+    a text profile writes it."""
+    refs, _, _ = dex_ids(dex)
+    string_off, _, type_off, _, proto_off = struct.unpack_from("<5I", dex, 60)
+    method_off = struct.unpack_from("<I", dex, 92)[0]
+
+    def descriptor(index):
+        string = struct.unpack_from("<I", dex, type_off + 4 * index)[0]
+        _, at = _uleb128(dex, struct.unpack_from("<I", dex, string_off + 4 * string)[0])
+        return dex[at:dex.index(0, at)].decode("utf-8", "replace")
+
+    signatures = {}
+    for index, _ in dex_defined_methods(dex):
+        proto = struct.unpack_from("<H", dex, method_off + 8 * index + 2)[0]
+        if proto not in signatures:
+            result, parameters = struct.unpack_from("<II", dex, proto_off + 12 * proto + 4)
+            types = ()
+            if parameters:
+                count = struct.unpack_from("<I", dex, parameters)[0]
+                types = struct.unpack_from(f"<{count}H", dex, parameters + 4)
+            signatures[proto] = f"({''.join(map(descriptor, types))}){descriptor(result)}"
+        yield refs[index] + signatures[proto]
 
 
 def dex_instructions(dex, code_off):
@@ -11915,6 +11953,21 @@ def framework_apex_jar_problems(signed, entry, otatools, work, env):
     return problems
 
 
+def whole_jar_profile(profile, jar):
+    """The text profile `profile` with each method of `jar` (its bytes) that it does not name
+    added as hot, so that speed-profile compiles all of the jar."""
+    named = {line.lstrip("HSP").split("+")[0] for line in profile.splitlines() if "->" in line}
+    added = []
+    with zipfile.ZipFile(io.BytesIO(jar)) as z:
+        for name in z.namelist():
+            if re.fullmatch(r"classes\d*\.dex", name):
+                added += [f"H{method}\n" for method in dex_method_signatures(z.read(name))
+                          if method not in named]
+    if profile and not profile.endswith("\n"):
+        profile += "\n"
+    return profile + "".join(added)
+
+
 def services_profiles(spec, inputs):
     """{SERVICES_JAR: [art-profile, art-profile-extra]}: the text profiles the inputs.json
     entry `spec` pins for services.jar, in the folder `inputs` fetch.sh put them in, in the
@@ -12183,7 +12236,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
                         profile = None
             if profile is None and filter == "speed-profile" and apk in (profiles or {}):
                 listing = host_apk.with_suffix(".profile.txt")
-                listing.write_bytes(b"".join(Path(p).read_bytes() for p in profiles[apk]))
+                published_profile = b"".join(Path(p).read_bytes() for p in profiles[apk]).decode()
+                listing.write_bytes(whole_jar_profile(published_profile, data).encode())
                 profile = host_apk.with_suffix(".prof")
                 try:
                     run(profman, f"--create-profile-from={listing}", f"--apk={host_apk}",

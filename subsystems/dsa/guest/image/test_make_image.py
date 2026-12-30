@@ -5101,10 +5101,11 @@ def uleb128(value):
             return out + bytes([byte])
 
 
-def dex_file(methods, code, fields=()):
+def dex_file(methods, code, fields=(), parameters=None):
     """A dex file with the methods [(class, name, shorty)] and fields [(class, name, type)] it
     refers to, and the code {method index: (registers, instructions)} of those it defines,
-    laid out as d8 lays it out: the header, the id tables, then the data."""
+    laid out as d8 lays it out: the header, the id tables, then the data. `parameters` gives
+    the parameter types of a shorty, where a test reads them."""
     strings, types, protos = [], [], []
 
     def string(text):
@@ -5123,6 +5124,8 @@ def dex_file(methods, code, fields=()):
         type_(shorty[0])
         if shorty not in protos:
             protos.append(shorty)
+            for descriptor in (parameters or {}).get(shorty, ()):
+                type_(descriptor)
         return protos.index(shorty)
 
     method_ids = [(type_(cls), proto(shorty), string(name)) for cls, name, shorty in methods]
@@ -5150,6 +5153,11 @@ def dex_file(methods, code, fields=()):
         code_offs[index] = data_off + len(data)
         data += struct.pack("<HHHHII", registers, 0, 2, 0, 0, len(instructions) // 2) + instructions
         data += b"\0" * (-len(data) % 4)
+    type_lists = {}
+    for shorty, descriptors in (parameters or {}).items():
+        type_lists[shorty] = data_off + len(data)
+        data += struct.pack(f"<I{len(descriptors)}H", len(descriptors), *map(types.index, descriptors))
+        data += b"\0" * (-len(data) % 4)
     class_data = {}
     for cls, indices in classes.items():
         class_data[cls] = data_off + len(data)
@@ -5161,7 +5169,8 @@ def dex_file(methods, code, fields=()):
 
     tables = b"".join(struct.pack("<I", offset) for offset in string_data)
     tables += b"".join(struct.pack("<I", strings.index(t)) for t in types)
-    tables += b"".join(struct.pack("<III", strings.index(s), types.index(s[0]), 0) for s in protos)
+    tables += b"".join(struct.pack("<III", strings.index(s), types.index(s[0]), type_lists.get(s, 0))
+                       for s in protos)
     tables += b"".join(struct.pack("<HHI", *ids) for ids in field_ids)
     tables += b"".join(struct.pack("<HHI", *ids) for ids in method_ids)
     tables += b"".join(struct.pack("<8I", cls, 1, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0, class_data[cls], 0)
@@ -13669,6 +13678,28 @@ class CaptionIsStatusBarTests(unittest.TestCase):
                 (Path(tmp) / spec["files"][key]["name"]).write_text(key)
             self.assertEqual(make_image.services_profiles(spec, Path(tmp)), {make_image.SERVICES_JAR: [
                 Path(tmp) / "services-art-profile", Path(tmp) / "services-art-profile-extra"]})
+
+    def test_nfr1_all_of_services_jar_is_compiled_and_the_published_profile_stays_first(self):
+        start, boot, add = ("Lcom/android/server/Foo;", "onStart", "V"), \
+            ("Lcom/android/server/Foo;", "onBootPhase", "VI"), ("Lcom/android/server/Bar;", "add", "VLI")
+        code = b"\x0e\0"
+        dexes = [dex_file([start, boot, ("Landroid/util/Log;", "only", "V")], {0: (1, code), 1: (2, code)},
+                          parameters={"VI": ["I"]}),
+                 dex_file([add], {0: (3, code)}, parameters={"VLI": ["Ljava/lang/String;", "[I"]})]
+        self.assertEqual(list(make_image.dex_method_signatures(dexes[0])),
+                         ["Lcom/android/server/Foo;->onStart()V", "Lcom/android/server/Foo;->onBootPhase(I)V"])
+        jar = io.BytesIO()
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("classes.dex", dexes[0])
+            z.writestr("classes2.dex", dexes[1])
+            z.writestr("META-INF/classes.txt", "no code")
+        # A method the profile names keeps its line, inline caches and all; no class is added,
+        # which would put it in the app image.
+        published = ("Lcom/android/server/Foo;\n"
+                     "HSPLcom/android/server/Bar;->add(Ljava/lang/String;[I)V+]Ljava/util/List;Ljava/util/ArrayList;")
+        self.assertEqual(make_image.whole_jar_profile(published, jar.getvalue()),
+                         published + "\nHLcom/android/server/Foo;->onStart()V"
+                                     "\nHLcom/android/server/Foo;->onBootPhase(I)V\n")
 
     def test_fr22_the_status_bar_height_is_the_title_bars_at_each_density(self):
         # Android draws at 131 x the monitor's scale, as the host's density rule says.
