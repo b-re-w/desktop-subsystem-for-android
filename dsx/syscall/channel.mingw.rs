@@ -4,6 +4,7 @@
 use super::{Side, Slot, Woken};
 use std::io::{Error, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -130,6 +131,10 @@ pub(crate) struct Shared {
     /// let its thread go. It is not `kernel`: whoever hears bells would take a wake there from a
     /// thread of the kernel that sleeps. 0 for none.
     bell: AtomicUsize,
+    /// What the kernel's side sleeps on in place of `kernel`, as the kernel's process knows it. 0 for `kernel`.
+    beside: AtomicUsize,
+    /// In the thread's process: [`super::Channel::rings_beside`].
+    rings: OnceLock<Arc<[usize]>>,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the handles are of kernel
@@ -188,6 +193,8 @@ impl Shared {
             kernel,
             caller,
             bell: AtomicUsize::new(0),
+            beside: AtomicUsize::new(0),
+            rings: OnceLock::new(),
         })
     }
 
@@ -210,6 +217,50 @@ impl Shared {
         }
     }
 
+    /// What wakes `side`, as it says it sleeps. The kernel's process goes by its own word and not by what is in the
+    /// shared memory, where the other process may write anything.
+    fn wakes(&self, side: Side) -> HANDLE {
+        let on = match side {
+            Side::Caller => return self.caller,
+            Side::Kernel => match self.rings.get() {
+                Some(rings) => {
+                    let place = self.slot().kernel_on.load(Ordering::SeqCst) as usize;
+                    let ring = place.checked_sub(1).and_then(|place| rings.get(place));
+                    ring.copied().unwrap_or(0)
+                }
+                None => self.beside.load(Ordering::SeqCst),
+            },
+        };
+        match on {
+            0 => self.kernel,
+            ring => ring as HANDLE,
+        }
+    }
+
+    pub(crate) fn is_rung_by(&self, ring: usize) {
+        self.beside.store(ring, Ordering::SeqCst);
+    }
+
+    pub(crate) fn rings_beside(&self, rings: Arc<[usize]>) {
+        let _ = self.rings.set(rings);
+    }
+
+    /// The kernel's side sleeps until the event `ring` is set, by whomever. With `owes` the thread is woken by the
+    /// same call.
+    pub(crate) fn sleep_on(&self, ring: usize, owes: bool) {
+        let ring = ring as HANDLE;
+        // SAFETY: the thread's event is open for as long as `self` lives, and the other one is this process's.
+        unsafe {
+            if !owes {
+                WaitForSingleObject(ring, INFINITE);
+            } else if SignalObjectAndWait(self.caller, ring, INFINITE, 0) == WAIT_FAILED {
+                // Whether the thread was woken is not said. Once too often changes nothing.
+                SetEvent(self.caller);
+                WaitForSingleObject(ring, INFINITE);
+            }
+        }
+    }
+
     /// The time, for how long a side waits awake.
     pub(crate) fn now(&self) -> Instant {
         Instant::now()
@@ -217,7 +268,7 @@ impl Shared {
 
     pub(crate) fn wake(&self, side: Side) {
         // SAFETY: the event is open for as long as `self` lives.
-        unsafe { SetEvent(self.event(side)) };
+        unsafe { SetEvent(self.wakes(side)) };
     }
 
     pub(crate) fn ring(&self) {
@@ -268,7 +319,7 @@ impl Shared {
     /// [`Shared::wake`] of the other side and [`Shared::sleep`] as `side`, in one call. A wake that comes
     /// before this side sleeps is kept in its event, as one that comes before [`Shared::sleep`].
     pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
-        let [other, own] = [side.other(), side].map(|side| self.event(side));
+        let [other, own] = [self.wakes(side.other()), self.event(side)];
         let time = most.map_or(INFINITE, |most| most.as_millis() as u32);
         // SAFETY: both events are open for as long as `self` lives.
         match unsafe { SignalObjectAndWait(other, own, time, 0) } {

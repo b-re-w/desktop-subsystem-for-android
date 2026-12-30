@@ -4331,6 +4331,11 @@ pub fn ring_of(processor: usize) -> Option<usize> {
     time().and_then(|time| time.ring_of(processor))
 }
 
+/// Whether an interrupt waits for `processor`, for which it is rung ([`ring_of`]).
+pub fn interrupt_waits(processor: usize) -> bool {
+    time().is_some_and(|time| time.waits(processor))
+}
+
 /// The thread of `processor` went on with what a program's thread had left in its place, and that one may wait for
 /// its ring for as long as `waits` says so (`dsx_syscall::Channel::leaves_beside`). The next has another ring.
 pub fn leaves_near(processor: usize, waits: crate::time::Waits) {

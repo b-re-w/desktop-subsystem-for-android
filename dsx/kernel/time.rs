@@ -299,6 +299,11 @@ impl Shared {
         &self.pending[processor()]
     }
 
+    /// Whether an interrupt waits for `processor`. Whoever rings it wrote that before.
+    pub(crate) fn waits(&self, processor: usize) -> bool {
+        (self.pending.get(processor)).is_some_and(|pending| pending.load(Ordering::SeqCst) != 0)
+    }
+
     /// The word in which `processor` notes whom it waits for ([`crate::waits::noting_in`]).
     pub(crate) fn noted(&self, processor: usize) -> &AtomicU64 {
         &self.noted[processor].0

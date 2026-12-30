@@ -310,7 +310,7 @@ struct Process {
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
     /// What the kernel's processors sleep on ([`Start::rings`]).
-    rings: Box<[usize]>,
+    rings: Arc<[usize]>,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
     refused: AtomicBool,
     /// What applying them was made of, in a build that says where the time goes.
@@ -920,6 +920,8 @@ fn run(
     };
     // SAFETY: the kernel's process made the handle for this process, which never closes it.
     unsafe { channel.rings(start.bell) };
+    let rings: Arc<[usize]> = start.rings.into();
+    channel.rings_beside(rings.clone());
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
@@ -936,7 +938,7 @@ fn run(
         kernel: start.kernel,
         files_end: start.files_end,
         bell: start.bell,
-        rings: start.rings.into(),
+        rings,
         refused: AtomicBool::new(false),
         applying: Mutex::default(),
         spent: Mutex::default(),
@@ -1112,6 +1114,7 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     let channel = unsafe { Channel::open(handles, Channel::SPIN)? };
     // SAFETY: as for the first thread's: the handle stays open for as long as the process is there.
     unsafe { channel.rings(process.bell) };
+    channel.rings_beside(process.rings.clone());
     let own = process.clone();
     let began = std::thread::Builder::new()
         .stack_size(HOST_STACK)

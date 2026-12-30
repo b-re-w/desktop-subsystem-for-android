@@ -67,7 +67,7 @@ use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{no_way, Socket, Stayed, STATE};
+use dsx_syscall::channel::{no_way, Ring, Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -1365,7 +1365,15 @@ impl<P: Process> Thread<P> {
             // The thread may come to sleep in the processor's place, and whatever wakes that is heard here then.
             let ring = (self.inside).and_then(|_| dsx_kernel::start::ring_of(processor));
             let request = match ring {
-                Some(ring) => self.channel.reply_and_next_beside(reply, ring),
+                Some(event) => {
+                    let waits = || dsx_kernel::start::interrupt_waits(processor);
+                    let ring = Ring {
+                        event,
+                        place: processor,
+                        waits: &waits,
+                    };
+                    self.channel.reply_and_next_beside(reply, ring)
+                }
                 None => self.channel.reply_and_next(reply),
             };
             // Before the kernel's code goes on as this processor, and has another thread sleep in its place.

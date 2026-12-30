@@ -168,6 +168,18 @@ impl Shared {
         self.sleep(side, most)
     }
 
+    /// Nothing is slept on here beside a side's own word, as for [`Shared::sleep_beside`].
+    pub(crate) fn is_rung_by(&self, _ring: usize) {}
+
+    pub(crate) fn rings_beside(&self, _rings: std::sync::Arc<[usize]>) {}
+
+    pub(crate) fn sleep_on(&self, _ring: usize, owes: bool) {
+        if owes {
+            self.wake(Side::Caller);
+        }
+        self.sleep(Side::Kernel, None);
+    }
+
     /// As [`Shared::sleep`]. No thread of the guest's carries a processor of the kernel's on this host, so
     /// nobody has anything beside its own word to sleep on.
     pub(crate) fn sleep_beside(&self, side: Side, _beside: usize, most: Option<Duration>) -> Woken {
