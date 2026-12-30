@@ -47,6 +47,8 @@ pub struct Guest {
     /// The process's queue of address space changes. The kernel pushes a change here and
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
+    /// What the pieces are of, for how long each is.
+    pool: Arc<Pool>,
     peer: Arc<Peer>,
     /// The host's number of the process.
     pid: u32,
@@ -598,7 +600,8 @@ impl Waiting {
         Ok(Guest {
             steps: self.steps.text,
             channel: self.channel,
-            changes: Changes::new(self.pool, changes_at, changes_pages),
+            changes: Changes::new(self.pool.clone(), changes_at, changes_pages),
+            pool: self.pool,
             peer: Arc::new(self.peer),
             pid: self.pid,
             own_at: self.start.own_at,
