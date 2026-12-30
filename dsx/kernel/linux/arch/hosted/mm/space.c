@@ -126,6 +126,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.room = 0;
 	mm->context.room_left = 0;
 	mm->context.room_used = false;
+	mm->context.room_entry = 0;
 	mm->context.room_at = 0;
 	mm->context.room_guest = 0;
 	mm->context.held = NULL;
@@ -863,6 +864,32 @@ pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
 }
 #endif
 
+bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool write)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long flags;
+	bool has = false;
+	pmd_t *pmd;
+
+	if (!vma_is_anonymous(vma) || userfaultfd_armed(vma))
+		return false;
+	/* As whoever looks at a program's tables without a lock: none is freed meanwhile. */
+	local_irq_save(flags);
+	pmd = table_of(mm, address);
+	if (pmd && !pmd_leaf(pmdp_get_lockless(pmd))) {
+		pte_t entry = entry_of(pmd, address);
+		struct page *page = pte_present(entry) && !pte_special(entry) && pfn_valid(pte_pfn(entry)) ?
+					    pte_page(entry) : NULL;
+
+		has = page && PageAnon(page) && !folio_test_large(page_folio(page)) &&
+		      (!write || pte_write(entry) || PageAnonExclusive(page)) &&
+		      !hosted_page_elsewhere_for(page_to_virt(page), mm) &&
+		      hosted_page_elsewhere(page_to_virt(page));
+	}
+	local_irq_restore(flags);
+	return has;
+}
+
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
 {
 	pmd_t *pmd = table_of(mm, address);
@@ -1320,6 +1347,19 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run)
 
 #ifdef HOSTED_CHANGES_INSIDE
 /*
+ * Whether all that anybody took from the process is gone already for each of its threads: it applied every change
+ * that it has to, and what the kernel's code took by itself holds as it is done (hosted_queue_takes()).
+ */
+static bool settled_here(struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	/* What the caller changed, or saw that others did, is queued by now. */
+	smp_mb();
+	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) && !hosted_queue_waits(mm);
+}
+
+/*
  * Whether what was queued for the process can wait until its thread, which is in the compartment for this
  * call, is about to run the program again. That is so when the call has no use for the program's memory
  * after it, and no processor runs another thread of the process.
@@ -1368,6 +1408,11 @@ static bool settles_here(struct mm_struct *mm)
 	       hosted_ring(HOSTED_RINGS_CHANGES);
 }
 #else
+static bool settled_here(struct mm_struct *mm)
+{
+	return false;
+}
+
 static bool settles_itself(struct mm_struct *mm)
 {
 	return false;
@@ -1384,7 +1429,7 @@ static void settle(struct mm_struct *mm)
 {
 	u64 since;
 
-	if (!mm->context.space || settles_itself(mm))
+	if (!mm->context.space || settled_here(mm) || settles_itself(mm))
 		return;
 	since = hosted_spent_now();
 	if (!settles_here(mm))

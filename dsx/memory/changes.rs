@@ -33,6 +33,7 @@ const HEADER: u64 = 10;
 /// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
+#[cfg(windows)]
 const VISITS: u64 = 6;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
@@ -356,6 +357,7 @@ impl Changes {
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
             Change::Unwritten { guest, pages } => (guest, pages, 0, UNWRITTEN),
+            Change::Taken { guest, pages } => (guest, pages, 0, NOTED),
             Change::Bring {
                 guest,
                 pages,
@@ -392,7 +394,7 @@ impl Changes {
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
         // Behind the count: what has to be applied is there to be taken.
-        if !matches!(change, Change::Noted { .. } | Change::Unwritten { .. }) {
+        if !change.is_note() {
             self.word(NEEDED)
                 .store(written.wrapping_add(1), Ordering::Release);
         }
@@ -478,8 +480,8 @@ impl Changes {
         self.word(1).load(Ordering::Acquire)
     }
 
-    /// Whether the process has applied every [`Change::Drop`] that the kernel's code queued by itself. For the
-    /// side that queues, which knows of its own.
+    /// Whether the process has applied every [`Change::Drop`] that the kernel's code queued by itself. The side
+    /// that queues knows of its own.
     pub fn drops_applied(&self) -> bool {
         // Counters that wrap, as in [`Changes::hold`].
         let last = self.word(DROPPED).load(Ordering::Acquire);
@@ -687,6 +689,8 @@ impl Changes {
                 0 => Change::ReadOnly { guest, pages },
                 _ => Change::Unwritten { guest, pages },
             }
+        } else if flags & NOTED != 0 {
+            Change::Taken { guest, pages }
         } else {
             Change::Unmap { guest, pages }
         }
