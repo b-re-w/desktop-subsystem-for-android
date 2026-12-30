@@ -66,10 +66,13 @@ const PART: u64 = VIEW;
 /// the program, and looks at neither.
 const IS_WIDE: usize = 1;
 
+/// In the handle of a part of a wide piece that is given by its parts ([`Section::narrow`]).
+const IS_PART: usize = 2;
+
 /// The handle that is given for a piece whose handle here is `here`, as the process that is given it has it
 /// under `there`.
 pub(crate) fn as_given(here: usize, there: usize) -> usize {
-    there | here & IS_WIDE
+    there | here & (IS_WIDE | IS_PART)
 }
 
 /// How many parts a wide piece has.
@@ -93,6 +96,8 @@ struct Piece {
     lent: bool,
     // It has [`WIDE`] bytes, whose parts are committed one by one ([`Section::commit_wide`]).
     wide: bool,
+    // With `wide`: other processes are given its parts, each by itself ([`Section::narrow`]).
+    parted: bool,
 }
 
 impl Piece {
@@ -599,13 +604,38 @@ impl Section {
         }
     }
 
-    /// Where the wide piece that holds `at` begins, if one does.
+    /// Where the wide piece that holds `at` begins, if one does that is given as a whole.
     pub(crate) fn wide_at(&self, at: u64) -> Option<u64> {
+        self.wide_that(at, |piece| !piece.parted)
+    }
+
+    /// Where the wide piece that holds `at` begins, however it is given.
+    pub(crate) fn in_wide(&self, at: u64) -> Option<u64> {
+        self.wide_that(at, |_| true)
+    }
+
+    fn wide_that(&self, at: u64, is: impl Fn(&Piece) -> bool) -> Option<u64> {
         let first = at - at % WIDE;
         let pieces = self.pieces();
         (pieces.get(&(first / PART)))
-            .filter(|piece| piece.wide)
+            .filter(|piece| piece.wide && is(piece))
             .map(|_| first)
+    }
+
+    /// The wide piece that holds `at` is given to other processes by its parts from here on, as any other
+    /// piece is, until it goes. Its number and what is in it stay, and it is one view here. Returns where it
+    /// begins and its number, for whoever has it as a whole to let go of it. `None` where there is none, or it
+    /// is given so already.
+    pub(crate) fn narrow(&self, at: u64) -> Option<(u64, u64)> {
+        self.ready.as_ref()?;
+        let first = at - at % WIDE;
+        let mut pieces = self.pieces();
+        let piece = pieces.get_mut(&(first / PART))?;
+        if !piece.wide || piece.parted {
+            return None;
+        }
+        piece.parted = true;
+        Some((first, piece.made))
     }
 
     /// An error where any of the `len` bytes from `at` is in a wide piece.
@@ -719,6 +749,7 @@ impl Section {
                     file: true,
                     lent: false,
                     wide: false,
+                    parted: false,
                 };
                 let from = block.from + (part * PART - block.all.start);
                 // Nobody may write there: others would not have what this process then has.
@@ -836,7 +867,11 @@ impl Section {
         let first = at - at % WIDE;
         let wide = pieces.get(&(first / PART)).filter(|piece| piece.wide);
         let piece = wide.or_else(|| pieces.get(&(at / PART)))?;
-        let is_wide = if piece.wide { IS_WIDE } else { 0 };
+        let is_wide = match (piece.wide, piece.parted) {
+            (false, _) => 0,
+            (true, false) => IS_WIDE,
+            (true, true) => IS_PART,
+        };
         (!piece.section.is_null()).then(|| act(piece.section as usize | is_wide, piece.made))
     }
 
@@ -848,7 +883,8 @@ impl Section {
     /// `handle` is this process's own handle of a piece of the pool, of the part's length, or of [`WIDE`]
     /// bytes if it says so ([`as_given`]), which nothing else uses or closes.
     pub(crate) unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
-        let (handle, wide) = (handle & !IS_WIDE, handle & IS_WIDE != 0);
+        let (wide, is_part) = (handle & IS_WIDE != 0, handle & IS_PART != 0);
+        let handle = handle & !(IS_WIDE | IS_PART);
         let part = match wide {
             true => (at - at % WIDE) / PART,
             false => self.part_of(at),
@@ -856,6 +892,7 @@ impl Section {
         let (access, from) = match (self.given_block(part), self.block()) {
             (Some((_, true)), Some(block)) => (PAGE_READONLY, block.from),
             (Some(_), _) => (PAGE_READONLY, 0),
+            _ if is_part => (PAGE_READWRITE, part * PART % WIDE),
             _ => (PAGE_READWRITE, 0),
         };
         let mut pieces = self.pieces();
@@ -865,6 +902,7 @@ impl Section {
             file: false,
             lent: false,
             wide,
+            parted: false,
         };
         let mut old = Ok(());
         for other in part..part + self.span(part, &given) {
@@ -1146,6 +1184,7 @@ impl Section {
                 file: true,
                 lent: false,
                 wide: false,
+                parted: false,
             },
         );
         Ok(())
@@ -1388,16 +1427,24 @@ impl Section {
             self.empty_part(at, len)?;
             // A piece that is free as a whole goes, and the host has back what it set aside. Of a wide one
             // a part cannot: it stays ready, and has zeros or anything it ever had.
-            if len == self.part_len(part) && self.wide_at(at).is_none() {
-                if let Some(made) = self.take(at)? {
-                    gone.push((part * PART, made));
+            if len == self.part_len(part) {
+                match self.in_wide(at) {
+                    None => gone.extend(self.take(at)?.map(|made| (part * PART, made))),
+                    // Whoever was given the part alone lets go of it.
+                    Some(_) if self.wide_at(at).is_none() => {
+                        gone.extend(self.with_piece(at, |_, made| (part * PART, made)));
+                    }
+                    Some(_) => {}
                 }
             }
             Ok(())
         })?;
         for first in (at.div_ceil(WIDE)..(at + len) / WIDE).map(|wide| wide * WIDE) {
-            if self.wide_at(first).is_some() {
-                gone.extend(self.take(first)?.map(|made| (first, made)));
+            let whole = self.wide_at(first).is_some();
+            if self.in_wide(first).is_some() {
+                let made = self.take(first)?;
+                // The parts of one that was given so are among those that went already.
+                gone.extend(made.filter(|_| whole).map(|made| (first, made)));
             }
         }
         Ok(gone)
@@ -1537,6 +1584,7 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
         file: false,
         lent: false,
         wide: false,
+        parted: false,
     })
 }
 

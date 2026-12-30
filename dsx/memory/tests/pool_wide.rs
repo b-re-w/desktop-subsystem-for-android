@@ -175,6 +175,49 @@ fn x_nfr5_a_wide_piece_is_the_kernels_alone() {
     assert!(there.commit_wide(WIDE).is_err(), "only the maker makes any");
 }
 
+/// Where a program comes to have pages of one, every process lets go of all of it and is given parts of it: the
+/// same memory as before.
+#[test]
+fn x_nfr5_a_wide_piece_that_a_program_has_pages_of_is_given_by_its_parts() {
+    let pool = Pool::create(2 * WIDE).unwrap();
+    assert!(pool.commit_wide(WIDE).unwrap());
+    pool.commit(WIDE, 4 * VIEW).unwrap();
+    pool.write(WIDE + 3 * VIEW + 5, &[5]).unwrap();
+    let there = Pool::open(pool.len()).unwrap();
+    give(&pool, &there, WIDE);
+    let made = pool.piece(WIDE).unwrap().1;
+
+    assert_eq!(pool.narrow(WIDE + 9 * VIEW), Some((WIDE, made)));
+    assert_eq!(pool.narrow(WIDE), None, "it is so already");
+    there.take(WIDE).unwrap();
+    let part = WIDE + 3 * VIEW;
+    assert_eq!(
+        (pool.start_of(part + 1), pool.piece_len(part)),
+        (part, VIEW)
+    );
+    give(&pool, &there, part);
+    assert!(there.has_given(part) && !there.has_given(part - VIEW));
+    assert_eq!((views(&there), byte(&there, part + 5)), (1, 5));
+
+    // A part that is free goes from whoever has it, and is the kernel's again with no word to the host.
+    assert_eq!(pool.stays_wide(part, 2 * VIEW).len(), 2);
+    peer().rest(there.address(part) as u64, VIEW);
+    assert_eq!(pool.give_back(part, VIEW).unwrap(), [(part, made)]);
+    there.take(part).unwrap();
+    assert_eq!(pool.wide(), (1, 4 * VIEW));
+    pool.write(part, &[6]).unwrap();
+    give(&pool, &there, part);
+    assert_eq!(byte(&there, part), 6);
+
+    // The four that were ready go, and the next piece there is another.
+    let gone = pool.give_back(WIDE, WIDE).unwrap();
+    let all: Vec<_> = (0..4).map(|at| (WIDE + at * VIEW, made)).collect();
+    assert_eq!(gone, all);
+    assert_eq!(pool.wide(), (0, 0));
+    assert!(pool.commit_wide(WIDE).unwrap());
+    assert_eq!(pool.piece_len(WIDE), WIDE);
+}
+
 /// The kernel shows pages that are not side by side at addresses that are, and tells two pages of one piece
 /// apart wherever they are in it.
 #[test]

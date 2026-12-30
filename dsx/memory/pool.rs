@@ -17,6 +17,8 @@ use std::sync::{Mutex, MutexGuard};
 #[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "pool.macos.rs")]
 mod host;
+#[cfg(windows)]
+pub(crate) use host::as_given;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use host::Behind;
 #[cfg(target_os = "linux")]
@@ -458,6 +460,15 @@ impl Pool {
         self.host.commit_wide(at)
     }
 
+    /// A program is to have pages of the wide piece that holds `at`: other processes are given each
+    /// [`crate::VIEW`] bytes of it by themselves from here on, as with any other memory of the pool, until all of
+    /// it is free. Returns where it begins and its number, for the processes that have all of it to let go of it
+    /// first ([`Pool::take`]). `None` where there is no such piece.
+    #[cfg(windows)]
+    pub fn narrow(&self, at: u64) -> Option<(u64, u64)> {
+        self.host.narrow(at)
+    }
+
     /// How many wide pieces the process that made the pool has, and how many bytes the host set aside for them.
     #[cfg(windows)]
     pub fn wide(&self) -> (u64, u64) {
@@ -474,8 +485,19 @@ impl Pool {
         let mut stays = Vec::new();
         while from < end {
             let next = (from - from % crate::WIDE + crate::WIDE).min(end);
-            if next - from < crate::WIDE && self.host.wide_at(from).is_some() {
-                stays.push((from, next - from));
+            if next - from < crate::WIDE && self.host.in_wide(from).is_some() {
+                // One that is given by its parts is held by whoever has any of them.
+                let whole = self.host.wide_at(from).is_some();
+                let mut part = from;
+                while part < next {
+                    let to = if whole {
+                        next
+                    } else {
+                        next.min((part / VIEW + 1) * VIEW)
+                    };
+                    stays.push((part, to - part));
+                    part = to;
+                }
             }
             from = next;
         }
@@ -556,7 +578,13 @@ impl Pool {
     /// wide one ([`Pool::commit_wide`]), where the rest is the kernel's alone.
     #[cfg(windows)]
     pub(crate) fn piece_of_programs(&self, at: u64) -> Option<(usize, u64)> {
-        self.piece(at).filter(|_| self.host.wide_at(at).is_none())
+        self.piece(at).filter(|_| self.host.in_wide(at).is_none())
+    }
+
+    /// The byte of the pool that the section of the piece begins with that holds `at`.
+    #[cfg(windows)]
+    pub(crate) fn section_from(&self, at: u64) -> u64 {
+        (self.host.in_wide(at)).unwrap_or(at - at % crate::VIEW)
     }
 
     /// What `act` makes of the piece that holds the page of the pool's at `at`, as [`Pool::piece`] says it,

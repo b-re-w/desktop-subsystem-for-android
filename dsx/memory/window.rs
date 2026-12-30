@@ -137,11 +137,7 @@ impl Window {
                         Error::new(ErrorKind::InvalidInput, "the page is not committed")
                     })?;
                     // A wide piece is one section too, from where it begins.
-                    let start = match pool.piece_len(pool.start_of(at)) {
-                        crate::WIDE => pool.start_of(at),
-                        _ => at - at % crate::VIEW,
-                    };
-                    Ok((section, at - start, made))
+                    Ok((section, at - pool.section_from(at), made))
                 })
                 .collect::<Result<Vec<_>>>()?;
             self.host.show(at, &pieces, access)
