@@ -48,6 +48,8 @@
  *   bit 15         somebody has a place among those that wait
  *   bits 16 to 29  the processor that gets it next, plus 1, or with bit 31 how often it was taken since the one
  *                  that has waited longest is that
+ *   bit 30         with the next one, that it is awake and comes for the lock by itself, and with bit 31, that
+ *                  who lets go of the lock is to wake the one that has waited longest
  *
  * To wake a thread takes a hundred times as long as most locks are held for. So a lock that is let go of is free
  * for whoever comes first, and one that waits awake is as a rule the first. Were it given to one that sleeps,
@@ -56,7 +58,12 @@
  *
  * One that begins to sleep has a place on the host, which it keeps until it has the lock, also while an interrupt
  * has it awake. The one that has waited longest is woken where nobody waits awake, and once as the lock was taken
- * HOSTED_LOCK_WAKES times since. After HOSTED_LOCK_PASSES times it is made the next, asleep or not, and gets the
+ * HOSTED_LOCK_WAKES times since. One with a place that is awake makes itself the next, if nobody is: so it does not
+ * lose the lock to those that came later, and nobody waits for a thread to wake. Once it had the lock it wakes the
+ * one that has waited longest then. So those that sleep come one after the other, and all others go on using the
+ * lock meanwhile.
+ *
+ * After HOSTED_LOCK_PASSES times the one that has waited longest is made the next, asleep or not, and gets the
  * lock without its being free between. Only who has the lock does that. So a processor with a place that A others
  * are before is passed by (A + 1) * HOSTED_LOCK_PASSES times at most.
  *
@@ -79,6 +86,8 @@
 #define HOSTED_LOCK_AWAKE	0x4000U
 #define HOSTED_LOCK_SLEEPS	0x8000U
 #define HOSTED_LOCK_NEXT	16
+#define HOSTED_LOCK_COMES	0x40000000U
+#define HOSTED_LOCK_WAKES_ONE	0x40000000U
 #define HOSTED_LOCK_COUNTS	0x80000000U
 #define HOSTED_LOCK_NUMBER	0x3fffU
 
@@ -393,7 +402,7 @@ HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_wake(const unsigned int *word, u
 /* Who gets the lock next, plus 1, and 0 where the word names nobody. */
 HOSTED_INLINE unsigned int hosted_lock_next(unsigned int word)
 {
-	return word & HOSTED_LOCK_COUNTS ? 0 : word >> HOSTED_LOCK_NEXT;
+	return word & HOSTED_LOCK_COUNTS ? 0 : word >> HOSTED_LOCK_NEXT & HOSTED_LOCK_NUMBER;
 }
 
 /* How often it was taken since the one that has waited longest is that. */
@@ -402,31 +411,37 @@ HOSTED_INLINE unsigned int hosted_lock_passed(unsigned int word)
 	return word & HOSTED_LOCK_COUNTS ? word >> HOSTED_LOCK_NEXT & HOSTED_LOCK_NUMBER : 0;
 }
 
+/* That it was taken so often, and beside it whether the one that has waited longest is to be woken. */
+HOSTED_INLINE unsigned int hosted_lock_count(unsigned int passed, bool wakes)
+{
+	return HOSTED_LOCK_COUNTS | passed << HOSTED_LOCK_NEXT | (wakes ? HOSTED_LOCK_WAKES_ONE : 0);
+}
+
 /*
  * This processor has the lock, and the word says that somebody waits. It gives back its place, if it has one, and
- * names the next one where that was passed by often enough. Beside it only those that wait change the word: they
- * say that they do.
+ * names the next one where that was passed by often enough: `passed` times with this one. Otherwise it wakes that
+ * one as it lets go of the lock. Beside it only those that wait change the word.
  */
-HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_settle(unsigned int *word, bool given)
+HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_settle(unsigned int *word, bool given, unsigned int passed)
 {
 	unsigned int me = hosted_lock_me, seen, new;
 	unsigned long said = HOSTED_HOST->lock_got(word);
 	unsigned int next = said & HOSTED_LOCK_NUMBER;
+	bool first = said & HOSTED_LOCK_FIRST;
 
 	do {
 		seen = hosted_lock_seen(word);
+		/* One that was given the lock may have said itself that it waits awake. */
+		new = me | HOSTED_LOCK_SLEEPS | (given ? 0 : seen & HOSTED_LOCK_AWAKE);
 		if (!next)
 			new = me;
-		/* It may have said itself that it waits awake. */
-		else if (given)
-			new = me | HOSTED_LOCK_SLEEPS;
-		else if (said & HOSTED_LOCK_FIRST)
-			new = me | (seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS));
-		else if (hosted_lock_passed(seen) >= HOSTED_LOCK_PASSES)
-			new = me | (seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) |
-			      next << HOSTED_LOCK_NEXT;
+		else if (!first && passed >= HOSTED_LOCK_PASSES)
+			new |= next << HOSTED_LOCK_NEXT;
+		else if (hosted_lock_next(seen))
+			/* It comes by itself, and wakes the one behind it. */
+			new |= seen & ~(HOSTED_LOCK_OWNER | HOSTED_LOCK_AWAKE);
 		else
-			return;
+			new |= hosted_lock_count(first ? 0 : passed, 1);
 	} while (hosted_lock_exchange(word, seen, new) != seen);
 	/*
 	 * One that got its place since may have set the bit before it was taken away here. One that gets
@@ -438,7 +453,7 @@ HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_settle(unsigned int *word, bool 
 
 void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 {
-	unsigned int me = hosted_lock_me, same = 0, looks = 0, last = 0;
+	unsigned int me = hosted_lock_me, same = 0, looks = 0, last = 0, kept = 0;
 	bool place = 0, mine = 0;
 
 	for (;;) {
@@ -448,7 +463,7 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 		/* It was given to this processor. Without a place it had the lock before, and waits. */
 		if (place && owner == me) {
 			hosted_lock_barrier();
-			hosted_lock_settle(word, 1);
+			hosted_lock_settle(word, 1, kept + 1);
 			return;
 		}
 		if (!owner) {
@@ -458,12 +473,12 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			if (passed > HOSTED_LOCK_PASSES)
 				passed = HOSTED_LOCK_PASSES;
 			if (sleeps)
-				new |= HOSTED_LOCK_COUNTS | passed << HOSTED_LOCK_NEXT;
+				new |= hosted_lock_count(passed, passed == HOSTED_LOCK_WAKES);
 			had = hosted_lock_exchange(word, seen, new);
 			if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
 				continue;
 			if (sleeps && (place || passed == HOSTED_LOCK_PASSES))
-				hosted_lock_settle(word, 0);
+				hosted_lock_settle(word, 0, passed);
 			return;
 		}
 		if (owner != last) {
@@ -471,7 +486,13 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			same = 0;
 		}
 		if (same < HOSTED_LOCK_SAME && looks < HOSTED_LOCK_MOST) {
-			if ((seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) == HOSTED_LOCK_SLEEPS) {
+			if (place && (seen & HOSTED_LOCK_SLEEPS) && !hosted_lock_next(seen)) {
+				/* The count goes on where this one has the lock, or gives up. */
+				kept = hosted_lock_passed(seen);
+				hosted_lock_exchange(word, seen,
+						     (seen & 0xffffU) | HOSTED_LOCK_COMES | me << HOSTED_LOCK_NEXT);
+			} else if ((seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) == HOSTED_LOCK_SLEEPS &&
+				   hosted_lock_next(seen) != me) {
 				/* Before it is there: the thread may end between the two. */
 				mine = 1;
 				hosted_lock_exchange(word, seen, seen | HOSTED_LOCK_AWAKE);
@@ -479,6 +500,10 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			same++;
 			looks++;
 			HOSTED_PAUSE();
+			continue;
+		}
+		if (hosted_lock_next(seen) == me && (seen & HOSTED_LOCK_COMES)) {
+			hosted_lock_exchange(word, seen, (seen & 0xffffU) | hosted_lock_count(kept, 0));
 			continue;
 		}
 		if (mine && (seen & HOSTED_LOCK_AWAKE)) {
@@ -504,14 +529,14 @@ void HOSTED_LOCK_CODE hosted_spin_unlock_slow(unsigned int *word, unsigned int h
 	while ((had & HOSTED_LOCK_OWNER) == me) {
 		unsigned int next = hosted_lock_next(had);
 		unsigned int new = next ? next | (had & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) :
-					  had & ~HOSTED_LOCK_OWNER;
+					  had & ~(HOSTED_LOCK_OWNER | HOSTED_LOCK_WAKES_ONE);
 		unsigned int seen = hosted_lock_exchange(word, had, new);
 
 		if (seen == had) {
-			if (next)
-				hosted_lock_wake(word, next);
-			else if (!(had & HOSTED_LOCK_AWAKE) || hosted_lock_passed(had) == HOSTED_LOCK_WAKES)
+			if (!next && (!(had & HOSTED_LOCK_AWAKE) || (had & HOSTED_LOCK_WAKES_ONE)))
 				hosted_lock_wake(word, HOSTED_KICK_LONGEST);
+			else if (next && !(had & HOSTED_LOCK_COMES))
+				hosted_lock_wake(word, next);
 			return;
 		}
 		had = seen;
