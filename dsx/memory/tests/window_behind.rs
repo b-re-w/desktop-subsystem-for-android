@@ -250,6 +250,13 @@ fn x_fr33_a_piece_is_taken_out_of_a_process_from_outside() {
         assert!(!peer.take_piece(base + at), "nothing is there yet");
         give(&pool, &there, at);
     }
+    // It holds a page of one that it touched, and none once it was made to let go of them.
+    let asked: Vec<u64> = places.iter().map(|at| base + at).collect();
+    // SAFETY: the piece was given, and is committed.
+    unsafe { there.address(BEHIND).read_volatile() };
+    assert_eq!(peer.holds(&asked), [false, true, false]);
+    peer.rest(base + BEHIND, VIEW);
+    assert_eq!(peer.holds(&asked), [false; 3]);
     for at in places {
         assert!(peer.take_piece(base + at));
         assert!(!peer.take_piece(base + at), "it went");
