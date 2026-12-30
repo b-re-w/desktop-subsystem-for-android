@@ -47,6 +47,7 @@
 #include <asm/spent.h>
 #include <asm/walks.h>
 
+#include "../fs/places.h"
 #include "../../../mm/slab.h"
 #include "uses.h"
 
@@ -299,8 +300,8 @@ static void census(struct work_struct *work)
 	figures[FIGURE_IN_PLACE] = KIB(hosted_places_mapped());
 	figures[FIGURE_PROGRAMS] = KIB(in[USE_ANONYMOUS] + in[USE_ANONYMOUS_FORKED]);
 	figures[FIGURE_ITSELF] = KIB(in[USE_RESERVED]);
-	/* Each page's owner is two words. */
-	figures[FIGURE_PAGES] = KIB(hosted_records_there()) +
+	/* Pages of files of the host have records too, elsewhere (fs/places.c). Each page's owner is two words. */
+	figures[FIGURE_PAGES] = KIB(hosted_records_there()) + (places_records() >> 10) +
 				(hosted_owners_there() << (hosted_host->page_owners_shift - PAGE_SHIFT)) *
 				2 * sizeof(long) / SZ_1K;
 	kfree(looked);
