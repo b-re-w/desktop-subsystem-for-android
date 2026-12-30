@@ -112,7 +112,8 @@ static bool takes(struct hosted_queue *queue, unsigned long guest, unsigned long
 #endif
 }
 
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds)
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool files,
+			    bool *holds)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
@@ -124,7 +125,7 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = takes(queue, guest, pages, false);
+	done = !files && takes(queue, guest, pages, false);
 	*holds = done;
 	if (!done)
 		done = hosted_queue_no_writes(queue, guest, pages);
@@ -172,18 +173,46 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	return done;
 }
 
+/*
+ * What an entry says that leads to the process's page at `at`, where it has room for its piece, or 0. The piece, the
+ * address of the page that says so and what that one's entry said belong together: another thread of the process
+ * may go on to its next piece at any time.
+ */
+static unsigned long entry_in_room(struct mm_struct *mm, unsigned long at, bool *told)
+{
+	unsigned long entry = 0;
+
+	spin_lock(&mm->context.lock);
+	*told = mm->context.room_at && mm->context.room_at >> HOSTED_WHOLE_SHIFT == at >> HOSTED_WHOLE_SHIFT;
+	if (*told) {
+		entry = mm->context.room_entry;
+		/* What is at that address is the page of the piece once all that was queued is applied. */
+		if (!entry && !hosted_queue_waits(mm))
+			entry = hosted_entry_of_room(mm->context.room_guest);
+		if (entry)
+			entry += at - mm->context.room_at;
+	}
+	spin_unlock(&mm->context.lock);
+	return entry;
+}
+
 bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun)
 {
-	unsigned long beside = READ_ONCE(mm->context.room_at), entry;
+	unsigned long entry;
+	bool told;
 
 	*begun = false;
-	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
+	if (mm != current->mm)
 		return false;
+	entry = entry_in_room(mm, at, &told);
 	/* The process was told of the piece just before, with the page that this call filled first. */
-	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm))
-		hosted_ring(HOSTED_RINGS_CHANGES);
-	entry = READ_ONCE(mm->context.room_entry) ?: hosted_entry_of_room(READ_ONCE(mm->context.room_guest));
-	return entry && hosted_direct_fill(from, entry + (at - beside), begun);
+	if (!entry && told && hosted_queue_waits(mm) && hosted_ring(HOSTED_RINGS_CHANGES)) {
+		/* The copy that this call queued is made with all the others. */
+		if (!hosted_queue_waits(mm))
+			WRITE_ONCE(current->thread.door.owes, 0);
+		entry = entry_in_room(mm, at, &told);
+	}
+	return entry && hosted_direct_fill(from, entry, begun);
 }
 
 bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
@@ -198,6 +227,12 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	done = hosted_queue_copied(queue, at, from);
+	/*
+	 * The bytes are those of this call. The program may write others to `from` as soon as it goes on, and what
+	 * is queued would wait until somebody touches the new page.
+	 */
+	if (done)
+		WRITE_ONCE(door->owes, 1);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;
