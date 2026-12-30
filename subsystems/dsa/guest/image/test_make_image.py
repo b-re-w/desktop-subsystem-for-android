@@ -10345,6 +10345,35 @@ on early-init
                      "VENDOR/etc/boringssl_self_test.zygote64.rc", "VENDOR/etc/init/boringssl_self_test.rc"]:
             self.assertTrue(make_image.SELF_TEST_RC.match(name), name)
 
+    def test_nfr4_apexd_opens_and_mounts_the_apexes_with_a_few_threads(self):
+        spliced = make_image.with_widevine_early(self.ANDROID_17_INIT_RC)
+        # Android 16 runs the same program there, and says so of the lines after it.
+        android_16 = self.ANDROID_17_INIT_RC.replace("    perform_apex_config\n", "    perform_apex_config --bootstrap\n")
+        for init_rc in [self.ANDROID_17_INIT_RC, android_16, spliced]:
+            made = make_image.with_few_apexd_threads(init_rc)
+            commands = [c for t, cs in make_image.rc_sections(made) if t == "on early-init" for c in cs]
+            at = commands.index(make_image.APEXD_BOOTSTRAP)
+            # The names apexd reads (ApexProperties.sysprop, the same in Android 16 and 17).
+            self.assertEqual(commands[at - 2:at], [
+                "setprop apexd.config.apex_file_open.threads ${ro.boot.hardware.dsa_apexd_threads:-4}",
+                "setprop apexd.config.boot_activation.threads ${ro.boot.hardware.dsa_apexd_threads:-4}"])
+            # Nothing else changes, and doing it twice changes nothing.
+            self.assertEqual([line for line in made.splitlines() if "dsa_apexd_threads" not in line],
+                             init_rc.splitlines())
+            self.assertEqual(make_image.with_few_apexd_threads(made), made)
+
+            def problems(rc):
+                return make_image.apexd_threads_problems([make_image.INIT_RC], lambda _: rc.encode())
+
+            self.assertEqual(problems(made), [])
+            self.assertEqual(len(problems(init_rc)), 2)
+            late = init_rc.replace("    exec_start apexd-bootstrap\n", "    exec_start apexd-bootstrap\n" + "".join(
+                f"    {command}\n" for command in make_image.APEXD_THREAD_LINES))
+            self.assertEqual(len(problems(late)), 2, "apexd has read them already")
+        self.assertEqual(make_image.apexd_threads_problems([], None), [])
+        checker = Path(make_image.__file__).with_name("check-image.py").read_text()
+        self.assertIn("make_image.apexd_threads_problems(names, z.read)", checker)
+
     def test_nfr4_the_zygote_starts_beside_the_networks_programs(self):
         android_16 = self.ANDROID_17_INIT_RC.replace(
             "    trigger load-bpf-programs\n", "    trigger load-bpf-programs\n    trigger bpf-progs-loaded\n")
@@ -10548,8 +10577,9 @@ on early-init
     def test_fr37_the_image_splices_widevine_into_init_rc(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             init_rc = archive.read(make_image.INIT_RC).decode()
-        self.assertEqual(init_rc, make_image.with_zygote_first(make_image.with_work_beside(
-            make_image.with_self_tests_beside(make_image.with_widevine_early(self.ANDROID_17_INIT_RC))), False))
+        self.assertEqual(init_rc, make_image.with_few_apexd_threads(make_image.with_zygote_first(
+            make_image.with_work_beside(make_image.with_self_tests_beside(
+                make_image.with_widevine_early(self.ANDROID_17_INIT_RC))), False)))
         self.assertIn(make_image.WIDEVINE_OVERLAY, init_rc)
 
     def test_fr37_the_image_carries_widevines_policy_ahead_of_any_install(self):

@@ -603,6 +603,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.zygote_first_problems(names, z.read)
     # The programs init starts beside the rest of the start, and where it waits for them.
     problems += make_image.work_beside_problems(names, z.read)
+    # apexd, which would make a thread for each APEX.
+    problems += make_image.apexd_threads_problems(names, z.read)
     for name in ["gapps-on.prop", "gapps-microg.prop"]:
         if f"SYSTEM/etc/dsa/{name}" not in names:
             continue

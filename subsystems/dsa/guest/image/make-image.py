@@ -5840,6 +5840,47 @@ def with_widevine_early(init_rc, fragment=None):
     return "\n".join(spliced) + "\n"
 
 
+# How many threads apexd opens the image's APEXes with, and how many it mounts them with. Unset, it makes one for
+# each of the 58, all at once, every time it runs. A thread is cheap on a kernel of its own hardware. Here one that
+# runs beside others needs a processor of its process's compartment, which the host takes about 3 ms to make
+# and makes one after another, and gives back when the process ends. Opening the APEXes took as long the second time,
+# with every page of them in memory, as the first. The kernel command line can say another number
+# (androidboot.hardware.dsa_apexd_threads, 0 for one each), to compare two starts of one image.
+APEXD_THREADS = 4
+APEXD_THREAD_PROPERTIES = ["apexd.config.apex_file_open.threads", "apexd.config.boot_activation.threads"]
+APEXD_THREAD_LINES = [f"setprop {name} ${{ro.boot.hardware.dsa_apexd_threads:-{APEXD_THREADS}}}"
+                      for name in APEXD_THREAD_PROPERTIES]
+
+
+def with_few_apexd_threads(init_rc):
+    """The system's init.rc with the number of apexd's threads set right before its first run. One that sets it
+    already, or runs no apexd at early-init, is returned as it is (apexd_threads_problems refuses the image)."""
+    lines = init_rc.splitlines()
+    if f"    {APEXD_THREAD_LINES[0]}" in lines:
+        return init_rc
+    trigger = None
+    for at, line in enumerate(lines):
+        if line.startswith(("on ", "service ", "import ")):
+            trigger = line.strip()
+        elif line.strip() == APEXD_BOOTSTRAP and trigger == "on early-init":
+            lines[at:at] = [f"    {command}" for command in APEXD_THREAD_LINES]
+            return "\n".join(lines) + "\n"
+    return init_rc
+
+
+def apexd_threads_problems(names, read):
+    """What has apexd make a thread for each APEX: init.rc sets both numbers before apexd's first run."""
+    if INIT_RC not in names:
+        return []
+    ahead = []
+    for trigger, commands in rc_sections(read(INIT_RC).decode(errors="replace")):
+        if trigger == "on early-init":
+            ahead += commands
+    ahead = ahead[:ahead.index(APEXD_BOOTSTRAP)] if APEXD_BOOTSTRAP in ahead else []
+    return [f"init.rc does not set {command.split()[1]} before apexd first runs, so apexd makes a thread for each APEX"
+            for command in APEXD_THREAD_LINES if command not in ahead]
+
+
 # The trigger of what must be in place before the first zygote (dsa-cacerts.rc).
 BEFORE_ZYGOTE = "dsa-before-zygote"
 # How far the start is with the network's BPF programs, which init loads beside the zygote's preload
@@ -9434,7 +9475,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME)))
                 if channeld_payload is not None:
                     data = with_cacerts_early(with_boot_told_first(data))
-                data = data.encode()
+                data = with_few_apexd_threads(data).encode()
             elif name == FLAGS_RC:
                 data = with_flags_beside(data.decode()).encode()
             elif SELF_TEST_RC.match(name):

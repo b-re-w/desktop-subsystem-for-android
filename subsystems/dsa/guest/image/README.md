@@ -76,6 +76,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   decides from memory pressure. ART keeps less free heap
   (`MEMORY_PROPS` in `make-image.py`), and the zygote does not preload the classes of the
   features a desktop guest has no device for (`PRELOAD_DROPPED_PREFIXES`).
+- apexd opens and mounts the image's APEXes with four threads. It would make one for each of the 58,
+  and a thread that runs beside others costs the host about 3 ms. `androidboot.hardware.dsa_apexd_threads`
+  on the kernel command line says another number, to compare two starts of one image.
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
   (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
