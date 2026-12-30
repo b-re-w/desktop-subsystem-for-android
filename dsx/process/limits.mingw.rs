@@ -20,7 +20,8 @@ use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_CHILD_PROCE
 /// One entry of a start's list, whose value the list names by where it is.
 pub(crate) enum Limit {
     Children(&'static u32),
-    Mitigations(&'static u64),
+    /// The two words of them that there are.
+    Mitigations(&'static [u64; 2]),
 }
 
 // Windows' own headers name these, and the crate its other calls come from does not. Each is the
@@ -44,17 +45,29 @@ const NO_LOW_IMAGES: u64 = 1 << 56;
 const SIGNED_IMAGES: u64 = 1 << 44;
 /// A library is looked for among the system's first, whatever stands beside the program.
 const SYSTEM_IMAGES: u64 = 1 << 60;
+// In the second word.
+/// What another thread of the processor's core did says nothing of where this process's branches go.
+const OWN_BRANCHES: u64 = 1 << 16;
+/// No load is guessed to be of other memory than a store before it.
+const NO_EARLY_LOADS: u64 = 1 << 24;
 
 static NO_PROGRAMS: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-static ANSWERS: u64 = NO_BROKEN_HEAPS
+const FIRST: u64 = NO_BROKEN_HEAPS
     | STRICT_HANDLE_CHECKS
     | NO_WIN32K
     | NO_EXTENSION_POINTS
     | NO_DYNAMIC_CODE
     | NO_REMOTE_IMAGES
     | NO_LOW_IMAGES;
-static GUESTS: u64 = ANSWERS | SIGNED_IMAGES | SYSTEM_IMAGES;
-static KERNELS: u64 = NO_BROKEN_HEAPS | NO_EXTENSION_POINTS | NO_REMOTE_IMAGES | NO_LOW_IMAGES;
+static ANSWERS: [u64; 2] = [FIRST, 0];
+static GUESTS: [u64; 2] = [
+    FIRST | SIGNED_IMAGES | SYSTEM_IMAGES,
+    OWN_BRANCHES | NO_EARLY_LOADS,
+];
+static KERNELS: [u64; 2] = [
+    NO_BROKEN_HEAPS | NO_EXTENSION_POINTS | NO_REMOTE_IMAGES | NO_LOW_IMAGES,
+    0,
+];
 
 /// What a guest process is refused.
 pub(crate) static OF_A_GUEST: [Limit; 2] =

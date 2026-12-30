@@ -561,8 +561,8 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
         ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
-        ProcessSignaturePolicy, ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
-        PROCESS_MITIGATION_POLICY,
+        ProcessSideChannelIsolationPolicy, ProcessSignaturePolicy, ProcessStrictHandleCheckPolicy,
+        ProcessSystemCallDisablePolicy, PROCESS_MITIGATION_POLICY,
     };
 
     /// A program of the system's that reads its input to the end, and says nothing of an empty one.
@@ -672,6 +672,8 @@ mod tests {
         }
         assert_eq!(policy(&child, ProcessImageLoadPolicy) & 4, 4);
         assert_eq!(policy(&child, ProcessSignaturePolicy) & 1, 1);
+        // Of the core's other thread, and of loads before stores. A processor may have no need of the last.
+        assert_eq!(policy(&child, ProcessSideChannelIsolationPolicy) & 1, 1);
         drop(input);
         assert!(child.wait().unwrap().success());
     }
