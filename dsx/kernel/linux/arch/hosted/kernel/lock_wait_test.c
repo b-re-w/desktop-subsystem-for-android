@@ -12,6 +12,13 @@
  * and how often that one was passed by, how many waits took more than a millisecond, and for how long a processor
  * stood still at most that waited for nothing: a wait can last that long whatever a lock does.
  *
+ * One turn in 64 of those tasks has the lock for 200 us on purpose, and all others wait then. The faster the lock
+ * goes from one to the next, the more of all the time that is. So a wait of a millisecond is what a lock that
+ * gives everybody a turn of 40 us has as a rule, and what a fast one has where a few of the long turns come
+ * together: how many took longer than that says nothing without all the others. It says how the waits are spread,
+ * how long all of it took, and how much of that the lock was held on purpose. And beside that, how long after a
+ * lock was let go of one has it that slept for it and is the only one: what the host takes to wake a thread.
+ *
  * Then what a lock costs that nobody else wants, beside the generic one, in the same loop and without what a test
  * kernel looks at beside a lock (hosted_test_one(), hosted_test_lists()).
  *
@@ -30,6 +37,7 @@
 #include <linux/mutex.h>
 #include <linux/rwsem.h>
 #include <linux/sched/task.h>
+#include <linux/sort.h>
 #include <linux/spinlock.h>
 
 #define __no_arch_spinlock_redefine
@@ -46,6 +54,10 @@ static int inside;
 /* Of the waits for the first lock, changed by who has it. */
 static u64 longest;
 static unsigned long longest_passed, slow;
+/* How many took up to 1, 4, 16, 64, 256, 1024 and 4096 us, and longer; what they took together. */
+#define SPREAD	8
+static unsigned long spread[SPREAD];
+static u64 waited, held;
 /* The longest time between two looks at the clock of a processor that did nothing else. */
 static atomic64_t stood = ATOMIC64_INIT(0);
 static atomic_t wrongs = ATOMIC_INIT(0), left = ATOMIC_INIT(0), most = ATOMIC_INIT(0);
@@ -55,7 +67,7 @@ static void take_turn(bool waits)
 {
 	unsigned long before, passed;
 	u64 began, took;
-	int seen;
+	int seen, at;
 
 	/* Another task of the processor may run for long otherwise before this one asks. */
 	preempt_disable();
@@ -73,12 +85,19 @@ static void take_turn(bool waits)
 			;
 		if (took > NSEC_PER_MSEC)
 			slow++;
+		for (at = 0; at < SPREAD - 1 && took > (u64)NSEC_PER_USEC << (2 * at); at++)
+			;
+		spread[at]++;
+		waited += took;
 		if (took > longest) {
 			longest = took;
 			longest_passed = passed;
 		}
-		if (!(turns % 64))
+		if (!(turns % 64)) {
+			began = ktime_get_ns();
 			udelay(200);
+			held += ktime_get_ns() - began;
+		}
 	}
 	/* A lock the processor has is not taken again, whatever a redone one is given. */
 	if (spin_trylock(&one))
@@ -164,6 +183,61 @@ static void __init cost(void)
 	preempt_enable();
 	pr_info("hosted_locks: a lock nobody else wants takes %llu ps, the generic one %llu ps\n",
 		ours / (PAIRS / 1000), theirs / (PAIRS / 1000));
+}
+
+/* One lock for two: who sleeps for it says when it had it. */
+#define WAKES	200
+static DEFINE_SPINLOCK(pair);
+static u64 woken[WAKES];
+static int asks = -1, had = -1;
+
+static int is_woken(void *unused)
+{
+	int at;
+
+	for (at = 0; at < WAKES; at++) {
+		while (READ_ONCE(asks) != at)
+			cond_resched();
+		spin_lock(&pair);
+		woken[at] = ktime_get_ns() - woken[at];
+		spin_unlock(&pair);
+		WRITE_ONCE(had, at);
+	}
+	return 0;
+}
+
+static int in_order(const void *a, const void *b)
+{
+	return cmp_int(*(const u64 *)a, *(const u64 *)b);
+}
+
+static void __init wakes(void)
+{
+	unsigned int cpu = cpumask_any_but(cpu_online_mask, raw_smp_processor_id());
+	struct task_struct *task;
+	int at;
+
+	if (cpu >= nr_cpu_ids)
+		return;
+	task = kthread_create_on_cpu(is_woken, NULL, cpu, "hosted_woken/%u");
+	if (IS_ERR(task))
+		return;
+	wake_up_process(task);
+	for (at = 0; at < WAKES; at++) {
+		spin_lock(&pair);
+		WRITE_ONCE(asks, at);
+		/* It says so before it sleeps, and is asleep some time after. */
+		while (!(hosted_lock_seen(hosted_lock_word(&pair.rlock.raw_lock)) & HOSTED_LOCK_SLEEPS))
+			cpu_relax();
+		udelay(100);
+		woken[at] = ktime_get_ns();
+		spin_unlock(&pair);
+		while (READ_ONCE(had) != at)
+			cond_resched();
+	}
+	sort(woken, WAKES, sizeof(woken[0]), in_order, NULL);
+	pr_info("hosted_locks: one that sleeps has the lock %llu ns after it was let go of in the median, %llu at least, 9 of 10 within %llu, and %llu at most\n",
+		woken[WAKES / 2], woken[0], woken[WAKES * 9 / 10], woken[WAKES - 1]);
 }
 
 static DEFINE_MUTEX(only);
@@ -328,6 +402,7 @@ static int __init lock_wait_test(void)
 	unsigned int cpu, count = 0;
 	const char *wrong = NULL;
 	unsigned long wanted = ROUNDS * TASKS * num_online_cpus();
+	u64 began = ktime_get_ns(), all;
 
 	atomic_set(&left, TASKS * num_online_cpus());
 	/* On half of the processors at most: the others are to get there. */
@@ -351,6 +426,7 @@ static int __init lock_wait_test(void)
 		}
 	}
 	wait_for_completion(&done);
+	all = ktime_get_ns() - began;
 	while (count)
 		kthread_stop(hog[--count]);
 	if (atomic_read(&wrongs))
@@ -364,6 +440,11 @@ static int __init lock_wait_test(void)
 	else if (!gives_up())
 		wrong = "who waits awake for a holder gives up at once, or never";
 	cost();
+	wakes();
+	pr_info("hosted_locks: all of it took %llu us, of which the lock was held for %llu on purpose; %lu waits took %llu ns each on average\n",
+		all / NSEC_PER_USEC, held / NSEC_PER_USEC, wanted, waited / wanted);
+	pr_info("hosted_locks: waits up to 1 us %lu, 4 us %lu, 16 us %lu, 64 us %lu, 256 us %lu, 1 ms %lu, 4 ms %lu, longer %lu\n",
+		spread[0], spread[1], spread[2], spread[3], spread[4], spread[5], spread[6], spread[7]);
 	pr_info("hosted_locks: the longest wait took %llu ns and was passed by %lu times, and %lu waits took more than 1 ms; a processor that waited for nothing stood still for %llu ns at most\n",
 		longest, longest_passed, slow, (u64)atomic64_read(&stood));
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
