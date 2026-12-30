@@ -173,52 +173,13 @@ if [[ -n "$renderer" ]]; then
     renderer_program="$app/Contents/MacOS/dsa-gfx"
     [[ -f "$renderer_program" ]] || { echo "dsa-gfx is not in $programs" >&2; exit 1; }
     # gfxstream is linked into dsa-gfx. A library it links from where it was built (Homebrew)
-    # comes along into Frameworks and dsa-gfx is pointed at that copy, so DSA.app runs on a
-    # Mac without Homebrew.
-    while read -r dependency; do
-        case "$dependency" in
-            /usr/lib/* | /System/* | @*) continue ;;
-        esac
-        name="$(basename "$dependency")"
-        cp "$dependency" "$frameworks/$name"
-        chmod u+w "$frameworks/$name"
-        install_name_tool -id "@rpath/$name" "$frameworks/$name"
-        install_name_tool -change "$dependency" "@executable_path/../Frameworks/$name" \
-            "$renderer_program"
-    done < <(otool -L "$renderer_program" | tail -n +2 | awk '{print $1}')
-    # The renderer opens the Vulkan loader by name when it runs, so nothing above listed it.
-    loader="${DSA_VULKAN_LOADER:-}"
-    if [[ -z "$loader" ]] && command -v brew >/dev/null; then
-        loader="$(brew --prefix vulkan-loader 2>/dev/null)/lib/libvulkan.dylib"
-    fi
-    if [[ -n "$loader" && -f "$loader" ]]; then
-        bash "$here/bundle-vulkan-loader.sh" "$loader" "$frameworks"
-    else
-        echo "the Vulkan loader was not found (set DSA_VULKAN_LOADER); the renderer needs it" >&2
-        exit 1
-    fi
-    # MoltenVK is the Vulkan driver the loader opens; its description sits in Resources,
-    # where the window manager points the loader (VK_ICD_FILENAMES).
-    moltenvk="${DSA_MOLTENVK:-}"
-    if [[ -z "$moltenvk" ]] && command -v brew >/dev/null; then
-        moltenvk="$(brew --prefix molten-vk 2>/dev/null)/lib/libMoltenVK.dylib"
-    fi
-    if [[ -n "$moltenvk" && -f "$moltenvk" ]]; then
-        cp "$moltenvk" "$frameworks/libMoltenVK.dylib"
-        mkdir -p "$app/Contents/Resources/vulkan/icd.d"
-        cat > "$app/Contents/Resources/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
-{
-    "file_format_version": "1.0.0",
-    "ICD": {
-        "library_path": "../../../Frameworks/libMoltenVK.dylib",
-        "api_version": "1.2.0",
-        "is_portability_driver": true
-    }
-}
-JSON
-    else
-        echo "MoltenVK was not found (set DSA_MOLTENVK); the renderer needs it installed" >&2
-    fi
+    # comes along into Frameworks, with the Vulkan loader and MoltenVK, so DSA.app runs on a Mac
+    # without Homebrew. MoltenVK's description sits in Resources, where the window manager points
+    # the loader (VK_ICD_FILENAMES).
+    DSX_VULKAN_LOADER="${DSA_VULKAN_LOADER:-}" DSX_MOLTENVK="${DSA_MOLTENVK:-}" \
+        bash "$root/dsx/hal/graphics/renderer/bundle-vulkan.sh" "$renderer_program" "$frameworks" \
+        "@executable_path/../Frameworks" "$app/Contents/Resources/vulkan/icd.d/MoltenVK_icd.json" \
+        "../../../Frameworks"
 fi
 cp "$root/LICENSE" "$app/Contents/Resources/licenses/DSA.txt"
 # The kernel is GPL-2.0: its licence, and where the release has its source.
