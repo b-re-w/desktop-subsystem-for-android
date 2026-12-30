@@ -1,5 +1,6 @@
 //! The guest's devices that the kernel's process uses itself, through the host's own interfaces:
-//! its sound and microphone, its video codecs, its cameras and its sensors.
+//! its sound and microphone, its video codecs, its cameras and its sensors, and what else one
+//! host has for it ([`host::MORE`]).
 //!
 //! Each is a program of the host in this process ([`dsx_kernel::links::served`]): the guest's
 //! HAL opens `/dev/host-<name>` and has a connection to it, which no pipe and no other program
@@ -55,6 +56,7 @@ impl Devices {
     pub fn new() -> Devices {
         let (served, listeners) = [AUDIO, VIDEO, CAMERA, SENSORS]
             .into_iter()
+            .chain(host::MORE.iter().copied())
             .map(|name| {
                 let (program, listener) = served(name);
                 (program, (name, listener))
@@ -224,7 +226,10 @@ mod tests {
             .iter()
             .map(|served| format!("{served:?}"))
             .collect();
-        for name in [AUDIO, VIDEO, CAMERA, SENSORS] {
+        for name in [AUDIO, VIDEO, CAMERA, SENSORS]
+            .iter()
+            .chain(super::host::MORE)
+        {
             assert!(
                 names
                     .iter()
@@ -232,7 +237,7 @@ mod tests {
                 "{name} is served: {names:?}"
             );
         }
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 4 + super::host::MORE.len());
     }
 
     #[test]
