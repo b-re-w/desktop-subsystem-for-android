@@ -192,6 +192,7 @@ static enum hosted_spent_touch touch_of(pte_t before, pte_t after, bool anonymou
 void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault)
 {
 	this_cpu_inc(touched[touch_of(before, after, anonymous, write, fault)]);
+	hosted_step_touched();
 }
 
 void hosted_spent_further(unsigned long bytes)
@@ -403,6 +404,7 @@ u64 hosted_spent_now(void)
 
 void hosted_spent_begins(struct hosted_spent_began *began, long number)
 {
+	hosted_step_call(number);
 	current->thread.asks = row_of(number) + 1;
 	began->slept = current->nvcsw;
 	began->ran = task_sched_runtime(current);
@@ -419,6 +421,8 @@ void hosted_spent_ends(const struct hosted_spent_began *began)
 	unsigned long flags;
 	struct row *row;
 
+	if (current->thread.asks == row_of(HOSTED_SPENT_MEMORY) + 1)
+		hosted_step_touched_outside(took);
 	local_irq_save(flags);
 	row = here();
 	if (row) {
@@ -464,6 +468,7 @@ void hosted_spent_enters(long number)
 	struct did *cost = this_cpu_ptr(&look);
 	u64 now = hosted_spent_counter(), resumed = READ_ONCE(door->resumed);
 
+	hosted_step_call(number);
 	/* The program ran since, and nothing else, where the thread's way back is known. */
 	if (times->returned)
 		add_did(this_cpu_ptr(&programs), times->returned, now);

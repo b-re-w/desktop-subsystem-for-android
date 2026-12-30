@@ -11,6 +11,11 @@
  * It is the first program of a kernel of its own (rdinit=/spawns), which .github/scripts/kernel/spawns.sh
  * runs.
  *
+ * With the argument `kinds` (behind -- on the kernel's command line) it starts as many children of each kind, one
+ * kind after another, and says what one took: a copy that ends, a copy that runs this program, and a child that
+ * borrows its maker's memory and runs it. A kernel with CONFIG_HOSTED_TEST_SPENT says where each one's time went
+ * (arch/hosted/kernel/steps_test.c), so the parts here are as many children as there.
+ *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends
  * with status 1 otherwise, at which the kernel panics.
  */
@@ -148,6 +153,110 @@ static void spawn(int anew)
 		fail(anew ? "a child that ran a program ended in another way" : "a child ended in another way");
 }
 
+/*
+ * A child in its maker's memory (CLONE_VM | CLONE_VFORK) that runs the program at `path`. It has the maker's stack too,
+ * so nothing here is put there from the call on: the maker goes on where it was once the child runs the program.
+ */
+static long borrows(const char *path, char **arguments, char **variables)
+{
+#if defined(__x86_64__)
+	register long result __asm__("rax") = CLONE;
+	register const char *file __asm__("r12") = path;
+	register char **with __asm__("r13") = arguments;
+	register char **in __asm__("r14") = variables;
+
+	__asm__ volatile(
+		"movl	$0x4111, %%edi\n"	/* and SIGCHLD */
+		"xorl	%%esi, %%esi\n"
+		"xorl	%%edx, %%edx\n"
+		"xorl	%%r10d, %%r10d\n"
+		"xorl	%%r8d, %%r8d\n"
+		"syscall\n"
+		"testq	%%rax, %%rax\n"
+		"jnz	1f\n"
+		"movl	%[execve], %%eax\n"
+		"movq	%%r12, %%rdi\n"
+		"movq	%%r13, %%rsi\n"
+		"movq	%%r14, %%rdx\n"
+		"syscall\n"
+		"movl	%[exit], %%eax\n"
+		"movl	$1, %%edi\n"
+		"syscall\n"
+		"1:"
+		: "+r" (result)
+		: "r" (file), "r" (with), "r" (in), [execve] "i" (EXECVE), [exit] "i" (EXIT_ALL)
+		: "rdi", "rsi", "rdx", "r10", "r8", "rcx", "r11", "memory", "cc");
+	return result;
+#else
+	register long result __asm__("x0") = 0x4111;	/* and SIGCHLD */
+	register const char *file __asm__("x19") = path;
+	register char **with __asm__("x20") = arguments;
+	register char **in __asm__("x21") = variables;
+
+	__asm__ volatile(
+		"mov	x1, #0\n"
+		"mov	x2, #0\n"
+		"mov	x3, #0\n"
+		"mov	x4, #0\n"
+		"mov	x8, %[clone]\n"
+		"svc	#0\n"
+		"cbnz	x0, 1f\n"
+		"mov	x0, x19\n"
+		"mov	x1, x20\n"
+		"mov	x2, x21\n"
+		"mov	x8, %[execve]\n"
+		"svc	#0\n"
+		"mov	x0, #1\n"
+		"mov	x8, %[exit]\n"
+		"svc	#0\n"
+		"1:"
+		: "+r" (result)
+		: "r" (file), "r" (with), "r" (in), [clone] "i" (CLONE), [execve] "i" (EXECVE),
+		  [exit] "i" (EXIT_ALL)
+		: "x1", "x2", "x3", "x4", "x8", "memory", "cc");
+	return result;
+#endif
+}
+
+static void spawn_borrowing(void)
+{
+	char *arguments[] = { "+", 0 }, *none = 0;
+	int status = -1;
+	long made = borrows("/spawns", arguments, &none);
+
+	if (made < 0)
+		fail("no child that borrows its maker's memory");
+	if (call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status != ENDS << 8)
+		fail("a child that borrowed its maker's memory ended in another way");
+}
+
+/* How often each kind comes again: the first time is not like the others. */
+#define TURNS 3
+
+static void by_kind(void)
+{
+	static const char *const kinds[] = { "copies", "copies that run a program", "borrowers that run a program" };
+	long turn, kind, at;
+
+	for (turn = 0; turn < TURNS; turn++) {
+		for (kind = 0; kind < 3; kind++) {
+			long began = now();
+
+			for (at = 0; at < PART; at++) {
+				if (kind == 2)
+					spawn_borrowing();
+				else
+					spawn((int)kind);
+			}
+			say("spawns: ");
+			say(kinds[kind]);
+			say(": ");
+			say_number((word)((now() - began) / PART / 1000));
+			say(" us each\n");
+		}
+	}
+}
+
 void begin(const word *stack);
 void begin(const word *stack)
 {
@@ -156,6 +265,11 @@ void begin(const word *stack)
 	/* How many arguments there are, and then where each is. A child's run has this one. */
 	if (stack[0] && *(const char *)stack[1] == '+')
 		end(ENDS);
+	if (stack[0] > 1 && *(const char *)stack[2] == 'k') {
+		by_kind();
+		call(REBOOT, 0xfee1dead, 672274793, 0x4321fedc, 0, 0, 0);
+		end(1);
+	}
 	began = now();
 	for (round = 1; round <= ROUNDS; round++) {
 		spawn(0);

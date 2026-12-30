@@ -400,6 +400,7 @@ void __noreturn __wrap_do_group_exit(int code);
 
 void __noreturn __wrap_do_group_exit(int code)
 {
+	hosted_step(HOSTED_STEP_CODE);
 	hosted_go_outside();
 	__real_do_group_exit(code);
 }

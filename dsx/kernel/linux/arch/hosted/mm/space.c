@@ -112,6 +112,8 @@ void hosted_space_waits(struct task_struct *from)
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
+	if (task == current)
+		hosted_step(HOSTED_STEP_FILE);
 	spin_lock_init(&mm->context.lock);
 	INIT_LIST_HEAD(&mm->context.gathers);
 	mm->context.gathered = 0;
@@ -424,6 +426,8 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 	__real_exit_mmap(mm);
 	if (atomic_dec_and_test(&mm->context.needed))
 		space_over(mm);
+	if (current->flags & PF_EXITING)
+		hosted_step(HOSTED_STEP_MEMORY);
 }
 
 /* What the kernel keeps goes. The space went before, but for one that never had a user. */
@@ -448,6 +452,7 @@ void destroy_context(struct mm_struct *mm)
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
+	hosted_step(HOSTED_STEP_ARGUMENTS);
 	hosted_lives(current, next);
 	if (current->thread.guest && prev->context.space && !hosted_space_stays(prev) &&
 	    atomic_read(&prev->context.leaving) <= 1 && atomic_read(&prev->mm_users) == 1) {
@@ -458,6 +463,7 @@ void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 	}
 	/* It may have changed since the new space was made. */
 	hosted_state_tell(current, next);
+	hosted_step(HOSTED_STEP_PASSED);
 }
 
 /* Pages in a row that the host is told of in one call: attached alike, or all absent. */
