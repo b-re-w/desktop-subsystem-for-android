@@ -23,6 +23,8 @@
 #[cfg_attr(target_os = "macos", path = "crash.macos.rs")]
 pub(crate) mod host;
 
+use std::any::Any;
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Result, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +65,11 @@ static STARTER: OnceLock<[u8; SPELLED]> = OnceLock::new();
 static KERNEL: AtomicBool = AtomicBool::new(false);
 /// Whether this program said that it ends.
 static SAID: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Whether a panic of this thread ends [`unwinds`] and not the process.
+    static UNWINDS: Cell<bool> = const { Cell::new(false) };
+}
 
 /// A program that said that it cannot go on, and waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,15 +278,39 @@ pub(crate) fn follow_kernel() {
     }
 }
 
+/// Does `work`, whose panic is what this returns: the thread has let go of every lock by then, and the
+/// process ends in the way of the caller, who has the others finish what they are at first.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unwinds<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
+    let before = UNWINDS.replace(true);
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    UNWINDS.set(before);
+    done
+}
+
+/// Whether a panic that says `said` comes to an [`unwinds`]. One that cannot unwind any further ends the
+/// process where it is: that is what Rust says right before it aborts.
+fn comes_back(said: &dyn Any) -> bool {
+    UNWINDS.get() && !gives_up(said)
+}
+
+fn gives_up(said: &dyn Any) -> bool {
+    let said = said.downcast_ref::<&str>();
+    said.is_some_and(|said| said.starts_with("panic in a "))
+}
+
 /// Has a panic of any thread end this process, that of a guest process, and be said as every wrong
 /// end of it. The kernel's side waits for the threads of the host's program in it: one that is gone
 /// answers nobody, and only the process's end tells whoever waits that no answer comes. What the
-/// threads share may be half done besides. After [`follow_kernel`].
+/// threads share may be half done besides. A panic in [`unwinds`] goes on to its caller. After
+/// [`follow_kernel`].
 pub(crate) fn end_with_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         before(panic);
-        leave(ABORTED as i32)
+        if !comes_back(panic.payload()) {
+            leave(ABORTED as i32)
+        }
     }));
 }
 
@@ -289,11 +320,11 @@ fn hear_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         before(panic);
-        let said = panic.payload().downcast_ref::<&str>();
-        // What Rust says as it gives up unwinding, right before it aborts.
-        let aborts = said.is_some_and(|said| said.starts_with("panic in a "));
+        if comes_back(panic.payload()) {
+            return;
+        }
         // A panic of the first thread ends the program.
-        if aborts || std::thread::current().name() == Some("main") {
+        if gives_up(panic.payload()) || std::thread::current().name() == Some("main") {
             fall(ABORTED, 0, 0);
         }
     }));
@@ -438,6 +469,29 @@ pub(crate) mod tests {
         let fell = std::thread::spawn(|| panic!("a thread that the kernel's side waits for"));
         assert!(fell.join().is_err());
         let _ = std::io::read_to_string(std::io::stdin());
+    }
+
+    /// A panic that somebody waits for comes back with the thread's locks let go of, and is the thread's again
+    /// to end the process with after that.
+    #[test]
+    fn x_fr35_a_panic_comes_back_to_who_has_the_others_finish_first() {
+        let lock = std::sync::Mutex::new(());
+        let came = unwinds(|| {
+            let _held = lock.lock();
+            assert!(comes_back(&"the thread cannot go on"));
+            // Rust gives up unwinding: nothing comes back from there.
+            assert!(!comes_back(&"panic in a destructor during cleanup"));
+            assert_eq!(unwinds(|| 3).unwrap(), 3);
+            assert!(comes_back(&0));
+            std::panic::resume_unwind(Box::new("the thread cannot go on"));
+        });
+        assert!(
+            came.is_err()
+                && lock
+                    .try_lock()
+                    .is_err_and(|why| { matches!(why, std::sync::TryLockError::Poisoned(_)) })
+        );
+        assert!(!comes_back(&"the thread cannot go on"));
     }
 
     #[test]

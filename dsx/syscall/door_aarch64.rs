@@ -921,7 +921,7 @@ pub(crate) mod tests {
     /// Whichever way the processor needs, the kernel's function begins with the same registers, and right
     /// before it the branches that the processor remembers are as many as it is to forget.
     #[test]
-    fn x_nfr5_the_threads_branches_are_forgotten_before_the_kernels_function_is_gone_to() {
+    fn x_fr33_the_threads_branches_are_forgotten_before_the_kernels_function_is_gone_to() {
         let (_, plain) = called();
         let fills = [8, 24, 38, 132].map(History::Fills);
         for history in fills.into_iter().chain([History::Apart, History::Clears]) {
