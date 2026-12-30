@@ -25,6 +25,8 @@ pub struct Processor {
     /// Its history of branches is a long one: those are the processors that have a control for it too
     /// (`BHI_CTRL`), which a compartment has not.
     pub long_history: bool,
+    /// It hands on nothing of memory that ring 3 may not read, before it refuses the read (`RDCL_NO`).
+    pub refuses_first: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,11 +68,23 @@ pub enum Way {
 pub struct Defences {
     pub branches: Branches,
     pub way: Way,
+    /// The kernel's memory is to be in page tables that a program's code never runs with, not even as
+    /// memory of ring 0's alone. Linux has it so on the same processors (`X86_BUG_CPU_MELTDOWN`). One where this
+    /// is `false` may have both in one.
+    pub tables_apart: bool,
 }
 
 impl Defences {
     pub fn of(it: &Processor) -> Self {
-        let of = |branches, way| Self { branches, way };
+        // Linux's NO_MELTDOWN is all of AMD's and Hygon's. Of Intel's the processor says it, and whoever is not
+        // known has them apart.
+        let tables_apart =
+            it.maker != Maker::Amd && !(it.maker == Maker::Intel && it.refuses_first);
+        let of = |branches, way| Self {
+            branches,
+            way,
+            tables_apart,
+        };
         match (it.maker, it.family) {
             (Maker::Amd, 0x17 | 0x18) => of(Branches::SafeReturn17, Way::Unforeseen),
             (Maker::Amd, 0x19) => of(Branches::SafeReturn19, Way::Unforeseen),
@@ -86,10 +100,22 @@ impl Defences {
         }
     }
 
+    /// The same for a guest whose kernel has `command_line`: `pti=on` has the tables apart on every processor,
+    /// as it has for Linux. Nothing there puts them together where they have to be apart.
+    pub fn asked_by(self, command_line: &str) -> Self {
+        let asked = command_line
+            .split_ascii_whitespace()
+            .rfind(|word| word.starts_with("pti="));
+        Self {
+            tables_apart: self.tables_apart || asked == Some("pti=on"),
+            ..self
+        }
+    }
+
     /// Those of the processor that this runs on. `of_a_compartment` says what a compartment has of
-    /// [`Processor::keeps_apart`] and [`Processor::can_keep_apart`].
+    /// [`Processor::keeps_apart`], [`Processor::can_keep_apart`] and [`Processor::refuses_first`].
     #[cfg(target_arch = "x86_64")]
-    pub fn here(of_a_compartment: [bool; 2]) -> Self {
+    pub fn here(of_a_compartment: [bool; 3]) -> Self {
         Self::of(&Processor::here(of_a_compartment))
     }
 }
@@ -106,7 +132,7 @@ fn foresees_returns(it: &Processor) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 impl Processor {
-    fn here([keeps_apart, can_keep_apart]: [bool; 2]) -> Self {
+    fn here([keeps_apart, can_keep_apart, refuses_first]: [bool; 3]) -> Self {
         use core::arch::x86_64::__cpuid_count;
         let first = __cpuid_count(0, 0);
         let maker = [first.ebx, first.edx, first.ecx].map(u32::to_le_bytes);
@@ -128,6 +154,7 @@ impl Processor {
             keeps_apart,
             can_keep_apart,
             long_history,
+            refuses_first,
         }
     }
 }
@@ -157,6 +184,7 @@ mod tests {
             keeps_apart,
             can_keep_apart: true,
             long_history,
+            refuses_first: keeps_apart,
         }
     }
 
@@ -170,7 +198,7 @@ mod tests {
 
     /// Each kind of processor has what its own Linux picks for it.
     #[test]
-    fn x_nfr5_each_processor_has_the_ways_of_branching_that_its_own_linux_picks() {
+    fn x_fr33_each_processor_has_the_ways_of_branching_that_its_own_linux_picks() {
         const SHORT: Way = Way::FillsHistory { rounds: 5, of: 5 };
         const LONG: Way = Way::FillsHistory { rounds: 12, of: 7 };
         for (what, processor, branches, way) in [
@@ -227,11 +255,8 @@ mod tests {
             ("Zen 3", amd(0x19), Branches::SafeReturn19, Way::Unforeseen),
             ("Zen 5", amd(0x1A), Branches::Unforeseen, Way::Plain),
         ] {
-            assert_eq!(
-                Defences::of(&processor),
-                Defences { branches, way },
-                "{what}"
-            );
+            let found = Defences::of(&processor);
+            assert_eq!((found.branches, found.way), (branches, way), "{what}");
         }
         // Without the control, a processor of the first kind is not left with nothing.
         let without = Processor {
@@ -242,7 +267,38 @@ mod tests {
     }
 
     #[test]
-    fn x_nfr5_the_processor_is_named_as_its_maker_does() {
+    fn x_fr33_the_kernels_tables_are_apart_where_linux_has_them_so() {
+        let has = |processor: &Processor| Defences::of(processor).tables_apart;
+        let new = intel(0xAA, 4, true, true);
+        assert!(!has(&new) && !has(&amd(0x17)) && !has(&amd(0x1A)));
+        let other = Processor {
+            maker: Maker::Other,
+            ..new
+        };
+        // One that keeps the branches apart need not refuse a read first.
+        let reads = Processor {
+            refuses_first: false,
+            ..new
+        };
+        assert!(has(&reads) && has(&other) && has(&intel(0x5E, 3, false, false)));
+        let asked =
+            |processor: &Processor, line| Defences::of(processor).asked_by(line).tables_apart;
+        assert!(asked(&new, "quiet pti=on") && asked(&new, "pti=off pti=on"));
+        for line in [
+            "",
+            "pti=off",
+            "nopti",
+            "mitigations=off",
+            "pti=on pti=auto",
+            "xpti=on",
+        ] {
+            assert!(!asked(&new, line), "{line}");
+            assert!(asked(&reads, line), "{line}");
+        }
+    }
+
+    #[test]
+    fn x_fr33_the_processor_is_named_as_its_maker_does() {
         // Meteor Lake, Zen 3, and an old one with no more than four bits of each.
         assert_eq!(named(0x000A_06A4), (6, 0xAA, 4));
         assert_eq!(named(0x00A2_0F12), (0x19, 0x21, 2));

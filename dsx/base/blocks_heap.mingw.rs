@@ -10,11 +10,13 @@
 //! The size that is fixed is one of addresses. The host gives memory as blocks need it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
-    HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HEAP_FLAGS, HEAP_ZERO_MEMORY,
+    HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, VirtualAlloc, HEAP_FLAGS,
+    HEAP_ZERO_MEMORY, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
 };
 
 /// How many bytes of addresses the heap has. What finds no room in them is the process's heap's.
@@ -36,6 +38,64 @@ static BEGUN: AtomicBool = AtomicBool::new(false);
 /// Has the blocks from now on be this heap's. Those that are there stay where they are.
 pub(crate) fn begin() {
     BEGUN.store(true, Ordering::Relaxed);
+}
+
+/// How much is kept for when the host has no memory for another block. The host counts it as given, and it is
+/// in no RAM before that.
+const SPARE: usize = 128 << 10;
+/// Where that is, null without it, and how much of it is in use. Nothing of it comes back.
+static KEPT: AtomicPtr<u8> = AtomicPtr::new(null_mut());
+static TAKEN: AtomicUsize = AtomicUsize::new(0);
+static TOLD: OnceLock<fn()> = OnceLock::new();
+
+/// Keeps some memory for when the host has none for a block. `told` is called as the first block comes from
+/// there, on the thread that wants it, which goes on with it: the program is to end by then, in its own way,
+/// and has what that takes. `false` when the host has not even that.
+pub fn keeps_spare(told: fn()) -> bool {
+    // SAFETY: plain values.
+    let at = unsafe { VirtualAlloc(null(), SPARE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+    if at.is_null() || TOLD.set(told).is_err() {
+        return false;
+    }
+    KEPT.store(at.cast(), Ordering::Release);
+    true
+}
+
+/// A block of what is kept, of zeros, or null when there is none or too little left.
+fn spare(layout: Layout) -> *mut u8 {
+    let kept = KEPT.load(Ordering::Acquire);
+    if kept.is_null() {
+        return null_mut();
+    }
+    // It begins at a multiple of 64 KiB.
+    let from = |taken: usize| {
+        let from = taken.checked_next_multiple_of(layout.align())?;
+        let to = from.checked_add(layout.size())?;
+        (layout.align() <= 64 << 10 && to <= SPARE).then_some((from, to))
+    };
+    let mut had = TAKEN.load(Ordering::Acquire);
+    let from = loop {
+        let Some((from, to)) = from(had) else {
+            return null_mut();
+        };
+        match TAKEN.compare_exchange_weak(had, to, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break from,
+            Err(now) => had = now,
+        }
+    };
+    if had == 0 {
+        if let Some(told) = TOLD.get() {
+            told();
+        }
+    }
+    // SAFETY: inside of what is kept, and nobody else has it.
+    unsafe { kept.add(from) }
+}
+
+/// Whether `at` is a block of what is kept.
+fn is_spare(at: *mut u8) -> bool {
+    let kept = KEPT.load(Ordering::Relaxed);
+    !kept.is_null() && (at as usize).wrapping_sub(kept as usize) < SPARE
 }
 
 /// The heap if there is one yet.
@@ -110,7 +170,10 @@ unsafe impl GlobalAlloc for Blocks {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match Self::take(layout, 0) {
             // SAFETY: the caller's contract.
-            at if at.is_null() => unsafe { System.alloc(layout) },
+            at if at.is_null() => match unsafe { System.alloc(layout) } {
+                at if at.is_null() => spare(layout),
+                at => at,
+            },
             at => at,
         }
     }
@@ -118,7 +181,10 @@ unsafe impl GlobalAlloc for Blocks {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         match Self::take(layout, HEAP_ZERO_MEMORY) {
             // SAFETY: the caller's contract.
-            at if at.is_null() => unsafe { System.alloc_zeroed(layout) },
+            at if at.is_null() => match unsafe { System.alloc_zeroed(layout) } {
+                at if at.is_null() => spare(layout),
+                at => at,
+            },
             at => at,
         }
     }
@@ -130,6 +196,7 @@ unsafe impl GlobalAlloc for Blocks {
                 true => {
                     HeapFree(heap(), 0, at.cast());
                 }
+                false if is_spare(at) => {}
                 false => System.dealloc(at, layout),
             }
         }
@@ -139,16 +206,24 @@ unsafe impl GlobalAlloc for Blocks {
         // SAFETY: the caller's contract, for each call. The two blocks of the copy are not the same one, and
         // both are as long as what is copied.
         unsafe {
-            if !is_here(at) {
-                return System.realloc(at, layout, size);
+            if !is_here(at) && !is_spare(at) {
+                let now = System.realloc(at, layout, size);
+                if !now.is_null() {
+                    return now;
+                }
+                // The block is there still, and goes once its bytes are in the next one.
             }
-            if size <= LARGEST {
+            if is_here(at) && size <= LARGEST {
                 let now = HeapReAlloc(heap(), 0, at.cast(), size);
                 if !now.is_null() {
                     return now.cast();
                 }
             }
-            let now = System.alloc(Layout::from_size_align_unchecked(size, layout.align()));
+            let layout_now = Layout::from_size_align_unchecked(size, layout.align());
+            let now = match System.alloc(layout_now) {
+                now if now.is_null() => spare(layout_now),
+                now => now,
+            };
             if !now.is_null() {
                 now.copy_from_nonoverlapping(at, layout.size().min(size));
                 self.dealloc(at, layout);
@@ -161,6 +236,7 @@ unsafe impl GlobalAlloc for Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU32;
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
     /// The heap is the whole process's, and one of the tests counts what is in it: they take turns.
@@ -199,6 +275,37 @@ mod tests {
                 Blocks.dealloc(at, layout(size));
             }
         }
+    }
+
+    /// What is kept for the program's end is there once the host has no more, and the program is told once.
+    #[test]
+    fn x_fr35_a_program_that_the_host_has_no_memory_for_has_some_to_end_with() {
+        static TIMES: AtomicU32 = AtomicU32::new(0);
+        let _turn = turn();
+        assert!(spare(layout(8)).is_null(), "nothing is kept yet");
+        assert!(keeps_spare(|| {
+            TIMES.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert_eq!(TIMES.load(Ordering::Relaxed), 0);
+        let one = spare(layout(100));
+        let aligned = Layout::from_size_align(64, 4096).unwrap();
+        let two = spare(aligned);
+        assert!(is_spare(one) && is_spare(two) && two as usize % 4096 == 0);
+        assert!(two as usize >= one as usize + 100);
+        assert_eq!(TIMES.load(Ordering::Relaxed), 1);
+        // SAFETY: each block is used inside its length, and goes once with its layout.
+        unsafe {
+            assert!((0..100).all(|byte| *one.add(byte) == 0));
+            one.write_bytes(5, 100);
+            // The heaps have memory again: a block that grows is theirs, and has what was in it.
+            let grown = Blocks.realloc(one, layout(100), 200);
+            assert!(!is_spare(grown) && (0..100).all(|byte| *grown.add(byte) == 5));
+            Blocks.dealloc(grown, layout(200));
+            Blocks.dealloc(two, aligned);
+        }
+        // More than there is of it is refused, and what is left is still there.
+        assert!(spare(layout(SPARE)).is_null());
+        assert!(!spare(layout(8)).is_null());
     }
 
     #[test]

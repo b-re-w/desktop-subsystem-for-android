@@ -463,6 +463,12 @@ pub trait Process: Send + Sync + 'static {
     /// `false` when the process is gone, or was told to end ([`Process::is_told_to_end`]).
     fn settle(&self) -> bool;
 
+    /// Whether a process of this host's can be told [`Process::guard`].
+    fn guards() -> bool;
+
+    /// As [`Spaces::guard`], for this process, until it goes on with another program.
+    fn guard(&self) -> bool;
+
     /// Whether the kernel is done with the process and the host was told to end it ([`Process::over`]), on a host
     /// where [`Process::settle`] waits no longer from then on. A thread of the process may still be at what it was
     /// asked for: the host stops each at its next interrupt, and takes the process's memory apart after.
@@ -7377,6 +7383,14 @@ impl<H: Host> Spaces for Guests<H> {
         self.level(&mut space);
     }
 
+    fn guard(&self, space: Option<u64>) -> bool {
+        let Some(space) = space else {
+            return H::Process::guards();
+        };
+        let guest = (self.space(space)).and_then(|space| locked(&space).guest.clone());
+        guest.is_some_and(|guest| guest.guard())
+    }
+
     fn place_host(&self, space: u64, address: u64) {
         let Some(space) = self.space(space) else {
             return;
@@ -7559,6 +7573,14 @@ mod tests {
         fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
+
+        fn guards() -> bool {
+            false
+        }
+
+        fn guard(&self) -> bool {
+            false
+        }
 
         fn settle(&self) -> bool {
             false
@@ -8284,6 +8306,14 @@ mod tests {
 
         fn none_waits(&self) {}
 
+        fn guards() -> bool {
+            false
+        }
+
+        fn guard(&self) -> bool {
+            false
+        }
+
         fn settle(&self) -> bool {
             *locked(&self.asked) += 1;
             *locked(&self.applies)
@@ -8560,6 +8590,14 @@ mod tests {
         fn none_waits(&self) {}
 
         /// Only [`Change::MapOwn`] of a page is queued here: `own` is where the page was.
+        fn guards() -> bool {
+            false
+        }
+
+        fn guard(&self) -> bool {
+            false
+        }
+
         fn settle(&self) -> bool {
             self.asked.fetch_add(1, Ordering::Relaxed);
             let mut shows = locked(&self.shows);
@@ -10258,6 +10296,14 @@ mod tests {
         fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
+
+        fn guards() -> bool {
+            false
+        }
+
+        fn guard(&self) -> bool {
+            false
+        }
 
         fn settle(&self) -> bool {
             *locked(&self.settled) += 1;

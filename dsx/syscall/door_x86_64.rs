@@ -1200,7 +1200,7 @@ mod tests {
     /// The way in for each processor: it does what that one needs before anything branches, and nothing of
     /// another's. What the host knows the addresses of is the same in all of them.
     #[test]
-    fn x_nfr5_the_way_in_guards_the_kernels_branches_as_the_processor_needs() {
+    fn x_fr33_the_way_in_guards_the_kernels_branches_as_the_processor_needs() {
         let (at, written) = written();
         let first = &raw const dsx_door_out as usize;
         let place = |name: *const u8| name as usize - first;
@@ -1285,7 +1285,7 @@ mod tests {
     /// Every return on the way is in the upper half of a cache line, and every way out of the kernel's code has
     /// the processor's buffers emptied behind the kernel's last use of them.
     #[test]
-    fn x_nfr5_the_ways_returns_and_the_emptied_buffers_are_where_they_have_to_be() {
+    fn x_fr33_the_ways_returns_and_the_emptied_buffers_are_where_they_have_to_be() {
         let (at, bytes) = written();
         assert_eq!(at % 64, 0);
         let first = &raw const dsx_door_out as usize;
