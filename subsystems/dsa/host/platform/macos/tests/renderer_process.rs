@@ -41,7 +41,7 @@ const DISPLAY: u32 = 7;
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
         let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
-        dsa_host_macos::gfx::process::run(&[], linked().filter(|_| with_renderer));
+        dsa_host_macos::gfx::run(&[], linked().filter(|_| with_renderer));
     }
 }
 

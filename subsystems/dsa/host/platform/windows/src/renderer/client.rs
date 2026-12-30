@@ -619,7 +619,7 @@ impl RendererClient {
                     let (client, presence) = (client.clone(), Arc::clone(&presence));
                     pass_on(kernel, session, device, move |handle| {
                         if let Some(client) = client.upgrade() {
-                            client.lock().streams.came(kind, handle);
+                            client.lock().streams.came(kind.into(), handle);
                             client.give_streams();
                             presence.guest_asked();
                         }

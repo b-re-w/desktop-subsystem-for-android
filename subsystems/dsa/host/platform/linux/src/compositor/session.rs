@@ -908,6 +908,8 @@ fn start_renderer(
         waker,
         images,
     };
+    // The program that is started has this name.
+    dsa_host_core::renderer::use_name();
     let fds: CurrentFds = Arc::default();
     let client = RendererClient::new(sink, Arc::clone(&fds), render_gpu, Box::new(log));
     // Nothing stops these: they live as long as the compositor.

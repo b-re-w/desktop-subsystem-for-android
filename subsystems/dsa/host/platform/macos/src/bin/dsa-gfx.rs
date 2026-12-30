@@ -19,5 +19,5 @@ fn main() {
     let renderer = Some(dsx_gfx_sys::linked!());
     #[cfg(not(feature = "gfxstream"))]
     let renderer = None;
-    dsa_host_macos::gfx::process::run(&args, renderer)
+    dsa_host_macos::gfx::run(&args, renderer)
 }

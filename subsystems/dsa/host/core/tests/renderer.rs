@@ -662,7 +662,7 @@ fn nfr5_a_texture_crosses_to_the_renderer_once_and_again_after_a_restart() {
 
 #[test]
 fn nfr1_the_guests_connections_wait_for_a_renderer_and_none_is_lost_with_one() {
-    use dsa_host_core::compositor::GraphicsStreamKind::{Command, ProcessPipe};
+    use dsa_host_core::renderer::GraphicsStreamKind::{Command, ProcessPipe};
     let mut streams = GuestStreams::default();
     streams.came(ProcessPipe, "a");
     streams.came(Command, "b");

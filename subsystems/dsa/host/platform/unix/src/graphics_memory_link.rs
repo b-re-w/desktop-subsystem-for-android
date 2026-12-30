@@ -1,17 +1,13 @@
 //! The renderer's end of the `graphics-memory` link on a Unix host: the guest kernel's connections
 //! to a socket of the user's, and the memory it lends on them, handed to gfxstream
-//! (`dsx_hal::lent_graphics`).
+//! (`dsx_renderer::lent`).
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
-use dsa_host_core::host_facts::host::MacFacts as Computer;
-#[cfg(not(target_os = "macos"))]
-use dsa_host_core::host_facts::host::ProcFacts as Computer;
-use dsa_host_core::host_facts::HostFacts;
-use dsx_hal::lent_graphics::{host::Files, LentGraphics, Log, SetSharedMemory};
+use dsx_hal::lent_graphics::{Log, SetSharedMemory};
+use dsx_renderer::lent;
 
 use crate::user_link::UserLink;
 
@@ -23,13 +19,8 @@ use crate::user_link::UserLink;
 /// A renderer that starts again listens again, and the kernel hears so: the next guest process
 /// that opens its graphics memory connects.
 pub fn serve(place: &Path, set: SetSharedMemory, cap: u64, log: Log) -> Result<(), String> {
-    let host_bytes = Computer
-        .physical_memory_kb()
-        .map_or(0, |kb| kb.saturating_mul(1024));
-    let graphics = LentGraphics::<Files>::new(set, cap, host_bytes, Arc::clone(&log));
-    let serve = move |stream: UnixStream| {
-        graphics.connection(stream, |stream| Ok(Box::new(stream.try_clone()?)))
-    };
+    let graphics = lent::memory(set, cap, Arc::clone(&log));
+    let serve = move |stream: UnixStream| lent::connection(&graphics, stream);
     UserLink::bind(place)?
         .serve("dsa-gfx-memory-link", serve, move |why| {
             log(&format!(

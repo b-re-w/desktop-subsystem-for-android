@@ -52,7 +52,7 @@ pub mod print_documents_link;
 pub mod process;
 pub mod programs;
 #[cfg(unix)]
-pub mod renderer_launch;
+pub use dsx_renderer::launch as renderer_launch;
 #[cfg(unix)]
 pub mod signals;
 #[cfg(unix)]
