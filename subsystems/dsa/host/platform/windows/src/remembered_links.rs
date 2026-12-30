@@ -3,25 +3,36 @@
 //! The window manager looks at its apps' shortcuts and at every taskbar pin each time the list of apps comes.
 //! Only the shell can read such a file, and its first one brings a dozen of the shell's libraries, which stay
 //! for as long as the program runs. Almost always nothing changed since the last start, so what a file said is
-//! kept in a note, and holds for as long as the file has the size and the time of writing it had then. A file
-//! that changed, came or cannot be read goes to the shell as before.
+//! kept in a note with the hash of the file's bytes, and holds for a file of the same bytes, whoever wrote it
+//! and whenever. Any other goes to the shell as before, and so does every file when the note is not there,
+//! cannot be read, or is of another version.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::start_menu::{Shortcut, Shortcuts};
+
+/// What the note is of. It goes up when a [`Shortcut`] is read from a file in another way or has another
+/// field, as what is remembered is then not what the shell would say.
+const VERSION: u32 = 1;
+
+/// The note's text.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    version: u32,
+    files: Vec<Remembered>,
+}
 
 /// A file as it was when it was read, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Remembered {
     path: PathBuf,
-    size: u64,
-    /// When it was written, in nanoseconds since 1970.
-    written: u64,
+    /// The SHA-256 of its bytes.
+    sha256: String,
     shortcut: Shortcut,
 }
 
@@ -40,8 +51,9 @@ impl<'a> RememberedLinks<'a> {
     pub fn open(from: &'a dyn Shortcuts, note: Option<PathBuf>) -> Self {
         let known = (note.as_ref())
             .and_then(|note| std::fs::read_to_string(note).ok())
-            .and_then(|text| serde_json::from_str::<Vec<Remembered>>(&text).ok())
-            .unwrap_or_default();
+            .and_then(|text| serde_json::from_str::<Note>(&text).ok())
+            .filter(|note| note.version == VERSION)
+            .map_or_else(Vec::new, |note| note.files);
         Self {
             from,
             note,
@@ -65,30 +77,31 @@ impl<'a> RememberedLinks<'a> {
         if let Some(folder) = note.parent() {
             std::fs::create_dir_all(folder).map_err(fail)?;
         }
-        let all: Vec<&Remembered> = asked.values().collect();
-        let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string(&Note {
+            version: VERSION,
+            files: asked.into_values().collect(),
+        })
+        .map_err(|e| e.to_string())?;
         let fresh = note.with_extension("json.new");
         std::fs::write(&fresh, text)
             .and_then(|()| std::fs::rename(&fresh, &note))
             .map_err(fail)
     }
 
-    fn remember(&self, path: &Path, (size, written): (u64, u64), shortcut: &Shortcut) {
+    fn remember(&self, path: &Path, sha256: String, shortcut: &Shortcut) {
         let one = Remembered {
             path: path.to_path_buf(),
-            size,
-            written,
+            sha256,
             shortcut: shortcut.clone(),
         };
         self.asked.borrow_mut().insert(one.path.clone(), one);
     }
 }
 
-/// The size of the file at `path` and when it was written.
-fn stamp(path: &Path) -> Option<(u64, u64)> {
-    let file = std::fs::metadata(path).ok()?;
-    let written = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some((file.len(), u64::try_from(written.as_nanos()).ok()?))
+/// The hash of the bytes of the file at `path`: some two thousand of them, for a shortcut.
+fn hash(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(dsa_host_core::hex::encode(&Sha256::digest(bytes)))
 }
 
 impl Shortcuts for RememberedLinks<'_> {
@@ -99,11 +112,11 @@ impl Shortcuts for RememberedLinks<'_> {
 
     fn read(&self, path: &Path) -> Result<Shortcut, String> {
         // Before it is read: a change that comes meanwhile is seen the next time.
-        let now = stamp(path);
+        let now = hash(path);
         let known = |all: &RefCell<BTreeMap<PathBuf, Remembered>>| {
             let all = all.borrow();
             let one = all.get(path)?;
-            (now == Some((one.size, one.written))).then(|| one.shortcut.clone())
+            (now.as_ref() == Some(&one.sha256)).then(|| one.shortcut.clone())
         };
         let shortcut = match known(&self.asked).or_else(|| known(&self.known)) {
             Some(shortcut) => shortcut,
@@ -120,7 +133,6 @@ impl Shortcuts for RememberedLinks<'_> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::time::{Duration, SystemTime};
 
     /// Files that hold their program's name, and how often one was read.
     #[derive(Default)]
@@ -176,13 +188,24 @@ mod tests {
         assert_eq!(start(&[&one, &two, &one]), (2, Ok("a.exe".into())));
         assert_eq!(start(&[&one, &two]), (0, Ok("a.exe".into())));
 
-        // Another program of the same length, written later.
+        // Another program of the same length, by a tool that puts back the time it was written.
+        let written = std::fs::metadata(&one).unwrap().modified().unwrap();
         files.write(&one, &shortcut("c.exe")).unwrap();
         let file = std::fs::File::options().write(true).open(&one).unwrap();
-        file.set_modified(SystemTime::now() + Duration::from_secs(60))
-            .unwrap();
+        file.set_modified(written).unwrap();
         drop(file);
         assert_eq!(start(&[&one, &two]), (1, Ok("c.exe".into())));
+
+        // A note that is damaged, of another version or of the form before it is as good as none, and is
+        // written anew.
+        let good = std::fs::read_to_string(&note).unwrap();
+        let newer = good.replacen("\"version\":1", "\"version\":2", 1);
+        assert_ne!(good, newer);
+        for bad in [&good[..good.len() / 2], "", "[]", &newer] {
+            std::fs::write(&note, bad).unwrap();
+            assert_eq!(start(&[&one, &two]), (2, Ok("c.exe".into())), "{bad:?}");
+            assert_eq!(start(&[&one, &two]), (0, Ok("c.exe".into())));
+        }
 
         // One that nobody asks for any more is not kept, and one that is gone is an error.
         assert_eq!(start(&[&one]), (0, Ok("c.exe".into())));
