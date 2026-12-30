@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use crate::gamepads::PadEar;
@@ -37,9 +37,10 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::{
-    GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
-    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDI_DEVICENAME,
-    RIDI_PREPARSEDDATA, RID_INPUT, RIM_TYPEHID,
+    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices,
+    HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RIDEV_DEVNOTIFY,
+    RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RID_DEVICE_INFO,
+    RID_INPUT, RIM_TYPEHID,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
@@ -292,11 +293,63 @@ fn device_path(handle: HANDLE) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..end]))
 }
 
+/// Whether Windows has any controller now: a joystick or a game pad among raw input's devices. `true` when
+/// it does not say, so that nobody's controller is missed.
+pub fn any_controller() -> bool {
+    let each = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0u32;
+    // SAFETY: asks only for the number of devices.
+    if unsafe { GetRawInputDeviceList(null_mut(), &mut count, each) } == u32::MAX {
+        return true;
+    }
+    // Room for some that come meanwhile.
+    count += 16;
+    // SAFETY: plain structures Windows fills in.
+    let mut devices: Vec<RAWINPUTDEVICELIST> = vec![unsafe { std::mem::zeroed() }; count as usize];
+    // SAFETY: room for `count` devices.
+    let got = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, each) };
+    if got == u32::MAX {
+        return true;
+    }
+    devices.truncate(got as usize);
+    (devices.iter())
+        .filter(|device| device.dwType == RIM_TYPEHID)
+        .any(|device| usage(device.hDevice).is_none_or(is_controller))
+}
+
+/// Whether a HID device of this usage page and usage is a controller.
+pub fn is_controller((page, usage): (u16, u16)) -> bool {
+    page == GENERIC_DESKTOP && (usage == JOYSTICK || usage == GAME_PAD)
+}
+
+/// The usage page and usage of a HID device.
+fn usage(handle: HANDLE) -> Option<(u16, u16)> {
+    // SAFETY: a plain structure Windows fills in, which it takes only with its size set.
+    let mut info: RID_DEVICE_INFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+    let mut size = info.cbSize;
+    // SAFETY: the buffer is the structure, of the size given.
+    let got = unsafe {
+        GetRawInputDeviceInfoW(
+            handle,
+            RIDI_DEVICEINFO,
+            std::ptr::addr_of_mut!(info).cast(),
+            &mut size,
+        )
+    };
+    if got == u32::MAX || got == 0 {
+        return None;
+    }
+    // SAFETY: a HID device's, whose part of the union this is.
+    let hid = unsafe { info.Anonymous.hid };
+    Some((hid.usUsagePage, hid.usUsage))
+}
+
 /// What the window's thread keeps between messages.
 struct Listener {
     ear: PadEar,
     /// Whether raw input is the word for input (there is no GameInput).
-    input: bool,
+    input: Arc<AtomicBool>,
     devices: HashMap<isize, Option<Device>>,
     /// A buffer for `GetRawInputData`, aligned for a `RAWINPUT`.
     buffer: Vec<u64>,
@@ -363,7 +416,8 @@ impl Listener {
             return;
         };
         // Where GameInput tells of the input, only a battery strength is looked for.
-        if !self.input && !device.battery {
+        let input = self.input.load(Ordering::Relaxed);
+        if !input && !device.battery {
             return;
         }
         let mut changed = Changed::default();
@@ -374,7 +428,7 @@ impl Listener {
             changed.input |= now.input;
             changed.battery |= now.battery;
         }
-        if changed.input && self.input {
+        if changed.input && input {
             self.ear.input();
         }
         if changed.battery {
@@ -407,18 +461,19 @@ unsafe extern "system" fn window_proc(
 /// Raw input from the user's controllers, told to an ear for as long as this lives.
 pub struct RawInput {
     hwnd: Arc<AtomicIsize>,
+    input: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RawInput {
-    /// Starts listening on a thread of its own. `input` says whether a changed report is told
-    /// as input (where there is no GameInput); arrivals, removals and battery strengths are
-    /// told either way.
-    pub fn start(ear: PadEar, input: bool) -> Result<RawInput, String> {
+    /// Starts listening on a thread of its own. Arrivals, removals and battery strengths are told,
+    /// and a changed report as input until [`tell_input`](Self::tell_input) says otherwise.
+    pub fn start(ear: PadEar) -> Result<RawInput, String> {
         let hwnd = Arc::new(AtomicIsize::new(0));
+        let input = Arc::new(AtomicBool::new(true));
         let (ready, started) = std::sync::mpsc::channel();
         let thread = {
-            let hwnd = Arc::clone(&hwnd);
+            let (hwnd, input) = (Arc::clone(&hwnd), Arc::clone(&input));
             std::thread::Builder::new()
                 .name("raw-input".into())
                 .spawn(move || run(ear, input, hwnd, ready))
@@ -427,6 +482,7 @@ impl RawInput {
         match started.recv() {
             Ok(Ok(())) => Ok(RawInput {
                 hwnd,
+                input,
                 thread: Some(thread),
             }),
             Ok(Err(why)) => {
@@ -438,6 +494,11 @@ impl RawInput {
                 Err("the raw input thread ended at once".into())
             }
         }
+    }
+
+    /// Whether a changed report is told as input: where there is no GameInput, which tells it itself.
+    pub fn tell_input(&self, input: bool) {
+        self.input.store(input, Ordering::Relaxed);
     }
 }
 
@@ -458,7 +519,7 @@ impl Drop for RawInput {
 /// and runs its messages until it is closed.
 fn run(
     ear: PadEar,
-    input: bool,
+    input: Arc<AtomicBool>,
     slot: Arc<AtomicIsize>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
@@ -608,6 +669,17 @@ mod tests {
             Changed::default()
         );
         assert!(last.take(vec![(Field::Value(0), Vec::new(), 11)]).input);
+    }
+
+    #[test]
+    fn nfr1_only_a_joystick_or_a_game_pad_is_a_controller() {
+        assert!(is_controller((0x01, 0x05)) && is_controller((0x01, 0x04)));
+        // A mouse, a keyboard, a touchpad and a vendor's own collection.
+        for other in [(0x01, 0x02), (0x01, 0x06), (0x0D, 0x05), (0xFF00, 0x04)] {
+            assert!(!is_controller(other), "{other:?}");
+        }
+        // Windows answers for the devices this computer has, whichever they are.
+        let _ = any_controller();
     }
 
     #[test]
