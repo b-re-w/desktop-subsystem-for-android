@@ -21,7 +21,7 @@ obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o lines_test.o let_go_slabs_tes
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o leave_test.o move_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
 ifdef CONFIG_HOSTED_DOOR
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o shown_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o shown_test.o takes_test.o
 endif
 ifdef CONFIG_HOSTED_TEST_SPENT
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o gather_test.o
@@ -36,11 +36,13 @@ CFLAGS_used.o := -DCONFIG_HOSTED_TEST_PAGES_USED=1 -DCONFIG_DEBUG_LIST=1 -DCONFI
 obj-y += aside.o
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
-obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
+obj-$(CONFIG_HOSTED_STATES) += state.o
+obj-$(CONFIG_HOSTED_SAID_STATES) += state_said.o
 obj-$(CONFIG_HOSTED_TEST_PROCESS_STATES) += state_test.o
-# The compile check builds both in a kernel without the option too.
-CFLAGS_state_test.o := -DCONFIG_HOSTED_PROCESS_STATES=1
-CFLAGS_state.o := -DCONFIG_HOSTED_PROCESS_STATES=1
+# The compile check builds these in a kernel without the option too.
+CFLAGS_state_test.o := -DCONFIG_HOSTED_STATES=1
+CFLAGS_state_said.o := -DCONFIG_HOSTED_STATES=1
+CFLAGS_state.o := -DCONFIG_HOSTED_STATES=1
 obj-$(CONFIG_HOSTED_TEST_RESIDENT) += resident.o
 ifeq ($(CONFIG_ANDROID_BINDER_IPC),y)
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o

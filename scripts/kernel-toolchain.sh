@@ -8,6 +8,8 @@
 #                                    the kernel and generate its headers, for each processor;
 #                                    nothing done twice
 #   check <worktree> [--arch A] --all        compile every file of arch/hosted
+#   check <worktree> [--options F] ...       with the options in the file F, for a worktree of another
+#                                            repository that has the core and not dsa/kernel/hosted.config
 #   check <worktree> [--arch A] <file>...    compile these files (paths under dsx/kernel/linux/)
 #
 # The kernel is built for the host's own processor, x86_64 or arm64, or for a browser, wasm, and
@@ -39,6 +41,14 @@ export OMP_NUM_THREADS=4
 
 say() { echo "kernel-toolchain: $*" >&2; }
 
+# WSL keeps the files that a build read in the PC's memory, and gives them back only when the distribution ends. So
+# this shell and all it starts stay below 3 GiB with those files: the compilers need about 1 GiB.
+group=/sys/fs/cgroup/kernel-toolchain
+if ! { echo +memory > /sys/fs/cgroup/cgroup.subtree_control && mkdir -p "$group" && echo 3G > "$group/memory.high" &&
+    echo $$ > "$group/cgroup.procs"; } 2> /dev/null; then
+    say "the files that are read here may take much of the PC's memory: no limit could be set"
+fi
+
 # Where one processor's kernel is built, its compiler target, and the file that says what it
 # was configured from. x86_64 keeps the names it had before there was a second processor.
 out_of() { case "$1" in x86_64) echo "$home/out" ;; tests) echo "$home/out-tests" ;; arm64) echo "$home/out-arm64" ;; wasm) echo "$home/out-wasm" ;; esac; }
@@ -58,7 +68,7 @@ revision_of() { grep -v '^#' "$1/dsx/kernel/linux/revision" | tr -d '[:space:]';
 sync_tree() {
     local from="$1/dsx/kernel/linux" to="$2" file rel
     mkdir -p "$to"
-    tr -d '\r' <"$1/dsa/kernel/hosted.config" >"$options"
+    tr -d '\r' <"${given_options:-$1/dsa/kernel/hosted.config}" >"$options"
     cat "$from/tests/init.config" "$from/tests/checks.config" "$from/tests/own-tests.config" | tr -d '\r' >"$test_options"
     while IFS= read -r -d '' file; do
         rel="${file#"$from"/}"
@@ -240,6 +250,7 @@ check() {
         case "$1" in
             --all) all=1; shift ;;
             --arch) wanted="$2"; shift 2 ;;
+            --options) given_options="$2"; shift 2 ;;
             *) break ;;
         esac
     done

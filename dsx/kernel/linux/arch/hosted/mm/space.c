@@ -147,6 +147,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.own = HOSTED_STATE_FRONT;
 	atomic_set(&mm->context.callers, 0);
 	spin_lock_init(&mm->context.telling);
+	mm->context.away = false;
 #ifdef CONFIG_HOSTED_TOUCHED
 	mm->context.touched = NULL;
 #endif
@@ -701,16 +702,24 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 		return;
 	end = min(PAGE_ALIGN(end), TASK_SIZE);
 	while (address < end) {
-		pmd_t *pmd = hosted_pmd_of(mm, address, end, &next);
+		pmd_t *pmd;
 
+		/*
+		 * From before the way down to the table: one above that a thread of the process empties meanwhile may
+		 * be the table of another address as soon as nobody reads it (mm/tables.c).
+		 */
+		rcu_read_lock();
+		pmd = hosted_pmd_of(mm, address, end, &next);
 		if (pmd) {
 			next = pmd_addr_end(address, end);
 			spin_lock(&mm->context.lock);
 			run_table(&run, pmd, address, next, all);
 			spin_unlock(&mm->context.lock);
+			rcu_read_unlock();
 			address = next;
 			continue;
 		}
+		rcu_read_unlock();
 		run_absent(&run, address, (next - address) >> PAGE_SHIFT);
 		address = next;
 	}
@@ -808,6 +817,8 @@ static bool unused(pte_t pte)
 
 bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return pmd && unused(entry_of(pmd, address));
@@ -815,6 +826,8 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 
 bool hosted_page_none(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return !pmd || pte_none(entry_of(pmd, address));
@@ -837,6 +850,8 @@ bool hosted_page_none_now(struct mm_struct *mm, unsigned long address)
 /* Which page the process has at `address`, or 0 when it has none there. */
 unsigned long hosted_page_number(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 	pte_t entry = pmd ? entry_of(pmd, address) : __pte(0);
 
@@ -846,6 +861,8 @@ unsigned long hosted_page_number(struct mm_struct *mm, unsigned long address)
 #ifdef CONFIG_HOSTED_TEST_SPENT
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return pmd ? entry_of(pmd, address) : __pte(0);
@@ -880,6 +897,8 @@ bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool wr
 
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	access |= HOSTED_ACCESS_READ;
@@ -1686,6 +1705,11 @@ void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long 
 	gather->number = ++mm->context.gathered;
 	list_add_tail(&gather->node, &mm->context.gathers);
 	spin_unlock(&mm->context.lock);
+}
+
+bool hosted_gathers(const struct mm_struct *mm)
+{
+	return current->thread.gather.mm == mm;
 }
 
 void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end)

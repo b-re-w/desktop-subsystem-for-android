@@ -3,6 +3,7 @@
 #define _ASM_HOSTED_MMU_H
 
 #include <linux/atomic.h>
+#include <linux/list.h>
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
@@ -16,12 +17,26 @@ struct task_struct;
 struct xarray;
 
 /*
- * Where the next tables of an address space are cut from (mm/tables.c): what is left of a page for tables of
- * pages and of those, and of one for the levels above, or NULL.
+ * The pages that the tables of an address space are parts of (mm/tables.c). Those of one length are together: the
+ * two lowest levels, and the ones above.
  */
+enum hosted_table_kind {
+	HOSTED_TABLE_LOW,
+	HOSTED_TABLE_ABOVE,
+	HOSTED_TABLE_KINDS,
+};
+
+struct ptdesc;
 struct hosted_tables {
 	spinlock_t lock;
-	void *small, *large;
+	/* Pages with a part that a table can be made in, by the kind of the table. */
+	struct list_head open[HOSTED_TABLE_KINDS];
+	/* Pages with a part that somebody may still read, one after another, and the wait for those readers. */
+	struct ptdesc *changed;
+	struct rcu_head readers;
+	bool waits;
+	/* How many pages there are, and how many parts of 512 bytes of them are tables. */
+	unsigned int pages, used;
 };
 
 /*
@@ -136,6 +151,8 @@ typedef struct {
 	unsigned long own;
 	atomic_t callers;
 	spinlock_t telling;
+	/* Whether the user sees none of its windows and does not hear its app (mm/state_said.c). */
+	bool away;
 #ifdef CONFIG_HOSTED_TOUCHED
 	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
 	struct hosted_touched *touched;

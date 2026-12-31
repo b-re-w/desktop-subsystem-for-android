@@ -152,16 +152,14 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("noinit_itable", data[3].split(","))
         self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
-        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = rc[rc.index("service dsa_data_template"):]
         helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
         self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
         self.assertIn("user root", helper)
         self.assertIn("oneshot", helper)
-        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
-        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
-        # domain, or the helper would never find the file system clean.
-        # dsa-data-disk.rc keeps the order (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
+        # The program that looks at the partition's start does it, when /data was unmounted cleanly
+        # (channeld's tests/data_checkpoint.rs). dsa-data-disk.rc keeps the order
+        # (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
         self.assertNotRegex(rc, r"(?m)^\s+(exec|exec_start|start) .*(e2fsck|dsa_data_itable)")
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = [
@@ -189,10 +187,9 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
         source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
         self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
-        self.assertIn('pub const MODE: &str = "--data-itable";', source)
         self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
-        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
 
     # The types the /data template names, in each supported release's platform policy.
     TEMPLATE_TYPES_BY_ANDROID = {
@@ -231,8 +228,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
 
     def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
-        # Before the journal replay and the inode table helper, in that helper's domain, which may
-        # open the partition, read its size and the template. /data's ext4 holds only names and
+        # Before the journal replay, in a domain which may open the partition, read its size and the template. /data's ext4 holds only names and
         # attributes, so a wiped /data gets the template's 128 MiB journal, not one mke2fs sizes
         # after the volume.
         here = Path(__file__).parent
@@ -2276,7 +2272,7 @@ on early-init
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
-            for program in ["dsa-power", "dsa-gnss", "dsa-radio", "dsa-bluetooth"]:
+            for program in ["dsa-power", "dsa-radio", "dsa-bluetooth"]:
                 self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
@@ -2900,8 +2896,8 @@ on early-init
                 self.assertNotIn("hardware.thermal", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
                 self.assertEqual(archive.read("VENDOR/bin/hw/dsa-power"), b"\x7fELF power")
-                # One program serves all three (NFR-1).
-                self.assertFalse([name for name in names if "dsa-health" in name])
+                # One program serves all four (NFR-1).
+                self.assertFalse([name for name in names if "dsa-health" in name or "dsa-gnss" in name])
                 self.assertIn("service vendor.dsa-power /vendor/bin/hw/dsa-power",
                               archive.read("VENDOR/etc/init/dsa-power.rc").decode())
                 fragment = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
@@ -2909,7 +2905,8 @@ on early-init
                                   fragment)
                 self.assertEqual(hals, [("android.hardware.power", "5", "IPower/default"),
                                         ("android.hardware.health", "3", "IHealth/default"),
-                                        ("android.hardware.thermal", "3", "IThermal/default")])
+                                        ("android.hardware.thermal", "3", "IThermal/default"),
+                                        ("android.hardware.gnss", "4", "IGnss/default")])
                 fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertIn("vendor/bin/hw/dsa-power 0 2000 755 capabilities=0x0", fs_config)
                 self.assertIn("vendor/etc/init/dsa-power.rc 0 0 644 capabilities=0x0", fs_config)
@@ -2919,8 +2916,9 @@ on early-init
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
-                # The program's one domain serves the other two HALs.
-                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server", "bpfdomain"):
+                # The program's one domain serves the other three HALs, and is not the one a GNSS chip is for.
+                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server",
+                                  "hal_gnss", "hal_gnss_server", "bpfdomain"):
                     self.assertIn(f"(typeattributeset {attribute} (hal_power_default))", policy)
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
@@ -2970,8 +2968,10 @@ on early-init
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
-            gnss = root / "dsa-gnss"
-            gnss.write_bytes(b"\x7fELF gnss")
+            hal = root / "power"
+            hal.mkdir()
+            (hal / "dsa-power").write_bytes(b"\x7fELF power")
+            (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
             with zipfile.ZipFile(source, "w") as archive:
@@ -2990,7 +2990,7 @@ on early-init
                 archive.writestr("VENDOR/etc/selinux/vendor_file_contexts", "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
 
             modified = root / "modified.zip"
-            make_image.modify(source, modified, channeld=channeld, gnss_hal=gnss)
+            make_image.modify(source, modified, channeld=channeld, power_hal=hal)
 
             with zipfile.ZipFile(modified) as archive:
                 names = archive.namelist()
@@ -3002,33 +3002,13 @@ on early-init
                 apexkeys = archive.read("META/apexkeys.txt").decode()
                 self.assertNotIn("cf.gnss", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
-                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-gnss"), b"\x7fELF gnss")
-                self.assertIn("service vendor.dsa-gnss /vendor/bin/hw/dsa-gnss",
-                              archive.read("VENDOR/etc/init/dsa-gnss.rc").decode())
-                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-gnss.xml").decode()
-                self.assertIn("<name>android.hardware.gnss</name>", manifest)
-                self.assertIn("<version>4</version>", manifest)
-                self.assertIn("<fqname>IGnss/default</fqname>", manifest)
-                fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
-                self.assertIn("vendor/bin/hw/dsa-gnss 0 2000 755 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/init/dsa-gnss.rc 0 0 644 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/vintf/manifest/dsa-gnss.xml 0 0 644 capabilities=0x0", fs_config)
-                contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
-                self.assertIn("/vendor/bin/hw/dsa-gnss u:object_r:hal_gnss_default_exec:s0", contexts)
+                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
+                self.assertRegex(manifest, r"<name>android.hardware.gnss</name>\s*<version>4</version>\s*"
+                                           r"<fqname>IGnss/default</fqname>")
+                # It serves the framework, reaches dsa-channeld and hears of its registration in the
+                # one domain of dsa-power. (test_pr4_dsa_power_and_health_hals_replace_cuttlefishs)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn("(allow hal_gnss_server dsa_channel_service (service_manager (find)))", policy)
-                self.assertIn("(allow dsa_channeld hal_gnss_server (binder (call transfer)))", policy)
-                # It subscribes when servicemanager calls it back with the daemon's registration.
-                self.assertIn("(allow servicemanager hal_gnss_server (binder (call transfer)))", policy)
-
-    def test_fr26_the_gnss_hal_needs_the_channel_daemon(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "target-files.zip"
-            with zipfile.ZipFile(source, "w") as archive:
-                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
-            with self.assertRaises(ValueError):
-                make_image.modify(source, root / "modified.zip", gnss_hal=root / "dsa-gnss")
+                self.assertIn("(typeattributeset hal_gnss_server (hal_power_default))", policy)
 
     def test_fr26_dsa_bluetooth_hal_is_installed_lazily_with_the_bluetooth_features(self):
         # Apps see the host's Bluetooth through DSA's HAL: it is installed in the place of
@@ -3557,7 +3537,6 @@ on early-init
         fragments = {
             "camera/dsa-camera.xml": "camera",
             "codec2/dsa-codec2.xml": "codec2",
-            "gnss/dsa-gnss.xml": "gnss",
             "hwcomposer/dsa-hwcomposer.xml": "hwcomposer",
             "power/dsa-power.xml": "power",
             "sensors/dsa-sensors.xml": "sensors",
@@ -3725,8 +3704,8 @@ on early-init
             self.assertIn("vendor_service_contexts does not label", proc.stdout)
             # Without the agent the host never learns of a task, so no window opens.
             self.assertIn("SYSTEM_EXT/priv-app/DsaAgent/DsaAgent.apk is missing", proc.stdout)
-            # Without the GNSS HAL the guest never gets the host's location.
-            self.assertIn("VENDOR/bin/hw/dsa-gnss is missing", proc.stdout)
+            # Without it the guest never gets the host's battery and location.
+            self.assertIn("VENDOR/bin/hw/dsa-power is missing", proc.stdout)
 
     def test_fr3_check_image_rejects_an_agent_not_signed_with_the_platform_key(self):
         check_script = Path(__file__).with_name("check-image.py")
@@ -4276,6 +4255,17 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
 
+    def test_nfr1_the_program_that_hands_on_random_numbers_is_gone(self):
+        # BoringSSL seeds itself from the kernel where it finds no such program. Both releases have
+        # the same two files, and no other init script names the service.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/prng_seeder.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/prng_seeder"))
+        # What it read is the host's, and so is what the kernel's own random numbers grow from.
+        hosted = Path(__file__).parents[4] / "dsx/kernel/linux/arch/hosted"
+        self.assertIn("return hosted_random(words, count);",
+                      (hosted / "include/asm/archrandom.h").read_text(encoding="utf-8"))
+        self.assertIn("hosted_random(words", (hosted / "kernel/hwrng.c").read_text(encoding="utf-8"))
+
     def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
         # Nothing in Android reads what it gathers.
         self.assertTrue(make_image.removed("SYSTEM/etc/init/mediametrics.rc"))
@@ -4482,6 +4472,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.SHELL_PROPERTY_CONTEXT + "\n"
             + make_image.NETWORK_PROGRAMS_PROPERTY_CONTEXT + "\n"
+            + make_image.DATA_JOURNAL_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
@@ -7506,14 +7497,47 @@ class ListBottomRoomTests(unittest.TestCase):
         self.assertIn("processor_problems(signed, args.arch,", main)
         self.assertLess(main.index("processor_problems("), main.index("add_img_to_target_files"))
 
+    PLAIN, COMPRESSED, INLINE = 0, 3, 2
+    # Fields 2 (file_contexts), 3 (canned_fs_config), 5 (min_sdk_version) and 7 (no_hashtree) of
+    # apex_build_info.pb.
+    BUILD_INFO = b"\x12\x01c" + b"\x1a\x01f" + b"\x2a\x0237" + b"\x38\x01"
+    EROFS_UNCOMPRESSED = b"\x52\x05erofs" + b"\x5a\x04none"
+
     @staticmethod
-    def erofs_apex(build_info, compressed=False):
-        """The virt APEX as Android 17 publishes it: its payload is an erofs."""
+    def small_erofs(files):
+        """An erofs with `files` ({name: how it is kept}) in its root, and the same in its folder
+        "in": the root's names are beside its inode, the folder's in a block."""
+        def names(entries):
+            head, text = b"", b""
+            for name, nid, kind in entries:
+                head += struct.pack("<QHBB", nid, 12 * len(entries) + len(text), kind, 0)
+                text += name.encode()
+            return head + text
+
+        def inode(layout, mode, size, first):
+            return struct.pack("<HHHHIIIIHHI", layout << 1, 0, mode, 1, size, 0, first, 0, 0, 0, 0)
+
+        # The root is number 0, the folder 20 and the files follow it.
+        kept = [(name, 21 + i, 1) for i, name in enumerate(sorted(files))]
+        root = names([(".", 0, 2), ("..", 0, 2)] + kept + [("in", 20, 2)])
+        folder = names([(".", 20, 2), ("..", 0, 2)] + kept)
+        meta = inode(2, stat.S_IFDIR | 0o755, len(root), 0) + root
+        meta = meta.ljust(20 * 32, b"\0") + inode(0, stat.S_IFDIR | 0o755, len(folder), 2)
+        for name in sorted(files):
+            meta += inode(files[name], stat.S_IFREG | 0o644, 5, 3)
+        head = bytearray(4096)
+        struct.pack_into("<I", head, 1024, make_image.EROFS_MAGIC)
+        head[1024 + 12] = 12
+        struct.pack_into("<I", head, 1024 + 40, 1)
+        return bytes(head) + meta.ljust(4096, b"\0") + folder.ljust(4096, b"\0") + b"files".ljust(4096, b"\0")
+
+    @staticmethod
+    def an_apex(build_info, payload, compressed=False):
         apex = io.BytesIO()
         with zipfile.ZipFile(apex, "w") as outer:
             outer.writestr("apex_manifest.pb", b"manifest")
             outer.writestr("apex_build_info.pb", build_info)
-            outer.writestr("apex_payload.img", bytes(1024) + b"\xe2\xe1\xf5\xe0" + bytes(3068))
+            outer.writestr("apex_payload.img", payload)
         if not compressed:
             return apex.getvalue()
         capex = io.BytesIO()
@@ -7521,39 +7545,57 @@ class ListBottomRoomTests(unittest.TestCase):
             outer.writestr("original_apex", apex.getvalue())
         return capex.getvalue()
 
-    def test_nfr1_an_apex_with_an_erofs_payload_gets_an_ext4_whose_files_have_the_hosts_pages(self):
-        # Fields 5 (min_sdk_version), 7 (no_hashtree), 10 (payload_fs_type) and 13
-        # (erofs_pcluster_size) of apex_build_info.pb.
-        before = b"\x2a\x0237" + b"\x38\x01" + b"\x52\x05erofs" + b"\x6a\x0532768"
-        after = b"\x2a\x0237" + b"\x38\x01" + b"\x6a\x0532768" + b"\x52\x04ext4"
+    def apex_packer(self, packed_with, payload):
+        """fake_apex_tools() for an APEX that apexer packs as `payload`; the build information of
+        each is added to `packed_with`."""
         tools = self.fake_apex_tools([])
-        packed_with = []
 
         def run(*cmd, **kw):
             tool = Path(str(cmd[0])).name
             if tool == "deapexer":
                 (Path(cmd[-1]) / "bin").mkdir(parents=True)
                 (Path(cmd[-1]) / "bin/crosvm").write_bytes(b"crosvm")
-                return
-            if tool == "apexer":
+            elif tool == "apexer":
                 packed_with.append(Path(cmd[cmd.index("--build_info") + 1]).read_bytes())
-            tools(*cmd, **kw)
+                Path(cmd[-1]).write_bytes(payload)
+            else:
+                tools(*cmd, **kw)
+        return run
 
-        for compressed, name in ((False, "SYSTEM/apex/com.android.virt.apex"),
-                                 (True, "SYSTEM/apex/com.android.virt.capex")):
+    def payload_problems_of(self, folder, files):
+        signed = Path(folder) / "signed.zip"
+        with zipfile.ZipFile(signed, "w") as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        return make_image.payload_problems(signed)
+
+    def test_nfr1_the_files_of_an_erofs_that_have_no_pages_of_the_host_are_found(self):
+        files = {"code": self.PLAIN, "packed": self.COMPRESSED, "short": self.INLINE, "pieces": 4}
+        self.assertEqual(make_image.erofs_files_without_host_pages(self.small_erofs(files)),
+                         ["in/packed", "in/short", "packed", "short"])
+        self.assertEqual(make_image.erofs_files_without_host_pages(self.small_erofs({"code": self.PLAIN})), [])
+
+    def test_nfr1_an_erofs_that_is_mounted_through_a_loop_device_becomes_an_ext4(self):
+        # Fields 10 (payload_fs_type) and 13 (erofs_pcluster_size).
+        before = self.BUILD_INFO + b"\x52\x05erofs" + b"\x6a\x0532768"
+        after = self.BUILD_INFO + b"\x6a\x0532768" + b"\x52\x04ext4"
+        packed_with = []
+        # Android 16 mounts no erofs from a file, and no Android an APEX that is compressed.
+        for compressed, name, names in (
+                (False, "SYSTEM/apex/com.android.virt.apex", set()),
+                (True, "SYSTEM/apex/com.android.virt.capex", {make_image.APEXD_TRIES_MOUNT})):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
-                    patch.object(make_image, "run", run):
-                apex = self.erofs_apex(before, compressed)
-                edited = make_image.with_ext4_payload(apex, name, Path(tmp) / "otatools", Path(tmp))
+                    patch.object(make_image, "run", self.apex_packer(packed_with, b"ext4")):
+                otatools = Path(tmp) / "otatools"
+                apex = self.an_apex(before, self.small_erofs({"code": self.PLAIN}), compressed)
+                edited = make_image.with_host_paged_payload(apex, name, names, otatools, Path(tmp))
                 self.assertEqual(packed_with.pop(), after)
                 # A second look finds nothing left to do, and the image's own check nothing wrong.
-                self.assertEqual(make_image.with_ext4_payload(edited, name, Path(tmp) / "otatools", Path(tmp)), edited)
+                self.assertEqual(make_image.with_host_paged_payload(edited, name, names, otatools, Path(tmp)), edited)
                 self.assertEqual(packed_with, [])
-                signed = Path(tmp) / "signed.zip"
-                for data, problems in ((edited, 0), (apex, 1)):
-                    with zipfile.ZipFile(signed, "w") as z:
-                        z.writestr(name, data)
-                    self.assertEqual(len(make_image.erofs_payload_problems(signed)), problems)
+                others = dict.fromkeys(names, b"")
+                self.assertEqual(self.payload_problems_of(tmp, {name: edited, **others}), [])
+                self.assertEqual(len(self.payload_problems_of(tmp, {name: apex, **others})), 1)
                 if compressed:
                     with zipfile.ZipFile(io.BytesIO(edited)) as outer:
                         edited = outer.read("original_apex")
@@ -7561,19 +7603,70 @@ class ListBottomRoomTests(unittest.TestCase):
                     # Signing packs the payload again by the build information in the APEX.
                     self.assertEqual(outer.read("apex_build_info.pb"), after)
                     self.assertEqual(outer.getinfo("apex_payload.img").compress_type, zipfile.ZIP_STORED)
-                    with zipfile.ZipFile(io.BytesIO(outer.read("apex_payload.img"))) as payload:
-                        self.assertEqual(payload.read("bin/crosvm"), b"crosvm")
 
-    def test_nfr1_only_an_apex_with_an_erofs_payload_is_packed_again(self):
-        ext4 = self.bluetooth_apex(b"app")
-        erofs = self.erofs_apex(b"")
-        with patch.object(make_image, "run") as run:
-            self.assertEqual(make_image.with_ext4_payload(ext4, "a.apex", Path("otatools"), Path(".")), ext4)
-            # Without otatools nothing can pack it.
-            self.assertEqual(make_image.with_ext4_payload(erofs, "a.apex", None, Path(".")), erofs)
+    def test_xnfr5_an_apex_that_android_mounts_from_its_file_needs_no_loop_device(self):
+        after = self.BUILD_INFO + self.EROFS_UNCOMPRESSED
+        plain = self.small_erofs({"code": self.PLAIN})
+        names = {make_image.APEXD_TRIES_MOUNT}
+        packed_with = []
+        for what, info, payload in (
+                ("an ext4", self.BUILD_INFO, b"ext4"),
+                ("an erofs that is compressed", self.BUILD_INFO + b"\x52\x05erofs" + b"\x6a\x0532768",
+                 self.small_erofs({"code": self.COMPRESSED})),
+                ("an erofs with bytes beside an inode", after, self.small_erofs({"code": self.INLINE}))):
+            for name in ("SYSTEM/apex/com.android.virt.apex", "VENDOR/apex/com.android.hardware.audio.apex"):
+                with self.subTest(what=what, name=name), tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(make_image, "run", self.apex_packer(packed_with, plain)):
+                    otatools = Path(tmp) / "otatools"
+                    apex = self.an_apex(info, payload)
+                    edited = make_image.with_host_paged_payload(apex, name, names, otatools, Path(tmp))
+                    self.assertEqual(packed_with, [after])
+                    packed_with.clear()
+                    self.assertEqual(
+                        make_image.with_host_paged_payload(edited, name, names, otatools, Path(tmp)), edited)
+                    self.assertEqual(packed_with, [])
+                    others = dict.fromkeys(names, b"")
+                    self.assertEqual(self.payload_problems_of(tmp, {name: edited, **others}), [])
+                    self.assertEqual(len(self.payload_problems_of(tmp, {name: apex, **others})), 1)
+
+    def test_xnfr5_an_apex_that_cannot_be_packed_again_stays_as_it_is(self):
+        names = {make_image.APEXD_TRIES_MOUNT}
+        keys = ('name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED"\n'
+                'name="com.android.art.apex" public_key="a.avbpubkey" private_key="a.pem"\n')
+        presigned = make_image.presigned_apexes(keys)
+        self.assertEqual(presigned, {"com.android.apex.cts.shim.apex"})
+        shim, art = "SYSTEM/apex/com.android.apex.cts.shim.apex", "SYSTEM/apex/com.android.art.apex"
+        apex = self.an_apex(self.BUILD_INFO, b"ext4")
+        with patch.object(make_image, "run") as run, tempfile.TemporaryDirectory() as tmp:
+            otatools = Path("otatools")
+            self.assertEqual(
+                make_image.with_host_paged_payload(apex, shim, names, otatools, Path("."), presigned), apex)
+            # One whose build information has neither labels nor owners.
+            bare = self.an_apex(b"\x2a\x0237", b"ext4")
+            self.assertEqual(make_image.with_host_paged_payload(bare, art, names, otatools, Path(".")), bare)
+            # Android 16's image, and one that no otatools are there for.
+            self.assertEqual(make_image.with_host_paged_payload(apex, art, set(), otatools, Path(".")), apex)
+            self.assertEqual(make_image.with_host_paged_payload(apex, art, names, None, Path(".")), apex)
+            files = {shim: apex, make_image.APEXD_TRIES_MOUNT: b"", make_image.APEX_KEYS: keys.encode()}
+            self.assertEqual(self.payload_problems_of(tmp, files), [])
+            self.assertEqual(len(self.payload_problems_of(tmp, {**files, art: apex})), 1)
         run.assert_not_called()
         main = inspect.getsource(make_image.main)
-        self.assertIn("problems += erofs_payload_problems(signed)", main)
+        self.assertIn("problems += payload_problems(signed)", main)
+        self.assertLess(main.index("give_apexes_whole_pages(otatools)"), main.index("modify(target_files"))
+
+    @unittest.skipIf(sys.platform == "win32", "the otatools run on Linux")
+    def test_nfr1_only_the_payload_of_an_apex_is_made_with_whole_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "bin/mkfs.erofs"
+            tool.parent.mkdir()
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8", newline="\n")
+            tool.chmod(0o755)
+            make_image.give_apexes_whole_pages(tmp)
+            for image, added in (("/t/content dir/apex_payload.img", ["-Enoinline_data"]), ("/t/system.img", [])):
+                given = ["-C", "4096", image, "/t/input"]
+                out = subprocess.run([tool, *given], check=True, capture_output=True, text=True).stdout
+                self.assertEqual(out.splitlines(), added + given)
 
     def test_fr34_without_otatools_the_permission_apex_is_left_as_it_is(self):
         capex = self.permission_capex(b"controller")
@@ -10038,10 +10131,12 @@ on post-fs-data
                     "restorecon_recursive /data/system/environ", "restorecon_recursive /data/misc/odsign",
                     "restorecon_recursive /data/misc/odrefresh",
                     "restorecon_recursive /data/misc/apexdata/com.android.art",
+                    # Neither reads a flag or a module's SDK version, so they are made beside both.
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "setprop init.svc.derive_classpath stopped", "start derive_classpath",
                     "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
                     "wait_for_prop init.svc.derive_sdk stopped",
-                    "setprop init.svc.art_boot stopped", "start art_boot",
-                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.derive_classpath stopped", "load_exports /data/system/environ/classpath",
                     "wait_for_prop init.svc.art_boot stopped", "start odsign",
                     # vold's work on user 0's storage goes on beside odsign.
                     *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
@@ -10058,12 +10153,12 @@ on post-fs-data
                 made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
                 self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
-                                 len(make_image.WORK_BESIDE) + 2)
+                                 len(make_image.WORK_BESIDE) + 3)
                 unlocked = made.replace(b"    setprop keystore.boot_level 1000000000\n", b"")
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: unlocked),
                                  ["init.rc does not wait for odsign to be done with its key, and lock it, before "
                                   "the zygote starts"])
-        for needed in ["start odsign", "init_user0", "wait_for_prop odsign.key.done 1"]:
+        for needed in ["start odsign", "init_user0", "exec_start derive_classpath", "wait_for_prop odsign.key.done 1"]:
             with self.assertRaises(ValueError):
                 make_image.with_work_beside(self.WAITED_17.replace(f"    {needed}\n", ""))
 
@@ -10100,7 +10195,8 @@ on post-fs-data
                 running = None
         self.assertIsNone(running, "/data would be mounted beside it")
         self.assertEqual([trigger for trigger, _ in make_image.DATA_DISK_SCRIPT],
-                         ["on init", "on fs", "on post-fs", "on late-fs"])
+                         ["on init", "on fs", f"on post-fs && property:{make_image.DATA_JOURNAL_PROPERTY}=1",
+                          "on late-fs"])
 
         def one(name, old, new):
             self.assertIn(old, files[name])
@@ -10114,12 +10210,18 @@ on post-fs-data
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on init\n", "on early-init\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on late-fs\n", "on post-fs-data\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC,
-                                          "    setprop init.svc.dsa_data_itable stopped\n", ""))
+                                          "    setprop init.svc.dsa_data_journal stopped\n", ""))
         self.assertIn("lacks", one(make_image.DATA_DISK_RC, "-E journal_only", "-E discard"))
+        # What /data was before an update is put back by vold first, and a clean /data has nothing to replay: the
+        # journal waits for the word of who looked, which is there before init reads post-fs's condition.
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "on post-fs && property:vendor.dsa.data_journal=1\n", "on post-fs\n"))
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "    wait_for_prop init.svc.dsa_data_template stopped\n", ""))
         self.assertIn("lacks", one(make_image.CHANNELD_RC, "--data-template\n", "--data\n"))
         vendor = "VENDOR/etc/init/init.cutf_cvm.rc"
         self.assertIn("mounts /data at \"on post-fs\"", one(vendor, "on late-fs", "on post-fs"))
-        self.assertIn("runs dsa_data_itable", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_itable\n"))
+        self.assertIn("runs dsa_data_journal", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_journal\n"))
         # A script of the system's comes before the wait, or may.
         system = {"SYSTEM/etc/init/a.rc": "on late-fs\n    mount_all /vendor/etc/fstab --late\n"}
         self.assertEqual(len(problems(**system)), 1)
@@ -10131,6 +10233,78 @@ on post-fs-data
         without = {name: text for name, text in files.items() if name != make_image.DATA_DISK_RC}
         self.assertIn("is missing", make_image.data_disk_problems(
             list(without), lambda name: without[name].encode())[0])
+
+    def test_nfr5_the_boot_goes_on_whatever_becomes_of_the_programs_on_data_s_disk(self):
+        # As init does it: a trigger's condition is read when init comes to the trigger, a service that has started
+        # is "running" and then "stopped" however it ends, and nothing is said of one that cannot be started.
+        script = (Path(__file__).parent / "dsa-data-disk.rc").read_text()
+        asked = f"property:{make_image.DATA_JOURNAL_PROPERTY}=1"
+
+        def boot(script, template, journal, asks):
+            """The services that ran, or the wait that holds the boot for ever. `template` and `journal` say what
+            becomes of each: "cannot start", "dies" or "ends"; `asks` whether the template's sets the property."""
+            properties, ran = {}, []
+            for trigger, commands in make_image.rc_sections(script):
+                if not trigger.startswith("on "):
+                    continue
+                if any(properties.get(part.removeprefix("property:").split("=")[0]) != part.split("=")[1]
+                       for part in trigger.split() if part.startswith("property:")):
+                    continue
+                for command in commands:
+                    name, *words = command.split()
+                    if name == "setprop":
+                        properties[words[0]] = words[1]
+                    elif name == "wait_for_prop":
+                        if properties.get(words[0]) != words[1]:
+                            return command
+                    else:
+                        self.assertEqual(name, "start", command)
+                        becomes = {"dsa_data_template": template, "dsa_data_journal": journal}[words[0]]
+                        if becomes == "cannot start":
+                            continue
+                        ran.append(words[0])
+                        properties[f"init.svc.{words[0]}"] = "stopped"
+                        if words[0] == "dsa_data_template" and becomes == "ends" and asks:
+                            properties[make_image.DATA_JOURNAL_PROPERTY] = "1"
+            return ran
+
+        self.assertIn(asked, script)
+        # Nothing to replay, or a partition that vold has to put back first: the property is not set.
+        self.assertEqual(boot(script, "ends", "ends", False), ["dsa_data_template"])
+        # A journal to replay, by a program that ends well, one that dies, and one init cannot start.
+        for journal in ["ends", "dies"]:
+            self.assertEqual(boot(script, "ends", journal, True), ["dsa_data_template", "dsa_data_journal"])
+        self.assertEqual(boot(script, "ends", "cannot start", True), ["dsa_data_template"])
+        # Who looks at the partition is not there, or dies: nobody asked for the journal.
+        self.assertEqual(boot(script, "dies", "ends", True), ["dsa_data_template"])
+        self.assertEqual(boot(script, "cannot start", "ends", True), [])
+        # Without what the script says itself, each of them would hold the boot.
+        for service, case in [("dsa_data_template", ("cannot start", "ends", True)),
+                              ("dsa_data_journal", ("ends", "cannot start", True)),
+                              ("dsa_data_journal", ("ends", "ends", False))]:
+            unsaid = script.replace(f"    setprop init.svc.{service} stopped\n", "")
+            self.assertEqual(boot(unsaid, *case), f"wait_for_prop init.svc.{service} stopped")
+
+    def test_fr51_only_who_looked_at_the_partition_has_its_journal_replayed(self):
+        here = Path(__file__).parent
+        self.assertIn(make_image.DATA_JOURNAL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+        rules = [line for sd in (here / "sepolicy").glob("*.cil")
+                 for line in sd.read_text().splitlines() if not line.lstrip().startswith(";")]
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_data_journal_prop\s+\(\s*property_service\s+\(([^)]*)\)",
+                             "\n".join(rules))
+        self.assertEqual(setters, [("dsa_data_itable", "set")])
+        # The program and the script mean the same property.
+        source = (here.parent / "channeld/src/data_checkpoint.rs").read_text()
+        self.assertIn(f'JOURNAL_PROPERTY: &str = "{make_image.DATA_JOURNAL_PROPERTY}"', source)
+        # No other script starts it or sets the property.
+        for script in here.glob("*.rc"):
+            if script.name == "dsa-data-disk.rc":
+                continue
+            for _, commands in make_image.rc_sections(script.read_text()):
+                for command in commands:
+                    self.assertNotIn(command, ["start dsa_data_journal", "exec_start dsa_data_journal"], script.name)
+                    self.assertFalse(command.startswith(f"setprop {make_image.DATA_JOURNAL_PROPERTY}"), script.name)
 
     # The part of aconfigd.rc that each Android release runs at post-fs, and Android 17 at early-init too.
     FLAGS_16 = """\
@@ -10159,7 +10333,7 @@ on early-init
                 self.assertEqual(dict(sections)["on post-fs"], [
                     "mkdir /metadata/aconfig/boot 0775 root system",
                     "setprop init.svc.system_aconfigd_platform_init stopped", "start system_aconfigd_platform_init"])
-                # Android 17 has the flags there for the programs of early-init, which init goes on waiting for.
+                # What Android 17 runs at early-init has a test of its own.
                 self.assertEqual("on early-init" in dict(sections), android == "17")
                 self.assertEqual([s for s in sections if s[0] != "on post-fs"],
                                  [s for s in make_image.rc_sections(flags_rc) if s[0] != "on post-fs"])
@@ -10187,11 +10361,103 @@ on early-init
         self.assertFalse(make_image.flags_go_beside(""))
         self.assertEqual(make_image.with_flags_beside(other), other)
 
+    def test_nfr4_the_early_flags_are_there_before_the_first_service_starts(self):
+        first = "\non init\n    chmod 0660 /sys/power/state\n    start logd\n    start lmkd\n"
+        init = make_image.with_self_tests_beside(make_image.with_work_beside(self.WAITED_17 + first, True))
+        self.assertTrue(make_image.early_flags_go_beside(self.FLAGS_17, init))
+        flags = make_image.with_flags_beside(self.FLAGS_17, True)
+        self.assertEqual(make_image.with_flags_beside(flags, True), flags)
+        self.assertEqual(dict(make_image.rc_sections(flags))["on early-init"], [
+            "mkdir /metadata/aconfig/boot 0775 root system",
+            "setprop init.svc.early_system_aconfigd_platform_init stopped",
+            "start early_system_aconfigd_platform_init"])
+        waited = make_image.with_early_flags_waited(init)
+        self.assertEqual(make_image.with_early_flags_waited(waited), waited)
+        self.assertEqual(dict(make_image.rc_sections(waited))["on init"], [
+            "chmod 0660 /sys/power/state", "wait_for_prop init.svc.early_system_aconfigd_platform_init stopped",
+            "start logd", "start lmkd"])
+
+        def problems(init, flags):
+            files = {make_image.INIT_RC: init.encode(), make_image.FLAGS_RC: flags.encode()}
+            return make_image.work_beside_problems(list(files), files.__getitem__)
+
+        self.assertEqual(problems(waited, flags), [])
+        self.assertIn("without waiting", problems(init, flags)[0])
+        self.assertIn("in place", problems(init, make_image.with_flags_beside(self.FLAGS_17))[0])
+        self.assertIn("for ever", problems(waited, make_image.with_flags_beside(self.FLAGS_16))[0])
+        unsaid = flags.replace("    setprop init.svc.early_system_aconfigd_platform_init stopped\n", "")
+        self.assertIn("for ever", problems(waited, unsaid)[0])
+        # Android 16 runs none that early, and an init.rc that does not say where its first service starts is waited
+        # with as before.
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_16, init))
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_17, self.WAITED_17))
+        with self.assertRaises(ValueError):
+            make_image.with_early_flags_waited(self.WAITED_17)
+
+    # system/core's rootdir/init.zygote64.rc, the same in Android 16 and 17.
+    ZYGOTE64_RC = """\
+service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream 660 root system
+    socket usap_pool_primary stream 660 root system
+    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse
+    onrestart write /sys/power/state on
+    # NOTE: If the wakelock name here is changed, then also
+    # update it in SystemSuspend.cpp
+    onrestart write /sys/power/wake_lock zygote_kwl
+    onrestart restart audioserver
+    onrestart restart cameraserver
+    onrestart restart media
+    onrestart restart --only-if-running media.tuner
+    onrestart restart netd
+    onrestart restart wificond
+    task_profiles ProcessCapacityHigh MaxPerformance
+    critical window=${zygote.critical_window.minute:-off} target=zygote-fatal
+"""
+
+    def test_nfr4_the_command_line_chooses_the_script_of_the_zygotes(self):
+        init_rc = make_image.ZYGOTE_IMPORT + "\nimport /system/etc/init/hw/init.usb.rc\n"
+        chosen = make_image.with_zygotes_chosen(init_rc)
+        # Without the switch it is the published build's own script.
+        self.assertEqual(chosen, "import /system/etc/init/hw/init.${ro.boot.hardware.dsa_zygotes:-zygote64}.rc\n"
+                                 "import /system/etc/init/hw/init.usb.rc\n")
+        self.assertEqual(make_image.TWO_ZYGOTES_RC, "SYSTEM/etc/init/hw/init.dsa_zygotes.rc")
+        with self.assertRaisesRegex(ValueError, "zygote's script"):
+            make_image.with_zygotes_chosen("on boot\n")
+
+    def test_nfr4_two_zygotes_share_the_work_of_the_one(self):
+        one = dict(make_image.rc_sections(self.ZYGOTE64_RC))
+        two = dict(make_image.rc_sections(make_image.two_zygotes_rc(self.ZYGOTE64_RC)))
+        program = "/system/bin/app_process64 -Xzygote /system/bin --zygote"
+        system = f"service zygote {program} --start-system-server --socket-name=zygote_secondary --enable-lazy-preload"
+        apps = f"service zygote_secondary {program} --socket-name=zygote"
+        self.assertEqual(list(two), [system, apps])
+        # All of the one's own lines stay with the one that starts system_server, but its sockets.
+        lines, = one.values()
+        self.assertEqual([line for line in lines if line not in two[system]],
+                         ["socket zygote stream 660 root system", "socket usap_pool_primary stream 660 root system"])
+        self.assertEqual([line for line in two[system] if line not in lines],
+                         ["socket zygote_secondary stream 660 root system",
+                          "socket usap_pool_secondary stream 660 root system",
+                          "onrestart restart zygote_secondary"])
+        # An app asked for while its zygote still preloads waits: init listens before the zygote does.
+        self.assertIn("socket zygote stream+listen 660 root system", two[apps])
+        self.assertIn("socket usap_pool_primary stream 660 root system", two[apps])
+        for line in ("class main", "priority -20", "user root", "group root readproc reserved_disk"):
+            self.assertIn(line, two[apps])
+            self.assertIn(line, lines)
+        with self.assertRaisesRegex(ValueError, "not the known one"):
+            make_image.two_zygotes_rc(self.ZYGOTE64_RC.replace(" --start-system-server", ""))
+
     def test_nfr4_an_image_is_made_whose_flags_script_comes_before_init_rc_or_after(self):
         # A member that was copied into the new archive cannot be read from the old one any more, and what
         # init.rc waits for depends on the other script. The whole way from one archive to the other, therefore.
         for android, flags_rc, waited in [("16", self.FLAGS_16, self.WAITED_16), ("17", self.FLAGS_17, self.WAITED_17)]:
-            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC}
+            first = "\non init\n    start logd\n"
+            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC + first}
             for names in (list(scripts), list(reversed(scripts))):
                 with self.subTest(android=android, first=names[0]), tempfile.TemporaryDirectory() as tmp:
                     source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
@@ -10208,15 +10474,60 @@ on early-init
                     make_image.modify(source, modified, channeld=daemon)
                     with zipfile.ZipFile(modified) as archive:
                         self.assertEqual(archive.read(make_image.FLAGS_RC).decode(),
-                                         make_image.with_flags_beside(flags_rc))
+                                         make_image.with_flags_beside(flags_rc, android == "17"))
                         sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
                         late = next(commands for trigger, commands in sections if trigger == "on late-fs")
                         self.assertIn("wait_for_prop init.svc.system_aconfigd_platform_init stopped",
                                       late[:late.index("class_start early_hal")])
+                        self.assertEqual("wait_for_prop init.svc.early_system_aconfigd_platform_init stopped" in
+                                         [command for _, commands in sections for command in commands],
+                                         android == "17")
                         self.assertEqual(archive.read(make_image.DATA_DISK_RC),
                                          Path(make_image.__file__).with_name("dsa-data-disk.rc").read_bytes())
                         self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
                                       archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
+
+    def test_nfr4_init_runs_no_program_that_only_turns_off_a_demonstration_apex(self):
+        # As the base device's is: libbase's words around the one property and its value.
+        demo = b"\x7fELF\0libbase.so\0ro.boot.vendor.apex.com.google.cf.disabled\0none\0"
+        own = demo + b"ro.boot.vendor.apex.com.android.hardware.gnss\0"
+        self.assertTrue(make_image.only_turns_off_the_demo_apex(demo))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(own))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(b"\x7fELF"))
+
+        def early_init(program):
+            with tempfile.TemporaryDirectory() as tmp:
+                source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                    archive.writestr(make_image.INIT_RC, self.WAITED_17 + self.ANDROID_17_INIT_RC)
+                    if program is not None:
+                        archive.writestr(make_image.DEVICE_CONFIG, program)
+                make_image.modify(source, modified)
+                with zipfile.ZipFile(modified) as archive:
+                    sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
+            return [line for trigger, lines in sections if trigger == "on early-init" for line in lines]
+
+        without, kept = early_init(demo), early_init(own)
+        self.assertNotIn(make_image.DEVICE_CONFIG_RUN, without)
+        # Nothing else goes with it, and a program that says more runs where it did.
+        self.assertEqual([line for line in kept if line != make_image.DEVICE_CONFIG_RUN], without)
+        self.assertLess(kept.index(make_image.DEVICE_CONFIG_RUN), kept.index("exec_start apexd-bootstrap"))
+        self.assertIn(make_image.DEVICE_CONFIG_RUN, early_init(None))
+
+        def problems(program, init_rc):
+            files = {make_image.INIT_RC: init_rc.encode(), make_image.DEVICE_CONFIG: program}
+            return [p for p in make_image.work_beside_problems(set(files), files.__getitem__)
+                    if make_image.DEVICE_CONFIG in p]
+
+        self.assertEqual(len(problems(demo, self.ANDROID_17_INIT_RC)), 1)
+        self.assertEqual(problems(own, self.ANDROID_17_INIT_RC), [])
+        self.assertEqual(problems(demo, make_image.without_demo_config(self.ANDROID_17_INIT_RC)), [])
+        # The kernel command line turns the APEX off in its place.
+        for with_ours in (False, True):
+            words = make_image.kernel_cmdline("blkdevparts=x:1@0(misc)", hwcomposer=with_ours, camera=with_ours,
+                                              keymint=with_ours).split()
+            self.assertEqual(words.count("androidboot.vendor.apex.com.google.cf.disabled=none"), 1)
 
     def test_nfr5_no_code_of_a_module_runs_before_keymint_has_the_modules_hashes(self):
         # Android says why in init.rc: a module's code could interfere in the measurement of the modules.
@@ -10330,8 +10641,8 @@ on early-init
         disk = dict(sections)[f"{on} && property:ro.boot.dsa.widevine_image=disk"]
         self.assertIn(make_image.ADDONS_MOUNT.replace("/mnt/dsa-addons", "/mnt/vendor/dsa-widevine-disk"), disk)
         # Laid over /vendor/apex at early-init, with the vendor's own beneath it.
-        self.assertEqual([c for c in dict(sections)[on] if c.startswith("mount ")],
-                         [make_image.WIDEVINE_OVERLAY])
+        # The kernel mounts no erofs from a file in an overlay, so apexd is told first to use loop devices.
+        self.assertEqual(dict(sections)[on], [make_image.WIDEVINE_THROUGH_LOOPS, make_image.WIDEVINE_OVERLAY])
         self.assertTrue(on.startswith("on early-init "), on)
         # Every action waits for the host's word; nothing else mounts.
         for trigger, commands in sections:
@@ -10430,6 +10741,10 @@ on early-init
         before = dict(files, **{make_image.INIT_RC: self.ANDROID_17_INIT_RC.encode()})
         self.assertTrue(any("before apexd-bootstrap" in p
                             for p in make_image.widevine_problems(list(before), before.__getitem__)))
+        from_files = dict(files, **{make_image.INIT_RC: spliced.replace(
+            f"    {make_image.WIDEVINE_THROUGH_LOOPS}\n", "").encode()})
+        self.assertTrue(any("use loop devices" in p
+                            for p in make_image.widevine_problems(list(from_files), from_files.__getitem__)))
         # What dev.14 had: the fragment's actions at post-fs, after apexd-bootstrap.
         old = self.ANDROID_17_INIT_RC + "\n" + fragment.replace("on early-init", "on post-fs")
         late = dict(files, **{make_image.INIT_RC: old.encode()})
@@ -11131,6 +11446,7 @@ class FrameworkImageTests(unittest.TestCase):
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
                                                        "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
+                                                       "SYSTEM/lib64/libfs_mgr.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
             make_image.modify(self._source(root), modified, framework=payloads)
@@ -11164,7 +11480,7 @@ class FrameworkImageTests(unittest.TestCase):
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
             with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
-                                                    "SYSTEM/lib64/libcamera2ndk.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, SYSTEM/lib64/libfs_mgr.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
@@ -12936,7 +13252,7 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                 sections.insert(0, ("on post-fs-data", make_image.CACERTS_START))
             waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
             self.assertEqual(make_image.endless_waits(script.name, sections), [])
-        self.assertEqual(waits, 6)
+        self.assertEqual(waits, 5)
         for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
                      "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
                      "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:
