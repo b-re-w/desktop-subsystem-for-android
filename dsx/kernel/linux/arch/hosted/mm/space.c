@@ -52,6 +52,7 @@
 #include <asm/state.h>
 #include <asm/tlb.h>
 #include <asm/tlbflush.h>
+#include <asm/links.h>
 #include <asm/walks.h>
 #include <asm/touched.h>
 
@@ -131,6 +132,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.room_guest = 0;
 	mm->context.held = NULL;
 	mm->context.walks = NULL;
+	mm->context.links = NULL;
 	mm->context.passes = NULL;
 	mm->context.host_at = 0;
 	atomic_set(&mm->context.leaving, 0);
@@ -145,6 +147,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.own = HOSTED_STATE_FRONT;
 	atomic_set(&mm->context.callers, 0);
 	spin_lock_init(&mm->context.telling);
+	mm->context.away = false;
 #ifdef CONFIG_HOSTED_TOUCHED
 	mm->context.touched = NULL;
 #endif
@@ -431,6 +434,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
 	hosted_walks_end(mm);
+	hosted_links_end(mm);
 	hosted_leave_end(mm);
 	hosted_touched_end(mm);
 	hosted_program_end(mm);
@@ -737,16 +741,24 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 		return;
 	end = min(PAGE_ALIGN(end), TASK_SIZE);
 	while (address < end) {
-		pmd_t *pmd = hosted_pmd_of(mm, address, end, &next);
+		pmd_t *pmd;
 
+		/*
+		 * From before the way down to the table: one above that a thread of the process empties meanwhile may
+		 * be the table of another address as soon as nobody reads it (mm/tables.c).
+		 */
+		rcu_read_lock();
+		pmd = hosted_pmd_of(mm, address, end, &next);
 		if (pmd) {
 			next = pmd_addr_end(address, end);
 			spin_lock(&mm->context.lock);
 			run_table(&run, pmd, address, next, all);
 			spin_unlock(&mm->context.lock);
+			rcu_read_unlock();
 			address = next;
 			continue;
 		}
+		rcu_read_unlock();
 		run_absent(&run, address, (next - address) >> PAGE_SHIFT);
 		address = next;
 	}
@@ -844,6 +856,8 @@ static bool unused(pte_t pte)
 
 bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return pmd && unused(entry_of(pmd, address));
@@ -851,6 +865,8 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 
 bool hosted_page_none(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return !pmd || pte_none(entry_of(pmd, address));
@@ -873,6 +889,8 @@ bool hosted_page_none_now(struct mm_struct *mm, unsigned long address)
 /* Which page the process has at `address`, or 0 when it has none there. */
 unsigned long hosted_page_number(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 	pte_t entry = pmd ? entry_of(pmd, address) : __pte(0);
 
@@ -882,6 +900,8 @@ unsigned long hosted_page_number(struct mm_struct *mm, unsigned long address)
 #ifdef CONFIG_HOSTED_TEST_SPENT
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	return pmd ? entry_of(pmd, address) : __pte(0);
@@ -982,6 +1002,8 @@ bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address)
 
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
 {
+	/* No table is made another while this looks. */
+	guard(rcu)();
 	pmd_t *pmd = table_of(mm, address);
 
 	access |= HOSTED_ACCESS_READ;
@@ -1223,10 +1245,18 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 	return true;
 }
 
+/* The page of the file at `address`, if a program had it before. With the lock by which none is taken away. */
+static struct page *page_had(struct vm_area_struct *vma, unsigned long address)
+{
+	pgoff_t index = linear_page_index(vma, address);
+
+	return vma_is_dax(vma) ? hosted_file_page(vma->vm_file->f_mapping, index) : hosted_shown_page(vma, index);
+}
+
 /* Maps the page of the file at `address`, if a program had it before, where nothing is mapped. */
 static enum hosted_file_touch enter_cached(struct vm_area_struct *vma, unsigned long address)
 {
-	struct page *page = hosted_file_page(vma->vm_file->f_mapping, linear_page_index(vma, address));
+	struct page *page = page_had(vma, address);
 	struct vm_fault fault = { .vma = vma, .address = address };
 	vm_fault_t answer;
 
@@ -1257,10 +1287,48 @@ static unsigned long cached_down(struct vm_area_struct *vma, unsigned long at, u
 }
 
 /*
- * The pages of a system's libraries and programs are the host's own, and once a program had one the kernel knows
- * where it is without the file system: the next program's fault puts that into its tables, and into the queue of what
- * its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
+ * Whether the program uses the file from `low` to `high`, in one table, all over: it has a page of one in four of the
+ * pieces there that the host shows, or more. Then at most three times as much is mapped for nothing as is used.
+ */
+static bool goes_about(struct vm_area_struct *vma, unsigned long low, unsigned long high)
+{
+	unsigned int has = 0, shown = 0;
+	unsigned long at;
+
+	for (at = low; at < high; at = ALIGN(at + 1, AROUND)) {
+		has += !hosted_page_none(vma->vm_mm, at);
+		shown += page_had(vma, at) != NULL;
+	}
+	return has * 4 >= shown;
+}
+
+/* Maps all that some program had from `low` to `high`, and has the host told of each part without a gap. */
+static void enter_all(struct vm_area_struct *vma, unsigned long low, unsigned long high)
+{
+	unsigned long from, bytes = 0;
+
+	while (low < high) {
+		from = low;
+		low = cached_up(vma, from, high);
+		if (low > from)
+			sync(vma->vm_mm, from, low, HOSTED_SPENT_FAULT, false);
+		bytes += low - from;
+		/* No program had this piece. */
+		if (low < high)
+			low = ALIGN(low + 1, AROUND);
+	}
+	hosted_spent_further(bytes);
+}
+
+/*
+ * The pages of a system's libraries and programs are the host's own, as are those of the files that a distribution's
+ * user has (fs/pages.c). Once a program had one the kernel knows where it is without the file system: the next
+ * program's fault puts that into its tables, and into the queue of what its process is to attach. What it may do with the page is what the mapping says, as with any fault: the file was
  * asked for with the program's rights as it was mapped.
+ *
+ * A plain file's program that goes about in it has the rest of the 2 MiB with it, as each piece would be a way out of the
+ * compartment. That takes no memory: the table is there, and so is the piece. Not so for a system's files, whose pieces
+ * go when no program has a page of them: what is mapped for nothing would keep them.
  *
  * Whoever takes a page away from a file has the lock of its pages for that (file_leaves() in fs/pieces.c). A piece
  * that the file has a page of does not go, so nothing else has to be held.
@@ -1273,7 +1341,8 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	enum hosted_file_touch how;
 	struct page *page;
 
-	if (!vma->vm_file || !vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
+	if (!vma->vm_file ||
+	    (vma_is_dax(vma) ? !sb_rdonly(file_inode(vma->vm_file)->i_sb) : !hosted_shown_reads(vma)))
 		return HOSTED_FILE_NONE;
 	address &= PAGE_MASK;
 	if (userfaultfd_armed(vma) || !hosted_page_none(mm, address))
@@ -1281,7 +1350,7 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	mapping = vma->vm_file->f_mapping;
 	if (!filemap_invalidate_trylock_shared(mapping))
 		return HOSTED_FILE_REST;
-	page = hosted_file_page(mapping, linear_page_index(vma, address));
+	page = page_had(vma, address);
 	if (!page)
 		how = HOSTED_FILE_FIRST;
 	else if (!hosted_place_file(page_to_pfn(page) << PAGE_SHIFT, &name, &at) ||
@@ -1296,6 +1365,15 @@ enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned 
 	/* Without a gap, so that the host is told of nothing that is not there. */
 	high = cached_up(vma, address + PAGE_SIZE, end);
 	low = cached_down(vma, address, start);
+	if (!vma_is_dax(vma) && low == start && high == end) {
+		from = max(ALIGN_DOWN(address, TOGETHER), vma->vm_start);
+		to = min3(ALIGN_DOWN(address, TOGETHER) + TOGETHER, vma->vm_end,
+			  vma->vm_start + (vma_data_pages(vma) << PAGE_SHIFT));
+		if (goes_about(vma, from, to)) {
+			enter_all(vma, from, to);
+			goto out;
+		}
+	}
 	if (low == start && high == end) {
 		further(vma, address, &from, &to);
 		if (to > end)
@@ -1732,6 +1810,11 @@ void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long 
 	gather->number = ++mm->context.gathered;
 	list_add_tail(&gather->node, &mm->context.gathers);
 	spin_unlock(&mm->context.lock);
+}
+
+bool hosted_gathers(const struct mm_struct *mm)
+{
+	return current->thread.gather.mm == mm;
 }
 
 void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end)

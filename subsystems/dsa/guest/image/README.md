@@ -25,7 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
-| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the journal's replay, the inode tables), one after another beside the rest of the start |
+| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the inode tables of a clean one, the journal of one that was not unmounted), beside the rest of the start |
 | `dsa-watchlist.rc` | Puts the hashes of the image's own apps where Android's network watchlist service looks for them, in place of any older ones, so it does not read every app |
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
@@ -82,6 +82,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
   Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
   `check-image.py` refuses an image with a partition that does.
+- init does not run Android 17's `init_dev_config`, a program with which a device says before apexd's first
+  start which APEXes it takes. The base device's only turns off an APEX made to show that, and init waited
+  65 ms for it. The kernel command line turns the APEX off instead. A program that sets anything else is run.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs
@@ -356,13 +359,20 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   read how many clients each service has; this one does so only while a service that ends with its
   last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
   the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
-  and start each again when somebody asks for it; the ClearKey HAL is one more. `gatekeeperd`,
-  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec` and `dsa-codec2` run with the
-  screen in the same way: they start when the screen goes on. A service that somebody still holds
+  and start each again when somebody asks for it; the ClearKey HAL is one more. `mediaserver`,
+  `media.swcodec` and `dsa-codec2` run with the
+  screen in the same way: they start when the screen goes on. `gatekeeperd` starts when a credential is
+  checked, and the system server asks for it as the user is asked to confirm who they are. `cameraserver` and the camera HAL start
+  when somebody asks for the camera, and the system server asks for them as it opens an app that may
+  use one: an app with the camera permission, or the dialog that asks the user for it. A service that somebody still holds
   as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
   (`logcat -d -s servicemanager`).
+- The build's `libfs_mgr` looks at the start of `/data`'s partition before init asks vold to put back what an
+  update that was cut had changed. Without the marks of such an update there is nothing to put back, and
+  init does not run and wait for `vdc`. The init that loads it is the published one, so the build compares the
+  library with the published one's symbols.
 - The framework's `services.jar` starts Settings for a change of the battery's level only when the
   battery is charged, the one level its receiver does anything for.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the

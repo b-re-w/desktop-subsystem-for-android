@@ -499,7 +499,7 @@ bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *fro
 	struct pieces *pieces = piece_at(at, &number);
 
 	if (!pieces)
-		return false;
+		return hosted_shown_place(at, name, from);
 	/* As piece_show() has the host show it. */
 	*name = (unsigned long)pieces;
 	*from = (number << PIECE_SHIFT) + at % (1UL << PIECE_SHIFT);
@@ -908,6 +908,8 @@ unsigned long hosted_pieces_rest(void)
 	struct pieces *pieces;
 	void *entry;
 
+	/* First, as the records of their places are among those that go below. */
+	hosted_shown_rest();
 	mutex_lock(&coming_lock);
 	xa_for_each(&coming, id, pieces) {
 		xa_for_each(&pieces->shown, number, entry) {

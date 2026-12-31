@@ -4824,6 +4824,9 @@ static void data_trim(struct inode *inode, loff_t cut)
 	atomic_inc(&di->trims);
 	do {
 		filemap_invalidate_lock(inode->i_mapping);
+		/* The host cuts no file that it shows. One that a program has mapped is cut another time. */
+		if (!mapping_mapped(inode->i_mapping))
+			shown_let_go(&di->shown, inode->i_mapping, false);
 		mutex_lock(&di->host_lock);
 		host = data_host(inode, false);
 		if (host > 0 && data_cut_end(inode, host))
@@ -5060,6 +5063,7 @@ static int data_show_stats(struct seq_file *m, struct dentry *root)
 {
 	struct data_fs *fs = FS(root->d_sb);
 
+	seq_printf(m, "shown %lu stay %u ", shown_pieces_asked(), shown_pieces_stay());
 	seq_printf(m, "reads %ld ordered %ld waiting %ld straight %ld past %ld", atomic_long_read(&fs->reads),
 		   atomic_long_read(&fs->ordered), atomic_long_read(&fs->parts),
 		   atomic_long_read(&fs->straight), atomic_long_read(&fs->past));

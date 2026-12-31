@@ -7,7 +7,8 @@
  * reads them, has them in its memory, makes them longer and shorter, leaves holes in them and asks for
  * room, finds them by their handles and lays an overlayfs over them. What write() put into a file is in
  * the memory of whoever maps it at once, and the other way round. A file that is read in order in memory
- * comes in larger parts, and no other does.
+ * comes in larger parts, and no other does. The pages that a linker writes addresses into are there before it does
+ * (arch/hosted/mm/links.c), and it says how long that takes with a table that the kernel knows and without.
  *
  * Then it makes more files than the small ext4 has places for: that has to grow. In the end it unmounts it all,
  * mounts it again and finds everything as it was, and once more with a limit to what the files take. plain.sh
@@ -58,7 +59,8 @@ typedef unsigned int half;
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        MINCORE = 27, NANOSLEEP = 35, FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
-       SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
+       SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, CLOCK_GETTIME = 228,
+       CLONE = 56, WAIT = 61,
        UNLINKAT = 263, RING_SETUP = 425, RING_REGISTER = 427, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316, SYNCFS = 306 };
 
 /* struct stat */
@@ -95,7 +97,8 @@ __asm__(
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
-       NANOSLEEP = 101, FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
+       NANOSLEEP = 101, CLOCK_GETTIME = 113, CLONE = 220, WAIT = 260,
+       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MINCORE = 232, MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276, SYNCFS = 267, RING_SETUP = 425, RING_REGISTER = 427 };
 
@@ -282,6 +285,301 @@ static void unmount_it(void)
 	MUST(call(UMOUNT, (long)"/lower", 0, 0, 0, 0, 0));
 }
 
+/* -------- a program that a linker writes addresses into -------- */
+
+/* The first page has the headers and the tags, then come the tables, and then the pages that are written to. */
+#define LOADED 640L		/* pages of the part that is written to */
+#define TABLE PAGE
+#define TABLE_PAGES 16L
+#define PART (TABLE + TABLE_PAGES * PAGE)
+#define LOADED_LENGTH (PART + LOADED * PAGE)
+#define ENTRIES (TABLE_PAGES * PAGE / 24)
+
+struct entry {
+	word at, kind, value;
+};
+
+/* The table as it is made, and what each page is to have in the end: the numbers of its first words. */
+static struct entry table[ENTRIES] __attribute__((aligned(4096)));
+static unsigned char written[LOADED];
+
+static long micros(void)
+{
+	long time[2];
+
+	MUST(call(CLOCK_GETTIME, 1, (long)time, 0, 0, 0, 0));
+	return time[0] * 1000000 + time[1] / 1000;
+}
+
+/* What byte `at` of the file is where nobody wrote. */
+static char filled(long at)
+{
+	return (char)(at / PAGE * 7 + at % 61 + 1);
+}
+
+/*
+ * Makes a file such as a linker is given, with a table that writes to `count` of the pages, in no order that the
+ * pages have, a few times to each and now and then to one of before. With `packed` the table is one of words with
+ * bits (DT_RELR), and in the pages' order, as such are: with 2 it is named as Android's older libraries do. Without
+ * `known` its headers are none.
+ */
+static long make_loaded(const char *path, long count, int packed, int known)
+{
+	static word words[PAGE / 8] __attribute__((aligned(4096)));
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), at, entries = 0, page, state = 5;
+
+	memset(written, 0, sizeof(written));
+	memset(table, 0, sizeof(table));
+	for (at = 0; at < count; at++) {
+		if (packed) {
+			page = at * (LOADED / count);
+		} else {
+			/* Each once: a step that has no part in common with their number. */
+			state = (state + 267) % LOADED;
+			page = state;
+		}
+		written[page] = 1;
+		if (packed) {
+			word *to = (word *)table;
+
+			to[entries++] = (word)(PART + page * PAGE);
+			/* The second and the third word behind it. */
+			to[entries++] = 6UL << 1 | 1;
+			continue;
+		}
+		for (long turn = 0; turn < 3; turn++)
+			table[entries++] = (struct entry){ (word)(PART + page * PAGE + turn * 1000 / 8 * 8), 8,
+							   (word)(page + turn) };
+		if (at % 5 == 4)
+			table[entries++] = (struct entry){ (word)(PART + page * PAGE + 3000), 8, (word)page };
+	}
+	memset(words, 0, sizeof(words));
+	words[0] = known ? 0x00010102464c457fUL : 1;	/* the magic number, 64 bits, little endian, version 1 */
+	words[4] = 64;					/* e_phoff */
+	words[6] = 56UL << 48 | 64UL << 32;		/* e_phentsize behind e_flags and e_ehsize */
+	words[7] = 3;					/* e_phnum */
+	/* p_type and p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align */
+	words[8] = 4UL << 32 | 1;
+	words[12] = words[13] = PART;
+	words[14] = PAGE;
+	words[15] = 6UL << 32 | 1;
+	words[16] = words[17] = PART;
+	words[19] = words[20] = LOADED * PAGE;
+	words[21] = PAGE;
+	words[22] = 4UL << 32 | 2;
+	words[23] = words[24] = 1024;
+	words[26] = words[27] = 3 * 16;
+	/* Its tags. */
+	words[128] = packed == 2 ? 0x6fffe000 : packed ? 36 : 7;
+	words[129] = TABLE;
+	words[130] = packed == 2 ? 0x6fffe001 : packed ? 35 : 8;
+	words[131] = (word)entries * (packed ? 8 : 24);
+	GIVES(call(PWRITE, file, (long)words, PAGE, 0, 0, 0), PAGE);
+	GIVES(call(PWRITE, file, (long)table, sizeof(table), TABLE, 0, 0), sizeof(table));
+	for (page = PART / PAGE; page < LOADED_LENGTH / PAGE; page++) {
+		for (at = 0; at < PAGE; at++)
+			((char *)words)[at] = filled(page * PAGE + at);
+		GIVES(call(PWRITE, file, (long)words, PAGE, page * PAGE, 0, 0), PAGE);
+	}
+	return file;
+}
+
+/* How many pages of the part at `part` the program has of its own, and `beyond`, those that it did not write to. */
+static long copied_pages(long pagemap, const char *part, const unsigned char *wrote, long *beyond)
+{
+	static word entries[LOADED];
+	long page, sum = 0;
+
+	GIVES(call(PREAD, pagemap, (long)entries, sizeof(entries), (long)part / PAGE * 8, 0, 0), sizeof(entries));
+	*beyond = 0;
+	for (page = 0; page < LOADED; page++) {
+		/* There, and no page of a file. */
+		if (!(entries[page] >> 63) || entries[page] >> 61 & 1)
+			continue;
+		sum++;
+		*beyond += !wrote[page];
+	}
+	return sum;
+}
+
+/*
+ * Does what a linker does with the file: maps it, and goes through the table. How long the writes took. `early` is
+ * how many pages were the program's own at the most before it wrote there.
+ */
+static long loads(long file, long count, int packed, long *early)
+{
+	static unsigned char wrote[LOADED];
+	char *base = (char *)MUST(call(MMAP, 0, LOADED_LENGTH, 1, PRIVATE, file, 0));
+	long pagemap = MUST(open_file("/proc/self/pagemap", 0)), at, page, beyond, took, entries = 0;
+	volatile const word *tags = (volatile const word *)(base + 1024);
+	volatile const word *packs = (volatile const word *)(base + TABLE);
+	volatile const struct entry *plain = (volatile const struct entry *)(base + TABLE);
+	char *part = base + PART;
+
+	/* MAP_FIXED */
+	GIVES(call(MMAP, (long)part, LOADED * PAGE, 3, PRIVATE | 16, file, PART), (long)part);
+	entries = (long)tags[3] / (packed ? 8 : 24);
+	memset(wrote, 0, sizeof(wrote));
+	*early = 0;
+	took = -micros();
+	for (at = 0; at < entries; at++) {
+		if (!packed) {
+			*(volatile word *)(base + plain[at].at) = (word)base + plain[at].value;
+			wrote[(plain[at].at - PART) / PAGE] = 1;
+		} else if (packs[at] & 1) {
+			volatile word *to = (volatile word *)(base + packs[at - 1]) + 1;
+
+			to[1] += (word)base;
+			to[2] += (word)base;
+		} else {
+			*(volatile word *)(base + packs[at]) += (word)base;
+			wrote[(packs[at] - PART) / PAGE] = 1;
+		}
+		if (at != entries / 2)
+			continue;
+		took += micros();
+		copied_pages(pagemap, part, wrote, early);
+		took -= micros();
+	}
+	took += micros();
+	GIVES(copied_pages(pagemap, part, wrote, &beyond), count);
+	/* No page was copied that the table does not have. */
+	GIVES(beyond, 0);
+	for (at = 0; at < entries && !packed; at++)
+		CHECK(*(volatile word *)(base + plain[at].at) == (word)base + plain[at].value);
+	/* The rest of each page is the file's. */
+	for (page = 0; page < LOADED; page++) {
+		word is = 0;
+
+		for (at = 0; at < 8; at++)
+			is |= (word)(unsigned char)filled(PART + page * PAGE + at) << at * 8;
+		if (packed)
+			CHECK(*(volatile word *)(part + page * PAGE) == is + (written[page] ? (word)base : 0));
+		for (at = written[page] ? 3500 : 0; at < PAGE; at++)
+			CHECK(part[page * PAGE + at] == filled(PART + page * PAGE + at));
+	}
+	close_file(pagemap);
+	MUST(call(MUNMAP, (long)base, LOADED_LENGTH, 0, 0, 0, 0));
+	return took;
+}
+
+enum { ODD_LENGTH, LONGER_THAN_THE_FILE, ELSEWHERE, NO_BITS, PAST_THE_END, WILD_PLACES, WILD_PARTS, IN_ITSELF, WRONGS };
+
+/*
+ * nfr4_a_wrong_table_has_no_page_copied: what a file says of its table is wrong in one way, or the table has no end or
+ * leads out of the file. The program writes to 40 pages, finds there what it has to, and has no other copied.
+ */
+static void is_misled(unsigned int wrong)
+{
+	static unsigned char wrote[LOADED];
+	static word words[TABLE_PAGES * PAGE / 8] __attribute__((aligned(4096)));
+	const word full = TABLE_PAGES * PAGE, count = sizeof(words) / sizeof(*words);
+	word tags[6] = { 36, TABLE, 35, full, 0, 0 }, at, wild[2] = { 0x7ffffffffffff000UL, ~0UL };
+	long file = make_loaded("/data/loaded", 40, 1, 1), page, byte, beyond, pagemap;
+	char *base, *part;
+
+	if (wrong == ODD_LENGTH)
+		tags[3] = full - 3;
+	if (wrong == LONGER_THAN_THE_FILE)
+		tags[3] = 1UL << 27;
+	if (wrong == ELSEWHERE)
+		tags[1] = 0xfffffffffffff000UL;
+	if (wrong == IN_ITSELF)
+		tags[1] = PART;
+	if (wrong == NO_BITS || wrong == PAST_THE_END) {
+		for (at = 0; at < count; at++)
+			words[at] = wrong == NO_BITS ? 1 : ~0UL;
+		/* The page that is written to first, from which each word leads further away. */
+		if (wrong == PAST_THE_END)
+			words[0] = PART + (LOADED - 1) * PAGE;
+		GIVES(call(PWRITE, file, (long)words, sizeof(words), TABLE, 0, 0), sizeof(words));
+	}
+	if (wrong == WILD_PLACES) {
+		tags[0] = 7;
+		tags[2] = 8;
+		tags[3] = full / 24 * 24;
+		memset(table, 0, sizeof(table));
+		for (at = 0; at < ENTRIES; at++)
+			table[at] = (struct entry){ at ? ~0UL << 40 | at << 12 : PART + (LOADED - 1) * PAGE, 8, 0 };
+		GIVES(call(PWRITE, file, (long)table, sizeof(table), TABLE, 0, 0), sizeof(table));
+	}
+	GIVES(call(PWRITE, file, (long)tags, sizeof(tags), 1024, 0, 0), sizeof(tags));
+	/* p_vaddr and p_memsz of the second part: together more than there are addresses. */
+	if (wrong == WILD_PARTS) {
+		GIVES(call(PWRITE, file, (long)&wild[0], 8, 17 * 8, 0, 0), 8);
+		GIVES(call(PWRITE, file, (long)&wild[1], 8, 20 * 8, 0, 0), 8);
+	}
+	base = (char *)MUST(call(MMAP, 0, LOADED_LENGTH, 1, PRIVATE, file, 0));
+	part = base + PART;
+	GIVES(call(MMAP, (long)part, LOADED * PAGE, 3, PRIVATE | 16, file, PART), (long)part);
+	memset(wrote, 0, sizeof(wrote));
+	for (page = LOADED - 1; page > LOADED - 1 - 40 * 7; page -= 7) {
+		*(volatile word *)(part + page * PAGE + 8) = (word)page;
+		wrote[page] = 1;
+	}
+	pagemap = MUST(open_file("/proc/self/pagemap", 0));
+	GIVES(copied_pages(pagemap, part, wrote, &beyond), 40);
+	GIVES(beyond, 0);
+	for (page = 0; page < LOADED; page++)
+		for (byte = 0; byte < PAGE; byte++) {
+			if (wrote[page] && byte >= 8 && byte < 16)
+				continue;
+			CHECK(part[page * PAGE + byte] == filled(PART + page * PAGE + byte));
+		}
+	for (page = LOADED - 1; page > LOADED - 1 - 40 * 7; page -= 7)
+		CHECK(*(volatile word *)(part + page * PAGE + 8) == (word)page);
+	close_file(pagemap);
+	close_file(file);
+	MUST(call(MUNMAP, (long)base, LOADED_LENGTH, 0, 0, 0, 0));
+}
+
+/*
+ * nfr4_the_pages_that_a_linker_writes_come_before_it_writes_there: with a table that the kernel knows, pages are
+ * there before they are written, and none that is not written. A file without one has a page copied for each write.
+ * All of them are one file that is made anew and mapped where it was before, so what the kernel knew of the one there,
+ * also that it had no table, is not to be taken for what it is now. Each is loaded twice for that.
+ */
+static void is_loaded(void)
+{
+	static const long counts[] = { 12, 80, 320, LOADED };
+	unsigned int which;
+	long early, file, took[4];
+
+	MUST(call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0));
+	for (which = 0; which < sizeof(counts) / sizeof(*counts); which++) {
+		long count = counts[which], turn;
+
+		for (turn = 0; turn < 4; turn++) {
+			int packed = turn < 2 ? 0 : (int)turn - 1;
+
+			/* Without a table, with one, with a packed one, and with one that has Android's number. */
+			file = make_loaded("/data/loaded", count, packed, turn != 0);
+			for (int again = 0; again < 2; again++) {
+				took[turn] = loads(file, count, packed, &early);
+				if ((early > 0) == (turn > 0))
+					continue;
+				say_number("plain: pages that came early: ", early);
+				say_number(", of ", count);
+				say_number(", file ", turn);
+				say_number(", loaded before ", again);
+				say(" times\n");
+				CHECK(0);
+			}
+			close_file(file);
+		}
+		say_number("plain: a linker writes to ", count);
+		say_number(" pages of a file in ", took[0]);
+		say_number(" us where the kernel knows no table, in ", took[1]);
+		say_number(" us with one, in ", took[2]);
+		say_number(" us with a packed one, and in ", took[3]);
+		say(" us with Android's\n");
+	}
+	for (which = 0; which < WRONGS; which++)
+		is_misled(which);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/loaded", 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/proc", 0, 0, 0, 0, 0));
+}
+
 /* How many of the `pages` pages from `at` on the program has. */
 static long has_there(const char *at, long pages)
 {
@@ -410,6 +708,178 @@ static long told(const char *name)
 	for (at += (long)letters; at < length && text[at] >= '0' && text[at] <= '9'; at++)
 		value = value * 10 + text[at] - '0';
 	return value;
+}
+
+/* -------- programs that are started again and again -------- */
+
+/* As long as runc and containerd's shim are, in pieces of 64 KiB. */
+#define RUNC 176L
+#define SHIM 128L
+
+/*
+ * One start of the program at `path`, of `pieces` pieces: a process of its own that maps it, reads something in each
+ * piece, writes to 40 of the last pages, as such programs do, and ends. How long all of that took.
+ */
+static long starts(const char *path, long pieces, char letter)
+{
+	long took = -micros(), made, at, status = 0;
+
+	/* SIGCHLD */
+	made = MUST(call(CLONE, 17, 0, 0, 0, 0, 0));
+	if (!made) {
+		long file = MUST(open_file(path, 0));
+		/* To be read and run, but for the last five pieces, which it writes to. */
+		volatile char *code = (volatile char *)MUST(call(MMAP, 0, pieces * PIECE, 5, PRIVATE, file, 0));
+		volatile char *own = code + (pieces - 5) * PIECE;
+		int right = 1;
+
+		MUST(call(MMAP, (long)own, 5 * PIECE, 3, PRIVATE | 16, file, (pieces - 5) * PIECE));
+		for (at = 0; at < pieces; at++)
+			right &= code[at * PIECE + 77] == (char)(letter + at % 20);
+		for (at = 0; at < 40; at++)
+			own[at * 2 * PAGE] = 1;
+		for (;;)
+			call(EXIT_ALL, !right, 0, 0, 0, 0, 0);
+	}
+	GIVES(call(WAIT, made, (long)&status, 0, 0, 0, 0), made);
+	GIVES((int)status, 0);
+	return took + micros();
+}
+
+/* How many of the `pages` pages from `at` on, 512 at the most, are in the program's tables. */
+static long mapped_pages(const char *at, long pages)
+{
+	static word entries[512];
+	long file = MUST(open_file("/proc/self/pagemap", 0)), page, sum = 0;
+
+	CHECK(pages <= 512);
+	GIVES(call(PREAD, file, (long)entries, pages * 8, (long)at / PAGE * 8, 0, 0), pages * 8);
+	for (page = 0; page < pages; page++)
+		sum += entries[page] >> 63;
+	close_file(file);
+	return sum;
+}
+
+/*
+ * nfr4_a_program_that_goes_about_in_its_file_has_all_of_it: one that looks at a place or two of 2 MiB has the 64 KiB
+ * around each and no more. One that looks everywhere may have the rest of it at once, and finds its bytes there.
+ */
+static void goes_about(void)
+{
+	long file = MUST(open_file("/data/runc", 0)), turn, at;
+	char *whole = map(file, RUNC * PIECE, PRIVATE);
+	/* The first page of 2 MiB that are in one table. */
+	long first = (2 * MIB - ((long)whole & (2 * MIB - 1))) % (2 * MIB) / PAGE;
+	volatile char *part = whole + first * PAGE;
+
+#define HAS(page)	(part[(page) * PAGE + 9] == (char)('a' + (first + (page)) / 16 % 20))
+	CHECK(HAS(3 * 16));
+	CHECK(mapped_pages((char *)part, 512) <= 16);
+	CHECK(HAS(20 * 16));
+	CHECK(mapped_pages((char *)part, 512) <= 32);
+	for (turn = 0; turn < 32; turn++) {
+		CHECK(HAS((turn * 13 + 3) % 32 * 16));
+		if (turn == 9)
+			say_number("plain: a program looked at 10 of 32 pieces of a file, and has pages: ",
+				   mapped_pages((char *)part, 512));
+	}
+	say("\n");
+	for (at = 0; at < 512; at++)
+		CHECK(HAS(at));
+	CHECK(mapped_pages((char *)part, 512) == 512);
+#undef HAS
+	MUST(call(MUNMAP, (long)whole, RUNC * PIECE, 0, 0, 0, 0));
+	close_file(file);
+}
+
+static void make_program(const char *path, long pieces, char letter)
+{
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), at;
+
+	for (at = 0; at < pieces; at++)
+		put(file, at * PIECE, (char)(letter + at % 20), PIECE);
+	close_file(file);
+}
+
+/*
+ * nfr4_a_program_that_is_started_again_has_its_file_shown_once: docker run starts runc four times and the shim three,
+ * in this order. The host is asked for each piece of their files the first time and not again. What is changed of
+ * such a file meanwhile is what the next program has.
+ */
+static void starts_again(void)
+{
+	static const char order[] = "ssrrrsr";
+	long asked, round, at, took, first = 0, least = 0, file;
+	char *shown;
+
+	MUST(call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0));
+	make_program("/data/runc", RUNC, 'a');
+	make_program("/data/shim", SHIM, 'A');
+	asked = told("shown ");
+	for (round = 0; round < 6; round++) {
+		took = 0;
+		for (at = 0; order[at]; at++)
+			took += order[at] == 'r' ? starts("/data/runc", RUNC, 'a') : starts("/data/shim", SHIM, 'A');
+		if (!round)
+			first = took;
+		else if (round == 1 || took < least)
+			least = took;
+		GIVES(told("shown ") - asked, RUNC + SHIM);
+	}
+	say_number("plain: runc four times and the shim three, each a process of its own, in ", first);
+	say_number(" us the first time and in ", least);
+	say(" us after that\n");
+	goes_about();
+
+	/* A write is there for the next one, and so is an end that moved. */
+	file = MUST(open_file("/data/shim", READ_WRITE));
+	put(file, 3 * PIECE, '!', PIECE);
+	shown = map(file, 4 * PIECE, PRIVATE);
+	CHECK(shown[3 * PIECE + 5] == '!' && shown[5] == 'A');
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, file, PIECE + 10, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, file, 4 * PIECE, 0, 0, 0, 0));
+	shown = map(file, 4 * PIECE, PRIVATE);
+	CHECK(shown[PIECE + 9] == 'B' && !shown[PIECE + 10] && !shown[3 * PIECE + 5]);
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	/* One that is longer by a write has the new part shown too. */
+	put(file, 4 * PIECE, '?', PAGE);
+	shown = map(file, 5 * PIECE, PRIVATE);
+	CHECK(shown[4 * PIECE + 5] == '?');
+	MUST(call(MUNMAP, (long)shown, 5 * PIECE, 0, 0, 0, 0));
+	/* One that is written in memory, after it stayed. */
+	shown = map(file, 4 * PIECE, SHARED);
+	shown[2 * PIECE] = '#';
+	MUST(call(MUNMAP, (long)shown, 4 * PIECE, 0, 0, 0, 0));
+	GIVES(call(PREAD, file, (long)bytes, 1, 2 * PIECE, 0, 0), 1);
+	CHECK(bytes[0] == '#');
+	close_file(file);
+
+	/* Not more than 1024 pieces stay: the files that were used the longest ago go. */
+	CHECK(told(" stay ") >= RUNC);
+	file = MUST(open_file("/data/many", READ_WRITE | MADE | EMPTIED));
+	MUST(call(FTRUNCATE, file, 1000 * PIECE, 0, 0, 0, 0));
+	shown = map(file, 1000 * PIECE, PRIVATE);
+	for (at = 0; at < 1000; at++)
+		CHECK(!((volatile char *)shown)[at * PIECE]);
+	MUST(call(MUNMAP, (long)shown, 1000 * PIECE, 0, 0, 0, 0));
+	for (at = 0; told(" stay ") > 1024; at++) {
+		const long moment[2] = { 0, 10000000 };
+
+		CHECK(at < 1000);
+		call(NANOSLEEP, (long)moment, 0, 0, 0, 0, 0);
+	}
+	/* What went is shown again when it is used. */
+	asked = told("shown ");
+	starts("/data/runc", RUNC, 'a');
+	GIVES(told("shown ") - asked, RUNC);
+	/* A file that is no more is shown to nobody. */
+	close_file(file);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/many", 0, 0, 0, 0));
+	CHECK(told(" stay ") < 1000);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/runc", 0, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/shim", 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/proc", 0, 0, 0, 0, 0));
 }
 
 #define LARGE MIB
@@ -1157,6 +1627,8 @@ void begin(void)
 	check_large();
 	check_lent();
 	check_in_order();
+	is_loaded();
+	starts_again();
 	check_times();
 	check_holes();
 	check_room();
