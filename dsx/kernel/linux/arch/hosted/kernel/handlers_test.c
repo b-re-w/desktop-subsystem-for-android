@@ -17,6 +17,15 @@
 
 static DECLARE_COMPLETION(handlers_ready);
 
+/* kthread_stop() marks the thread as notified, which signal_pending() takes for a signal. No signal came by that. */
+static bool handlers_heard(void)
+{
+	if (!task_sigpending(current))
+		return false;
+	flush_signals(current);
+	return true;
+}
+
 static int handlers_wait(void *wants)
 {
 	bool heard = false;
@@ -26,13 +35,12 @@ static int handlers_wait(void *wants)
 	complete(&handlers_ready);
 	while (!kthread_should_stop()) {
 		set_current_state(TASK_INTERRUPTIBLE);
-		heard |= signal_pending(current);
-		flush_signals(current);
+		heard |= handlers_heard();
 		if (!kthread_should_stop())
 			schedule();
 		__set_current_state(TASK_RUNNING);
 	}
-	return heard || signal_pending(current);
+	return handlers_heard() || heard;
 }
 
 static int __init handlers_test(void)
@@ -50,7 +58,8 @@ static int __init handlers_test(void)
 	wake_up_process(wants);
 	wait_for_completion(&handlers_ready);
 	wait_for_completion(&handlers_ready);
-	own = plain->sighand == kthreadd_task->sighand && wants->sighand != plain->sighand;
+	own = plain->sighand == kthreadd_task->sighand && wants->sighand != plain->sighand &&
+	      plain->sighand->action[SIGUSR1 - 1].sa.sa_handler == SIG_IGN;
 	send_sig(SIGUSR1, plain, 1);
 	send_sig(SIGUSR1, wants, 1);
 	ignored = !kthread_stop(plain);
