@@ -3252,6 +3252,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # One that runs a file with a name goes by it, whoever started it, and who started it does not.
+          if ! grep -a "hosted_program_files: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a process does not go by the file it runs, or another one does" >&2
+            grep -a "hosted_program" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The host hears what each process is to the user, and which of the system's carry the sound.
           if ! grep -a "hosted_states: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host was told of a process as something it is not" >&2
