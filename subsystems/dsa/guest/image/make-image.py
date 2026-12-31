@@ -630,8 +630,14 @@ ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set
 # libraries look for it only while MEDIA_METRICS_PROPS does not say it is off, so without it they
 # wait for nothing.
 MEDIA_METRICS_SERVICE = ["SYSTEM/etc/init/mediametrics.rc", "SYSTEM/bin/mediametrics"]
+# prng_seeder: it reads /dev/hw_random, which in this guest is the host's random numbers, and hands
+# them on to each process's BoringSSL, which seeds itself with them. The kernel's own random numbers
+# grow from the same source (arch/hosted), and a BoringSSL that finds no such socket when it first
+# looks seeds itself from the kernel and from the processor for as long as its process runs. Nothing
+# else asks this program, and no init script names it but its own.
+PRNG_SEEDER = ["SYSTEM/etc/init/prng_seeder.rc", "SYSTEM/bin/prng_seeder"]
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
-                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE]
+                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE, *PRNG_SEEDER]
 
 # Programs of the published build that ran from every boot to its end and that nothing in the
 # guest or on the host uses, by the Android release whose build has them:
@@ -1358,21 +1364,20 @@ def old_vendor_problems(names, read):
     return problems
 
 
-def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
+def removed_apexes(hwcomposer=False, power=False, sensors=False,
                    camera=False, host_wifi=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
-    composer replaces them, its power and health HALs when DSA's replace them, its GNSS HAL
-    when DSA's replaces it, its sensors HAL when DSA's replaces it, its emulated cameras
+    composer replaces them, its power, health, thermal and GNSS
+    HALs when DSA's replace them, its sensors HAL when DSA's replaces it, its emulated cameras
     when DSA's camera HAL lends the host's, and the Wi-Fi HAL when Wi-Fi follows the host's."""
     return (REMOVED_APEXES + (CUTTLEFISH_COMPOSER_APEXES if hwcomposer else [])
-            + (CUTTLEFISH_POWER_APEXES if power else [])
-            + (CUTTLEFISH_GNSS_APEXES if gnss else [])
+            + (CUTTLEFISH_POWER_APEXES + CUTTLEFISH_GNSS_APEXES if power else [])
             + (CUTTLEFISH_SENSORS_APEXES if sensors else [])
             + (CUTTLEFISH_CAMERA_APEXES if camera else [])
             + (WIFI_HAL_APEXES if host_wifi else []))
 
 
-def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, camera=False, host_wifi=False):
+def removed(name, hwcomposer=False, power=False, sensors=False, camera=False, host_wifi=False):
     """Whether a target_files member belongs to an app, a HAL or a service the guest must not have."""
     return (
         name.startswith(OTHER_SLOT_FOLDER)
@@ -1385,18 +1390,16 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
             name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex")
-            for apex in removed_apexes(hwcomposer, power, gnss, sensors, camera, host_wifi)
+            for apex in removed_apexes(hwcomposer, power, sensors, camera, host_wifi)
         )
-        or (gnss and cuttlefish_gnss_file(name))
+        or (power and cuttlefish_gnss_file(name))
         or (sensors and cuttlefish_sensors_file(name))
     )
 
 
 def cuttlefish_gnss_file(name):
     """Whether a target_files member is part of a GNSS HAL installed as plain files (its
-    binary, init script or VINTF fragment), other than DSA's own."""
-    if name in GNSS_FILES:
-        return False
+    binary, init script or VINTF fragment). DSA's is in dsa-power."""
     return any(name.startswith(folder) and "gnss" in name[len(folder):].lower()
                for folder in CUTTLEFISH_GNSS_FOLDERS)
 
@@ -1549,9 +1552,8 @@ def vintf_instances(data):
 DSA_SERVED_INSTANCES = {
     "VENDOR/bin/dsa-channeld": ("aidl", "io.github.thisisthepy.dsa.channel", "IChannel", "default"),
     "VENDOR/bin/hw/dsa-hwcomposer": ("aidl", "android.hardware.graphics.composer3", "IComposer", "default"),
-    # It serves the health and thermal HALs too, which the same fragment declares.
+    # It serves the health, thermal and GNSS HALs too, which the same fragment declares.
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
-    "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
     # It serves the radio's config, messaging, modem, network and SIM interfaces, which the same
     # fragment declares (RADIO_INSTANCES).
     "VENDOR/bin/hw/dsa-radio": ("aidl", "android.hardware.radio.messaging", "IRadioMessaging", "slot1"),
@@ -4298,11 +4300,12 @@ CUTTLEFISH_COMPOSER_APEXES = [
     "com.android.hardware.graphics.composer.ranchu",
     "com.android.hardware.graphics.composer.drm_hwcomposer",
 ]
-# DSA's power, health and thermal HALs (subsystems/dsa/guest/power), which take the guest's power hints to
-# the host and give the guest the host's battery and the example's unchanging temperatures, and
+# DSA's power, health, thermal and GNSS HALs (subsystems/dsa/guest/power and gnss), which take the
+# guest's power hints to the host and give the guest the host's battery and location and the
+# example's unchanging temperatures, and
 # the Cuttlefish APEXes whose HALs they replace. Cuttlefish's power APEX also holds its power
 # statistics HAL, a mock the framework does not need. They are one program, in the vendor
-# policy's domain for the power HAL; power.cil makes it a server of the other two and lets it
+# policy's domain for the power HAL; power.cil makes it a server of the other three and lets it
 # reach dsa-channeld.
 #
 # The fingerprint HAL is built with them (subsystems/dsa/guest/power). Its one finger is the host's owner
@@ -4358,17 +4361,8 @@ def without_primary_audio_module(text):
     return PRIMARY_AUDIO_INCLUDE.sub("", text)
 
 
-# DSA's GNSS HAL (subsystems/dsa/guest/gnss), which gives the guest the host computer's location, and the
-# Cuttlefish GNSS HAL it replaces, whichever way the image carries it: an APEX, or a binary
-# with its init script and VINTF fragment. Two HALs would both claim IGnss/default. It runs in
-# the vendor policy's GNSS domain; gnss.cil lets it reach dsa-channeld.
-GNSS_DIR = REPO / "subsystems/dsa/guest/gnss"
-GNSS_FILES = {
-    "VENDOR/bin/hw/dsa-gnss": None,
-    "VENDOR/etc/init/dsa-gnss.rc": GNSS_DIR / "dsa-gnss.rc",
-    "VENDOR/etc/vintf/manifest/dsa-gnss.xml": GNSS_DIR / "dsa-gnss.xml",
-}
-GNSS_CONTEXT = "/vendor/bin/hw/dsa-gnss u:object_r:hal_gnss_default_exec:s0"
+# The Cuttlefish GNSS HAL that DSA's (in dsa-power) replaces, whichever way the image carries it: an
+# APEX, or a binary with its init script and VINTF fragment. Two HALs would both claim IGnss/default.
 CUTTLEFISH_GNSS_APEXES = [
     "com.google.cf.gnss",
     "com.android.hardware.gnss",
@@ -5737,6 +5731,9 @@ WIDEVINE_POINT = "/mnt/vendor/dsa-widevine"
 WIDEVINE_DISK_POINT = "/mnt/vendor/dsa-widevine-disk"
 VOLD_KEEPS_MOUNTS_UNDER = ("/mnt/vendor", "/mnt/product", "/mnt/installer", "/mnt/androidwritable")
 WIDEVINE_OVERLAY = f"mount overlay overlay /vendor/apex ro nodev noexec lowerdir={WIDEVINE_POINT}:/vendor/apex"
+# The kernel mounts no erofs from a file that an overlay shows, and with the module every file of
+# /vendor/apex is one. apexd then mounts the APEXes through loop devices, as it does without this.
+WIDEVINE_THROUGH_LOOPS = "setprop apexd.config.erofs_file_backed_mount false"
 # Where the module's image is mounted from: its file on the add-on disk, or its own partition in
 # the host's direct-mapped mode.
 WIDEVINE_IMAGES = {
@@ -5947,6 +5944,11 @@ WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "i
 SIGNING_FIRST = ("on post-fs-data", "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start odsign")
 SIGNING_FOLDERS = ["/data/system/environ", "/data/misc/odsign", "/data/misc/odrefresh",
                    "/data/misc/apexdata/com.android.art"]
+# The class path and ART's properties are made beside the modules' flag files and SDK versions, not after them.
+# derive_classpath reads the lists in the APEXes and the platform's version, and art_boot copies properties:
+# neither asks a flag, nor a module's SDK version. odsign needs all four, and is what waits for them.
+CLASS_PATH = "derive_classpath"
+ART_PROPERTIES = ["setprop init.svc.art_boot stopped", "start art_boot"]
 USER_STORAGE = "init_user0"
 SNAPSHOTS_START = ["setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde"]
 # odsign's key is used no more once this level is set, and the zygote is the first that must find it
@@ -5957,6 +5959,11 @@ SIGNING_ENDS = ["wait_for_prop odsign.key.done 1", "setprop keystore.boot_level 
 # need them after that is the keystore, which late-fs starts.
 FLAGS_RC = "SYSTEM/etc/init/aconfigd.rc"
 FLAGS_SERVICE = "system_aconfigd_platform_init"
+# Android 17's own run for them at early-init, and the first program that could ask for a flag after it: init.rc
+# starts the log before any other service. What early-init and init do until then is init's own work, and BoringSSL's
+# self tests, which ask for none.
+EARLY_FLAGS_SERVICE = "early_system_aconfigd_platform_init"
+FIRST_SERVICE = ("on init", "start logd")
 # What runs from an APEX that can be updated. None starts before the keystore gave KeyMint the hashes of the
 # modules: code of a module could otherwise say something else there of what the device runs.
 MODULE_HASH = "wait_for_prop keystore.module_hash.sent true"
@@ -5986,16 +5993,45 @@ def with_self_tests_beside(rc):
     return "\n".join(lines) + "\n"
 
 
-def with_flags_beside(flags_rc):
-    """The flags' script with init going on beside the program it waited for at post-fs. One that does not run it
-    there is returned as it is."""
+def early_flags_go_beside(flags_rc, init_rc):
+    """Whether init can go on beside the flags' program of early-init: it runs one there, and init.rc says where
+    the first service starts, which is where it has to be waited for."""
+    section, command = FIRST_SERVICE
+    return (any(trigger == "on early-init" and
+                {f"exec_start {EARLY_FLAGS_SERVICE}", f"start {EARLY_FLAGS_SERVICE}"} & set(commands)
+                for trigger, commands in rc_sections(flags_rc)) and
+            any(trigger == section and command in commands for trigger, commands in rc_sections(init_rc)))
+
+
+def with_early_flags_waited(init_rc):
+    """The system's init.rc with a wait for the flags' program of early-init right before the first service. One
+    that has it is returned as it is."""
+    wait = f"    wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    lines = init_rc.splitlines()
+    if wait in lines:
+        return init_rc
+    section = None
+    for at, line in enumerate(lines):
+        if line.startswith(("on ", "service ", "import ")):
+            section = line.strip()
+        elif (section, line.strip()) == FIRST_SERVICE:
+            lines.insert(at, wait)
+            return "\n".join(lines) + "\n"
+    raise ValueError(f'init.rc has no "{FIRST_SERVICE[1]}" to wait for the early flags before')
+
+
+def with_flags_beside(flags_rc, early=False):
+    """The flags' script with init going on beside the program it waited for at post-fs, and with `early` beside the
+    one it waited for at early-init. One that does not run them there is returned as it is."""
+    beside = {"on post-fs": FLAGS_SERVICE, **({"on early-init": EARLY_FLAGS_SERVICE} if early else {})}
     lines = []
     section = None
     for line in flags_rc.splitlines():
         if line.startswith(("on ", "service ", "import ")):
             section = line.strip()
-        if section == "on post-fs" and line.strip() == f"exec_start {FLAGS_SERVICE}":
-            lines += [f"    setprop init.svc.{FLAGS_SERVICE} stopped", f"    start {FLAGS_SERVICE}"]
+        service = beside.get(section)
+        if service and line.strip() == f"exec_start {service}":
+            lines += [f"    setprop init.svc.{service} stopped", f"    start {service}"]
         else:
             lines.append(line)
     return "\n".join(lines) + "\n"
@@ -6004,6 +6040,27 @@ def with_flags_beside(flags_rc):
 def flags_go_beside(flags_rc):
     """Whether [`with_flags_beside`] has init wait for the program later, so that init.rc has to."""
     return f"start {FLAGS_SERVICE}" in dict(rc_sections(with_flags_beside(flags_rc))).get("on post-fs", [])
+
+
+# Android 17 has a device's own program run before apexd's first start, to say which APEXes the device takes
+# (init_dev_config). The base device's does one thing, and to show how: it turns off an APEX that is there to be
+# turned off. init waited 65 ms for that. The kernel command line says the same, as it does of the other APEXes
+# (VENDOR_APEX_BOOTCONFIG), so init does not run a program that says nothing else.
+DEVICE_CONFIG = "VENDOR/bin/init_dev_config"
+DEVICE_CONFIG_RUN = "exec_start init_dev_config"
+DEMO_APEX_MODULE = "com.google.cf.disabled"
+DEMO_APEX_PROPERTY = f"ro.boot.vendor.apex.{DEMO_APEX_MODULE}"
+
+
+def only_turns_off_the_demo_apex(program):
+    """Whether the device's configuration program (its bytes) names the demonstration APEX's property and no
+    other. One that sets anything more has to run."""
+    return set(re.findall(rb"(?:ro|persist|sys|vendor|ctl|debug)\.[\w.]+", program)) == {DEMO_APEX_PROPERTY.encode()}
+
+
+def without_demo_config(init_rc):
+    """The system's init.rc with no wait for the device's configuration program."""
+    return "\n".join(line for line in init_rc.splitlines() if line.strip() != DEVICE_CONFIG_RUN) + "\n"
 
 
 def with_work_beside(init_rc, flags_beside=False):
@@ -6099,10 +6156,17 @@ def with_signing_first(lines, find):
     span = lines[begin:end + 1]
     snapshots = [line for line in span if line.strip() in SNAPSHOTS_START]
     span = [line for line in span if line not in snapshots]
+    ahead = [line for line in span if line.strip() in ART_PROPERTIES]
+    span = [line for line in span if line not in ahead]
+    made = next((i for i, line in enumerate(span) if line.strip() == f"exec_start {CLASS_PATH}"), None)
+    if made is None:
+        raise ValueError(f'init.rc does not run {CLASS_PATH} before "{last}"')
+    span[made] = f"    wait_for_prop init.svc.{CLASS_PATH} stopped"
+    ahead += [f"    setprop init.svc.{CLASS_PATH} stopped", f"    start {CLASS_PATH}"]
     lines[begin:end + 1] = snapshots
     while storage > 0 and (lines[storage - 1].strip() in waits or lines[storage - 1].lstrip().startswith("#")):
         storage -= 1
-    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + span
+    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + ahead + span
     return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
@@ -6176,16 +6240,24 @@ def work_beside_problems(names, read):
         for section, command, service, *_ in WORK_BESIDE:
             if command in commands.get(section, []):
                 problems.append(f"init.rc waits for {service} in place ({command})")
+        if DEVICE_CONFIG_RUN in commands.get("on early-init", []) and DEVICE_CONFIG in names and \
+                only_turns_off_the_demo_apex(read(DEVICE_CONFIG)):
+            problems.append(f"init.rc waits for {DEVICE_CONFIG}, which only turns off an APEX that the kernel "
+                            "command line turns off")
         problems += [p for service in {entry[2] for entry in WORK_BESIDE}
                      for p in endless_waits(INIT_RC, sections, service)]
         late, before = (commands.get(section, []) for section in ("on post-fs-data", f"on {BEFORE_ZYGOTE}"))
         if SIGNING_FIRST[2] in late and before[:2] != SIGNING_ENDS:
             problems.append("init.rc does not wait for odsign to be done with its key, and lock it, before the "
                             "zygote starts")
+        if f"exec_start {CLASS_PATH}" in late:
+            problems.append(f"init.rc waits for {CLASS_PATH} in place")
+        problems += endless_waits(INIT_RC, sections, CLASS_PATH)
         problems += module_code_problems(late)
         if FLAGS_RC in names:
-            problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
-                                       commands.get("on late-fs", []))
+            flags = read(FLAGS_RC).decode(errors="replace")
+            problems += flags_problems(rc_sections(flags), commands.get("on late-fs", []))
+            problems += early_flags_problems(flags, read(INIT_RC).decode(errors="replace"))
     return problems
 
 
@@ -6221,6 +6293,83 @@ def flags_problems(flags, late_fs):
     if not starts and wait in late_fs:
         problems.append(f"init.rc waits for {FLAGS_SERVICE}, which nothing starts, for ever")
     return problems
+
+
+def early_flags_problems(flags_rc, init_rc):
+    """What is wrong with how init waits for the flags' program of early-init."""
+    early = [command for trigger, commands in rc_sections(flags_rc) if trigger == "on early-init" for command in commands]
+    section, first = FIRST_SERVICE
+    init = [command for trigger, commands in rc_sections(init_rc) if trigger == section for command in commands]
+    ahead = init[:init.index(first)] if first in init else []
+    starts, wait = f"start {EARLY_FLAGS_SERVICE}", f"wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    problems = []
+    if f"exec_start {EARLY_FLAGS_SERVICE}" in early and early_flags_go_beside(flags_rc, init_rc):
+        problems.append(f"{FLAGS_RC} waits for {EARLY_FLAGS_SERVICE} in place")
+    if starts in early:
+        if f"setprop init.svc.{EARLY_FLAGS_SERVICE} stopped" not in early[:early.index(starts)]:
+            problems.append(f"{FLAGS_RC} does not say that {EARLY_FLAGS_SERVICE} is stopped before its start, so one "
+                            "init cannot start holds the boot for ever")
+        if wait not in ahead:
+            problems.append(f"init.rc starts its first service without waiting for {EARLY_FLAGS_SERVICE}, whose "
+                            "flags a service may read")
+    elif wait in init:
+        problems.append(f"init.rc waits for {EARLY_FLAGS_SERVICE}, which nothing starts, for ever")
+    return problems
+
+
+# For measuring: a start with two zygotes, androidboot.hardware.dsa_zygotes=dsa_zygotes on the kernel
+# command line. One forks system_server as soon as ART runs and preloads nothing for the apps; the
+# other preloads and starts the apps, as today's one does after its preload. init reads the script
+# of the zygotes by name, so one image makes both starts.
+ZYGOTE_RC = "SYSTEM/etc/init/hw/init.zygote64.rc"
+TWO_ZYGOTES_RC = "SYSTEM/etc/init/hw/init.dsa_zygotes.rc"
+ZYGOTE_IMPORT = "import /system/etc/init/hw/init.${ro.zygote}.rc"
+ZYGOTES_IMPORT = "import /system/etc/init/hw/init.${ro.boot.hardware.dsa_zygotes:-zygote64}.rc"
+
+
+def with_zygotes_chosen(init_rc):
+    """The system's init.rc with the script of the zygotes chosen by the kernel command line."""
+    lines = init_rc.splitlines()
+    if lines.count(ZYGOTE_IMPORT) != 1:
+        raise ValueError("init.rc does not import the zygote's script by its name")
+    lines[lines.index(ZYGOTE_IMPORT)] = ZYGOTES_IMPORT
+    return "\n".join(lines) + "\n"
+
+
+def two_zygotes_rc(rc):
+    """The published build's script of its one zygote, made one of two. The zygote that starts
+    system_server keeps the service's name and all it restarts, so a dead system_server still
+    ends it and starts everything again, the other zygote too. The other one has the socket that
+    apps are asked for on. init listens on it from the start: whoever asks before the zygote has
+    preloaded waits for it rather than being refused."""
+    text, line = [], ""
+    for line in rc.splitlines():
+        if line.startswith("service zygote "):
+            if not line.endswith(" --zygote --start-system-server --socket-name=zygote"):
+                raise ValueError(f"the zygote's service is not the known one: {line}")
+            other = line.replace(" --start-system-server", "", 1).replace("service zygote ", "service zygote_secondary ", 1)
+            line = line[:-len("zygote")] + "zygote_secondary --enable-lazy-preload"
+        line = line.replace("socket zygote stream ", "socket zygote_secondary stream ")
+        line = line.replace("socket usap_pool_primary ", "socket usap_pool_secondary ")
+        text.append(line)
+        if line.strip() == "onrestart restart audioserver":
+            text.append("    onrestart restart zygote_secondary")
+    made = "\n".join(text)
+    for part in ("--socket-name=zygote_secondary --enable-lazy-preload", "socket zygote_secondary stream 660",
+                 "socket usap_pool_secondary stream 660", "onrestart restart zygote_secondary"):
+        if part not in made:
+            raise ValueError(f"the zygote's service has no place for {part}")
+    return made + f"""
+
+{other}
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream+listen 660 root system
+    socket usap_pool_primary stream 660 root system
+    task_profiles ProcessCapacityHigh MaxPerformance
+"""
 
 
 def zygote_first_problems(names, read):
@@ -6297,6 +6446,10 @@ def widevine_problems(names, read):
         problems.append("init.rc does not lay the module's image over /vendor/apex in its early-init before "
                         f"apexd-bootstrap once the host says it is installed ({WIDEVINE_OVERLAY}), so apexd "
                         "never activates it and its HAL never registers")
+    if not any(WIDEVINE_THROUGH_LOOPS in commands[:commands.index(WIDEVINE_OVERLAY)]
+               for trigger, commands in early if trigger == WIDEVINE_TRIGGER and WIDEVINE_OVERLAY in commands):
+        problems.append("init.rc does not have apexd use loop devices before it lays the module's image over "
+                        f"/vendor/apex ({WIDEVINE_THROUGH_LOOPS}), so no vendor APEX can be mounted from there")
     for kind, image in WIDEVINE_IMAGES.items():
         trigger = f"{WIDEVINE_TRIGGER} && property:ro.boot.dsa.widevine_image={kind}"
         if not any(c.startswith(f"mount erofs {image} {WIDEVINE_POINT} ")
@@ -6615,7 +6768,7 @@ CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
 # /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
-# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# --data-template changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
 # label of its by-name link. A build whose vendor file_contexts already names the link keeps its
 # own line (a second one for the same path would conflict); one that has none gets this, since the
 # node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
@@ -6628,21 +6781,23 @@ CHANNEL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-channel.xml"
 VENDOR_SERVICE_CONTEXTS = "VENDOR/etc/selinux/vendor_service_contexts"
 CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0"
 # /data's disk made ready beside the start (dsa-data-disk.rc). What these programs do needs the order: the ext4 of a
-# wiped partition, the journal's replay, the inode tables, and only then the mount.
+# wiped partition or the inode tables of a clean one, the journal of any other, and only then the mount.
 DATA_DISK_RC = "SYSTEM/etc/init/dsa-data-disk.rc"
 DATA_DISK_SERVICES = {
-    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template",
-                  "service dsa_data_itable /vendor/bin/dsa-channeld --data-itable"],
+    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template"],
     DATA_DISK_RC: ["service dsa_data_journal /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata"],
 }
+# dsa-channeld --data-template sets this to 1 when /data was not unmounted cleanly, and never while the partition holds
+# what /data was before an update: vold has to put that back before anything else writes there (data_checkpoint.rs).
+DATA_JOURNAL_PROPERTY = "vendor.dsa.data_journal"
+DATA_JOURNAL_PROPERTY_CONTEXT = f"{DATA_JOURNAL_PROPERTY} u:object_r:dsa_data_journal_prop:s0 exact bool"
 DATA_DISK_SCRIPT = [
     # Not at early-init: the partition's node may not be there before init, which waits for ueventd.
     ("on init", ["setprop init.svc.dsa_data_template stopped", "start dsa_data_template"]),
-    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped",
-               "start dsa_data_journal"]),
-    ("on post-fs", ["wait_for_prop init.svc.dsa_data_journal stopped", "setprop init.svc.dsa_data_itable stopped",
-                    "start dsa_data_itable"]),
-    ("on late-fs", ["wait_for_prop init.svc.dsa_data_itable stopped"]),
+    # The property is read when init comes to post-fs, so the program that sets it has ended in fs.
+    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped"]),
+    (f"on post-fs && property:{DATA_JOURNAL_PROPERTY}=1", ["start dsa_data_journal"]),
+    ("on late-fs", ["wait_for_prop init.svc.dsa_data_journal stopped"]),
 ]
 # KeyMint's root key from the host: dsa-channeld --keymint-key, which dsa-channeld.rc defines,
 # writes it to a tmpfs folder that a system script makes and starts it for on init (as init:
@@ -7835,7 +7990,7 @@ AGENT_FS_CONFIG = [
 
 
 def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power=False, codec2=False,
-                                audio=False, gnss=False, sensors=False,
+                                audio=False, sensors=False,
                                 camera=False, keymint=False, bluetooth=False, radio=False):
     """Adds same_process_hal_file contexts for guest graphics libraries if not present, and
     opens the DRM cards to every graphics client.
@@ -7876,8 +8031,6 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
         entries.append((r"/vendor/bin/hw/dsa-codec2", CODEC2_CONTEXT))
     if audio:
         entries.append((r"/vendor/bin/hw/dsa-audio", AUDIO_CONTEXT))
-    if gnss:
-        entries.append((r"/vendor/bin/hw/dsa-gnss", GNSS_CONTEXT))
     if radio:
         entries.append((r"/vendor/bin/hw/dsa-radio", RADIO_CONTEXT))
     if bluetooth:
@@ -7942,7 +8095,8 @@ def update_vendor_property_contexts(text):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
                           **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS,
-                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
+                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT,
+                          DATA_JOURNAL_PROPERTY: DATA_JOURNAL_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -8005,7 +8159,7 @@ def add_filesystem_config(fs_config_text, rules):
 
 
 def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=False, power=False,
-                                    codec2=False, audio=False, gnss=False, sensors=False,
+                                    codec2=False, audio=False, sensors=False,
                                     camera=False, keymint=False, bluetooth=False, radio=False):
     """Adds filesystem configuration entries for the files DSA adds to vendor if not present."""
     lines = fs_config_text.splitlines()
@@ -8046,7 +8200,6 @@ def update_vendor_filesystem_config(fs_config_text, channeld=False, hwcomposer=F
              "vendor/etc/vintf/manifest/dsa-hwcomposer.xml 0 0 644 capabilities=0x0"),
         ]
     for name in ((list(POWER_FILES) if power else []) + (list(CODEC2_FILES) if codec2 else [])
-                 + (list(GNSS_FILES) if gnss else [])
                  + (list(RADIO_FILES) if radio else [])
                  + (list(BLUETOOTH_FILES) if bluetooth else [])
                  + (list(SENSORS_FILES) if sensors else [])
@@ -8076,7 +8229,6 @@ DATA_FILL_POLICY = HERE / "sepolicy/data-fill.cil"
 FILES_POLICY = HERE / "sepolicy/files.cil"
 TERMINAL_POLICY = HERE / "sepolicy/terminal.cil"
 POWER_POLICY = HERE / "sepolicy/power.cil"
-GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 RADIO_POLICY = HERE / "sepolicy/radio.cil"
 # The guest programs that reach dsa-channeld through the shared channel client
@@ -8088,10 +8240,9 @@ RADIO_POLICY = HERE / "sepolicy/radio.cil"
 CHANNEL_CALLBACK_HALS = [
     ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
     ("dsa-power", "hal_power_server", "power.cil",
-     "the host never hears the guest's power hints and the guest's battery never follows the host's power"),
+     "the host never hears the guest's power hints, and the guest's battery and location never follow the host's"),
     ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
      "an app's biometric prompt never hears the host's owner check"),
-    ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
     ("dsa-radio", "hal_telephony_server", "radio.cil", "a computer's SIM carries no messages"),
     ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
 ]
@@ -8494,7 +8645,7 @@ def data_disk_problems(names, read):
     """Returns what an image lacks for /data's disk to be ready, step by step, before /data is mounted."""
     if DATA_DISK_RC not in names:
         return [f"{DATA_DISK_RC} is missing, so a new /data is formatted as large as the host's volume and a journal "
-                "is not replayed before the inode tables are looked at"]
+                "that was not unmounted has all of it checked"]
     problems = []
     for name, services in DATA_DISK_SERVICES.items():
         sections = dict(rc_sections(read(name).decode(errors="replace"))) if name in names else {}
@@ -8505,8 +8656,8 @@ def data_disk_problems(names, read):
                 problems.append(f"{name} would run {service.split()[1]} at other times than {DATA_DISK_RC} says")
     sections = rc_sections(read(DATA_DISK_RC).decode(errors="replace"))
     if [section for section in sections if section[0].startswith("on ")] != DATA_DISK_SCRIPT:
-        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal, "
-                        "the inode tables, and the wait for them in late-fs")
+        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal "
+                        "when there is one to replay, and the wait for it in late-fs")
     problems += endless_waits(DATA_DISK_RC, sections)
     for name in names:
         # The scripts init reads: any other file by this name is nobody's.
@@ -8520,7 +8671,7 @@ def data_disk_problems(names, read):
                         "fstab.postinstall") and (trigger != "on late-fs" or name.startswith("SYSTEM/")):
                     problems.append(f"{name} mounts /data at \"{trigger}\", which may be before its disk is ready")
                 if name != DATA_DISK_RC and words[0] in ("start", "restart", "exec_start") and (
-                        words[-1] in ("dsa_data_template", "dsa_data_journal", "dsa_data_itable")):
+                        words[-1] in ("dsa_data_template", "dsa_data_journal")):
                     problems.append(f"{name} runs {words[-1]} at \"{trigger}\", beside what {DATA_DISK_RC} does")
     return problems
 
@@ -8832,7 +8983,7 @@ def recompile_precompiled_sepolicy(otatools, cil_map, vendor_version, genfs_vers
 
 def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=None, channeld=None,
            agent=None, hwcomposer=None, framework_overlay=None, folded_framework=None,
-           settings_overlay=None, power_hal=None, codec2=None, audio=None, gnss_hal=None, bluetooth_hal=None, radio_hal=None,
+           settings_overlay=None, power_hal=None, codec2=None, audio=None, bluetooth_hal=None, radio_hal=None,
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
            arch=None, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
@@ -8841,11 +8992,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     composer in place of Cuttlefish's when `hwcomposer` names one, the framework overlay
     when `framework_overlay` names its APK, framework-res with its static overlays in it, and
     without those, when `folded_framework` has both (fold_framework_overlays()), the Settings overlay when `settings_overlay`
-    names its APK, and DSA's power and health HALs in place of
+    names its APK, and DSA's power, health, thermal and GNSS HALs in place of
     Cuttlefish's when `power_hal` names the folder that holds dsa-power, and
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
-    and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
-    when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
+    and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
     Bluetooth features it brings back, when `bluetooth_hal` names it, and DSA's radio HAL, which
     lends the host's modem for text messages, when `radio_hal` names it, and DSA's sensors HAL in
     place of Cuttlefish's when `sensors`
@@ -8913,15 +9063,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     has_codec2 = codec2_payloads is not None
     audio_payload = Path(audio).read_bytes() if audio else None
     has_audio = audio_payload is not None
-    gnss_payloads = None
-    if gnss_hal is not None:
-        if channeld is None:
-            raise ValueError("the GNSS HAL reaches the host through dsa-channeld; give --channeld too")
-        gnss_payloads = {
-            name: Path(gnss_hal).read_bytes() if source is None else source.read_bytes()
-            for name, source in GNSS_FILES.items()
-        }
-    has_gnss = gnss_payloads is not None
     bluetooth_payloads = None
     if bluetooth_hal is not None:
         if channeld is None:
@@ -8962,7 +9103,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         graphics_payload, vulkan_payload, channeld_payload, agent_payload, hwcomposer_payload,
         overlay_payload, framework_res_payload, settings_overlay_payload, *design_payloads.values(),
         *(power_payloads or {}).values(), *(codec2_payloads or {}).values(),
-        audio_payload, *(gnss_payloads or {}).values(), *(bluetooth_payloads or {}).values(),
+        audio_payload, *(bluetooth_payloads or {}).values(),
         *(radio_payloads or {}).values(), *(sensors_payloads or {}).values(),
         *(camera_payloads or {}).values(), *(framework or {}).values(),
         *(default_apps_payloads or {}).values(),
@@ -8998,6 +9139,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
 
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED, allowZip64=True) as zout:
         names = set(zin.namelist())
+        presigned = presigned_apexes(zin.read(APEX_KEYS).decode()) if APEX_KEYS in names else set()
         # Where a translation package is bound (x86_64 only), and the folders the Google apps
         # are laid over that the build lacks: both added empty, with their file modes.
         reach = (arch or DEFAULT_ARCH) == "x86_64"
@@ -9010,6 +9152,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         widevine_hal = needs_widevine_hal_policy(
             zin.read(vendor_policy_name).decode(errors="replace") if vendor_policy_name in names else None)
         added_fs_config = {}
+        if ZYGOTE_RC in names:
+            added_fs_config[SYSTEM_FS_CONFIG] = [f"{fs_config_path(TWO_ZYGOTES_RC)} 0 0 644 capabilities=0x0"]
         if reach:
             for config, rules in ARM_TRANSLATION_REACH_FS_CONFIG.items():
                 added_fs_config.setdefault(config, []).extend(rules)
@@ -9091,9 +9235,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if has_audio:
                 # The audio module's socket to the host.
                 plat_patched += "\n" + AUDIO_POLICY.read_text()
-            if has_gnss:
-                # The GNSS HAL reaches the daemon.
-                plat_patched += "\n" + GNSS_POLICY.read_text()
             if has_radio:
                 # The radio HAL reaches the daemon.
                 plat_patched += "\n" + RADIO_POLICY.read_text()
@@ -9153,7 +9294,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 text = update_plat_file_contexts(text)
             if name == "VENDOR/etc/selinux/vendor_file_contexts":
                 text = update_vendor_file_contexts(text, channeld_payload is not None, has_hwcomposer,
-                                                   has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
+                                                   has_power, codec2=has_codec2, audio=has_audio, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
             file_contexts.append(text if text.endswith("\n") or not text else text + "\n")
         compiled_file_contexts = compile_file_contexts(otatools, "".join(file_contexts))
         # A new /data made small: the ext4 the guest lays on a wiped /data partition, made with
@@ -9169,7 +9310,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         # Every other variant of a module whose APEX goes: apexd would activate it instead.
         removed_variants = set(replaced_apex_variants(
             names, zin.read,
-            removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)))
+            removed_apexes(has_hwcomposer, has_power, has_sensors, has_camera, host_wifi)))
         removed_variant_stems = {apex_file_stem(name) for name in removed_variants}
         # What the published build compiled, for the apps the image keeps: compile_apps
         # compiles an app again once its dex no longer matches, and the checks hold the image
@@ -9177,10 +9318,14 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         # ZipInfo and points it into the new archive, so a member read from zin after it is
         # copied would be looked for at the wrong place.
         prebuilt = {apk: entry for apk, entry in prebuilt_oat(names, zin.read).items()
-                    if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
+                    if not removed(apk, has_hwcomposer, has_power, has_sensors, has_camera, host_wifi)
                     and cellular_app_member(apk) is None}
         # Read here for the same reason: init.rc is changed by it, and is copied after it.
         flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
+        early_flags = INIT_RC in names and early_flags_go_beside(flags_rc, zin.read(INIT_RC).decode())
+        demo_config = DEVICE_CONFIG in names and only_turns_off_the_demo_apex(zin.read(DEVICE_CONFIG))
+        if DEVICE_CONFIG in names and not demo_config:
+            print(f"{DEVICE_CONFIG} says more than the base device's did, so init runs it and waits for it")
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9199,7 +9344,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 continue
             if name == AOSP_XBIN_SU_BINARY and channeld_payload is not None:
                 continue
-            if (removed(name, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
+            if (removed(name, has_hwcomposer, has_power, has_sensors, has_camera, host_wifi)
                     or name in removed_variants
                     or (default_apps_payloads is not None and replaced_by_default_apps(name))):
                 if name.endswith((".apk", ".apex", ".capex")):
@@ -9315,7 +9460,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = b"".join(
                         line + b"\n" for line in data.splitlines()
                         if not any(f'name="{a}.apex"' in line.decode()
-                                   for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors,
+                                   for a in removed_apexes(has_hwcomposer, has_power, has_sensors,
                                                            has_camera, host_wifi)
                                    + sorted(removed_variant_stems))
                         and not OLD_VENDOR_APEX_KEY.search(line.decode())
@@ -9387,7 +9532,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                             text += f"{prefix}{HOSTED_FSTAB} 0 0 644 capabilities=0x0\n"
                     if name == "META/vendor_filesystem_config.txt":
                         text = update_vendor_filesystem_config(text, channeld_payload is not None, has_hwcomposer,
-                                                               has_power, codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
+                                                               has_power, codec2=has_codec2, audio=has_audio, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
                         if overlay_payload is not None:
                             text = add_filesystem_config(text, FRAMEWORK_OVERLAY_FS_CONFIG)
                         if settings_overlay_payload is not None:
@@ -9408,7 +9553,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name in ("VENDOR/etc/selinux/vendor_file_contexts", "META/vendor_file_contexts"):
                     data = update_vendor_file_contexts(data.decode(), channeld_payload is not None,
                                                        has_hwcomposer, has_power, codec2=has_codec2,
-                                                       audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio).encode()
+                                                       audio=has_audio, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio).encode()
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
                 elif name == VENDOR_SERVICE_CONTEXTS:
@@ -9424,20 +9569,26 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name == VENDOR_PROPERTY_CONTEXTS:
                     data = update_vendor_property_contexts(data.decode()).encode()
             if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex")):
-                data = with_ext4_payload(data, name, otatools, Path(dest).parent)
+                data = with_host_paged_payload(data, name, names, otatools, Path(dest).parent, presigned)
             if name == INIT_RC:
+                if demo_config:
+                    data = without_demo_config(data.decode()).encode()
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
                                         flags_go_beside(flags_rc))
+                if early_flags:
+                    data = with_early_flags_waited(data)
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
                     data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME)))
+                if ZYGOTE_RC in names:
+                    data = with_zygotes_chosen(data)
                 if channeld_payload is not None:
                     data = with_cacerts_early(with_boot_told_first(data))
                 data = data.encode()
             elif name == FLAGS_RC:
-                data = with_flags_beside(data.decode()).encode()
+                data = with_flags_beside(data.decode(), early_flags).encode()
             elif SELF_TEST_RC.match(name):
                 data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED
@@ -9481,6 +9632,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         for target, source_file in GAPPS_PROPS.items():
             zout.writestr(target, source_file.read_bytes())
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
+        if ZYGOTE_RC in names:
+            zout.writestr(TWO_ZYGOTES_RC, two_zygotes_rc(zin.read(ZYGOTE_RC).decode()))
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
         zout.writestr(DATA_RC, (HERE / "dsa-data.rc").read_bytes())
@@ -9524,9 +9677,6 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         if has_audio:
             zout.writestr(AUDIO_BINARY, audio_payload)
             zout.writestr(AUDIO_RC, (AUDIO_DIR / "dsa-audio.rc").read_bytes())
-        if has_gnss:
-            for name, payload in gnss_payloads.items():
-                zout.writestr(name, payload)
         if has_radio:
             for name, payload in radio_payloads.items():
                 zout.writestr(name, payload)
@@ -9578,7 +9728,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             replaced_vulkan_payload = True
         if "VENDOR/etc/selinux/vendor_file_contexts" not in names:
             contexts = update_vendor_file_contexts("", channeld_payload is not None, has_hwcomposer, has_power,
-                                                   codec2=has_codec2, audio=has_audio, gnss=has_gnss, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
+                                                   codec2=has_codec2, audio=has_audio, sensors=has_sensors, camera=has_camera, keymint=has_keymint, bluetooth=has_bluetooth, radio=has_radio)
             if widevine_hal:
                 contexts = with_widevine_file_contexts(contexts)
             zout.writestr("VENDOR/etc/selinux/vendor_file_contexts", contexts.encode())
@@ -11225,6 +11375,22 @@ APEX_REPACK_KEY = "external/avb/test/data/testkey_rsa4096.pem"
 APEX_REPACK_META = ["apex_manifest.pb", "apex_build_info.pb", "apex_manifest.json"]
 # The field of apex_build_info.pb (ApexBuildInfo) that names the payload's file system.
 APEX_PAYLOAD_FS_TYPE = 10
+# Its fields that name the labels and the owners of the payload's files.
+APEX_FILE_CONTEXTS = 2
+APEX_CANNED_FS_CONFIG = 3
+# Its fields that say how the files of an erofs are compressed.
+APEX_EROFS_COMPRESSOR = 11
+APEX_EROFS_COMPRESS_HINTS = 12
+APEX_EROFS_PCLUSTER_SIZE = 13
+# How an erofs keeps what a file holds: in blocks, in blocks with the last bytes beside the inode, or
+# in pieces that are blocks as well. The other ways are compressed.
+EROFS_FLAT_PLAIN = 0
+EROFS_FLAT_INLINE = 2
+EROFS_CHUNK_BASED = 4
+# The file apexd mounts once to see whether the kernel mounts an erofs from a file.
+APEXD_TRIES_MOUNT = "SYSTEM/etc/apexd/empty_erofs.img"
+# Which key each APEX is signed with.
+APEX_KEYS = "META/apexkeys.txt"
 
 
 def apex_tool_path(otatools):
@@ -11277,10 +11443,21 @@ def apex_payload_is_erofs(data):
             return int.from_bytes(payload.read(1028)[1024:], "little") == EROFS_MAGIC
 
 
-def build_info_for_ext4(info):
-    """An APEX's apex_build_info.pb that has apexer make the payload an ext4, which it also is
-    for an APEX that names no file system. Everything else in it stays as it is."""
-    out, at = b"", 0
+def build_info_for(info, filesystem):
+    """An APEX's apex_build_info.pb that has apexer make the payload a `filesystem`: an ext4, which
+    it also is for an APEX that names no file system, or an erofs whose files are not compressed.
+    Everything else in it stays as it is."""
+    replaced = {APEX_PAYLOAD_FS_TYPE}
+    added = bytes([APEX_PAYLOAD_FS_TYPE << 3 | 2, len(filesystem)]) + filesystem.encode()
+    if filesystem == "erofs":
+        replaced |= {APEX_EROFS_COMPRESSOR, APEX_EROFS_COMPRESS_HINTS, APEX_EROFS_PCLUSTER_SIZE}
+        added += bytes([APEX_EROFS_COMPRESSOR << 3 | 2, 4]) + b"none"
+    return b"".join(field for number, field in apex_build_info_fields(info) if number not in replaced) + added
+
+
+def apex_build_info_fields(info):
+    """The fields of an apex_build_info.pb in their order, each as (its number, its bytes)."""
+    fields, at = [], 0
     while at < len(info):
         start = at
         key, at = _varint(info, at)
@@ -11293,38 +11470,170 @@ def build_info_for_ext4(info):
             raise ValueError(f"apex_build_info.pb has a field of the unknown kind {key & 7}")
         if at > len(info):
             raise ValueError("apex_build_info.pb ends inside a field")
-        if key >> 3 != APEX_PAYLOAD_FS_TYPE:
-            out += info[start:at]
-    return out + bytes([APEX_PAYLOAD_FS_TYPE << 3 | 2, 4]) + b"ext4"
+        fields.append((key >> 3, info[start:at]))
+    return fields
 
 
-def with_ext4_payload(data, name, otatools, work):
-    """The APEX `data` with its payload packed as an ext4, as the other APEXes have theirs, when
-    it is an erofs (Android 17's virt APEX). apexer compresses an erofs, and the host has no
-    pages of what compressed files hold: the guest would keep what it reads of them in memory
-    beside the file itself."""
-    if not apex_payload_is_erofs(data):
+def erofs_files_without_host_pages(image):
+    """The files of the erofs `image` (its bytes) that the guest keeps in memory a second time:
+    those that are compressed, and those whose last bytes are beside the inode and not in a page of
+    their own. The kernel uses the host's pages only for a file that has whole pages of the image."""
+    block = 1 << image[1024 + 12]
+    root, = struct.unpack_from("<H", image, 1024 + 14)
+    meta, = struct.unpack_from("<I", image, 1024 + 40)
+
+    def inode(nid):
+        at = meta * block + nid * 32
+        form, xattrs, mode = struct.unpack_from("<HHH", image, at)
+        size, = struct.unpack_from("<Q" if form & 1 else "<I", image, at + 8)
+        first, = struct.unpack_from("<I", image, at + 16)
+        # What is kept beside the inode follows it and its extended attributes.
+        beside = at + (64 if form & 1 else 32) + (12 + (xattrs - 1) * 4 if xattrs else 0)
+        return form >> 1 & 7, mode, size, first, beside
+
+    found, seen, folders = [], set(), [("", root)]
+    while folders:
+        path, nid = folders.pop()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        layout, _, size, first, beside = inode(nid)
+        if layout not in (EROFS_FLAT_PLAIN, EROFS_FLAT_INLINE):
+            raise ValueError(f"the folder /{path} of an erofs is kept in the unknown way {layout}")
+        for start in range(0, size, block):
+            length = min(block, size - start)
+            last_beside = layout == EROFS_FLAT_INLINE and start + length == size and length < block
+            at = beside if last_beside else first * block + start
+            entries = image[at:at + length]
+            count = struct.unpack_from("<H", entries, 8)[0] // 12
+            names = [struct.unpack_from("<QHB", entries, i * 12) for i in range(count)]
+            for i, (child, offset, _) in enumerate(names):
+                end = names[i + 1][1] if i + 1 < count else length
+                name = entries[offset:end].split(b"\0", 1)[0].decode()
+                if name in (".", ".."):
+                    continue
+                child_layout, mode, *_ = inode(child)
+                if stat.S_ISDIR(mode):
+                    folders.append((f"{path}{name}/", child))
+                elif stat.S_ISREG(mode) and child_layout not in (EROFS_FLAT_PLAIN, EROFS_CHUNK_BASED):
+                    found.append(path + name)
+    return sorted(found)
+
+
+def apex_mounted_from_its_file(name, names):
+    """Whether Android mounts the APEX `name` of an image that holds `names` from its file, without
+    a loop device. apexd does so for an erofs in an APEX that is on a partition as it is, from
+    Android 17 on, whose image has a file for apexd to try it with. One that is compressed is
+    unpacked into /data and checked by a disk of its own."""
+    return APEXD_TRIES_MOUNT in names and name.endswith(".apex")
+
+
+def presigned_apexes(apexkeys):
+    """The file names of the APEXes that keep the signature they come with, in the text of
+    META/apexkeys.txt. Signing leaves them as they are, so nothing in them may change."""
+    fields = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in apexkeys.splitlines()]
+    return {apex["name"] for apex in fields if apex.get("private_key") == "PRESIGNED"}
+
+
+def apex_names_its_files(data):
+    """Whether apexer can pack the payload of an APEX again: whether its build information has the
+    owners and the labels of its files."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as apex:
+        if not {"apex_payload.img", "apex_build_info.pb", "apex_manifest.pb"} <= set(apex.namelist()):
+            return False
+        numbers = {number for number, _ in apex_build_info_fields(apex.read("apex_build_info.pb"))}
+    return {APEX_FILE_CONTEXTS, APEX_CANNED_FS_CONFIG} <= numbers
+
+
+def apex_erofs_files_without_host_pages(data):
+    """erofs_files_without_host_pages() of the payload of the APEX `data`."""
+    with zipfile.ZipFile(io.BytesIO(data)) as apex:
+        return erofs_files_without_host_pages(apex.read("apex_payload.img"))
+
+
+def with_host_paged_payload(data, name, names, otatools, work, presigned=()):
+    """The APEX `data` with its payload packed as the file system that costs the guest the least
+    memory in an image that holds `names`.
+
+    Where Android mounts an erofs from the APEX's file (apex_mounted_from_its_file()), an erofs with
+    each file in pages of its own: the mount needs no loop device, whose disk and queue the kernel
+    keeps in memory for as long as the APEX is mounted. Everywhere else an ext4, which is what an
+    APEX has unless it says otherwise (Android 17's virt APEX is an erofs). apexer compresses an
+    erofs, and the host has no pages of what compressed files hold: the guest would keep what it
+    reads of them in memory beside the file itself. One of `presigned` (presigned_apexes()) stays as
+    it is."""
+    if name.rsplit("/", 1)[-1] in presigned:
+        return data
+    erofs = apex_payload_is_erofs(data)
+    if apex_mounted_from_its_file(name, names) and apex_names_its_files(data):
+        if erofs and not apex_erofs_files_without_host_pages(data):
+            return data
+        filesystem = "erofs"
+    elif erofs:
+        filesystem = "ext4"
+    else:
         return data
     if otatools is None:
-        print(f"not packing {name} as an ext4: there is no otatools to do it", flush=True)
+        print(f"not packing {name} as an {filesystem}: there is no otatools to do it", flush=True)
         return data
-    print(f"packing the payload of {name} as an ext4", flush=True)
-    return edit_apex_apks(data, name, lambda apk, _: apk, otatools, work, ext4=True)
+    print(f"packing the payload of {name} as an {filesystem}", flush=True)
+    return edit_apex_apks(data, name, lambda apk, _: apk, otatools, work, filesystem=filesystem)
 
 
-def erofs_payload_problems(signed):
-    """The APEXes of a signed target_files whose payload is still an erofs."""
+def payload_problems(signed):
+    """The APEXes of a signed target_files whose payload costs the guest memory it need not:
+    with_host_paged_payload() says which payload each has."""
+    problems = []
     with zipfile.ZipFile(signed) as z:
-        return [f"the payload of {name} is an erofs, whose files the guest keeps in memory a second time"
-                for name in sorted(z.namelist())
-                if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex"))
-                and apex_payload_is_erofs(z.read(name))]
+        names = set(z.namelist())
+        presigned = presigned_apexes(z.read(APEX_KEYS).decode()) if APEX_KEYS in names else set()
+        for name in sorted(names):
+            if name.split("/", 1)[0] not in PARTITION_DIRS or not name.endswith((".apex", ".capex")):
+                continue
+            data = z.read(name)
+            erofs = apex_payload_is_erofs(data)
+            if apex_mounted_from_its_file(name, names) and apex_names_its_files(data):
+                if not erofs and name.rsplit("/", 1)[-1] in presigned:
+                    continue
+                if not erofs:
+                    problems.append(f"the payload of {name} is not an erofs, so the guest keeps a loop device for it")
+                    continue
+                twice = apex_erofs_files_without_host_pages(data)
+                if twice:
+                    problems.append(f"the guest keeps {len(twice)} files of the payload of {name} in memory a "
+                                    f"second time, {twice[0]} among them")
+            elif erofs:
+                problems.append(f"the payload of {name} is an erofs, whose files the guest keeps in memory a second time")
+    return problems
 
 
-def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
+# apexer has no option for mkfs.erofs to keep the last bytes of a file in a page and not beside its
+# inode, so the otatools' mkfs.erofs gets it here, for an APEX's payload alone: the partition images
+# are made as the build says.
+MKFS_EROFS_FOR_APEXES = """#!/bin/sh
+# Every file of an APEX's payload in pages of its own, which the host then shares with the guest.
+case " $* " in
+*"/apex_payload.img "*) set -- -Enoinline_data "$@" ;;
+esac
+exec "$(dirname "$0")/mkfs.erofs.real" "$@"
+"""
+
+
+def give_apexes_whole_pages(otatools):
+    """Puts MKFS_EROFS_FOR_APEXES in front of the mkfs.erofs of `otatools`, which both this script
+    and signing pack an APEX with."""
+    tool = Path(otatools) / "bin/mkfs.erofs"
+    tool.rename(tool.with_name("mkfs.erofs.real"))
+    tool.write_text(MKFS_EROFS_FOR_APEXES, encoding="utf-8", newline="\n")
+    tool.chmod(0o755)
+
+
+def edit_apex_apks(data, name, edit, otatools, work, filesystem=None):
     """An APEX (or a compressed APEX), `data`, with each APK in its payload replaced by
-    edit(apk, its name), packed again by repack_apex. Returns `data` when no APK changed and `ext4`
-    is not asked for."""
+    edit(apk, its name), packed again by repack_apex. Returns `data` when no APK changed and no
+    `filesystem` is asked for."""
     def change(payload):
         changed = False
         for apk in sorted(payload.rglob("*.apk")):
@@ -11335,7 +11644,7 @@ def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
                 changed = True
         return changed
 
-    return repack_apex(data, name, change, otatools, work, ext4)
+    return repack_apex(data, name, change, otatools, work, filesystem)
 
 
 def edit_apex_jars(data, name, jars, otatools, work):
@@ -11361,18 +11670,18 @@ def edit_apex_jars(data, name, jars, otatools, work):
     return repack_apex(data, name, change, otatools, work)
 
 
-def repack_apex(data, name, change, otatools, work, ext4=False):
+def repack_apex(data, name, change, otatools, work, filesystem=None):
     """An APEX (or a compressed APEX), `data`, with its payload changed by change(its folder),
     which says whether it changed anything, packed again as sign_target_files_apks packs one: the
     payload image by apexer with the APEX's own manifest and build information, put back in the
     APEX, and compressed again when it was. Signing then signs the apps in it, the payload and the
-    container with the image's keys, as for every APEX. With `ext4` the payload becomes an ext4.
-    Returns `data` when nothing changed and `ext4` is not asked for."""
+    container with the image's keys, as for every APEX. With `filesystem` the payload
+    becomes one of that kind. Returns `data` when nothing changed and none is asked for."""
     otatools = Path(otatools).resolve()
     env = dict(os.environ, PATH=apex_tool_path(otatools))
     folder = Path(work).resolve() / f"apex-{Path(name).stem}"
     apex, payload = apex_payload(data, name, otatools, folder, env)
-    if not change(payload) and not ext4:
+    if not change(payload) and not filesystem:
         shutil.rmtree(folder, ignore_errors=True)
         return data
     meta = folder / "meta"
@@ -11382,8 +11691,8 @@ def repack_apex(data, name, change, otatools, work, ext4=False):
             if member in z.namelist():
                 (meta / member).write_bytes(z.read(member))
     build_info = meta / "apex_build_info.pb"
-    if ext4:
-        build_info.write_bytes(build_info_for_ext4(build_info.read_bytes()))
+    if filesystem:
+        build_info.write_bytes(build_info_for(build_info.read_bytes(), filesystem))
     # apexer writes the manifest into the payload itself, as signing's repack does.
     for leftover in ("apex_manifest.pb", "apex_manifest.json"):
         (payload / leftover).unlink(missing_ok=True)
@@ -12244,6 +12553,8 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, camera=False, keymint=Fa
     if keymint:
         # apexd activates none of a module's APEXes whose selection is "none".
         apexes = {**apexes, KEYMINT_APEX_MODULE: "none"}
+    # What the base device's configuration program would say (DEVICE_CONFIG).
+    apexes = {**apexes, DEMO_APEX_MODULE: "none"}
     return " ".join([
         # No audit=1, as on Android devices: SELinux denials reach logd's auditd without it.
         # With it, the kernel also audited every iptables change and BPF program load with
@@ -12318,12 +12629,9 @@ def main():
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")
     parser.add_argument("--power-hal", type=Path,
-                        help="a folder holding DSA's power and health HALs (dsa-power) built "
-                             "for the guest; they replace Cuttlefish's, take the guest's power hints to "
-                             "the host and give the guest the host's battery")
-    parser.add_argument("--gnss-hal", type=Path,
-                        help="DSA's GNSS HAL (dsa-gnss) built for the guest; it replaces Cuttlefish's "
-                             "and gives the guest the host computer's location")
+                        help="a folder holding DSA's power, health, thermal and GNSS HALs (dsa-power) "
+                             "built for the guest; they replace Cuttlefish's, take the guest's power hints "
+                             "to the host and give the guest the host's battery and location")
     parser.add_argument("--radio-hal", type=Path,
                         help="DSA's radio HAL (dsa-radio) built for the guest; it lends the text messages "
                              "of the host computer's modem to Android, in a boot the host gives a SIM")
@@ -12401,6 +12709,7 @@ def main():
         z.extractall(otatools)
     for f in (otatools / "bin").iterdir():
         f.chmod(0o755)
+    give_apexes_whole_pages(otatools)
     # The tools unpack gigabytes into their temporary folder; keep it inside the work folder.
     temp = work / "tmp"
     temp.mkdir()
@@ -12450,7 +12759,7 @@ def main():
            otatools=otatools, channeld=args.channeld, agent=args.agent, hwcomposer=args.hwcomposer,
            framework_overlay=framework_overlay, folded_framework=folded_framework,
            settings_overlay=settings_overlay, power_hal=args.power_hal,
-           codec2=args.codec2, audio=args.audio, gnss_hal=args.gnss_hal, bluetooth_hal=args.bluetooth_hal,
+           codec2=args.codec2, audio=args.audio, bluetooth_hal=args.bluetooth_hal,
            radio_hal=args.radio_hal,
            sensors=args.sensors, camera=args.camera, arm_translation=args.arm_translation,
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
@@ -12471,7 +12780,7 @@ def main():
     # Nothing boots the arm64 image before a release, so a file for the wrong processor has to
     # stop the image here.
     problems += processor_problems(signed, args.arch, otatools, work, env)
-    problems += erofs_payload_problems(signed)
+    problems += payload_problems(signed)
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,

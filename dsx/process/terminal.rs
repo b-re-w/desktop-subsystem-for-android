@@ -3,7 +3,8 @@
 //!
 //! What every subsystem and every host shares lives here; a subsystem adds only what its guest
 //! is (who the shell runs as, how its messages cross to the guest), and a host only where its
-//! terminal program finds the profiles (`terminal.mingw.rs`, `terminal.macos.rs`).
+//! terminal program finds the profiles (`terminal.mingw.rs`, `terminal.macos.rs`,
+//! `terminal.linux.rs`).
 //!
 //! - What a shell is: [`ShellSpec`] says what it runs, with a terminal of its own or on pipes.
 //!   Each has a connection to its guest of its own, which the subsystem makes: a shell whose
@@ -26,6 +27,9 @@ use crate::session::SessionState;
 pub mod host;
 #[cfg(target_os = "macos")]
 #[path = "terminal.macos.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "terminal.linux.rs"]
 pub mod host;
 
 /// The exit code of a shell that could not start or lost its guest, as a shell reports a
@@ -143,6 +147,17 @@ pub struct TerminalProfile {
     pub command: Vec<String>,
     pub icon: String,
     pub starting_folder: String,
+    pub look: Look,
+}
+
+/// How a terminal program shows a profile, beyond its name and picture. All of it is JSON of the caller's,
+/// who knows where it is from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    /// More of the profile's settings: the name of each and its value.
+    pub settings: Vec<(String, String)>,
+    /// Colour schemes that the settings name, an object each.
+    pub schemes: Vec<String>,
 }
 
 /// A profile named by the guest's operating system with its version (`label`) and then the
@@ -168,6 +183,7 @@ pub fn profile(
         command,
         icon: icon.to_string(),
         starting_folder: starting_folder.to_string(),
+        look: Look::default(),
     }
 }
 
@@ -226,21 +242,38 @@ fn json_string(text: &str) -> String {
 }
 
 /// The profiles as the JSON a terminal program's fragment extension reads:
-/// `{"profiles": [...]}` with `name`, `commandline`, `icon` and `startingDirectory`.
+/// `{"profiles": [...]}` with `name`, `commandline`, `icon` and `startingDirectory`, and what the look of each
+/// has.
 pub fn fragment_json(profiles: &[TerminalProfile]) -> String {
     let items: Vec<String> = profiles
         .iter()
         .map(|p| {
             format!(
-                "    {{\n      \"name\": {},\n      \"commandline\": {},\n      \"icon\": {},\n      \"startingDirectory\": {}\n    }}",
+                "    {{\n      \"name\": {},\n      \"commandline\": {},\n      \"icon\": {},\n      \"startingDirectory\": {}{}\n    }}",
                 json_string(&p.name),
                 json_string(&command_line(&p.command)),
                 json_string(&p.icon),
-                json_string(&p.starting_folder)
+                json_string(&p.starting_folder),
+                p.look
+                    .settings
+                    .iter()
+                    .map(|(name, value)| format!(",\n      {}: {value}", json_string(name)))
+                    .collect::<String>()
             )
         })
         .collect();
-    format!("{{\n  \"profiles\": [\n{}\n  ]\n}}\n", items.join(",\n"))
+    let schemes: Vec<String> = (profiles.iter())
+        .flat_map(|p| p.look.schemes.iter())
+        .map(|scheme| format!("    {scheme}"))
+        .collect();
+    let schemes = match schemes.is_empty() {
+        true => String::new(),
+        false => format!(",\n  \"schemes\": [\n{}\n  ]", schemes.join(",\n")),
+    };
+    format!(
+        "{{\n  \"profiles\": [\n{}\n  ]{schemes}\n}}\n",
+        items.join(",\n")
+    )
 }
 
 /// A folder of the host's user that can be shared with the guest.
