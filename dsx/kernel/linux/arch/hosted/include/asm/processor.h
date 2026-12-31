@@ -164,8 +164,8 @@ struct thread_struct {
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
 	/*
-	 * It does so for a write to a page of a file that is only read, in the compartment of a program with one thread
-	 * (hosted_space_copies()).
+	 * It does so for a write to a page of a file that nobody writes, or to one that others have too, in the
+	 * program's compartment (hosted_space_copies(), hosted_space_parts()).
 	 */
 	bool copies_file;
 	/* The program has that copy where the page was already, though not yet by the kernel's tables. */

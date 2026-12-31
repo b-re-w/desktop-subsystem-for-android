@@ -533,8 +533,12 @@ impl AddressSpace {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
                 _ => self.pool.len(),
             });
-            // Until something else comes, the host is asked for all of them at once.
-            if !matches!(change, Change::MapOwn { .. } | Change::Whole { .. }) {
+            // Until something else comes, the host is asked for all of them at once. A copy of a file's page goes to
+            // one that is attached nowhere yet.
+            if !matches!(
+                change,
+                Change::MapOwn { .. } | Change::Whole { .. } | Change::CopyFile { .. }
+            ) {
                 self.make(to, &mut making, &mut gone)?;
             }
             // The place of one that went may be used again by these alone. Past all others the pages wait, so
@@ -767,6 +771,9 @@ impl AddressSpace {
     ///
     /// Where the host has no memory for them together, it is asked for each by itself, once it has back what
     /// is in `gone`.
+    ///
+    /// Where another page is attached, every thread forgets that one before any has the new one: a thread that wrote
+    /// there may tell another of it at once, which is to find what was written.
     fn make<T: Attach>(
         &mut self,
         to: &T,
@@ -800,6 +807,19 @@ impl AddressSpace {
         }
         if !there {
             self.drop_own(to, gone)?;
+        }
+        let mut parted = false;
+        for one in &making.0 {
+            for (start, run) in self.attached(one.guest, one.run.pages) {
+                let same = one.run.at + (start - one.guest);
+                if (run.from, run.at) != (one.run.from, same) {
+                    self.take(to, start, run.pages)?;
+                    parted = true;
+                }
+            }
+        }
+        if parted {
+            self.settle(to)?;
         }
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;

@@ -972,6 +972,9 @@ bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address)
  * The first write after a fork to a page that both have. The memory manager copies it into a new one, which the
  * kernel's code fills where the program will have it. The process of an ARM64 host puts its new pages into its tables
  * itself, so only the page of zeros is parted from there: a new page is zeros already.
+ *
+ * With several threads only the page of zeros, too. Nobody frees that one. Any other may be another's as soon as the
+ * program has its copy, while a thread that did not forget it could still read it.
  */
 bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address)
 {
@@ -981,8 +984,7 @@ bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address)
 	pmd_t *pmd;
 
 	if ((vma->vm_flags & (VM_SHARED | VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB)) || userfaultfd_armed(vma) ||
-	    (IS_ENABLED(CONFIG_HOSTED_ARM64) && (vma->vm_flags & VM_EXEC)) || atomic_read(&mm->mm_users) != 1 ||
-	    !hosted_page_rooms(mm))
+	    (IS_ENABLED(CONFIG_HOSTED_ARM64) && (vma->vm_flags & VM_EXEC)) || !hosted_page_rooms(mm))
 		return false;
 	/* As in hosted_space_has(). */
 	local_irq_save(flags);
@@ -993,7 +995,7 @@ bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address)
 		at = pte_pfn(entry) << PAGE_SHIFT;
 		if (pte_present(entry) && !pte_write(entry) && in_kernels(at))
 			parts = is_zero_pfn(at >> PAGE_SHIFT) ||
-				(IS_ENABLED(CONFIG_HOSTED_X86_64) &&
+				(IS_ENABLED(CONFIG_HOSTED_X86_64) && atomic_read(&mm->mm_users) == 1 &&
 				 !folio_test_large(page_folio(pfn_to_page(at >> PAGE_SHIFT))));
 	}
 	local_irq_restore(flags);
@@ -1394,8 +1396,9 @@ out:
  * kernel's process copies has to be moved into the program's after. So the program's process copies it, from the file
  * into its own memory, in its turn among the changes and right before the one that maps it.
  *
- * Only for a program with one thread. It does not run on before its process applied both, so nobody sees the page that
- * was there any more, and nothing has to be taken away first (flush_tlb_page()). Another thread could go on with it.
+ * Nothing has to be taken away first (flush_tlb_page()). The thread does not run on before its process applied both,
+ * and the process has every other thread forget the file's page before any of them has the copy (AddressSpace::make()).
+ * What one of them reads until then is the file's, which nobody writes, and which the process has in a view of its own.
  */
 bool hosted_space_copies(struct vm_area_struct *vma, unsigned long address)
 {
@@ -1404,26 +1407,32 @@ bool hosted_space_copies(struct vm_area_struct *vma, unsigned long address)
 	unsigned long name, at;
 	struct page *page;
 	bool done = false;
-	pte_t entry;
+	pte_t entry = __pte(0);
 
-	if (!vma->vm_file || !vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb) ||
-	    (vma->vm_flags & VM_SHARED) || userfaultfd_armed(vma) || atomic_read(&mm->mm_users) != 1 ||
-	    !hosted_page_rooms(mm))
+	if (!vma->vm_file ||
+	    (vma_is_dax(vma) ? !sb_rdonly(file_inode(vma->vm_file)->i_sb) : !hosted_shown_reads(vma)) ||
+	    (vma->vm_flags & VM_SHARED) || userfaultfd_armed(vma) || !hosted_page_rooms(mm))
 		return false;
 	address &= PAGE_MASK;
-	if (!hosted_page_none(mm, address)) {
-		pmd_t *pmd = table_of(mm, address);
-
-		entry = pmd ? entry_of(pmd, address) : __pte(0);
-		at = pte_pfn(entry) << PAGE_SHIFT;
-		return pte_present(entry) && pte_young(entry) && !pte_special(entry) &&
-		       at >= hosted_host->memory_size && hosted_place_file(at, &name, &at) &&
-		       hosted_queue_has_file(mm, name);
-	}
 	mapping = vma->vm_file->f_mapping;
+	/* No page is taken away from the file meanwhile, also none that the tables have. */
 	if (!filemap_invalidate_trylock_shared(mapping))
 		return false;
-	page = hosted_file_page(mapping, linear_page_index(vma, address));
+	if (!hosted_page_none(mm, address)) {
+		scoped_guard(rcu) {
+			pmd_t *pmd = table_of(mm, address);
+
+			if (pmd)
+				entry = entry_of(pmd, address);
+		}
+		at = pte_pfn(entry) << PAGE_SHIFT;
+		done = pte_present(entry) && pte_young(entry) && !pte_special(entry) &&
+		       at >= hosted_host->memory_size && hosted_place_file(at, &name, &at) &&
+		       hosted_queue_has_file(mm, name);
+		filemap_invalidate_unlock_shared(mapping);
+		return done;
+	}
+	page = page_had(vma, address);
 	/* The host is not told of it: the copy is there before it hears of anything. */
 	if (page && hosted_place_file(page_to_pfn(page) << PAGE_SHIFT, &name, &at) &&
 	    hosted_queue_has_file(mm, name))
@@ -2204,8 +2213,8 @@ void flush_tlb_mm(struct mm_struct *mm)
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
 	/*
-	 * The one thread that could use it waits for what comes in its place (hosted_space_copies()). A new page goes there
-	 * without the thread's leaving where nothing is.
+	 * Whoever could use it forgets it before what comes in its place is there (hosted_space_copies()). A new page goes
+	 * there without the thread's leaving where nothing is.
 	 */
 	if (current->thread.copies_file && (current->thread.filled || hosted_is_inside()) &&
 	    vma->vm_mm == current->mm && (address & PAGE_MASK) == current->thread.touched) {

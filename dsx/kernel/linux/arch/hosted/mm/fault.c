@@ -241,7 +241,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
 		/* The program goes on with the page that it has now. What comes beside it cannot fail that. */
-		if (own && (access & HOSTED_ACCESS_WRITE) && vma->vm_file && !hosted_is_inside())
+		if (own && (access & HOSTED_ACCESS_WRITE) && vma->vm_file)
 			hosted_links_written(vma, address);
 		mmap_read_unlock(mm);
 		if (again < 0)

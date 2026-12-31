@@ -60,7 +60,7 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        MINCORE = 27, NANOSLEEP = 35, FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, CLOCK_GETTIME = 228,
-       CLONE = 56, WAIT = 61,
+       CLONE = 56, EXIT = 60, WAIT = 61,
        UNLINKAT = 263, RING_SETUP = 425, RING_REGISTER = 427, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316, SYNCFS = 306 };
 
 /* struct stat */
@@ -90,14 +90,27 @@ __asm__(
 "_start:	xorl %ebp, %ebp\n"
 "	andq $-16, %rsp\n"
 "	call begin\n"
-"	ud2\n");
+"	ud2\n"
+"	.globl thread\n"
+"thread:	movq %rdx, %r10\n"
+"	xorl %edx, %edx\n"
+"	xorl %r8d, %r8d\n"
+"	movl $56, %eax\n"
+"	syscall\n"
+"	testq %rax, %rax\n"
+"	jnz 1f\n"
+"	xorl %ebp, %ebp\n"
+"	movq (%rsp), %rdi\n"
+"	call thread_runs\n"
+"	ud2\n"
+"1:	ret\n");
 
 #elif defined(__aarch64__)
 
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
-       NANOSLEEP = 101, CLOCK_GETTIME = 113, CLONE = 220, WAIT = 260,
+       NANOSLEEP = 101, CLOCK_GETTIME = 113, CLONE = 220, EXIT = 93, WAIT = 260,
        FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MINCORE = 232, MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276, SYNCFS = 267, RING_SETUP = 425, RING_REGISTER = 427 };
@@ -132,7 +145,19 @@ __asm__(
 "	.globl _start\n"
 "_start:	mov x29, #0\n"
 "	bl begin\n"
-"	brk #1\n");
+"	brk #1\n"
+"	.globl thread\n"
+"thread:	mov x4, x2\n"
+"	mov x2, #0\n"
+"	mov x3, #0\n"
+"	mov x8, #220\n"
+"	svc #0\n"
+"	cbnz x0, 1f\n"
+"	mov x29, #0\n"
+"	ldr x0, [sp]\n"
+"	bl thread_runs\n"
+"	brk #1\n"
+"1:	ret\n");
 
 #else
 #error "this processor has no calls here"
@@ -882,6 +907,105 @@ static void starts_again(void)
 	MUST(call(UMOUNT, (long)"/proc", 0, 0, 0, 0, 0));
 }
 
+/*
+ * x_fr33_threads_find_what_another_one_wrote_to_a_files_page
+ *
+ * Two threads have read the pages of a file, and each writes a byte to every one in turn. The other one finds it there
+ * as soon as it is told, with the rest of the page as the file has it, and the file stays as it was.
+ */
+#define BOTH_PIECES 4L
+#define BOTH_PAGES (BOTH_PIECES * PIECE / PAGE)
+/* CLONE_VM, FS, FILES, SIGHAND, THREAD, SYSVSEM and CHILD_CLEARTID */
+#define THREAD 0x250f00
+
+long thread(long flags, void *stack, unsigned int *number);
+
+struct writer {
+	unsigned int number;
+	long turn;
+	char *pages;
+	/* Whether something was not there. The thread that makes the other one says it. */
+	long wrong;
+};
+
+static void until_turn(const long *turn, long is)
+{
+	while (__atomic_load_n(turn, __ATOMIC_ACQUIRE) != is)
+		;
+}
+
+static long is_both(const volatile char *page, char of, char first, char second)
+{
+	long at;
+
+	for (at = 0; at < PAGE; at++)
+		if (page[at] != (at == 9 ? first : at == PAGE - 9 ? second : of))
+			return 0;
+	return 1;
+}
+
+void thread_runs(struct writer *writer);
+void thread_runs(struct writer *writer)
+{
+	long page;
+
+	for (page = 0; page < BOTH_PAGES; page++) {
+		volatile char *at = writer->pages + page * PAGE;
+		char of = (char)('a' + page * PAGE / PIECE);
+
+		until_turn(&writer->turn, page * 4);
+		writer->wrong += !is_both(at, of, of, of);
+		__atomic_store_n(&writer->turn, page * 4 + 1, __ATOMIC_RELEASE);
+		until_turn(&writer->turn, page * 4 + 2);
+		writer->wrong += !is_both(at, of, '#', of);
+		at[PAGE - 9] = '!';
+		__atomic_store_n(&writer->turn, page * 4 + 3, __ATOMIC_RELEASE);
+	}
+	for (;;)
+		call(EXIT, 0, 0, 0, 0, 0, 0);
+}
+
+static void threads_write(void)
+{
+	static struct writer writer;
+	static word stack[PAGE / 8] __attribute__((aligned(4096)));
+	long file, page, round;
+
+	make_program("/data/both", BOTH_PIECES, 'a');
+	file = MUST(open_file("/data/both", 0));
+	for (round = 0; round < 20; round++) {
+		/* PROT_READ | PROT_WRITE */
+		writer.pages = (char *)MUST(call(MMAP, 0, BOTH_PIECES * PIECE, 3, PRIVATE, file, 0));
+		writer.turn = 0;
+		writer.number = 1;
+		stack[PAGE / 8 - 8] = (word)&writer;
+		MUST(thread(THREAD, &stack[PAGE / 8 - 8], &writer.number));
+		for (page = 0; page < BOTH_PAGES; page++) {
+			volatile char *at = writer.pages + page * PAGE;
+			char of = (char)('a' + page * PAGE / PIECE);
+
+			until_turn(&writer.turn, page * 4 + 1);
+			at[9] = '#';
+			__atomic_store_n(&writer.turn, page * 4 + 2, __ATOMIC_RELEASE);
+			until_turn(&writer.turn, page * 4 + 3);
+			CHECK(is_both(at, of, '#', '!'));
+			__atomic_store_n(&writer.turn, page * 4 + 4, __ATOMIC_RELEASE);
+		}
+		/* The kernel writes 0 there once the thread is over, and its stack with it. */
+		while (__atomic_load_n(&writer.number, __ATOMIC_ACQUIRE))
+			;
+		GIVES(writer.wrong, 0);
+		MUST(call(MUNMAP, (long)writer.pages, BOTH_PIECES * PIECE, 0, 0, 0, 0));
+	}
+	writer.pages = (char *)MUST(call(MMAP, 0, BOTH_PIECES * PIECE, 1, PRIVATE, file, 0));
+	for (page = 0; page < BOTH_PAGES; page++)
+		CHECK(is_both(writer.pages + page * PAGE, (char)('a' + page * PAGE / PIECE),
+			      (char)('a' + page * PAGE / PIECE), (char)('a' + page * PAGE / PIECE)));
+	MUST(call(MUNMAP, (long)writer.pages, BOTH_PIECES * PIECE, 0, 0, 0, 0));
+	close_file(file);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/both", 0, 0, 0, 0));
+}
+
 #define LARGE MIB
 
 /* Whether `at` holds the file check_large() made: its pieces have a letter each. */
@@ -1628,6 +1752,7 @@ void begin(void)
 	check_lent();
 	check_in_order();
 	is_loaded();
+	threads_write();
 	starts_again();
 	check_times();
 	check_holes();

@@ -12,8 +12,9 @@ struct vm_area_struct;
 
 #ifndef CONFIG_HOSTED_WASM
 /*
- * The current thread wrote to the page at `address` of `vma`, its own page of a file, which it has now. Called in the
- * kernel's process, with the lock of the address space held for reading.
+ * The current thread wrote to the page at `address` of `vma`, its own page of a file, which it has now. With the lock
+ * of the address space held for reading. In the program's compartment all that comes with the page goes to the process
+ * at once, as the thread leaves for the page itself.
  */
 void hosted_links_written(struct vm_area_struct *vma, unsigned long address);
 /* What the program of `mm` had from `start` to `end` goes from its tables, or went. */

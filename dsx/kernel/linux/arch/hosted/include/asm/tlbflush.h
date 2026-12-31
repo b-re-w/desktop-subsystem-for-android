@@ -78,7 +78,7 @@ bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address);
 /*
  * In the program's compartment, for a write: whether the program has at `address` a page that others may have too and
  * that lies in the kernel's memory, or the page of zeros, and the fault can be handled there with
- * thread.copies_file set. For a program with one thread, as hosted_space_copies().
+ * thread.copies_file set. With several threads only for the page of zeros.
  */
 bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address);
 /*

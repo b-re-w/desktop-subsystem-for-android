@@ -1017,6 +1017,73 @@ fn nfr4_a_page_of_a_file_that_is_written_is_copied_by_the_process_itself() {
     let _ = std::fs::remove_file(path);
 }
 
+/// A thread writes to pages of a file that other threads read. No thread has a copy while another one may still find
+/// the file's page there, and all threads are asked once for all copies that came together.
+#[test]
+fn nfr4_every_thread_forgets_a_files_page_before_one_has_its_copy() {
+    /// Whether some thread still knew the way to another page as one was attached to be written.
+    struct Watched(Pages, Cell<bool>);
+    impl Attach for Watched {
+        type Error = Error;
+        unsafe fn attach(
+            &self,
+            guest: u64,
+            memory: Memory,
+            at: u64,
+            len: u64,
+            access: Access,
+        ) -> Result<()> {
+            let there = self.0 .0.borrow().contains_key(&guest) || !self.0 .1.borrow().is_empty();
+            self.1.set(self.1.get() | (access.write && there));
+            // SAFETY: the caller's contract.
+            unsafe { self.0.attach(guest, memory, at, len, access) }
+        }
+        fn detach(&self, guest: u64, len: u64) -> Result<()> {
+            self.0.detach(guest, len)
+        }
+        fn settle(&self) -> Result<()> {
+            self.0.settle()
+        }
+        fn release(&self, memory: Memory) -> Result<()> {
+            self.0.release(memory)
+        }
+    }
+    let path = std::env::temp_dir().join(format!("dsx-own-threads-{}", std::process::id()));
+    let bytes: Vec<u8> = (0..8).flat_map(|page| [page + 1; PAGE as usize]).collect();
+    std::fs::write(&path, bytes).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let file = dsx_memory::FileMemory::of(&on_disk, false).unwrap();
+    let (_pool, mut space, pages) = space();
+    let code = Watched(pages, Cell::new(false));
+    let shown = Change::MapFile {
+        guest: AT,
+        pages: 8,
+        file: file.handle(),
+        at: 0,
+        access: Access::READ,
+    };
+    space.apply(&code, [shown]).unwrap();
+    let before = code.0 .2.get();
+    let copies = (1..4).flat_map(|page| {
+        let copy = Change::CopyFile {
+            at: (20 + page) * PAGE,
+            file: file.handle(),
+            from: page * PAGE,
+        };
+        let map = own(AT + page * PAGE, 1, 20 + page, Access::READ_WRITE);
+        [copy, map]
+    });
+    space.apply(&code, copies).unwrap();
+    assert!(!code.1.get());
+    // Once for the three, and once at the end as after all changes.
+    assert_eq!(code.0 .2.get() - before, 2);
+    for page in 0..8 {
+        assert_eq!(code.0.read(AT + page * PAGE + 9), page as u8 + 1);
+    }
+    drop((space, file, on_disk));
+    let _ = std::fs::remove_file(path);
+}
+
 /// The kernel's code had the program have a page of the kernel's memory, whose piece went before the process came to
 /// that. The page is left out, with what was at its place, and nothing fails.
 #[test]

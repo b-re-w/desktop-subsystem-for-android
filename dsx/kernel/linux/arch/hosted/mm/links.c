@@ -34,7 +34,9 @@
 #include <linux/uaccess.h>
 #include <linux/userfaultfd_k.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/links.h>
 #include <asm/processor.h>
 #include <asm/tlbflush.h>
@@ -347,17 +349,30 @@ static unsigned int copies(struct vm_area_struct *vma, const unsigned long *page
 	count = hosted_group_allows(mm, count);
 	for (at = 0; at < count && !fatal_signal_pending(current); at++) {
 		struct hosted_mapped mapped = { .start = ULONG_MAX };
+		struct thread_struct *thread = &current->thread;
 		unsigned long page = pages[at];
 		vm_fault_t fault;
+		bool inside;
 
 		if (page < vma->vm_start || page >= vma->vm_end)
 			vma = vma_lookup(mm, page);
 		if (!vma || !is_own(vma))
 			break;
+		/* As hosted_user_fault() has the program's own process copy one. Else it is the kernel's to do. */
+		inside = hosted_is_inside() && hosted_space_copies(vma, page);
+		if (!inside)
+			hosted_go_outside();
+		thread->fills_pages = inside;
+		thread->copies_file = inside;
+		thread->touched = page;
 		/* The host is told of it with the lock of the table free, as of the page of a fault. */
-		current->thread.mapped = &mapped;
+		thread->mapped = &mapped;
 		fault = handle_mm_fault(vma, page, FAULT_FLAG_WRITE | FAULT_FLAG_USER, NULL);
-		current->thread.mapped = before;
+		thread->mapped = before;
+		thread->fills_pages = false;
+		thread->copies_file = false;
+		thread->filled = 0;
+		thread->touched = 0;
 		hosted_space_mapped(mm, &mapped);
 		if (fault & VM_FAULT_ERROR)
 			break;
@@ -450,7 +465,9 @@ void hosted_links_written(struct vm_area_struct *vma, unsigned long address)
 		if (low && hosted_page_none(mm, low)) {
 			struct vm_area_struct *first = vma_lookup(mm, low);
 
-			if (first->vm_flags & VM_READ)
+			if (hosted_is_inside() && hosted_space_cached(first, low) != HOSTED_FILE_DONE)
+				hosted_go_outside();
+			if ((first->vm_flags & VM_READ) && hosted_page_none(mm, low))
 				handle_mm_fault(first, low, FAULT_FLAG_USER, NULL);
 		}
 	}
