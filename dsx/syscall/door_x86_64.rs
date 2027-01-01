@@ -117,11 +117,18 @@ pub(crate) struct Slot {
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's touches of pages that
     /// are not there, whatever it wanted of them, and of its writes to those it may only read.
-    pub hears: u32,
+    pub hears: u16,
+    /// Not 0 where the processors ask each other ([`crate::asks`]): the kernel's code then leaves by the page whose
+    /// address `ist` is, and not by a `hlt`. The host writes both before each run.
+    pub asks: u16,
     /// The address of the last page fault.
     pub address: u64,
     /// The address of [`FRAME_END`]: the stack that the processor takes for a page fault. It finds it
     /// in the thread's state segment, of which this is the only word there is ([`state_segment`]).
+    ///
+    /// Where the processors ask each other each has a state segment of its own, and this is the address of the
+    /// page that the thread leaves by: as far into it as `here` is into the page of this slot. Once the host has
+    /// that page be this slot's, what is read there is `here`.
     pub ist: u64,
 }
 
@@ -203,7 +210,15 @@ core::arch::global_asm!(
     ".globl dsx_door_seen",
     ".globl dsx_door_heard",
     ".globl dsx_door_told",
+    ".globl dsx_door_told_end",
     ".globl dsx_door_failed",
+    ".globl dsx_door_page_1",
+    ".globl dsx_door_page_2",
+    ".globl dsx_door_page_3",
+    ".globl dsx_door_page_4",
+    ".globl dsx_door_asked",
+    ".globl dsx_door_asked_rax",
+    ".globl dsx_door_asked_rcx",
     ".globl dsx_door_end",
     ".globl dsx_door_tables_1",
     ".globl dsx_door_tables_2",
@@ -275,6 +290,15 @@ core::arch::global_asm!(
     "mov gs:[{code}], rcx",
     "mov gs:[{address}], rdx",
     // Whoever finishes the work may take the thread to its own code with no way back through here.
+    "cmp word ptr gs:[{asks}], 0",
+    "je 17f",
+    "mov rax, gs:[{ist}]",
+    "invlpg [rax]",
+    "verw word ptr gs:[{none}]",
+    "dsx_door_page_1:",
+    "mov rax, [rax]",
+    "jmp dsx_door_gone",
+    "17:",
     "verw word ptr gs:[{none}]",
     "hlt",
     "dsx_door_gone:",
@@ -607,6 +631,16 @@ core::arch::global_asm!(
     // The host takes the thread back to its code. GS is the thread's own from here on, so that the
     // host need not ask for it.
     "5:",
+    "cmp word ptr gs:[{asks}], 0",
+    "je 50f",
+    "mov rsp, gs:[{ist}]",
+    "invlpg [rsp]",
+    "verw word ptr gs:[{none}]",
+    "swapgs",
+    "dsx_door_page_2:",
+    "mov rsp, [rsp]",
+    "jmp dsx_door_left",
+    "50:",
     "verw word ptr gs:[{none}]",
     "swapgs",
     "dsx_door_parting:",
@@ -623,7 +657,8 @@ core::arch::global_asm!(
     "dsx_door_forget:",
     "mov cr4, rax",
     "mov cr4, rcx",
-    "hlt",
+    // It leaves as a `hlt` does, and with an APIC too.
+    "out dx, al",
     "dsx_door_forgot:",
     // The registers are those of the thread's own code but for the instruction, the flags and the
     // segments. The stack is not used before it is the kernel's.
@@ -704,7 +739,7 @@ core::arch::global_asm!(
     "dsx_door_heard:",
     "test byte ptr [rsp + {from}], 3",
     "jz 12f",
-    "cmp dword ptr [rsp + {hears}], 0",
+    "cmp word ptr [rsp + {hears}], 0",
     "je 9f",
     "test byte ptr [rsp + {code}], {hosts}",
     "jnz 9f",
@@ -714,11 +749,30 @@ core::arch::global_asm!(
     "jnz 13f",
     // The host is told. When it changed none of the registers the thread goes on behind this.
     "9:",
+    "cmp word ptr [rsp + {asks}], 0",
+    "je 90f",
+    "mov rsp, [rsp + {ist}]",
+    "invlpg [rsp]",
+    // What it reads is where `iretq` takes the rest from.
+    "dsx_door_page_3:",
+    "mov rsp, [rsp]",
+    "iretq",
+    "90:",
     "hlt",
     "dsx_door_told:",
     "add rsp, {ip}",
     "iretq",
+    "dsx_door_told_end:",
     "12:",
+    "cmp word ptr [rsp + {asks}], 0",
+    "je 120f",
+    "mov rsp, [rsp + {ist}]",
+    "invlpg [rsp]",
+    "dsx_door_page_4:",
+    "mov rsp, [rsp]",
+    "lea rsp, [rsp - {ip}]",
+    "jmp dsx_door_failed",
+    "120:",
     "hlt",
     "dsx_door_failed:",
     "cmp word ptr [rsp + {back}], 0",
@@ -744,6 +798,23 @@ core::arch::global_asm!(
     "push {flags_fixed}",
     "popfq",
     "jmp 8b",
+    // Another processor, or the host, asks this one to forget all that it looked up, with the interrupt that none
+    // turns off ([`crate::asks`]). Any change of CR4's global bit does that, as in `dsx_door_forget`, and nothing has
+    // a use for how the bit is. The flags are in what the processor wrote.
+    ".balign 16",
+    "dsx_door_asked:",
+    "mov [rsp - {keeps_rax}], rax",
+    "dsx_door_asked_rax:",
+    "mov [rsp - {keeps_rcx}], rcx",
+    "dsx_door_asked_rcx:",
+    "mov ecx, [rsp - {tell}]",
+    "mov rax, cr4",
+    "xor rax, {global}",
+    "mov cr4, rax",
+    "mov [rsp - {heard}], ecx",
+    "mov rcx, [rsp - {keeps_rcx}]",
+    "mov rax, [rsp - {keeps_rax}]",
+    "iretq",
     "dsx_door_end:",
     ".text",
     sp = const std::mem::offset_of!(Slot, sp),
@@ -779,6 +850,13 @@ core::arch::global_asm!(
     flags_fixed = const FLAGS_FIXED,
     ss = const USER_SS,
     cs = const USER_CS,
+    asks = const std::mem::offset_of!(Slot, asks),
+    ist = const std::mem::offset_of!(Slot, ist),
+    keeps_rax = const -crate::asks::KEEPS_RAX,
+    keeps_rcx = const -crate::asks::KEEPS_RCX,
+    tell = const -crate::asks::TELL,
+    heard = const -crate::asks::HEARD,
+    global = const 1u32 << 7,
     user = const USER,
     inside = const INSIDE,
     outside = const OUTSIDE,
@@ -802,7 +880,15 @@ extern "C" {
     static dsx_door_seen: u8;
     static dsx_door_heard: u8;
     static dsx_door_told: u8;
+    static dsx_door_told_end: u8;
     static dsx_door_failed: u8;
+    static dsx_door_page_1: u8;
+    static dsx_door_page_2: u8;
+    static dsx_door_page_3: u8;
+    static dsx_door_page_4: u8;
+    static dsx_door_asked: u8;
+    static dsx_door_asked_rax: u8;
+    static dsx_door_asked_rcx: u8;
     static dsx_door_end: u8;
     static dsx_door_tables_1: u8;
     static dsx_door_tables_2: u8;
@@ -871,7 +957,13 @@ pub struct Doorway {
     /// one for a fault of the kernel's. The slot says where the thread was and what it touched, and
     /// every register that is not in it is as it was. Behind either the thread goes on where it was.
     pub(crate) told: u64,
+    told_end: u64,
     pub(crate) failed: u64,
+    /// Each instruction that reads the page to leave by ([`crate::asks`]), and where the `hlt` that it stands for is
+    /// behind.
+    pages: [(u64, u64); 4],
+    /// Where the processor begins as it is asked to forget, and behind what keeps rax and rcx there.
+    pub(crate) asked: [u64; 3],
     pub(crate) end: u64,
     /// Where the way takes the address of other page tables out of the slot. The instruction behind it
     /// gives that to the processor.
@@ -883,6 +975,10 @@ pub struct Doorway {
 
 /// The length of the instruction at each of [`Doorway::tables`].
 const TAKES_TABLES: u64 = 9;
+/// The length of the instruction at each of [`Doorway::pages`]: `mov rax, [rax]`, and `mov rsp, [rsp]`.
+const PAGE_READS: [u64; 4] = [3, 4, 4, 4];
+/// The length of the one with which the kernel's own function leaves so, the first of these.
+pub(crate) const KERNELS_PAGE_READ: u64 = PAGE_READS[0];
 
 impl Doorway {
     pub fn get() -> &'static Self {
@@ -911,7 +1007,20 @@ impl Doorway {
                 seen: at(&raw const dsx_door_seen),
                 heard: at(&raw const dsx_door_heard),
                 told: at(&raw const dsx_door_told),
+                told_end: at(&raw const dsx_door_told_end),
                 failed: at(&raw const dsx_door_failed),
+                pages: [
+                    (&raw const dsx_door_page_1, &raw const dsx_door_gone),
+                    (&raw const dsx_door_page_2, &raw const dsx_door_left),
+                    (&raw const dsx_door_page_3, &raw const dsx_door_told),
+                    (&raw const dsx_door_page_4, &raw const dsx_door_failed),
+                ]
+                .map(|(page, behind)| (at(page), at(behind))),
+                asked: [
+                    at(&raw const dsx_door_asked),
+                    at(&raw const dsx_door_asked_rax),
+                    at(&raw const dsx_door_asked_rcx),
+                ],
                 end: at(&raw const dsx_door_end),
                 tables: [
                     at(&raw const dsx_door_tables_1),
@@ -955,13 +1064,39 @@ impl Doorway {
     /// Whether `at` is behind a fault that the host was told of, where only the thread's own code is
     /// left to go on.
     pub(crate) fn is_told(&self, at: u64) -> bool {
-        const HALT: u64 = 1;
-        (self.told..self.failed - HALT).contains(&at)
+        (self.told..self.told_end).contains(&at)
     }
 
     /// Whether `at` is on the way that begins with a page fault, before the kernel's part of it.
     pub(crate) fn is_faulting(&self, at: u64) -> bool {
-        (self.fault..self.end).contains(&at)
+        (self.fault..self.asked[0]).contains(&at)
+    }
+
+    /// Whether `at` is in the handler for a processor that is asked to forget.
+    pub(crate) fn is_asked(&self, at: u64) -> bool {
+        (self.asked[0]..self.end).contains(&at)
+    }
+
+    /// Where a thread at `at` stands as one does that leaves by a `hlt`: behind it where it read the page that it
+    /// leaves by, which with `answered` it does by going on, and at the `hlt` where it did not yet.
+    pub(crate) fn stands(&self, at: u64, answered: bool) -> u64 {
+        const HALT: u64 = 1;
+        for (&(page, behind), len) in self.pages.iter().zip(PAGE_READS) {
+            if at == page {
+                return if answered { behind } else { behind - HALT };
+            }
+            // One more instruction brings the thread to where it goes on.
+            if at == page + len {
+                return behind;
+            }
+        }
+        at
+    }
+
+    /// The length of the instruction at `at` that reads the page to leave by, where it is one of these.
+    pub(crate) fn reads_page(&self, at: u64) -> Option<u64> {
+        let mut all = self.pages.iter().zip(PAGE_READS);
+        all.find_map(|(&(page, _), len)| (page == at).then_some(len))
     }
 }
 
@@ -989,18 +1124,26 @@ pub(crate) const GATES_REGISTER: (u64, u16) =
 /// call target: ring 0's code at [`Doorway::fault`], on the first interrupt stack, with interrupts off.
 /// A program does not get there by an instruction of its own.
 pub(crate) fn gate() -> (usize, [u8; GATE as usize]) {
-    const STACK: u64 = 1;
+    gate_of(PAGE_FAULT, 1, Doorway::get().fault)
+}
+
+/// The same for the interrupt with which a processor is asked to forget, on a stack of the processor's own.
+pub(crate) fn gate_asked() -> (usize, [u8; GATE as usize]) {
+    const NOT_TURNED_OFF: u8 = 2;
+    gate_of(NOT_TURNED_OFF, 2, Doorway::get().asked[0])
+}
+
+fn gate_of(vector: u8, stack: u64, to: u64) -> (usize, [u8; GATE as usize]) {
     const INTERRUPT: u64 = 0x8E;
-    let to = Doorway::get().fault;
     let low = to & 0xFFFF
         | u64::from(crate::x86_64::SELECTOR_RING0_CODE) << 16
-        | STACK << 32
+        | stack << 32
         | INTERRUPT << 40
         | (to >> 16 & 0xFFFF) << 48;
     let mut gate = [0; GATE as usize];
     gate[..8].copy_from_slice(&low.to_le_bytes());
     gate[8..].copy_from_slice(&(to >> 32).to_le_bytes());
-    ((GATES_AT + GATES_LEN - GATE) as usize, gate)
+    ((GATES_AT + u64::from(vector) * GATE) as usize, gate)
 }
 
 /// Where the segments' table is in the page of the system call target, and what is in it: ring 0's
@@ -1155,6 +1298,7 @@ mod tests {
             way.heard,
             way.told,
             way.failed,
+            way.asked[0],
             way.end,
         ];
         assert!(order.is_sorted(), "{order:x?}");
@@ -1165,8 +1309,20 @@ mod tests {
         }
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
         assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
-        for halted in [way.left, way.gone, way.forgot, way.told, way.failed] {
+        for halted in [way.left, way.gone, way.told, way.failed] {
             assert_eq!(byte(halted - 1), 0xF4);
+        }
+        assert_eq!(byte(way.forgot - 1), 0xEE);
+        // mov rax, [rax], and mov rsp, [rsp] with its four bytes.
+        for (page, _) in way.pages {
+            let len = way.reads_page(page).unwrap() as usize;
+            let bytes = [0, 1, 2, 3].map(|n| byte(page + n));
+            let wanted = if len == 3 {
+                [0x48, 0x8B, 0x00, 0]
+            } else {
+                [0x48, 0x8B, 0x24, 0x24]
+            };
+            assert_eq!(bytes[..len], wanted[..len]);
         }
         for takes in way.tables {
             // `mov rsp, gs:[...]`, and `mov cr3, rsp` behind it.
@@ -1336,6 +1492,28 @@ mod tests {
         // From behind the one `hlt` up to the other, which is a way of the kernel's code.
         assert!(way.is_told(way.told) && way.is_told(way.failed - 2));
         assert!(!way.is_told(way.told - 1) && !way.is_told(way.failed - 1));
+    }
+
+    /// A thread that leaves by its page is where one that leaves by a `hlt` is, before the host answered it and after.
+    #[test]
+    fn nfr4_a_thread_at_the_page_it_leaves_by_stands_as_at_a_hlt() {
+        let way = Doorway::get();
+        for (page, behind) in way.pages {
+            assert_eq!(way.stands(page, false), behind - 1);
+            assert_eq!(way.stands(page, true), behind);
+            let len = way.reads_page(page).unwrap();
+            for answered in [false, true] {
+                assert_eq!(way.stands(page + len, answered), behind);
+                assert_eq!(way.stands(behind, answered), behind);
+                assert_eq!(way.stands(behind - 1, answered), behind - 1);
+                assert_eq!(way.stands(page - 1, answered), page - 1);
+            }
+        }
+        assert_eq!(way.stands(way.parting, true), way.parting);
+        // What comes before the page is the way back still, and can begin again.
+        let (parts, _) = way.pages[1];
+        assert!(way.is_leaving(parts - 1) && way.is_asked(way.asked[0]));
+        assert!(!way.is_asked(way.end) && !way.is_faulting(way.asked[0]));
     }
 
     /// The one handler is entered by the processor alone, in ring 0, on a stack inside the thread's slot.

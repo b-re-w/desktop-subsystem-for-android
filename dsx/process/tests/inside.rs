@@ -1085,11 +1085,11 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     }
     // mov eax, 39; syscall; syscall
     const PROGRAM: [u8; 9] = [0xB8, 0x27, 0, 0, 0, 0x0F, 0x05, 0x0F, 0x05];
-    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov qword gs:[0], 1; hlt;
+    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov qword gs:[0], 1; out dx, al;
     // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
     const KERNEL: [u8; 35] = [
         0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x1A, 0x48, 0x89, 0xFB, 0x65, 0x48, 0xC7, 0x04, 0x25,
-        0, 0, 0, 0, 1, 0, 0, 0, 0xF4, 0x48, 0xC7, 0x43, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
+        0, 0, 0, 0, 1, 0, 0, 0, 0xEE, 0x48, 0xC7, 0x43, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
     ];
     let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
     let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
@@ -1252,7 +1252,7 @@ fn x_fr33_the_kernels_code_has_the_changes_applied_in_the_middle_of_a_call() {
     }
     let base = pool.address(0) as u64;
     // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov rcx, times;
-    // again: mov qword gs:[0], RINGS_CHANGES; hlt; inc qword [rcx]; cmp qword [rcx + 8], 0; je again;
+    // again: mov qword gs:[0], RINGS_CHANGES; out dx, al; inc qword [rcx]; cmp qword [rcx + 8], 0; je again;
     // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
     let mut kernel_code = vec![
         0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x2E, 0x48, 0x89, 0xFB, 0x48, 0xB9,
@@ -1261,7 +1261,7 @@ fn x_fr33_the_kernels_code_has_the_changes_applied_in_the_middle_of_a_call() {
     kernel_code.extend([0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0]);
     kernel_code.extend((RINGS_CHANGES as u32).to_le_bytes());
     kernel_code.extend([
-        0xF4, 0x48, 0xFF, 0x01, 0x48, 0x83, 0x79, 0x08, 0, 0x74, 0xE8, 0x48, 0xC7, 0x43, 0x50,
+        0xEE, 0x48, 0xFF, 0x01, 0x48, 0x83, 0x79, 0x08, 0, 0x74, 0xE8, 0x48, 0xC7, 0x43, 0x50,
         0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
     ]);
     pool.write(text, &PROGRAM).unwrap();

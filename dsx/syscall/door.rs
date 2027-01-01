@@ -23,7 +23,8 @@ pub const INSIDE: u32 = 1;
 pub const OUTSIDE: u32 = 2;
 
 /// The kernel's own words of what the two have in common.
-const KERNELS_DOOR: &str = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
+pub(crate) const KERNELS_DOOR: &str =
+    include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
 
 /// Where the kernel's code notes how far it is with its work, from the end of the thread's registers on the
 /// kernel stack, which is `below_end` bytes from the stack's own: a word near that end. The kernel says
@@ -43,7 +44,7 @@ const fn note(below_end: u64) -> u64 {
 }
 
 /// The number that `header` defines `name` as: one alone, or a sum of some.
-const fn said(header: &str, name: &str) -> u64 {
+pub(crate) const fn said(header: &str, name: &str) -> u64 {
     const DEFINES: &[u8] = b"#define ";
     let (header, name) = (header.as_bytes(), name.as_bytes());
     let mut line = 0;

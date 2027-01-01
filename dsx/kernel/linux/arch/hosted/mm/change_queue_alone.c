@@ -94,6 +94,16 @@ bool hosted_entry_taken(unsigned long guest)
 	return guest;
 }
 
+unsigned long hosted_others(void)
+{
+	return 0;
+}
+
+bool hosted_others_forget(unsigned long others, unsigned long took)
+{
+	return others == took;
+}
+
 bool hosted_entry_written(unsigned long guest)
 {
 	return guest;
