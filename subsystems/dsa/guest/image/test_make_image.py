@@ -11445,6 +11445,7 @@ class FrameworkImageTests(unittest.TestCase):
             self.assertEqual(sorted(payloads), sorted(["SYSTEM/bin/surfaceflinger", "SYSTEM/lib64/libhwui.so",
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
                                                        "SYSTEM/lib64/libcamera2ndk.so",
+                                                       "SYSTEM/bin/mediaextractor",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
                                                        "SYSTEM/lib64/libfs_mgr.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
@@ -11478,7 +11479,7 @@ class FrameworkImageTests(unittest.TestCase):
             root = Path(tmp)
             payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
-            with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
+            with self.assertRaisesRegex(ValueError, "SYSTEM/bin/mediaextractor, SYSTEM/bin/servicemanager, SYSTEM/lib64/"
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
                                                     "SYSTEM/lib64/libcamera2ndk.so, SYSTEM/lib64/libfs_mgr.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "

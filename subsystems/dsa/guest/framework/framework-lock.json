@@ -517,6 +517,14 @@
           ]
         },
         {
+          "path": "external/minijail",
+          "url": "https://android.googlesource.com/platform/external/minijail",
+          "commit": "ab6cd0f786481e2deecfe6f8563ae0d2416bd460",
+          "cone": [
+            "linux-x86"
+          ]
+        },
+        {
           "path": "external/modp_b64",
           "url": "https://android.googlesource.com/platform/external/modp_b64",
           "commit": "5dac538059455079c873d306d25e0c6c75ea3845",
@@ -977,8 +985,10 @@
             "media/module/id3",
             "media/module/libapexcodecs",
             "media/module/libmediaformatshaper",
+            "media/module/minijail",
             "media/ndk",
             "media/utils",
+            "services/mediaextractor",
             "services/mediaresourcemanager/aidl",
             "services/mediaresourcemanager/aidl_api"
           ]
@@ -2114,6 +2124,14 @@
           ]
         },
         {
+          "path": "external/minijail",
+          "url": "https://android.googlesource.com/platform/external/minijail",
+          "commit": "26ff82bac9c77ef25d0a913ee09ed11ccdfdab78",
+          "cone": [
+            "linux-x86"
+          ]
+        },
+        {
           "path": "external/modp_b64",
           "url": "https://android.googlesource.com/platform/external/modp_b64",
           "commit": "5dac538059455079c873d306d25e0c6c75ea3845",
@@ -2632,8 +2650,10 @@
             "media/module/id3",
             "media/module/libapexcodecs",
             "media/module/libmediaformatshaper",
+            "media/module/minijail",
             "media/ndk",
             "media/utils",
+            "services/mediaextractor",
             "services/mediaresourcemanager/aidl",
             "services/mediaresourcemanager/aidl_api"
           ]

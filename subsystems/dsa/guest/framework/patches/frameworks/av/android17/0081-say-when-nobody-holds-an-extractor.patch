@@ -1,0 +1,87 @@
+Subject: mediaextractor: say when nobody holds an extractor
+
+servicemanager has the media extractor end when the device rests and it is not in use (frameworks/native
+0081). Its clients hold the extractors and data sources they were given and not the service, so only this process can
+tell: the kernel's binder driver says for which of its objects somebody has a reference. Asked by
+servicemanager, it looks, and says that there is none but the service itself. Otherwise it says nothing and runs on.
+
+The look is at what the driver tells each process of its own objects. It needs no right that the process did
+not have.
+
+Applies to frameworks/av at 475269ec44acec82792be6b01fb8e16357d4d2c8 (Android 17).
+---
+--- a/services/mediaextractor/main_extractorservice.cpp
++++ b/services/mediaextractor/main_extractorservice.cpp
+@@ -24,11 +24,14 @@
+ #include <binder/IPCThreadState.h>
+ #include <binder/ProcessState.h>
+ #include <binder/IServiceManager.h>
++#include <binder/Parcel.h>
+ #include <mediautils/LimitProcessMemory.h>
+ #include <string>
++#include <vector>
+ 
+ #include <android-base/logging.h>
+ #include <android-base/properties.h>
++#include <private/android_filesystem_config.h>
+ #include <utils/Log.h>
+ #include <utils/misc.h>
+ 
+@@ -42,6 +45,47 @@
+         "/apex/com.android.media/etc/seccomp_policy/mediaextractor.policy";
+ static const char kVendorSeccompPolicyPath[] =
+         "/vendor/etc/seccomp_policy/mediaextractor.policy";
++
++namespace {
++
++// DSA: what servicemanager asks (ServiceManager::kDsaMayEnd), and what it is told when nobody holds anything of
++// this process but the service itself (ServiceManager::kDsaNobodyHolds).
++constexpr uint32_t kDsaMayEnd = 0x00445343;
++constexpr uint32_t kDsaNobodyHolds = 0x00445344;
++
++class DsaMediaExtractorService : public MediaExtractorService {
++public:
++    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply, uint32_t flags) override {
++        if (code != kDsaMayEnd) return MediaExtractorService::onTransact(code, data, reply, flags);
++        // servicemanager runs as the system.
++        if (IPCThreadState::self()->getCallingUid() != AID_SYSTEM) return PERMISSION_DENIED;
++        if (holdsForOthers()) return OK;
++        Parcel says;
++        says.writeInterfaceToken(String16("android.os.IServiceManager"));
++        says.writeInt32(data.readInt32());
++        const sp<IBinder> manager = ProcessState::self()->getContextObject(nullptr);
++        if (manager != nullptr) (void)manager->transact(kDsaNobodyHolds, says, nullptr, 0);
++        return OK;
++    }
++
++private:
++    // Whether another process has a reference to an object of this one that is not the service. The driver
++    // says each as two words: the object's references and the object.
++    bool holdsForOthers() {
++        const ssize_t words = ProcessState::self()->getKernelReferences(0, nullptr);
++        // That it cannot be read says nothing, so it is taken as if something were held.
++        if (words < 0) return true;
++        std::vector<uintptr_t> objects(words + 2);
++        const ssize_t now = ProcessState::self()->getKernelReferences(objects.size(), objects.data());
++        if (now < 0 || static_cast<size_t>(now) > objects.size()) return true;
++        for (ssize_t i = 0; i + 1 < now; i += 2) {
++            if (objects[i + 1] != reinterpret_cast<uintptr_t>(static_cast<BBinder*>(this))) return true;
++        }
++        return false;
++    }
++};
++
++}  // namespace
+ 
+ int main(int argc __unused, char** argv)
+ {
+@@ -69,7 +113,8 @@
+     strcpy(argv[0], "media.extractor");
+     sp<ProcessState> proc(ProcessState::self());
+     sp<IServiceManager> sm = defaultServiceManager();
+-    MediaExtractorService::instantiate();
++    sm->addService(String16(MediaExtractorService::getServiceName()),
++                   sp<DsaMediaExtractorService>::make());
+ 
+     ProcessState::self()->startThreadPool();
+     IPCThreadState::self()->joinThreadPool();

@@ -288,10 +288,6 @@ class MediaTests(unittest.TestCase):
             self.assertIn("if (onCallDied && mDeviceRests) restOnCallServices();", source, android)
             self.assertIn("mDeviceRests = code == kDsaDeviceRests;", source, android)
 
-    def test_nfr1_the_extractor_whose_use_is_not_seen_is_never_ended(self):
-        for android in VERSIONS:
-            self.assertNotIn("media.extractor", self._source(android), android)
-
     def test_nfr1_the_rest_is_told_again_when_a_process_has_ended_and_never_with_the_screen_on(self):
         self.assertEqual(changed(patch("android16", "0060", "frameworks/base"), "+"),
                          changed(patch("android17", "0060", "frameworks/base"), "+"))

@@ -1,0 +1,202 @@
+Subject: servicemanager: run the media extractor and incidentd only while they may be used
+
+The media extractor reads the media files that apps play, and incidentd gathers reports of what went
+wrong. Both ran from boot to shutdown. They join the services that end when the device rests.
+
+An app that reads a file keeps the extractor it was given and lets go of the service, so the
+count of those who hold the service does not say that one is in use. The process itself knows which of its
+objects others hold. So servicemanager asks it, one way, and ends it once it says that nobody does
+(frameworks/av 0081). Nobody can have got anything from it in between: an object comes only from the service,
+which nobody held when it was asked, and if anybody was given the service since, the answer counts for
+nothing. One that does not answer runs on.
+
+incidentd works on at a report after everybody let go of it, and does not say so. So it ends only if nobody was
+ever given it since it started. Somebody who asks has it started, and it then runs on as it did before. What is left
+of an older report is on the disk, and it goes on with that at its next start.
+
+Native code asks for both with getService, which only checks, again each second for five seconds. A check
+for either starts it, as one for media.player does. With the screen on the extractor runs, as mediaserver does.
+With it off, whoever plays something needs both, so a check for one starts the other beside it, and nobody
+waits twice.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0080.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -365,6 +365,17 @@
+     const char* heldBy;
+     // Whether it starts with the screen, so that nobody at the screen waits for its start.
+     bool withScreen;
++    // How it is known that nobody uses it, beside that nobody holds it.
++    enum Unused {
++        // That says it.
++        NOT_HELD,
++        // Its clients keep what it gave them and not the service. It is asked (kDsaMayEnd).
++        SAYS_SO,
++        // It works on for who let go of it. It ends only if nobody was given it since it started.
++        NEVER_GIVEN,
++    } unused = NOT_HELD;
++    // Whether libbinder's getService looks for it, which only checks, again each second.
++    bool startsOnCheck = false;
+ };
+ 
+ static constexpr OnCallService kOnCallServices[] = {
+@@ -382,13 +393,16 @@
+          "media.camera", false},
+         {"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, false},
+         // One program with three names. Whoever asks for any of them has it started.
+-        {"media.player", "media", nullptr, true},
++        {"media.player", "media", nullptr, true, OnCallService::NOT_HELD, true},
+         {"media.resource_manager", "media", nullptr, false},
+         {"media.resource_observer", "media", nullptr, false},
+         // The codecs. mediaserver holds both once an app asked it for the list of codecs, and so
+         // does every app that has used one.
+         {"android.hardware.media.c2.IComponentStore/software", "media.swcodec", nullptr, true},
+         {"android.hardware.media.c2.IComponentStore/default", "vendor.dsa-codec2", nullptr, true},
++        // An app keeps the extractor it was given and lets go of the service.
++        {"media.extractor", "mediaextractor", nullptr, true, OnCallService::SAYS_SO, true},
++        {"incident", "incidentd", nullptr, false, OnCallService::NEVER_GIVEN, true},
+ };
+ 
+ // Whether the entry is the first of its program, which ends and starts by that one alone.
+@@ -483,7 +497,14 @@
+ 
+     // DSA: libstagefright looks for the list of codecs with a check that it repeats, which starts
+     // nothing by itself, and would make a list of its own after five seconds.
+-    *outService = tryGetService(name, name == "media.player");
++    const OnCallService* onCall = findOnCallService(name);
++    const bool starts = onCall != nullptr && onCall->startsOnCheck;
++    *outService = tryGetService(name, starts);
++    // Who plays something with the screen off needs these two, one after the other.
++    if (starts && outService->get<os::Service::Tag::serviceWithMetadata>().service == nullptr) {
++        if (name == "media.player") startOnCallService("media.extractor");
++        if (name == "media.extractor") startOnCallService("media.player");
++    }
+     // returns ok regardless of result for legacy reasons
+     return Status::ok();
+ }
+@@ -544,6 +565,8 @@
+         service->guaranteeClient = true;
+         CHECK(handleServiceClientCallback(2 /* sm + transaction */, name, false));
+         service->guaranteeClient = true;
++        service->everGiven = true;
++        service->question = 0;
+     }
+     os::ServiceWithMetadata serviceWithMetadata = os::ServiceWithMetadata();
+     serviceWithMetadata.service = out;
+@@ -674,6 +697,7 @@
+         mNameToService[name].guaranteeClient = true;
+         CHECK(handleServiceClientCallback(2 /* sm + transaction */, name, false));
+         mNameToService[name].guaranteeClient = true;
++        mNameToService[name].everGiven = true;
+ 
+         dispatchRegistrationCallbacks(name, binder, allowIsolated, /*callbacks=*/it->second);
+     }
+@@ -747,6 +771,8 @@
+ 
+     if (auto it = mNameToService.find(name); it != mNameToService.end() && !it->second.isEnding()) {
+         const sp<IBinder>& binder = it->second.binder;
++        it->second.everGiven = true;
++        it->second.question = 0;
+ 
+         // never null if an entry exists
+         CHECK(binder != nullptr) << name;
+@@ -964,6 +990,11 @@
+ 
+ status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                                     uint32_t flags) {
++    if (code == kDsaNobodyHolds) {
++        if (!data.checkInterface(this)) return PERMISSION_DENIED;
++        endOneThatIsNotUsed(IPCThreadState::self()->getCallingPid(), data.readInt32());
++        return OK;
++    }
+     if (code != kDsaDeviceRests && code != kDsaScreenOn) {
+         return BnServiceManager::onTransact(code, data, reply, flags);
+     }
+@@ -1025,7 +1056,20 @@
+             }
+             marks.push_back(service.ending);
+         }
+-        if (!used) ended.push_back({&onCall, std::move(marks)});
++        if (used) continue;
++        if (onCall.unused == OnCallService::NEVER_GIVEN && it->second.everGiven) continue;
++        if (onCall.unused == OnCallService::SAYS_SO) {
++            if (++mLastQuestion <= 0) mLastQuestion = 1;
++            it->second.question = mLastQuestion;
++            Parcel ask;
++            ask.writeInt32(mLastQuestion);
++            // One way, as all that servicemanager says to others. It answers with kDsaNobodyHolds.
++            if (it->second.binder->transact(kDsaMayEnd, ask, nullptr, IBinder::FLAG_ONEWAY) != OK) {
++                it->second.question = 0;
++            }
++            continue;
++        }
++        ended.push_back({&onCall, std::move(marks)});
+     }
+     if (ended.empty()) return;
+ 
+@@ -1044,6 +1088,27 @@
+             }
+         }
+     }).detach();
++}
++
++void ServiceManager::endOneThatIsNotUsed(pid_t pid, int32_t question) {
++    if (!mDeviceRests) return;
++    for (const OnCallService& onCall : kOnCallServices) {
++        if (onCall.unused != OnCallService::SAYS_SO) continue;
++        auto it = mNameToService.find(onCall.name);
++        if (it == mNameToService.end() || it->second.ctx.debugPid != pid) continue;
++        Service& service = it->second;
++        // Nobody held it when it was asked. Who was given it since may have had something from it after it
++        // looked, and an answer to an older question says nothing of now. The count does not either: the kernel
++        // counts the question, for as long as it is answered.
++        if (service.isEnding() || question <= 0 || service.question != question) return;
++        service.ending->store(true);
++        std::thread([initName = onCall.initName, mark = service.ending] {
++            if (base::SetProperty("ctl.stop", initName)) return;
++            ALOGW("init did not end %s", initName);
++            mark->store(false);
++        }).detach();
++        return;
++    }
+ }
+ 
+ void ServiceManager::startOnCallService(const std::string& name) {
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -89,6 +89,12 @@
+     static constexpr uint32_t kDsaDeviceRests = 0x00445341;
+     // And with this that the screen has gone on.
+     static constexpr uint32_t kDsaScreenOn = 0x00445342;
++    // DSA: what servicemanager asks a service whose clients keep what it gave them, one way: whether
++    // nobody holds anything of it but the service. In it is the question's number. And what the service says to
++    // servicemanager if so, with that number behind the interface's token. main_extractorservice.cpp in
++    // frameworks/av has the same two codes.
++    static constexpr uint32_t kDsaMayEnd = 0x00445343;
++    static constexpr uint32_t kDsaNobodyHolds = 0x00445344;
+     status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                         uint32_t flags) override;
+ 
+@@ -113,6 +119,10 @@
+         // back when init does not.
+         std::shared_ptr<std::atomic<bool>> ending = std::make_shared<std::atomic<bool>>(false);
+         bool isEnding() const { return ending->load(); }
++        // Whether anybody was given it since it registered.
++        bool everGiven = false;
++        // The number of the last kDsaMayEnd that it was asked, or 0 once somebody was given it since.
++        int32_t question = 0;
+ 
+         // the number of clients of the service, including servicemanager itself
+         ssize_t getNodeStrongRefCount();
+@@ -162,6 +172,10 @@
+ 
+     // Ends each of kOnCallServices that nobody but servicemanager holds.
+     void restOnCallServices();
++    // The process says that nobody holds anything of it but its service.
++    void endOneThatIsNotUsed(pid_t pid, int32_t question);
++    // The number of the last question to any of them.
++    int32_t mLastQuestion = 0;
+     // Starts one of kOnCallServices that does not run, once it has ended if it is ending.
+     void startOnCallService(const std::string& name);
+     // Whether the device rests, as the system server last said.

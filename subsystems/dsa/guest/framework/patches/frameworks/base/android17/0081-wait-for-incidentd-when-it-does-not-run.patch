@@ -1,0 +1,30 @@
+Subject: IncidentManager: wait for incidentd, which may not run
+
+incidentd ends when the device rests and nobody asked for it since it started (frameworks/native 0081). Who
+reported an incident then found no service, and the report was dropped. They have it started and
+wait for it now.
+
+Applies to frameworks/base of Android 17, after 0080.
+---
+--- a/core/java/android/os/IncidentManager.java
++++ b/core/java/android/os/IncidentManager.java
+@@ -767,7 +767,7 @@
+                 return mIncidentService;
+             }
+             mIncidentService = IIncidentManager.Stub.asInterface(
+-                ServiceManager.getService(Context.INCIDENT_SERVICE));
++                ServiceManager.waitForService(Context.INCIDENT_SERVICE));
+             if (mIncidentService != null) {
+                 mIncidentService.asBinder().linkToDeath(() -> {
+                     synchronized (mLock) {
+--- a/services/core/java/com/android/server/incident/IncidentCompanionService.java
++++ b/services/core/java/com/android/server/incident/IncidentCompanionService.java
+@@ -404,7 +404,7 @@
+      */
+     private IIncidentManager getIIncidentManager() throws RemoteException {
+         return IIncidentManager.Stub.asInterface(
+-                ServiceManager.getService(Context.INCIDENT_SERVICE));
++                ServiceManager.waitForService(Context.INCIDENT_SERVICE));
+     }
+ 
+     /**
