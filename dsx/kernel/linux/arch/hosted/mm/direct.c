@@ -97,6 +97,24 @@ unsigned long hosted_entry_of_room(unsigned long beside)
 #endif
 }
 
+unsigned long hosted_others(void)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() ? hosted_direct_others() : 0;
+#else
+	return 0;
+#endif
+}
+
+bool hosted_others_forget(unsigned long others, unsigned long took)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() && hosted_direct_ask(others, took);
+#else
+	return false;
+#endif
+}
+
 bool hosted_entry_taken(unsigned long guest)
 {
 #ifdef CONFIG_HOSTED_X86_64

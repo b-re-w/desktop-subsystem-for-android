@@ -10,6 +10,7 @@
 //! This is the compartment of x86-64 processors. What it attaches and how its threads take
 //! turns is the same on every processor ([`crate::partition`]).
 
+use crate::asks;
 use crate::channel::LEFT_WORDS;
 use crate::door::{self, Door, Doorway, Slot};
 use crate::extended::{self, Layout};
@@ -30,7 +31,9 @@ mod host;
 #[cfg(windows)]
 pub use host::defences;
 #[cfg(windows)]
-pub(crate) use host::{name as register_name, Aligned, Partition, BASE_ATTRIBUTES};
+pub(crate) use host::{
+    host_has_interrupts, name as register_name, Aligned, Partition, BASE_ATTRIBUTES,
+};
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
 type HostCompartment = crate::partition::Compartment<host::Partition>;
@@ -193,6 +196,8 @@ pub struct Compartment {
     blank: OnceLock<Vec<u8>>,
     // The memory of the guest's kernel, in a compartment that has a place for it.
     kernel: Option<KernelMemory>,
+    // What its processors ask each other by ([`crate::asks`]), where they do.
+    _beside: Option<Pages>,
 }
 
 impl Compartment {
@@ -243,6 +248,9 @@ impl Compartment {
         trap: SyscallTrap,
         inside: Option<Inside>,
     ) -> Result<Self, Error> {
+        // Only where a kernel's code is inside do the processors have anything to ask of each other.
+        let asks = inside.is_some() && asks::on();
+        let beside = asks.then(|| Pages::new(inside::x86_64::PROCESSORS_LEN as usize));
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
         unsafe {
@@ -255,6 +263,8 @@ impl Compartment {
         if let Some(inside) = &inside {
             let bytes = inside.tables();
             let mut pages = Pages::new(bytes.len());
+            // SAFETY: the entries are the last of the pages.
+            let doors = unsafe { pages.start.add(inside::x86_64::doors(bytes.len())) };
             pages.bytes_mut().copy_from_slice(&bytes);
             // SAFETY: the compartment keeps the pages for longer than its host's part.
             unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
@@ -270,6 +280,16 @@ impl Compartment {
             host.on_way_to_handler(at, len, true);
             host.on_way_to_handler(x86_64::ENTRY_PAGE, x86_64::PAGE, false);
             host.on_way_to_handler(inside::TOP, bytes.len() as u64, true);
+            if let Some(words) = &beside {
+                let (at, len) = (inside::x86_64::PROCESSORS, words.len());
+                // SAFETY: the compartment keeps them, and the tables' pages, for longer than its host's part.
+                unsafe {
+                    host.attach(at, words.start, len, true)?;
+                    host.asks_by(asks::Asking::new(words.start, doors));
+                }
+                // The first processors' are there from the start, and the others' come with those.
+                host.on_way_to_handler(at, x86_64::PAGE, true);
+            }
         }
         Ok(Compartment {
             host,
@@ -277,6 +297,7 @@ impl Compartment {
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
             kernel: inside.map(KernelMemory::new),
+            _beside: beside,
         })
     }
 
@@ -287,12 +308,22 @@ impl Compartment {
         let (segments_at, segments) = door::segments();
         let (gate_at, gate) = door::gate();
         let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
-        vec![
+        // With an APIC a `hlt` does not leave. This is `out dx, al`, of one byte too, which the host goes on
+        // behind: only a thread that has no way into the kernel's code yet comes there.
+        const LEAVES: u8 = 0xEE;
+        let (asked_at, asked) = door::gate_asked();
+        let asks = [
+            (x86_64::ENTRY_PAGE, vec![LEAVES]),
+            (x86_64::ENTRY_PAGE + asked_at as u64, asked.to_vec()),
+        ];
+        let asks = asks.into_iter().filter(|_| asks::on());
+        let all = vec![
             (x86_64::ENTRY_PAGE + at as u64, code),
             (x86_64::ENTRY_PAGE + segments_at as u64, segments),
             (x86_64::ENTRY_PAGE + gate_at as u64, gate.to_vec()),
             (x86_64::RING0_TABLE + 8, entry.to_vec()),
-        ]
+        ];
+        all.into_iter().chain(asks).collect()
     }
 
     /// Whether those bytes are there, and the entries that lead to them.
@@ -321,7 +352,8 @@ impl Compartment {
         let made = kernel.inside.tables();
         let shown = inside::x86_64::shown(made.len());
         let shows = |at: usize| {
-            (shown.first..shown.first + shown.parts as usize * 8).contains(&at)
+            at >= inside::x86_64::doors(made.len())
+                || (shown.first..shown.first + shown.parts as usize * 8).contains(&at)
                 || (shown.last..shown.last + x86_64::PAGE as usize).contains(&at)
         };
         let tables = &self.host.ways().tables;
@@ -654,6 +686,10 @@ impl Compartment {
             #[cfg(feature = "counts")]
             repeats: Default::default(),
         };
+        if let Some(slot) = thread.slot.and_then(std::ptr::NonNull::new) {
+            // SAFETY: the slot is there as long as the compartment, and this thread's alone.
+            unsafe { thread.host.has_slot(slot) };
+        }
         thread.begin(entry, stack)?;
         Ok(thread)
     }
@@ -1611,7 +1647,7 @@ impl Thread<'_> {
     }
 
     /// Has the slot say `hears` ([`Slot::hears`]), and returns what it said.
-    fn replace_hears(&self, hears: u32) -> u32 {
+    fn replace_hears(&self, hears: u16) -> u16 {
         let Some(slot) = self.slot else {
             return 0;
         };

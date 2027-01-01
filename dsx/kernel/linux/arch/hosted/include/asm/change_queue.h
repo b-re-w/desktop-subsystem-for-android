@@ -273,6 +273,17 @@ bool hosted_entry_written(unsigned long guest);
 bool hosted_entry_unwritten(unsigned long guest);
 /* As that: has the program's tables have nothing for `guest`. */
 bool hosted_entry_taken(unsigned long guest);
+/*
+ * In the compartment, where its processors can ask each other to forget what they remember of the program's tables: what
+ * hosted_others_forget() is to be given, asked for before those are changed. 0 where that is not so, and while the
+ * host has some entries be out of them for a while.
+ */
+unsigned long hosted_others(void);
+/*
+ * After the tables were changed and `took` was counted, with the lock of the queue: returns once every thread of the
+ * process that is in the compartment has forgotten what they were, this one too. False when the host is to see to it.
+ */
+bool hosted_others_forget(unsigned long others, unsigned long took);
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
@@ -854,8 +865,9 @@ HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
 
 /*
  * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(), where this thread is the only one in the
- * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this
- * processor forget them before anybody uses the program's memory.
+ * compartment, or the others there can be asked to forget (hosted_others()): the kernel's code changes the entries
+ * itself, and the process notes that later. The caller has this processor forget them before anybody uses the
+ * program's memory.
  *
  * False when the process has to do it, as when somebody came meanwhile, also one that left again: the host's thread
  * takes some entries out for a while and counts as one that came. What is out looks as if it was gone, and comes
@@ -865,8 +877,8 @@ HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
 HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
 				      unsigned long pages, bool all)
 {
-	unsigned long written, applied, entered, at = 0;
-	bool done = 0;
+	unsigned long written, applied, entered, others = 0, at = 0;
+	bool done = 0, alone;
 
 	if (pages > HOSTED_QUEUE_ENTRIES)
 		return 0;
@@ -874,18 +886,24 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 	written = HOSTED_LOAD(queue->written);
 	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
 	entered = __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE);
+	alone = hosted_queue_alone(queue);
+	if (!alone)
+		others = hosted_others();
 	/* As in hosted_queue_at_once(). */
 	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
 	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
-	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && hosted_queue_alone(queue)) {
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && (alone || others)) {
 		while (at < pages && (all ? hosted_entry_taken(guest + (at << PAGE_SHIFT)) :
 					    hosted_entry_unwritten(guest + (at << PAGE_SHIFT))))
 			at++;
 		/* Written as a value, by whoever has the lock alone. */
 		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
 		hosted_lock_barrier();
-		done = at == pages && hosted_queue_alone(queue) &&
-		       __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) == entered;
+		if (alone)
+			done = at == pages && hosted_queue_alone(queue) &&
+			       __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) == entered;
+		else
+			done = at == pages && hosted_others_forget(others, HOSTED_LOAD(queue->took));
 		if (done)
 			hosted_queue_put(queue, written, guest, pages, 0,
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
