@@ -1060,6 +1060,21 @@ HOSTED_INLINE bool hosted_queue_behind(const struct hosted_queue *queue)
 	       (long)(HOSTED_LOAD(queue->needed) - HOSTED_LOAD(queue->applied)) > 0;
 }
 
+/*
+ * Has the program have nothing at `guest`, where the kernel's code can take that at once, as `taken` says then. Where
+ * it cannot, what is there stays until something comes in its place. But where the entry went and somebody came
+ * meanwhile, be it this very thread after an interrupt, that is not noted, and the process is told to take it away: it
+ * would find the next page there in place of one that it knows nothing of. False when there is no room to tell it. The
+ * caller is the only thread of the program.
+ */
+HOSTED_STATIC bool hosted_queue_clears(struct hosted_queue *queue, unsigned long guest, bool *taken)
+{
+	unsigned long took = HOSTED_LOAD(queue->took);
+
+	*taken = hosted_queue_takes(queue, guest, 1, 1);
+	return *taken || HOSTED_LOAD(queue->took) == took || hosted_queue_nothing(queue, guest, 1);
+}
+
 #endif /* HOSTED_QUEUE_CODE */
 
 #if defined(HOSTED_OWNERS_CODE) && !defined(_ASM_HOSTED_OWNERS_CODE)

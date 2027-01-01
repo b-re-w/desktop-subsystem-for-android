@@ -242,6 +242,7 @@ void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
+	bool known = true, taken = false;
 	unsigned long flags;
 
 	/* As above, the look brings the queue. */
@@ -251,10 +252,16 @@ void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	/* The page that says where the room is goes last (hosted_queue_unmap()). */
-	if (mm->context.room_guest != guest || mm->context.room_entry)
-		takes(queue, guest, 1, true);
+	if (IS_ENABLED(CONFIG_HOSTED_X86_64) && (mm->context.room_guest != guest || mm->context.room_entry))
+		known = hosted_queue_clears(queue, guest, &taken);
+#ifdef CONFIG_HOSTED_X86_64
+	if (taken)
+		hosted_direct_forget(HOSTED_DIRECT_TOLD);
+#endif
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
+	if (!known)
+		hosted_host->space_unmap(mm->context.space, guest, 1);
 	spin_unlock(&mm->context.lock);
 }
 
