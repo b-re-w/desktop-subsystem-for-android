@@ -2892,7 +2892,12 @@ impl<H: Host> Guests<H> {
             if !goes_on() {
                 break;
             }
-            let Some(guest) = locked(space).guest.clone() else {
+            let (guest, carries) = {
+                let space = locked(space);
+                (space.guest.clone(), space.state == State::Sound)
+            };
+            // What carries a sound is not to wait for a piece while there is one.
+            let Some(guest) = guest.filter(|_| !(carries && dsx_hal::audio::in_use())) else {
                 continue;
             };
             let unused = guest.unused_pieces();
@@ -4505,18 +4510,28 @@ impl<H: Host> Guests<H> {
         for &(at, made) in pieces {
             // The process lets go of it once it has detached what it had of it: the host
             // has the memory back then.
-            let goes = match unused {
-                true => guest.piece_spare_gone(at, made),
-                false => guest.piece_gone(at, made),
-            };
-            if goes {
-                its += 1;
+            // The kernel's code there gives the program a page of a piece by itself, and says so in the queue
+            // alone ([`Changes::shows`]). Whether it did is known only in the queue's turn, and so is that it does
+            // not until the piece is gone: one that comes after that finds no piece, and is left out.
+            let shut = space.in_turn(|its| {
+                let len = its.memory.piece_len(at);
+                let shows = || its.queue.as_ref().is_some_and(|it| it.shows(at, len));
+                let goes = match unused {
+                    true => !shows() && guest.piece_spare_gone(at, made),
+                    false => guest.piece_gone(at, made),
+                };
                 // The kernel's code may run in the process now, and is not to find there what the
                 // memory was before. A process that sleeps goes on sleeping. It hears of it only
                 // after: a thread of it that applies what is queued, which it does whenever it leaves
                 // the kernel's code, would take the same view away at the same time.
-                let shut = guest.piece_shut(at);
-                space.change(Change::Take { at });
+                goes.then(|| {
+                    let shut = guest.piece_shut(at);
+                    its.change_now(Change::Take { at });
+                    shut
+                })
+            });
+            if let Some(shut) = shut {
+                its += 1;
                 match shut {
                     Some(true) => {}
                     // It was not there: the process has yet to take it up, or lets go of it now.
@@ -9832,6 +9847,18 @@ mod tests {
         assert_eq!(*locked(&guest.told), before + 1, "there is nothing more");
         // One that comes back is as it was the first time, until a page of it is the program's.
         assert!(guests.gives_piece(1, VIEW, &mut BTreeMap::new(), || true));
+        // The kernel's code gave the program a page of it, which the queue alone says.
+        let shows = |piece: u64, shown: bool| {
+            let space = locked(&space);
+            let bits = space.memory.address(space.queue_at).cast::<u64>();
+            // SAFETY: where the bits of the first 64 pieces are, in the queue's page, which this test alone
+            // uses now.
+            unsafe { bits.add(18).write_volatile(u64::from(shown) << piece) };
+        };
+        shows(1, true);
+        guests.take_unused(&spaces, || true);
+        assert_eq!(guest.given(), [0, VIEW, 2 * VIEW]);
+        shows(1, false);
         locked(&space).change(pools(VIEW));
         guests.take_unused(&spaces, || true);
         assert_eq!(guest.given(), [0, VIEW, 2 * VIEW]);
