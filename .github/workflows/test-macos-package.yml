@@ -73,6 +73,10 @@ jobs:
     defaults:
       run:
         working-directory: subsystems/dsa
+    env:
+      # Signs each program that cargo starts with the right to use Hypervisor.framework, without which the
+      # tests of the compartment skip themselves.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: ${{ github.workspace }}/dsx/syscall/tools/run-signed.sh
     steps:
       - uses: actions/checkout@v4
 

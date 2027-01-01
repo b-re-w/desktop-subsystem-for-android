@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The core sync carries only dsx/ and AGENTS.md, keeps the author, adds the trailer, and
+# The core sync carries only the shared paths, keeps the author, adds the trailer, and
 # does not send back what came from the peer.
 set -euo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/.github/scripts/core-sync/core-sync.sh"
@@ -10,7 +10,8 @@ git init -q -b develop "$work/self"; cd "$work/self"
 echo a > AGENTS.md; echo x > other.txt; git add -A; git "${cfg[@]}" commit -q -m base
 git clone -q "$work/self" "$work/peer"; git -C "$work/peer" config user.name bot; git -C "$work/peer" config user.email b@b
 base="$(git rev-parse HEAD)"
-mkdir dsx; echo core > dsx/a.rs; echo y > other.txt; git add -A
+mkdir -p dsx apps/setup apps/settings/common apps/settings/own; echo core > dsx/a.rs; echo y > other.txt
+for shared in apps/setup apps/settings/common apps/settings/own; do echo core > $shared/a; done; git add -A
 git -c user.name=Author -c user.email=a@a commit -q -m "Change the core"
 # A change the peer made, which this repository took with the trailer: it is not sent back.
 (cd "$work/peer"; echo b > AGENTS.md; git add -A; git commit -q -m "The peer's own change")
@@ -21,7 +22,8 @@ branch="$("$script" "$base" HEAD "$work/peer" dsa)"
 [[ "$branch" == core-sync/from-dsa ]] || { echo "fail: no branch"; exit 1; }
 cd "$work/peer"
 [[ "$(cat dsx/a.rs)" == core ]] || { echo "fail: core not carried"; exit 1; }
-[[ "$(cat other.txt)" == x ]] || { echo "fail: a path outside the core was carried"; exit 1; }
+[[ "$(cat apps/setup/a apps/settings/common/a | tr -d '\r\n')" == corecore ]] || { echo "fail: the apps' shared parts were not carried"; exit 1; }
+[[ "$(cat other.txt)" == x && ! -e apps/settings/own ]] || { echo "fail: a path outside the core was carried"; exit 1; }
 [[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: a synced commit echoed back"; exit 1; }
 [[ "$(git log -1 --format=%an)" == Author ]] || { echo "fail: author lost"; exit 1; }
 git log -1 --format=%B | grep -q "^Core-Sync-From: dsa@" || { echo "fail: no trailer"; exit 1; }

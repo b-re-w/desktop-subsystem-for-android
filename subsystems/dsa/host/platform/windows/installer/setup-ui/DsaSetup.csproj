@@ -41,7 +41,7 @@
   </ItemGroup>
 
   <!-- The window, shared by every subsystem's setup. -->
-  <Import Project="..\..\..\..\..\..\..\dsx\setup\window.mingw\Setup.props" />
+  <Import Project="..\..\..\..\..\..\..\apps\setup\window.mingw\Setup.props" />
 
   <ItemGroup>
     <Compile Include="..\..\settings\DsaSettings.Core\UserFolders.cs" Link="Shared\UserFolders.cs" />

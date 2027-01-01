@@ -14,7 +14,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File fetch-wpf-ui.ps1 [-Destination <folder>]
 param(
     # Where Wpf.Ui.csproj compiles it from, unless another folder is named.
-    [string]$Destination = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..\.scratch\settings-netfx\wpf-ui-3.0.5")
+    [string]$Destination = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..\..\.scratch\settings-netfx\wpf-ui-3.0.5")
 )
 $ErrorActionPreference = 'Stop'
 

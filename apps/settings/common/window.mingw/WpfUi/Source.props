@@ -2,7 +2,7 @@
   <!-- Where WPF UI's pinned source is, for the library's own project and for the tests that look at it. -->
   <PropertyGroup>
     <WpfUiVersion>3.0.5</WpfUiVersion>
-    <WpfUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\.scratch\settings-netfx\wpf-ui-$(WpfUiVersion)'))\</WpfUiRoot>
+    <WpfUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\..\.scratch\settings-netfx\wpf-ui-$(WpfUiVersion)'))\</WpfUiRoot>
     <WpfUiSource>$(WpfUiRoot)src\Wpf.Ui\</WpfUiSource>
   </PropertyGroup>
 

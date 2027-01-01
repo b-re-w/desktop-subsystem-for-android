@@ -91,7 +91,7 @@ dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # What setup has Windows do before a guest process is ended.
-dsx-setup = { path = "../setup" }
+dsx-setup = { path = "../../apps/setup" }
 # The job that ends a guest process with the kernel's process, and the container they run in.
 dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.

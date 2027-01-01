@@ -6,8 +6,8 @@
   -->
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)core\*.cs" Link="Shared\%(Filename)%(Extension)" />
-    <Compile Include="$(MSBuildThisFileDirectory)..\..\setup\window.mingw\UiLanguage.cs" Link="Shared\UiLanguage.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)..\..\setup\window.mingw\KoreanWords.cs" Link="Shared\KoreanWords.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\..\setup\window.mingw\UiLanguage.cs" Link="Shared\UiLanguage.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\..\setup\window.mingw\KoreanWords.cs" Link="Shared\KoreanWords.cs" />
     <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
     <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
   </ItemGroup>

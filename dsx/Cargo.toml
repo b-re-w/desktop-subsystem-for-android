@@ -26,8 +26,6 @@ members = [
     "protocol/guest_windows",
     "protocol/schema",
     "protocol/transport",
-    "setup",
-    "setup/actions",
     "syscall",
     "window",
 ]
@@ -55,7 +53,6 @@ dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }
 dsx-renderer = { path = "hal/graphics/program" }
-dsx-setup = { path = "setup" }
 dsx-syscall = { path = "syscall" }
 dsx-transport = { path = "protocol/transport" }
 dsx-window = { path = "window" }

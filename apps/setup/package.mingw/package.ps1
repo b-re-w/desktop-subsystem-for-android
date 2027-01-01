@@ -183,7 +183,7 @@ function New-SubsystemSetup {
         [string]$Timestamp
     )
     $here = $PSScriptRoot
-    $dsx = (Resolve-Path (Join-Path $here "..\..")).Path
+    $setup = (Resolve-Path (Join-Path $here "..")).Path
     $packageVersion = Get-PackageVersion $Version
     $missing = $Parts | Where-Object {
         $file = Get-Item (Join-Path $Stage $_) -ErrorAction SilentlyContinue
@@ -197,13 +197,13 @@ function New-SubsystemSetup {
     $flags = $env:RUSTFLAGS
     $env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
     try {
-        cargo build --release --locked --target $target --manifest-path "$dsx\Cargo.toml" -p dsx-setup-actions --lib
+        cargo build --release --locked --target $target --manifest-path "$setup\Cargo.toml" -p dsx-setup-actions --lib
         Assert-Success "building setup's action"
     } finally {
         $env:RUSTFLAGS = $flags
     }
     $actions = Join-Path $Out "dsx_setup_actions.dll"
-    Copy-Item "$dsx\target\$target\release\dsx_setup_actions.dll" $actions
+    Copy-Item "$setup\target\$target\release\dsx_setup_actions.dll" $actions
 
     $screens = Join-Path $Out "setup-ui"
     dotnet build "$here\setup-ui\SubsystemSetup.csproj" -c Release -o $screens "-p:Subsystem=$Name" "-p:OwnFolder=$Own" `
