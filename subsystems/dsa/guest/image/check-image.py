@@ -326,6 +326,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # from the Framework build among them), and every odex against those boot images, or ART
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
+    problems += make_image.image_needs.problems(z.namelist(), z.read)
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
