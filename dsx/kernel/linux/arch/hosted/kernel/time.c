@@ -27,6 +27,7 @@
  * and how long a writer goes on trying for a lock that readers hold.
  */
 
+#include <linux/atomic.h>
 #include <linux/clockchips.h>
 #include <linux/clocksource.h>
 #include <linux/cpumask.h>
@@ -37,6 +38,7 @@
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
+#include <linux/sort.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
 #include <linux/workqueue.h>
@@ -382,6 +384,55 @@ void hosted_timer_interrupt(void)
 	hosted_limits_tick();
 }
 
+/*
+ * The most that a processor with nothing to run waits awake for its own time, in nanoseconds, and how much of each
+ * NEAR_WINDOW it does so at the most.
+ *
+ * The finest timer of Windows goes off within half a millisecond of its time: a sleep of 20 us took 630, and in
+ * WSL2 99 (measured on 2027-01-02). A program whose threads hand work to each other sleeps so, as those of Go do. No
+ * event of the host's is nearer. To have the processor's thread sleep and wake takes two switches, which is a good
+ * part of such a sleep. A program that does nothing but sleep so has the processor for a quarter of the time at
+ * most, and is woken by the host's timer for the rest.
+ */
+#define NEAR		(100 * NSEC_PER_USEC)
+#define NEAR_WINDOW	(8 * NSEC_PER_MSEC)
+#define NEAR_SHARE	(NEAR_WINDOW / 4)
+
+struct near {
+	u64 since, awake;
+};
+static DEFINE_PER_CPU(struct near, nears);
+
+bool hosted_waits_for_near(void)
+{
+	struct clock_event_device *timer = this_cpu_ptr(&hosted_timer);
+	struct near *near = this_cpu_ptr(&nears);
+	ktime_t due = timer->next_event;
+	u64 began, now;
+
+	if (!clockevent_state_oneshot(timer) || due == KTIME_MAX)
+		return false;
+	/* To read the time would take the thread out of the compartment there. */
+	if (hosted_is_inside() && hosted_counter_inside() == HOSTED_NO_CYCLES)
+		return false;
+	began = now = ktime_get();
+	if (now >= due || due - now > NEAR)
+		return false;
+	if (now - near->since > NEAR_WINDOW)
+		*near = (struct near){ .since = now };
+	if (near->awake + (due - now) > NEAR_SHARE)
+		return false;
+	while (now < due && !READ_ONCE(*hosted_irq_mine)) {
+		cpu_relax();
+		now = ktime_get();
+	}
+	near->awake += now - began;
+	/* The host raises it too, later, and finds that the processor asked for another time since, or for none. */
+	if (now >= due)
+		atomic_long_or(HOSTED_IRQ_TIMER, (atomic_long_t *)hosted_irq_mine);
+	return true;
+}
+
 /* Called on processor `cpu` itself: the host's timer is the calling processor's. */
 void hosted_timer_start(unsigned int cpu)
 {
@@ -472,3 +523,40 @@ void __udelay(unsigned long microseconds)
 {
 	__const_udelay(microseconds * 0x10c7UL);
 }
+
+#ifdef CONFIG_HOSTED_TEST_ANSWERS
+/*
+ * nfr4_a_short_sleep_is_not_as_long_as_the_hosts_finest_timer
+ *
+ * None ends before its time. With the processor to itself half of them end well before the host's timer would.
+ */
+static int __init cmp_u32(const void *one, const void *other)
+{
+	u32 first = *(const u32 *)one, second = *(const u32 *)other;
+
+	return (first > second) - (first < second);
+}
+
+static int __init near_test(void)
+{
+	enum { TIMES = 101, ASKED = 20 };
+	static u32 took[TIMES] __initdata;
+	bool early = false;
+	unsigned int at;
+	u64 began;
+
+	for (at = 0; at < TIMES; at++) {
+		began = ktime_get_ns();
+		usleep_range(ASKED, 2 * ASKED);
+		took[at] = div_u64(ktime_get_ns() - began, NSEC_PER_USEC);
+		early |= took[at] < ASKED;
+		/* No more than a processor waits awake. */
+		msleep(1);
+	}
+	sort(took, TIMES, sizeof(*took), cmp_u32, NULL);
+	pr_info("hosted_near: %s: a sleep of %u us took %u in the middle, %u at the least, %u at the most\n",
+		early || took[TIMES / 2] >= 400 ? "FAILED" : "PASSED", ASKED, took[TIMES / 2], took[0], took[TIMES - 1]);
+	return 0;
+}
+late_initcall_sync(near_test);
+#endif

@@ -446,6 +446,11 @@ void hosted_clock_interrupt(void);
 
 /* Gives the calling processor, `cpu`, its timer. */
 void hosted_timer_start(unsigned int cpu);
+/*
+ * Nothing to run, with interrupts off: whether the processor's own time was so near that it waited for that awake
+ * (kernel/time.c). Its interrupt, or another one, waits then.
+ */
+bool hosted_waits_for_near(void);
 
 /* The calling processor stops for good, as another one asked: its thread leaves the kernel. */
 void hosted_stop_this_cpu(void) __attribute__((noreturn));

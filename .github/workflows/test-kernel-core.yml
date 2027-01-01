@@ -3179,6 +3179,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A short sleep ends sooner than the finest timer of the host's.
+          if ! grep -a "hosted_near: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a short sleep ended before its time, or as late as the host's timer has it" >&2
+            grep -a "hosted_near" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # And says where every task waits when the host asks.
           if ! grep -a "hosted_tasks: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not say where a task waits" >&2

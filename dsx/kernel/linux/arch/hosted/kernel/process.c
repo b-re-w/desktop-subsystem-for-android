@@ -247,6 +247,6 @@ unsigned long arch_align_stack(unsigned long sp)
  */
 void arch_cpu_idle(void)
 {
-	if (!hosted_idles_inside())
+	if (!hosted_waits_for_near() && !hosted_idles_inside())
 		hosted_host->idle();
 }
