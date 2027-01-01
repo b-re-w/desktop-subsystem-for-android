@@ -289,7 +289,7 @@ pub fn checked_preview(message: control::WidgetPreview) -> Result<WidgetPreview,
 /// Checks an app's icon from the guest: a package name that is no package is refused, and
 /// an icon too large or not a PNG is left out.
 pub fn checked_app_icon(message: control::WidgetAppIcon) -> Result<AppIcon, String> {
-    let package = &message.package_name;
+    let package = &message.app_id;
     let valid = !package.is_empty()
         && package.len() <= MAX_PROVIDER_BYTES
         && package.split('.').all(|part| {
@@ -307,7 +307,7 @@ pub fn checked_app_icon(message: control::WidgetAppIcon) -> Result<AppIcon, Stri
         Vec::new()
     };
     Ok(AppIcon {
-        package_name: message.package_name,
+        package_name: message.app_id,
         png,
     })
 }
@@ -515,7 +515,7 @@ pub fn checked_provider(message: control::WidgetProvider) -> Result<WidgetProvid
         };
     Ok(WidgetProvider {
         provider: message.provider,
-        package_name: cut(message.package_name),
+        package_name: cut(message.app_id),
         label: cut(message.label),
         preview_png,
         min_width_dp: side(message.min_width_dp),
@@ -694,7 +694,7 @@ impl WidgetProvider {
     pub fn to_control(&self) -> control::WidgetProvider {
         control::WidgetProvider {
             provider: self.provider.clone(),
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             label: self.label.clone(),
             preview_png: self.preview_png.clone(),
             min_width_dp: self.min_width_dp,
@@ -852,7 +852,7 @@ mod tests {
     fn clock() -> control::WidgetProvider {
         control::WidgetProvider {
             provider: "com.example.clock/.ClockWidget".into(),
-            package_name: "com.example.clock".into(),
+            app_id: "com.example.clock".into(),
             label: "Clock".into(),
             preview_png: b"\x89PNG....".to_vec(),
             min_width_dp: 110,
@@ -1032,12 +1032,12 @@ mod tests {
         })
         .is_err());
         assert!(checked_app_icon(control::WidgetAppIcon {
-            package_name: "com.example.clock".into(),
+            app_id: "com.example.clock".into(),
             icon_png: b"\x89PNG".to_vec(),
         })
         .is_ok());
         assert!(checked_app_icon(control::WidgetAppIcon {
-            package_name: "../x".into(),
+            app_id: "../x".into(),
             icon_png: b"\x89PNG".to_vec(),
         })
         .is_err());

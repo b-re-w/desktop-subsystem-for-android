@@ -178,7 +178,7 @@ class AppAudio(
     fun handle(envelope: Envelope): Boolean {
         if (envelope.bodyCase != Envelope.BodyCase.SET_APP_VOLUME) return false
         val set = envelope.setAppVolume
-        val packageName = set.packageName
+        val packageName = set.appId
         val volume = AppVolume(clamp(set.volume), set.muted)
         keep(packageName, volume)
         log.info("the host set ${packageName.ifEmpty { "the shared output" }} to ${percent(volume)}")
@@ -299,7 +299,7 @@ class AppAudio(
             streams.add(
                 AppAudioStream.newBuilder()
                     .setStream("app $slot")
-                    .setPackageName(packageName)
+                    .setAppId(packageName)
                     .setAppLabel(labels[packageName] ?: packageName)
                     .setVolume(volume.volume)
                     .setMuted(volume.muted)

@@ -538,7 +538,7 @@ class AccessibilityExport(
         when (envelope.saidCase) {
             Envelope.BodyCase.ACCESSIBILITY_WATCH -> {
                 val watch = envelope.accessibilityWatch
-                val target = TreeTarget.of(watch.taskId, watch.widgetId)
+                val target = TreeTarget.of(watch.windowId, watch.widgetId)
                 if (watch.on) watch(target) else unwatch(target)
             }
             SystemMessage.BodyCase.ACCESSIBILITY_LISTENING -> listen(envelope.system.accessibilityListening.taskId, envelope.system.accessibilityListening.listening)
@@ -925,7 +925,7 @@ class AccessibilityExport(
         val moved = focus != state.sentFocus || accessibilityFocus != state.sentAccessibilityFocus
         if (changed.isEmpty() && !moved) return
         val tree = AccessibilityTree.newBuilder()
-            .setTaskId(target.taskId)
+            .setWindowId(target.taskId)
             .setWidgetId(target.widgetId)
             .setEpoch(state.epoch)
             .setFull(false)
@@ -978,7 +978,7 @@ class AccessibilityExport(
         }
         for (taskId in targets) {
             val announcement = AccessibilityAnnouncement.newBuilder()
-                .setTaskId(taskId)
+                .setWindowId(taskId)
                 .setText(change.text.take(MAX_TEXT))
                 .setAssertive(false)
                 .setToast(change.kind == AccessibilityChange.Kind.TOAST)
@@ -1123,7 +1123,7 @@ class AccessibilityExport(
             return
         }
         val tree = AccessibilityTree.newBuilder()
-            .setTaskId(target.taskId)
+            .setWindowId(target.taskId)
             .setWidgetId(target.widgetId)
             .setEpoch(state.epoch)
             .setFull(full)
@@ -1393,7 +1393,7 @@ class AccessibilityExport(
     }
 
     private fun perform(action: AccessibilityAction) {
-        val target = TreeTarget.of(action.taskId, action.widgetId)
+        val target = TreeTarget.of(action.windowId, action.widgetId)
         val state = watched[target]
         val error = when {
             state == null -> "nobody watches $target"
@@ -1421,7 +1421,7 @@ class AccessibilityExport(
             }
         }
         val result = AccessibilityActionResult.newBuilder()
-            .setTaskId(action.taskId)
+            .setWindowId(action.windowId)
             .setWidgetId(action.widgetId)
             .setRequestId(action.requestId)
             .setDone(error == null)

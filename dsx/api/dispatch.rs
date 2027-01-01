@@ -27,7 +27,7 @@ use dsx_protocol::control;
 use dsx_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Request, Response, Role,
 };
-use dsx_protocol::host_api::{decode, local_hello, send};
+use dsx_protocol::host_api::{decode, hello_of, send};
 use dsx_protocol::queue::{Bell, Receiver};
 use dsx_transport::local::{LocalListener, Peer, PeerIgnoringListener};
 use dsx_transport::{Connection, Stop, TransportError};
@@ -51,7 +51,7 @@ use dsx_window::widgets::{
     WidgetSize, WidgetWatch,
 };
 
-use crate::client::{ranges_from_wire, ranges_to_wire, Subsystem};
+use crate::client::{ranges_from_wire, ranges_to_wire, LocalApi, Subsystem};
 use crate::service::{
     app_full_screen_from_wire, carry_stream, error, nothing_expected, pass_on, settings_to_wire,
     unknown_request, GuestSettingsWire, NetworkStatus, NoGuestSettings, Outbox, ServiceFacts,
@@ -799,17 +799,18 @@ pub trait GuestApi<U: ?Sized + UserGuest + 'static>: Send + Sync {
     }
 
     /// Serves `request` from `peer`, one the service does not answer itself. Returns the
-    /// connection with the answer to send on it, or `None` when the part kept the connection
-    /// (a request that streams on a connection of its own) and the service is done with it.
+    /// connection with the answer to send on it, or with none when the part sent its own, as it does
+    /// an answer that only this guest's system has. `None` is for a connection that the part kept (a
+    /// request that streams on a connection of its own): the service is done with it.
     fn serve_request(
         &self,
         service: &ApiService<U>,
         connection: Box<dyn Connection>,
         peer: &Peer,
         request: Request,
-    ) -> Option<(Box<dyn Connection>, Response)> {
+    ) -> Option<(Box<dyn Connection>, Option<Response>)> {
         let _ = (service, peer);
-        Some((connection, unknown_request(request.id)))
+        Some((connection, Some(unknown_request(request.id))))
     }
 
     /// Whether `name` can name one of the guest's apps; a request about an app with any other
@@ -820,7 +821,12 @@ pub trait GuestApi<U: ?Sized + UserGuest + 'static>: Send + Sync {
     }
 
     /// Adds what the part says about each of `user`'s apps to the list the service answers.
-    fn fill_apps(&self, service: &ApiService<U>, user: &str, installed: &mut types::InstalledApps) {
+    fn fill_apps(
+        &self,
+        service: &ApiService<U>,
+        user: &str,
+        installed: &mut [<U::Subsystem as Subsystem>::App],
+    ) {
         let _ = (service, user, installed);
     }
 
@@ -981,7 +987,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             settings: None,
             org_policy: None,
             guest_version: None,
-            hello: local_hello(Role::Service, build),
+            hello: hello_of(&<U::Subsystem as LocalApi>::SCHEMA, Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
             resize_trace: Mutex::new(ResizeTrace::new(
                 detail_requested(
@@ -1224,7 +1230,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 return None;
             }
             if let Some(request::Body::WatchAccessibility(watch)) = &request.body {
-                let target = AccessibilityTarget::of(watch.task_id, watch.widget_id);
+                let target = AccessibilityTarget::of(watch.window_id, watch.widget_id);
                 self.watch_accessibility(connection, &peer, request.id, target);
                 return None;
             }
@@ -1250,8 +1256,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 // A request only the guest knows, which may take the connection for a stream
                 // of its own.
                 Answer::Guests(request) => {
-                    let served = (self.guest).serve_request(self, connection, &peer, request);
-                    served.map(|(connection, response)| (connection, Some(response)))
+                    (self.guest).serve_request(self, connection, &peer, request)
                 }
             }
         };
@@ -2135,7 +2140,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                         PrintEvent::Job(request) => {
                             out.send(Body::PrintJobOffer(types::PrintJobOffer {
                                 job_id: request.job_id,
-                                package_name: request.package_name,
+                                app_id: request.package_name,
                                 app_label: request.app_label,
                                 document_name: request.document_name,
                             }))
@@ -2599,7 +2604,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             );
         }
         match android.drag_out(DragOut {
-            task_id: out.task_id,
+            task_id: out.window_id,
             x: out.x,
             y: out.y,
             tool: out.tool,
@@ -3209,13 +3214,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     Some(Err(TaskRequestError::Failed(why))) => error(ErrorCode::Unavailable, why),
                     Some(Ok(())) | None => {
                         self.keep_apps(&peer.user, android.as_ref());
-                        let mut installed = installed_to_wire(
-                            android
-                                .watch_tasks()
-                                .and_then(|watch| installed_of(watch.current)),
-                        );
-                        self.guest.fill_apps(self, &peer.user, &mut installed);
-                        response::Body::InstalledApps(installed)
+                        let mut installed = android
+                            .watch_tasks()
+                            .and_then(|watch| installed_of(watch.current));
+                        if let Some(apps) = &mut installed {
+                            self.guest.fill_apps(self, &peer.user, apps);
+                        }
+                        response::Body::InstalledApps(installed_to_wire(installed))
                     }
                 },
             },
@@ -3226,36 +3231,36 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     types::AppSettingsPage::OpenByDefault => AppSettingsPage::OpenByDefault,
                     types::AppSettingsPage::Notifications => AppSettingsPage::Notifications,
                 };
-                self.open_app_settings(peer, &open.package_name, page)
+                self.open_app_settings(peer, &open.app_id, page)
             }
             Some(request::Body::CloseGuestWindow(close)) => self.request(
                 peer,
                 TaskRequest::Close {
-                    task_id: close.task_id,
+                    task_id: close.window_id,
                 },
             ),
             Some(request::Body::LaunchApp(launch)) if launch.new_window => self.request(
                 peer,
                 TaskRequest::NewWindow {
-                    package_name: launch.package_name,
+                    package_name: launch.app_id,
                 },
             ),
             Some(request::Body::LaunchApp(launch)) => self.request(
                 peer,
                 TaskRequest::Launch {
-                    package_name: launch.package_name,
+                    package_name: launch.app_id,
                 },
             ),
             Some(request::Body::StopApp(stop)) => self.request(
                 peer,
                 TaskRequest::StopApp {
-                    package_name: stop.package_name,
+                    package_name: stop.app_id,
                 },
             ),
             Some(request::Body::LaunchShortcut(launch)) => self.request(
                 peer,
                 TaskRequest::LaunchShortcut {
-                    package_name: launch.package_name,
+                    package_name: launch.app_id,
                     shortcut_id: launch.shortcut_id,
                 },
             ),
@@ -3271,7 +3276,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 let answer = self.request(
                     peer,
                     TaskRequest::Resize {
-                        task_id: resize.task_id,
+                        task_id: resize.window_id,
                         width: resize.width,
                         height: resize.height,
                         live: resize.live,
@@ -3283,7 +3288,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::SetTaskDensity(density)) => self.request(
                 peer,
                 TaskRequest::SetDensity {
-                    task_id: density.task_id,
+                    task_id: density.window_id,
                     density_dpi: density.density_dpi,
                     forced: density.forced,
                 },
@@ -3334,7 +3339,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::SetTaskCaption(caption)) => self.request(
                 peer,
                 TaskRequest::SetCaption {
-                    task_id: caption.task_id,
+                    task_id: caption.window_id,
                     height: caption.height,
                     start_width: caption.start_width,
                     end_width: caption.end_width,
@@ -3344,14 +3349,14 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::SetTaskFullScreen(full)) => self.request(
                 peer,
                 TaskRequest::SetFullScreen {
-                    task_id: full.task_id,
+                    task_id: full.window_id,
                     in_window: full.in_window,
                 },
             ),
             Some(request::Body::SetTaskReturnSize(size)) => self.request(
                 peer,
                 TaskRequest::SetReturnSize {
-                    task_id: size.task_id,
+                    task_id: size.window_id,
                     width: size.width,
                     height: size.height,
                 },
@@ -3359,7 +3364,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::SetTaskTurnSize(size)) => self.request(
                 peer,
                 TaskRequest::SetTurnSize {
-                    task_id: size.task_id,
+                    task_id: size.window_id,
                     width: size.width,
                     height: size.height,
                 },
@@ -3367,7 +3372,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::RequestGuestWindowFrame(frame)) => self.request(
                 peer,
                 TaskRequest::RequestFrame {
-                    task_id: frame.task_id,
+                    task_id: frame.window_id,
                 },
             ),
             Some(request::Body::SetWindowsShown(shown)) => {
@@ -3376,7 +3381,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Some(request::Body::SetTasksShown(shown)) => self.request(
                 peer,
                 TaskRequest::TasksShown {
-                    task_ids: shown.task_ids,
+                    task_ids: shown.window_ids,
                 },
             ),
             Some(request::Body::SetGraphicsWaits(waits)) => self.request(
@@ -3535,13 +3540,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         let wall = resize_trace::wall_now();
         let mut trace = self.resize_trace.lock().unwrap_or_else(|e| e.into_inner());
         if resize.live {
-            trace.live_sent(resize.task_id, size, now);
-        } else if let Some(since) = trace.since_live(resize.task_id, size, now) {
+            trace.live_sent(resize.window_id, size, now);
+        } else if let Some(since) = trace.since_live(resize.window_id, size, now) {
             detail.push_str(&format!(" since_live={}", resize_trace::millis(since)));
         }
         let line = if trace.detailed() {
             trace.stage(
-                resize.task_id,
+                resize.window_id,
                 "service.forwarded",
                 size,
                 &detail,
@@ -3550,7 +3555,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             )
         } else if !resize.live {
             trace.summary(
-                resize.task_id,
+                resize.window_id,
                 "service.forwarded",
                 size,
                 &detail,
@@ -3631,7 +3636,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             self.settings_saves.saved();
             eprintln!(
                 "local API: {} changed the window settings of {}",
-                peer.user, set.package_name
+                peer.user, set.app_id
             );
             apps = replaced;
         }
@@ -4095,7 +4100,7 @@ fn status_now<U: ?Sized + UserGuest>(android: &U) -> crate::status::StatusNow<U:
 pub fn provider_to_wire(provider: &WidgetProvider) -> types::WidgetProvider {
     types::WidgetProvider {
         provider: provider.provider.clone(),
-        package_name: provider.package_name.clone(),
+        app_id: provider.package_name.clone(),
         label: provider.label.clone(),
         preview_png: provider.preview_png.clone(),
         min_width_dp: provider.min_width_dp,
@@ -4114,7 +4119,7 @@ pub fn provider_to_wire(provider: &WidgetProvider) -> types::WidgetProvider {
 pub fn provider_from_wire(provider: types::WidgetProvider) -> WidgetProvider {
     WidgetProvider {
         provider: provider.provider,
-        package_name: provider.package_name,
+        package_name: provider.app_id,
         label: provider.label,
         preview_png: provider.preview_png,
         min_width_dp: provider.min_width_dp,
@@ -4132,14 +4137,14 @@ pub fn provider_from_wire(provider: types::WidgetProvider) -> WidgetProvider {
 
 pub fn app_icon_to_wire(icon: &AppIcon) -> types::WidgetAppIcon {
     types::WidgetAppIcon {
-        package_name: icon.package_name.clone(),
+        app_id: icon.package_name.clone(),
         icon_png: icon.png.clone(),
     }
 }
 
 pub fn app_icon_from_wire(icon: types::WidgetAppIcon) -> AppIcon {
     AppIcon {
-        package_name: icon.package_name,
+        package_name: icon.app_id,
         png: icon.icon_png,
     }
 }

@@ -30,14 +30,30 @@ use dsx_hal::print::{
 };
 use dsx_protocol::control;
 use dsx_protocol::host_api::types::{
-    self, envelope::Body, request, response, Envelope, ErrorCode, Request, Role,
+    self, envelope::Body, request, response, Envelope, ErrorCode, Role,
 };
-use dsx_protocol::host_api::{client_connect, decode, encode, local_hello, send, HandshakeError};
+use dsx_protocol::host_api::{
+    client_connect, decode, decode_owned, hello_of, send, Asked, HandshakeError, Said,
+};
 use dsx_transport::{Closer, Connection, Connector, FrameSender, TransportError};
+
+/// Which local API a service and its clients speak: the core's, with what the subsystem adds to it.
+pub trait LocalApi {
+    /// The hash of all of its definitions, which the two ends compare. One that adds nothing has the
+    /// core's own ([`dsx_protocol::host_api::SCHEMA_HASH`]).
+    const SCHEMA: [u8; 32];
+}
+
+/// A client of no subsystem in particular speaks what all of them have.
+impl LocalApi for () {
+    const SCHEMA: [u8; 32] = dsx_protocol::host_api::SCHEMA_HASH;
+}
 
 /// The subsystem a client or a service is made for: the names the words of its errors use, the
 /// numbers its guest's windows work with, and what it knows of its guest's apps.
-pub trait Subsystem: std::fmt::Debug + Clone + PartialEq + Eq + Send + Sync + 'static {
+pub trait Subsystem:
+    LocalApi + std::fmt::Debug + Clone + PartialEq + Eq + Send + Sync + 'static
+{
     /// The subsystem's names: an error says "the <short> service".
     const IDENTITY: Identity;
     /// The numbers the guest gives the window layer, such as its density.
@@ -167,7 +183,7 @@ pub struct Client<S> {
     names: PhantomData<fn() -> S>,
 }
 
-impl<S> Client<S> {
+impl<S: LocalApi> Client<S> {
     /// Connects through `connector` and completes the handshake, waiting at most `timeout`
     /// for each step.
     pub fn connect(
@@ -178,8 +194,12 @@ impl<S> Client<S> {
         let mut connection = connector
             .connect(timeout)
             .map_err(|error| ClientError::Connect(HandshakeError::Transport(error)))?;
-        client_connect(&mut *connection, &local_hello(Role::Client, build), timeout)
-            .map_err(ClientError::Connect)?;
+        client_connect(
+            &mut *connection,
+            &hello_of(&S::SCHEMA, Role::Client, build),
+            timeout,
+        )
+        .map_err(ClientError::Connect)?;
         Ok(Client {
             connection,
             next_id: 1,
@@ -187,7 +207,9 @@ impl<S> Client<S> {
             names: PhantomData,
         })
     }
+}
 
+impl<S> Client<S> {
     /// Says whether any task window of the caller's guest is shown.
     pub fn set_windows_shown(&mut self, shown: bool) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetWindowsShown(types::SetWindowsShown {
@@ -199,7 +221,7 @@ impl<S> Client<S> {
     /// minimized.
     pub fn set_tasks_shown(&mut self, task_ids: &[i32]) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTasksShown(types::SetTasksShown {
-            task_ids: task_ids.to_vec(),
+            window_ids: task_ids.to_vec(),
         }))
     }
 
@@ -285,7 +307,7 @@ impl<S> Client<S> {
     /// Asks the caller's guest to end a task, as when the user closes its window.
     pub fn close_task(&mut self, task_id: i32) -> Result<(), ClientError<S>> {
         self.done(request::Body::CloseGuestWindow(types::CloseGuestWindow {
-            task_id,
+            window_id: task_id,
         }))
     }
 
@@ -293,14 +315,14 @@ impl<S> Client<S> {
     /// even one a widget or a foreground service keeps running: the user's Stop.
     pub fn stop_app(&mut self, package_name: &str) -> Result<(), ClientError<S>> {
         self.done(request::Body::StopApp(types::StopApp {
-            package_name: package_name.to_string(),
+            app_id: package_name.to_string(),
         }))
     }
 
     /// Asks the caller's guest to start an app in a new task of its own.
     pub fn launch_app(&mut self, package_name: &str) -> Result<(), ClientError<S>> {
         self.done(request::Body::LaunchApp(types::LaunchApp {
-            package_name: package_name.into(),
+            app_id: package_name.into(),
             new_window: false,
         }))
     }
@@ -309,7 +331,7 @@ impl<S> Client<S> {
     /// windows, even when it has one, in a window of its own.
     pub fn new_window(&mut self, package_name: &str) -> Result<(), ClientError<S>> {
         self.done(request::Body::LaunchApp(types::LaunchApp {
-            package_name: package_name.into(),
+            app_id: package_name.into(),
             new_window: true,
         }))
     }
@@ -326,7 +348,7 @@ impl<S> Client<S> {
         live: bool,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::ResizeTask(types::ResizeTask {
-            task_id,
+            window_id: task_id,
             width,
             height,
             live,
@@ -344,7 +366,7 @@ impl<S> Client<S> {
         forced: bool,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTaskDensity(types::SetTaskDensity {
-            task_id,
+            window_id: task_id,
             density_dpi,
             // Never set: the guest redraws or recreates the task at a new density on its own.
             recreate: false,
@@ -395,7 +417,7 @@ impl<S> Client<S> {
         app_drawn_height: u32,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTaskCaption(types::SetTaskCaption {
-            task_id,
+            window_id: task_id,
             height,
             start_width,
             end_width,
@@ -411,7 +433,7 @@ impl<S> Client<S> {
         in_window: bool,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTaskFullScreen(types::SetTaskFullScreen {
-            task_id,
+            window_id: task_id,
             in_window,
         }))
     }
@@ -425,7 +447,7 @@ impl<S> Client<S> {
         height: u32,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTaskReturnSize(types::SetTaskReturnSize {
-            task_id,
+            window_id: task_id,
             width,
             height,
         }))
@@ -441,7 +463,7 @@ impl<S> Client<S> {
         height: u32,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::SetTaskTurnSize(types::SetTaskTurnSize {
-            task_id,
+            window_id: task_id,
             width,
             height,
         }))
@@ -451,7 +473,7 @@ impl<S> Client<S> {
     /// it is sent even when nothing in it changed.
     pub fn request_task_frame(&mut self, task_id: i32) -> Result<(), ClientError<S>> {
         self.done(request::Body::RequestGuestWindowFrame(
-            types::RequestGuestWindowFrame { task_id },
+            types::RequestGuestWindowFrame { window_id: task_id },
         ))
     }
 
@@ -463,7 +485,7 @@ impl<S> Client<S> {
         shortcut_id: &str,
     ) -> Result<(), ClientError<S>> {
         self.done(request::Body::LaunchShortcut(types::LaunchShortcut {
-            package_name: package_name.into(),
+            app_id: package_name.into(),
             shortcut_id: shortcut_id.into(),
         }))
     }
@@ -692,7 +714,7 @@ impl<S> Client<S> {
     }
 
     /// Sends `body` and waits for the answer that the request was carried out.
-    pub fn done(&mut self, body: request::Body) -> Result<(), ClientError<S>> {
+    pub fn done(&mut self, body: impl Asked) -> Result<(), ClientError<S>> {
         match self.exchange(body, self.timeout)? {
             response::Body::Done(_) => Ok(()),
             _ => Err(ClientError::Malformed(
@@ -712,22 +734,17 @@ impl<S> Client<S> {
     }
 
     /// Sends `body` as the next request without waiting for its answer, and returns its id.
-    pub fn send_request(&mut self, body: request::Body) -> Result<u64, ClientError<S>> {
+    pub fn send_request(&mut self, body: impl Asked) -> Result<u64, ClientError<S>> {
         let id = self.next_id;
         self.next_id += 1;
-        send(
-            &mut *self.connection,
-            Body::Request(Request {
-                id,
-                body: Some(body),
-            }),
-        )
-        .map_err(ClientError::Transport)?;
+        self.connection
+            .send(&body.frame(id))
+            .map_err(ClientError::Transport)?;
         Ok(id)
     }
 
     /// Sends `frame` on the connection, as a request that streams its content does.
-    pub fn send_frame(&mut self, frame: Body) -> Result<(), TransportError> {
+    pub fn send_frame(&mut self, frame: impl Said) -> Result<(), TransportError> {
         send(&mut *self.connection, frame)
     }
 
@@ -739,7 +756,7 @@ impl<S> Client<S> {
     /// Sends `body` and returns the answer's body; an error answer is an error.
     pub fn exchange(
         &mut self,
-        body: request::Body,
+        body: impl Asked,
         timeout: Duration,
     ) -> Result<response::Body, ClientError<S>> {
         let id = self.send_request(body)?;
@@ -753,7 +770,7 @@ impl<S> Client<S> {
             .connection
             .recv(wait_limit(timeout))
             .map_err(ClientError::Transport)?;
-        let response = match decode(&frame) {
+        let response = match decode_owned(frame) {
             Ok(Envelope {
                 body: Some(Body::Response(response)),
             }) => response,
@@ -1057,7 +1074,7 @@ impl<S> PrintStream<S> {
                 Body::PrintJobOffer(offer) => {
                     return Ok(Some(PrintEvent::Job(PrintRequest {
                         job_id: offer.job_id,
-                        package_name: offer.package_name,
+                        package_name: offer.app_id,
                         app_label: offer.app_label,
                         document_name: offer.document_name,
                     })));
@@ -1148,10 +1165,8 @@ pub struct StreamSender<S>(Box<dyn FrameSender>, PhantomData<fn() -> S>);
 
 impl<S> StreamSender<S> {
     /// Sends `body` on the stream.
-    pub fn send(&mut self, body: Body) -> Result<(), ClientError<S>> {
-        self.0
-            .send(&encode(&Envelope { body: Some(body) }))
-            .map_err(ClientError::Transport)
+    pub fn send(&mut self, body: impl Said) -> Result<(), ClientError<S>> {
+        self.0.send(&body.frame()).map_err(ClientError::Transport)
     }
 
     /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.

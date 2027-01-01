@@ -12,10 +12,10 @@ public interface GuestWindowUpdatedOrBuilder extends
    * The guest's task ID, unique while the task lives.
    * </pre>
    *
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 
   /**
    * <pre>
@@ -41,20 +41,20 @@ public interface GuestWindowUpdatedOrBuilder extends
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @return The packageName.
+   * <code>string app_id = 3;</code>
+   * @return The appId.
    */
-  java.lang.String getPackageName();
+  java.lang.String getAppId();
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @return The bytes for packageName.
+   * <code>string app_id = 3;</code>
+   * @return The bytes for appId.
    */
   com.google.protobuf.ByteString
-      getPackageNameBytes();
+      getAppIdBytes();
 
   /**
    * <pre>
@@ -347,8 +347,8 @@ public interface GuestWindowUpdatedOrBuilder extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -360,8 +360,8 @@ public interface GuestWindowUpdatedOrBuilder extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>

@@ -126,14 +126,14 @@ fn send(agent: &mut Box<dyn Connection>, body: Body) {
 
 fn updated(task_id: i32, label: &str) -> Body {
     Body::GuestWindowUpdated(control::GuestWindowUpdated {
-        task_id,
+        window_id: task_id,
         bounds: Some(control::Rect {
             left: 0,
             top: 0,
             right: 720,
             bottom: 1280,
         }),
-        package_name: format!("com.example.app{task_id}"),
+        app_id: format!("com.example.app{task_id}"),
         label: label.into(),
         ..control::GuestWindowUpdated::default()
     })
@@ -164,13 +164,13 @@ fn fr3_the_guests_task_messages_reach_a_watching_client() {
     send(
         &mut setup.agent,
         Body::GuestWindowFrames(control::GuestWindowFrames {
-            task_id: 1,
+            window_id: 1,
             display_id: 3,
         }),
     );
     send(
         &mut setup.agent,
-        Body::GuestWindowRemoved(control::GuestWindowRemoved { task_id: 2 }),
+        Body::GuestWindowRemoved(control::GuestWindowRemoved { window_id: 2 }),
     );
 
     let events: Vec<TaskEvent> = (0..4)
@@ -198,7 +198,7 @@ fn fr3_a_compositor_that_connects_late_gets_the_current_tasks() {
     send(
         &mut setup.agent,
         Body::GuestWindowFrames(control::GuestWindowFrames {
-            task_id: 5,
+            window_id: 5,
             display_id: 1,
         }),
     );
@@ -230,7 +230,7 @@ fn fr3_close_task_and_launch_app_from_a_client_reach_the_guest() {
     assert_eq!(
         close.body,
         Some(Body::CloseGuestWindow(control::CloseGuestWindow {
-            task_id: 5
+            window_id: 5
         }))
     );
 }

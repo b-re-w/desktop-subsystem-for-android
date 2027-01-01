@@ -8,10 +8,10 @@ public interface AccessibilityTreeOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 
   /**
    * <code>uint32 epoch = 2;</code>
@@ -107,7 +107,7 @@ public interface AccessibilityTreeOrBuilder extends
 
   /**
    * <pre>
-   * Set (never 0) for the tree of a watched desktop widget, whose `task_id` is 0. Its bounds
+   * Set (never 0) for the tree of a watched desktop widget, whose `window_id` is 0. Its bounds
    * are in pixels of the widget's image: (0, 0) is its top left.
    * </pre>
    *

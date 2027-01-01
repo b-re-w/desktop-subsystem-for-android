@@ -122,23 +122,23 @@ class TextInputTest {
     private val packages = mutableMapOf(7 to "org.example.notes", 8 to "com.spotify.music")
 
     private fun compose(text: String, cursor: Int = text.length, taskId: Int = 7) = input.handle(
-        ImeComposition.newBuilder().setTaskId(taskId).setText(text).setCursor(cursor).build(),
+        ImeComposition.newBuilder().setWindowId(taskId).setText(text).setCursor(cursor).build(),
     )
 
     private fun commit(text: String, taskId: Int = 7) =
-        input.handle(ImeCommit.newBuilder().setTaskId(taskId).setText(text).build())
+        input.handle(ImeCommit.newBuilder().setWindowId(taskId).setText(text).build())
 
     @Test
     fun fr6_the_input_method_selects_and_reconverts_text_in_the_editor() {
         commit("한글")
-        input.handle(ImeSetSelection.newBuilder().setTaskId(7).setStart(0).setEnd(1).build())
-        input.handle(ImeSetComposingRegion.newBuilder().setTaskId(7).setStart(0).setEnd(1).build())
+        input.handle(ImeSetSelection.newBuilder().setWindowId(7).setStart(0).setEnd(1).build())
+        input.handle(ImeSetComposingRegion.newBuilder().setWindowId(7).setStart(0).setEnd(1).build())
         assertEquals(0 until 1, editor.composing)
         compose("漢")
         commit("漢")
         assertEquals("漢글", editor.text.toString())
         // An empty region ends the composition and keeps its text.
-        input.handle(ImeSetComposingRegion.newBuilder().setTaskId(7).setStart(1).setEnd(1).build())
+        input.handle(ImeSetComposingRegion.newBuilder().setWindowId(7).setStart(1).setEnd(1).build())
         assertEquals(null, editor.composing)
         assertEquals(listOf("select 0 1", "region 0 1"), editor.calls.filter { it.startsWith("select") || it.startsWith("region 0") })
     }
@@ -151,7 +151,7 @@ class TextInputTest {
         input.editorChanged(EditorState.NONE)
         val editors = sent.map { decode(it).imeEditor }
         assertEquals(2, editors.size)
-        assertEquals(7, editors[0].taskId)
+        assertEquals(7, editors[0].windowId)
         assertEquals(ImeInputKind.IME_INPUT_KIND_EMAIL, editors[0].kind)
         assertEquals("me@", editors[0].text)
         assertEquals(listOf(10, 13, 13), editors[0].let { listOf(it.textStart, it.selectionStart, it.selectionEnd) })
@@ -193,7 +193,7 @@ class TextInputTest {
     fun fr6_the_input_method_deletes_around_the_cursor() {
         commit("abcd")
         input.handle(
-            ImeDeleteSurrounding.newBuilder().setTaskId(7).setBeforeLength(2).setAfterLength(0).build(),
+            ImeDeleteSurrounding.newBuilder().setWindowId(7).setBeforeLength(2).setAfterLength(0).build(),
         )
         assertEquals("ab", editor.text.toString())
         assertEquals(2, editor.cursor)
@@ -288,7 +288,7 @@ class TextInputTest {
         input.cursorMoved(150f, 90f, 151f, 120f)
         val cursors = sent.map { decode(it).imeCursor }
         assertEquals(2, cursors.size)
-        assertEquals(7, cursors[0].taskId)
+        assertEquals(7, cursors[0].windowId)
         assertEquals(listOf(40, 40, 42, 70), cursors[0].cursor.let { listOf(it.left, it.top, it.right, it.bottom) })
         assertEquals(50, cursors[1].cursor.left)
     }
@@ -314,10 +314,10 @@ class TextInputTest {
 
         val messages = sent.map(::decode)
         val editor = messages.single { it.hasImeEditor() }.imeEditor
-        assertEquals(8, editor.taskId)
+        assertEquals(8, editor.windowId)
         assertEquals(ImeInputKind.IME_INPUT_KIND_SEARCH, editor.kind)
         val cursor = messages.single { it.hasImeCursor() }.imeCursor
-        assertEquals(8, cursor.taskId)
+        assertEquals(8, cursor.windowId)
         assertEquals(listOf(40, 40, 41, 70), cursor.cursor.let { listOf(it.left, it.top, it.right, it.bottom) })
         // The task is given the focus its editor has, once, however often the editor changes.
         input.editorChanged(searchField("com.spotify.music", "a"))
@@ -350,7 +350,7 @@ class TextInputTest {
 
         input.editorChanged(searchField("com.spotify.music"))
 
-        assertEquals(9, sent.map(::decode).single { it.hasImeEditor() }.imeEditor.taskId)
+        assertEquals(9, sent.map(::decode).single { it.hasImeEditor() }.imeEditor.windowId)
     }
 
     @Test
@@ -363,7 +363,7 @@ class TextInputTest {
         input.editorChanged(EditorState.NONE)
 
         val editors = sent.map(::decode).filter { it.hasImeEditor() }.map { it.imeEditor }
-        assertEquals(listOf(8, 8), editors.map { it.taskId })
+        assertEquals(listOf(8, 8), editors.map { it.windowId })
         assertEquals(ImeInputKind.IME_INPUT_KIND_NONE, editors.last().kind)
     }
 
@@ -464,7 +464,7 @@ class TextInputTest {
     fun fr6_an_editor_in_the_focused_task_asks_for_no_focus() {
         input.editorChanged(searchField("org.example.notes"))
 
-        assertEquals(7, sent.map(::decode).single { it.hasImeEditor() }.imeEditor.taskId)
+        assertEquals(7, sent.map(::decode).single { it.hasImeEditor() }.imeEditor.windowId)
         assertTrue(focusRequests.isEmpty())
     }
 }

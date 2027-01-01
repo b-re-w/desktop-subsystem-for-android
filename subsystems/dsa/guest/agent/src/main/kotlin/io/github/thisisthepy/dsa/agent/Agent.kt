@@ -417,13 +417,13 @@ class Agent(
         inputTrace.injected(event, queuedNanos, System.nanoTime() - started)
         // A press or a scroll is the user acting on the screen on top.
         if (event.action == PointerAction.POINTER_ACTION_DOWN || event.action == PointerAction.POINTER_ACTION_SCROLL) {
-            backStacks.interacted(event.taskId)
+            backStacks.interacted(event.windowId)
         }
         if (event.action == PointerAction.POINTER_ACTION_DOWN) {
             // The editor a press focuses is in this task's window; text input belongs to the
             // scheduler's thread. A press in a task's window takes the keys back from a dialog
             // of the system that had them, so the guest's focus follows the user's window.
-            val taskId = event.taskId
+            val taskId = event.windowId
             scheduler.post {
                 // A press in a dialog's own window gives it the keys, as its window becomes the
                 // active one on the host.
@@ -438,7 +438,7 @@ class Agent(
         val frames = frameTrace
         if (frames != null && event.action == PointerAction.POINTER_ACTION_UP) {
             // The reporter belongs to the scheduler's thread.
-            scheduler.post { frames.released(reporter.reportedPackage(event.taskId)) }
+            scheduler.post { frames.released(reporter.reportedPackage(event.windowId)) }
         }
     }
     /**
@@ -740,7 +740,7 @@ class Agent(
             // app's drag drops on the agent's window and the input stays in step.
             pointerQueue.add(
                 io.github.thisisthepy.dsx.control.v1.PointerEvent.newBuilder()
-                    .setTaskId(taskId)
+                    .setWindowId(taskId)
                     .setAction(PointerAction.POINTER_ACTION_UP)
                     .setTool(tool)
                     .setPointerId(pointerId)
@@ -1258,10 +1258,10 @@ class Agent(
         if (envelope.saidCase != Envelope.BodyCase.GUEST_WINDOW_UPDATED) return false
         val task = envelope.guestWindowUpdated
         if (task.hasOverlay()) {
-            overlays.inherit(task.taskId)
+            overlays.inherit(task.windowId)
             reportOverlays()
         } else {
-            reporter.inherit(task.taskId)
+            reporter.inherit(task.windowId)
             requestRefresh()
         }
         return true
@@ -1552,7 +1552,7 @@ class Agent(
             SystemMessage.BodyCase.REFRESH_APPS -> requestAppsRefresh(force = true)
             // The host takes a capture only from the guest; from the host it is always a release.
             Envelope.BodyCase.POINTER_CAPTURE -> try {
-                if (!envelope.pointerCapture.captured) pointerCapture.hostReleased(envelope.pointerCapture.taskId)
+                if (!envelope.pointerCapture.captured) pointerCapture.hostReleased(envelope.pointerCapture.windowId)
             } catch (e: Exception) {
                 log.warn("ending a pointer capture the host let go of failed", e)
             }
@@ -1561,9 +1561,9 @@ class Agent(
                 val key = envelope.keyEvent
                 // KeyEvent.KEYCODE_BACK.
                 if (key.action == KeyAction.KEY_ACTION_DOWN && key.keyCode != 4) {
-                    backStacks.interacted(key.taskId)
+                    backStacks.interacted(key.windowId)
                 }
-                if (key.action == KeyAction.KEY_ACTION_DOWN) text.addressed(key.taskId)
+                if (key.action == KeyAction.KEY_ACTION_DOWN) text.addressed(key.windowId)
                 keys.handle(envelope.keyEvent)
             } catch (e: Exception) {
                 log.warn("injecting key input failed", e)
@@ -1731,7 +1731,7 @@ class Agent(
             return
         }
         if (envelope.saidCase != Envelope.BodyCase.CLOSE_GUEST_WINDOW) return
-        val taskId = envelope.closeGuestWindow.taskId
+        val taskId = envelope.closeGuestWindow.windowId
         val packageName = reporter.reportedPackage(taskId) ?: return
         val others = reporter.reported.any { it != taskId && reporter.reportedPackage(it) == packageName }
         if (others || packageName == ownPackage) return

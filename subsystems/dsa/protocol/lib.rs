@@ -7,12 +7,18 @@
 //!
 //! [`android!`] makes an envelope's body of one of Android's messages, and matches one.
 //!
-//! The other protocols (the local API, the window hosts, the renderer) are the core's as they are.
-//! They are here so that DSA's programs name one protocol crate.
+//! The local API is divided in the same way: [`host_api`] has the core's messages and Android's own
+//! (`android_api.proto`, `system_api.proto`). [`android_request!`], [`android_response!`] and
+//! [`android_frame!`] are to it what [`android!`] is to the control channel.
+//!
+//! The other protocols (the window hosts, the renderer) are the core's as they are. They are here so
+//! that DSA's programs name one protocol crate.
+
+pub mod auth;
 
 pub use dsx_protocol::{
-    auth, encode, encode_parts, guest_programs, host_api, kernel_memory, listening_ports, queue,
-    renderer, window_host, with_borrowed, DecodeError, Parts, PROTOCOL_VERSION, SHELL_INPUT_WINDOW,
+    encode, encode_parts, guest_programs, kernel_memory, listening_ports, queue, renderer,
+    window_host, with_borrowed, DecodeError, Parts, PROTOCOL_VERSION, SHELL_INPUT_WINDOW,
 };
 
 /// The messages of the control channel: the core's and Android's.
@@ -61,6 +67,43 @@ macro_rules! android {
     };
 }
 
+/// A request only Android is asked, `android_request!(InstallApk(install))`: both the body of the
+/// request and the pattern that matches it.
+#[macro_export]
+macro_rules! android_request {
+    ($message:ident($($inside:tt)*)) => {
+        $crate::host_api::types::request::Body::System($crate::host_api::types::SystemRequest {
+            body: ::core::option::Option::Some(
+                $crate::host_api::types::AndroidRequest::$message($($inside)*),
+            ),
+        })
+    };
+}
+
+/// An answer only Android gives, as [`android_request!`].
+#[macro_export]
+macro_rules! android_response {
+    ($message:ident($($inside:tt)*)) => {
+        $crate::host_api::types::response::Body::System($crate::host_api::types::SystemResponse {
+            body: ::core::option::Option::Some(
+                $crate::host_api::types::AndroidResponse::$message($($inside)*),
+            ),
+        })
+    };
+}
+
+/// A frame of one of Android's own streams on the local API, as [`android_request!`].
+#[macro_export]
+macro_rules! android_frame {
+    ($message:ident($($inside:tt)*)) => {
+        $crate::host_api::types::envelope::Body::System($crate::host_api::types::SystemFrame {
+            body: ::core::option::Option::Some(
+                $crate::host_api::types::AndroidFrame::$message($($inside)*),
+            ),
+        })
+    };
+}
+
 /// Decodes one frame of the control channel. Malformed input, in Android's messages too, is an error,
 /// never a panic.
 pub fn decode(frame: &[u8]) -> Result<Envelope, DecodeError> {
@@ -91,4 +134,98 @@ pub mod handshake {
 
     /// This build's `Hello` for `role` on the port of a HAL, which carries only the core's messages.
     pub use dsx_protocol::handshake::local_hello as port_hello;
+}
+
+/// The local API of Android's service: the core's, with what only Android's service answers.
+pub mod host_api {
+    pub use dsx_protocol::host_api::{
+        check, client_connect, hello_of, send, service_accept, Asked, HandshakeError, Said,
+        PROTOCOL_VERSION,
+    };
+
+    use dsx_protocol::DecodeError;
+    use prost::Message;
+
+    /// The messages: the core's and Android's.
+    pub mod types {
+        pub use dsx_protocol::host_api::types::*;
+
+        #[allow(clippy::all)]
+        mod android {
+            include!("generated/dsa.hostapi.v1.rs");
+        }
+        pub use android::*;
+
+        // These take the place of the core's, whose places for a system hold bytes.
+        #[allow(clippy::all)]
+        mod carried {
+            include!("generated/host_api_envelope.rs");
+        }
+        pub use carried::{
+            envelope, request, response, system_frame, system_request, system_response, Envelope,
+            Request, Response, SystemApp, SystemFrame, SystemRequest, SystemResponse,
+            SystemSettingsPart,
+        };
+        /// What only Android says in a frame of its own, is asked, and answers.
+        pub use system_frame::Body as AndroidFrame;
+        pub use system_request::Body as AndroidRequest;
+        pub use system_response::Body as AndroidResponse;
+    }
+
+    #[allow(clippy::all)]
+    mod schema {
+        include!("generated/host_api_schema.rs");
+    }
+    /// The hash of the whole local API: the core's messages, the envelope and Android's.
+    pub use schema::{SCHEMA_HASH, SCHEMA_HASH_HEX};
+
+    use types::{envelope::Body, Envelope, Hello, Request, Response, Role};
+
+    /// This build's `Hello` for `role`.
+    pub fn local_hello(role: Role, build: &str) -> Hello {
+        hello_of(&SCHEMA_HASH, role, build)
+    }
+
+    /// Encodes one envelope as one frame.
+    pub fn encode(envelope: &Envelope) -> Vec<u8> {
+        envelope.encode_to_vec()
+    }
+
+    /// Decodes one frame. Malformed input is an error, never a panic.
+    pub fn decode(frame: &[u8]) -> Result<Envelope, DecodeError> {
+        dsx_protocol::decode_as(frame)
+    }
+
+    impl Said for Body {
+        fn frame(self) -> Vec<u8> {
+            encode(&Envelope { body: Some(self) })
+        }
+    }
+
+    impl Asked for types::request::Body {
+        fn frame(self, id: u64) -> Vec<u8> {
+            let body = Some(self);
+            Body::Request(Request { id, body }).frame()
+        }
+    }
+
+    impl TryFrom<dsx_protocol::host_api::types::Request> for Request {
+        type Error = DecodeError;
+
+        /// A request the core took, with Android's own read.
+        fn try_from(taken: dsx_protocol::host_api::types::Request) -> Result<Self, DecodeError> {
+            let body = taken.body.map(TryInto::try_into).transpose()?;
+            Ok(Request { id: taken.id, body })
+        }
+    }
+
+    impl TryFrom<dsx_protocol::host_api::types::Response> for Response {
+        type Error = DecodeError;
+
+        /// An answer the core took, with Android's own read.
+        fn try_from(taken: dsx_protocol::host_api::types::Response) -> Result<Self, DecodeError> {
+            let body = taken.body.map(TryInto::try_into).transpose()?;
+            Ok(Response { id: taken.id, body })
+        }
+    }
 }

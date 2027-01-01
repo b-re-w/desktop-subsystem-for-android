@@ -42,11 +42,16 @@ fn protocol_dir() -> PathBuf {
 
 #[test]
 fn pr5_the_generated_hash_matches_the_definition() {
-    let definition = std::fs::read_to_string(protocol_dir().join("host_api.proto")).unwrap();
+    let read = |file| std::fs::read_to_string(protocol_dir().join(file)).unwrap();
+    let definition = format!(
+        "{}\n{}\n",
+        read("host_api.proto"),
+        read("host_api_envelope.proto")
+    );
     assert_eq!(
         schema_hash(&definition),
         SCHEMA_HASH,
-        "host_api.proto changed without regenerating; run dsx-protocol-codegen"
+        "host_api.proto or host_api_envelope.proto changed without regenerating; run generate.sh"
     );
     assert_eq!(to_hex(&SCHEMA_HASH), SCHEMA_HASH_HEX);
     let file = std::fs::read_to_string(protocol_dir().join("host_api.sha256")).unwrap();

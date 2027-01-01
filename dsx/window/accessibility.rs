@@ -357,7 +357,7 @@ impl AccessibilityTarget {
     pub fn to_control_watch(self, on: bool) -> control::AccessibilityWatch {
         let (task_id, widget_id) = self.ids();
         control::AccessibilityWatch {
-            task_id,
+            window_id: task_id,
             on,
             widget_id,
         }
@@ -633,7 +633,7 @@ impl TreeUpdate {
             .collect();
         check_counts(&nodes, &tree.removed_ids, &tree.root_ids)?;
         Ok(TreeUpdate {
-            task_id: tree.task_id,
+            task_id: tree.window_id,
             epoch: tree.epoch,
             full: tree.full,
             roots: tree.root_ids,
@@ -648,7 +648,7 @@ impl TreeUpdate {
     /// The update as the local API carries it.
     pub fn to_host_api(&self) -> wire::AccessibilityTree {
         wire::AccessibilityTree {
-            task_id: self.task_id,
+            window_id: self.task_id,
             epoch: self.epoch,
             full: self.full,
             root_ids: self.roots.clone(),
@@ -728,7 +728,7 @@ impl TreeUpdate {
         // The two wires describe the same fields; go through the control form so both are
         // checked the same way.
         let as_control = control::AccessibilityTree {
-            task_id: tree.task_id,
+            window_id: tree.window_id,
             epoch: tree.epoch,
             full: tree.full,
             root_ids: tree.root_ids,
@@ -816,7 +816,7 @@ impl ActionRequest {
     pub fn to_control_for(&self, target: AccessibilityTarget) -> control::AccessibilityAction {
         let (task_id, widget_id) = target.ids();
         control::AccessibilityAction {
-            task_id,
+            window_id: task_id,
             epoch: self.epoch,
             node_id: self.node_id,
             action: self.action.to_wire(),
@@ -894,7 +894,7 @@ impl ActionResult {
     pub fn from_host_api(result: wire::AccessibilityActionResult, guest: &str) -> ActionResult {
         ActionResult::from_control(
             control::AccessibilityActionResult {
-                task_id: 0,
+                window_id: 0,
                 request_id: result.request_id,
                 done: result.done,
                 error: result.error,

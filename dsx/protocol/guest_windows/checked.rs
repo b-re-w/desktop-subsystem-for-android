@@ -29,11 +29,11 @@ pub fn news(body: &Body) -> Result<(), String> {
     match body {
         Body::WindowUpdated(told) => {
             let window = told.window.as_ref().ok_or("a window with nothing of it")?;
-            id(window.task_id)?;
+            id(window.window_id)?;
             let bounds = window.bounds.as_ref().ok_or("a window that is nowhere")?;
             place(bounds, "a window")?;
             text(&window.label, LONGEST_TITLE, "a title")?;
-            text(&window.package_name, LONGEST_NAME, "the name of an app")?;
+            text(&window.app_id, LONGEST_NAME, "the name of an app")?;
             let limits = [
                 window.min_width,
                 window.min_height,
@@ -46,10 +46,10 @@ pub fn news(body: &Body) -> Result<(), String> {
             if let Some(button) = &told.maximize_button {
                 place(button, "a button")?;
             }
-            if told.parent_id < 0 || told.parent_id == window.task_id {
+            if told.parent_id < 0 || told.parent_id == window.window_id {
                 return Err(format!(
                     "the window {} belongs to {}",
-                    window.task_id, told.parent_id
+                    window.window_id, told.parent_id
                 ));
             }
             if let Some(popup) = &told.popup {
@@ -69,7 +69,7 @@ pub fn news(body: &Body) -> Result<(), String> {
             }
             Ok(())
         }
-        Body::WindowRemoved(gone) => id(gone.task_id),
+        Body::WindowRemoved(gone) => id(gone.window_id),
         Body::WindowCall(asked) => {
             id(asked.window_id)?;
             match &asked.call {
@@ -190,9 +190,9 @@ mod tests {
 
     fn window(change: impl FnOnce(&mut WindowUpdated, &mut GuestWindowUpdated)) -> Body {
         let mut window = GuestWindowUpdated {
-            task_id: 7,
+            window_id: 7,
             bounds: Some(rect(-10, 0, 630, 480)),
-            package_name: "notepad.exe".to_owned(),
+            app_id: "notepad.exe".to_owned(),
             label: "Untitled".to_owned(),
             ..GuestWindowUpdated::default()
         };
@@ -220,7 +220,7 @@ mod tests {
             // One that shows nothing yet.
             window(|_, window| window.bounds = Some(rect(5, 5, 5, 5))),
             window(|told, _| (told.parent_id, told.popup) = (3, Some(menu.into()))),
-            Body::WindowRemoved(GuestWindowRemoved { task_id: 7 }),
+            Body::WindowRemoved(GuestWindowRemoved { window_id: 7 }),
             call(Call::Maximize(true)),
             call(Call::Menu(MenuPlace { x: -3, y: 9 })),
             Body::WindowOrder(WindowOrder {
@@ -255,14 +255,14 @@ mod tests {
         let order = |window_ids| Body::WindowOrder(WindowOrder { window_ids });
         for body in [
             Body::WindowUpdated(WindowUpdated::default()),
-            window(|_, window| window.task_id = 0),
-            window(|_, window| window.task_id = i32::MIN),
+            window(|_, window| window.window_id = 0),
+            window(|_, window| window.window_id = i32::MIN),
             window(|_, window| window.bounds = None),
             window(|_, window| window.bounds = Some(rect(i32::MIN, 0, i32::MAX, 1))),
             window(|_, window| window.bounds = Some(rect(10, 0, 0, 1))),
             window(|_, window| window.bounds = Some(rect(0, 0, LONGEST_SIDE + 1, 1))),
             window(|_, window| window.label = "a".repeat(LONGEST_TITLE + 1)),
-            window(|_, window| window.package_name = "a".repeat(LONGEST_NAME + 1)),
+            window(|_, window| window.app_id = "a".repeat(LONGEST_NAME + 1)),
             window(|_, window| window.max_width = u32::MAX),
             window(|told, _| told.parent_id = 7),
             window(|told, _| told.parent_id = -1),

@@ -15,7 +15,7 @@ package io.github.thisisthepy.dsx.control.v1;
  * overlays from 0x40000000 (1073741824), and Android's task IDs stay far below. One window
  * keeps its ID while it lives.
  * The host sends an overlay's window PointerEvent, KeyEvent and the text input messages with
- * the overlay's ID as `task_id`, the positions relative to the top left corner of `bounds`.
+ * the overlay's ID as `window_id`, the positions relative to the top left corner of `bounds`.
  * It never sends CloseGuestWindow, ResizeTask, SetTaskDensity, SetTaskCaption or SetTaskFullScreen
  * for one, and the agent ignores them: how an overlay moves, changes size and closes is its
  * app's. The one thing it asks of an overlay is a density (SetOverlayDensity), and only for an
@@ -211,51 +211,51 @@ public  final class OverlayWindow extends
     densityDpi_ = 0;
   }
 
-  public static final int OWNER_TASK_ID_FIELD_NUMBER = 5;
-  private int ownerTaskId_;
+  public static final int OWNER_WINDOW_ID_FIELD_NUMBER = 5;
+  private int ownerWindowId_;
   /**
    * <pre>
    * For a dialog of the system (an app not responding, an app that keeps stopping): the task
    * of the app it is about. The host shows it in a window that task's window owns, modal to
    * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-   * app with no task, which the host shows on its own. `package_name` is then that app's.
+   * app with no task, which the host shows on its own. `app_id` is then that app's.
    * </pre>
    *
-   * <code>int32 owner_task_id = 5;</code>
-   * @return The ownerTaskId.
+   * <code>int32 owner_window_id = 5;</code>
+   * @return The ownerWindowId.
    */
   @java.lang.Override
-  public int getOwnerTaskId() {
-    return ownerTaskId_;
+  public int getOwnerWindowId() {
+    return ownerWindowId_;
   }
   /**
    * <pre>
    * For a dialog of the system (an app not responding, an app that keeps stopping): the task
    * of the app it is about. The host shows it in a window that task's window owns, modal to
    * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-   * app with no task, which the host shows on its own. `package_name` is then that app's.
+   * app with no task, which the host shows on its own. `app_id` is then that app's.
    * </pre>
    *
-   * <code>int32 owner_task_id = 5;</code>
-   * @param value The ownerTaskId to set.
+   * <code>int32 owner_window_id = 5;</code>
+   * @param value The ownerWindowId to set.
    */
-  private void setOwnerTaskId(int value) {
+  private void setOwnerWindowId(int value) {
     
-    ownerTaskId_ = value;
+    ownerWindowId_ = value;
   }
   /**
    * <pre>
    * For a dialog of the system (an app not responding, an app that keeps stopping): the task
    * of the app it is about. The host shows it in a window that task's window owns, modal to
    * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-   * app with no task, which the host shows on its own. `package_name` is then that app's.
+   * app with no task, which the host shows on its own. `app_id` is then that app's.
    * </pre>
    *
-   * <code>int32 owner_task_id = 5;</code>
+   * <code>int32 owner_window_id = 5;</code>
    */
-  private void clearOwnerTaskId() {
+  private void clearOwnerWindowId() {
     
-    ownerTaskId_ = 0;
+    ownerWindowId_ = 0;
   }
 
   public static final int SYSTEM_DIALOG_FIELD_NUMBER = 6;
@@ -398,7 +398,7 @@ public  final class OverlayWindow extends
    * overlays from 0x40000000 (1073741824), and Android's task IDs stay far below. One window
    * keeps its ID while it lives.
    * The host sends an overlay's window PointerEvent, KeyEvent and the text input messages with
-   * the overlay's ID as `task_id`, the positions relative to the top left corner of `bounds`.
+   * the overlay's ID as `window_id`, the positions relative to the top left corner of `bounds`.
    * It never sends CloseGuestWindow, ResizeTask, SetTaskDensity, SetTaskCaption or SetTaskFullScreen
    * for one, and the agent ignores them: how an overlay moves, changes size and closes is its
    * app's. The one thing it asks of an overlay is a density (SetOverlayDensity), and only for an
@@ -611,31 +611,31 @@ public  final class OverlayWindow extends
      * For a dialog of the system (an app not responding, an app that keeps stopping): the task
      * of the app it is about. The host shows it in a window that task's window owns, modal to
      * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-     * app with no task, which the host shows on its own. `package_name` is then that app's.
+     * app with no task, which the host shows on its own. `app_id` is then that app's.
      * </pre>
      *
-     * <code>int32 owner_task_id = 5;</code>
-     * @return The ownerTaskId.
+     * <code>int32 owner_window_id = 5;</code>
+     * @return The ownerWindowId.
      */
     @java.lang.Override
-    public int getOwnerTaskId() {
-      return instance.getOwnerTaskId();
+    public int getOwnerWindowId() {
+      return instance.getOwnerWindowId();
     }
     /**
      * <pre>
      * For a dialog of the system (an app not responding, an app that keeps stopping): the task
      * of the app it is about. The host shows it in a window that task's window owns, modal to
      * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-     * app with no task, which the host shows on its own. `package_name` is then that app's.
+     * app with no task, which the host shows on its own. `app_id` is then that app's.
      * </pre>
      *
-     * <code>int32 owner_task_id = 5;</code>
-     * @param value The ownerTaskId to set.
+     * <code>int32 owner_window_id = 5;</code>
+     * @param value The ownerWindowId to set.
      * @return This builder for chaining.
      */
-    public Builder setOwnerTaskId(int value) {
+    public Builder setOwnerWindowId(int value) {
       copyOnWrite();
-      instance.setOwnerTaskId(value);
+      instance.setOwnerWindowId(value);
       return this;
     }
     /**
@@ -643,15 +643,15 @@ public  final class OverlayWindow extends
      * For a dialog of the system (an app not responding, an app that keeps stopping): the task
      * of the app it is about. The host shows it in a window that task's window owns, modal to
      * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-     * app with no task, which the host shows on its own. `package_name` is then that app's.
+     * app with no task, which the host shows on its own. `app_id` is then that app's.
      * </pre>
      *
-     * <code>int32 owner_task_id = 5;</code>
+     * <code>int32 owner_window_id = 5;</code>
      * @return This builder for chaining.
      */
-    public Builder clearOwnerTaskId() {
+    public Builder clearOwnerWindowId() {
       copyOnWrite();
-      instance.clearOwnerTaskId();
+      instance.clearOwnerWindowId();
       return this;
     }
 
@@ -724,7 +724,7 @@ public  final class OverlayWindow extends
             "focusable_",
             "touchable_",
             "densityDpi_",
-            "ownerTaskId_",
+            "ownerWindowId_",
             "systemDialog_",
           };
           java.lang.String info =

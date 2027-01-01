@@ -9,8 +9,29 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use dsx_protocol::host_api::types::{GuestPort, LocalhostPort, LocalhostPorts, SetGuestPort};
+use dsx_protocol::host_api::types::{
+    envelope, request, GuestPort, GuestPorts, LocalhostPort, LocalhostPorts, SetGuestPort,
+    WatchGuestPorts,
+};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+
+/// Asks for the list of the guest's ports, now and each time any of them changed.
+pub fn watch() -> request::Body {
+    request::Body::WatchGuestPorts(WatchGuestPorts {})
+}
+
+/// The frame that tells a watcher the list as it is.
+pub fn told(ports: Vec<GuestPort>) -> envelope::Body {
+    envelope::Body::GuestPorts(GuestPorts { ports })
+}
+
+/// The list that `frame` tells a watcher, if it is one of those.
+pub fn of_told(frame: envelope::Body) -> Option<Vec<GuestPort>> {
+    match frame {
+        envelope::Body::GuestPorts(told) => Some(told.ports),
+        _ => None,
+    }
+}
 
 /// A port of the guest. A number alone is a TCP port's, and so is one that was kept before there were
 /// others.

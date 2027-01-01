@@ -1075,7 +1075,7 @@ impl Router {
         for task_id in ended {
             Self::forget_task(state, task_id);
             let frame = dsa_protocol::encode(&Envelope {
-                body: Some(Body::GuestWindowRemoved(GuestWindowRemoved { task_id })),
+                body: Some(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: task_id })),
             });
             state.deliver(&frame, None);
             let _ = self.to_host.send(frame);
@@ -1605,13 +1605,13 @@ impl Router {
                 return Ok(());
             }
             Some(Body::GuestWindowUpdated(updated)) => {
-                let task = state.tasks.entry(updated.task_id).or_default();
+                let task = state.tasks.entry(updated.window_id).or_default();
                 task.updated = Some((sender, frame.clone()));
-                task.package = updated.package_name;
+                task.package = updated.app_id;
                 state.deliver(&frame, Some(sender));
             }
             Some(Body::GuestWindowRemoved(removed)) => {
-                Self::forget_task(&mut state, removed.task_id);
+                Self::forget_task(&mut state, removed.window_id);
                 state.deliver(&frame, Some(sender));
             }
             Some(android!(AppInfo(app))) => {
@@ -1620,7 +1620,7 @@ impl Router {
                 }
             }
             Some(Body::GuestWindowFrames(frames)) => {
-                state.tasks.entry(frames.task_id).or_default().frames = Some(frame.clone());
+                state.tasks.entry(frames.window_id).or_default().frames = Some(frame.clone());
             }
             Some(android!(DiagnosticsFile(_)) | android!(DiagnosticsDone(_))) => {
                 // The agent's part of the diagnostics goes on the log port, never on the

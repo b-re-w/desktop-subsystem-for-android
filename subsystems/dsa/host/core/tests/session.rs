@@ -2161,14 +2161,14 @@ fn send_body(agent: &mut Box<dyn Connection>, body: Body) {
 
 fn task_updated(task_id: i32, label: &str) -> Body {
     Body::GuestWindowUpdated(dsa_protocol::control::GuestWindowUpdated {
-        task_id,
+        window_id: task_id,
         bounds: Some(dsa_protocol::control::Rect {
             left: 10,
             top: 20,
             right: 410,
             bottom: 820,
         }),
-        package_name: "com.example.clock".into(),
+        app_id: "com.example.clock".into(),
         label: label.into(),
         focused: true,
         density_dpi: 240,
@@ -2265,13 +2265,13 @@ fn fr3_task_messages_from_the_guest_reach_a_watcher() {
     send_body(
         &mut agent,
         Body::GuestWindowFrames(dsa_protocol::control::GuestWindowFrames {
-            task_id: 7,
+            window_id: 7,
             display_id: 2,
         }),
     );
     send_body(
         &mut agent,
-        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { window_id: 7 }),
     );
 
     let events: Vec<TaskEvent> = (0..3)
@@ -2300,7 +2300,7 @@ fn fr3_a_late_watcher_starts_from_the_tasks_that_exist_now() {
     send_body(
         &mut agent,
         Body::GuestWindowFrames(dsa_protocol::control::GuestWindowFrames {
-            task_id: 3,
+            window_id: 3,
             display_id: 5,
         }),
     );
@@ -2338,7 +2338,7 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
     assert_eq!(
         first.body,
         Some(Body::CloseGuestWindow(
-            dsa_protocol::control::CloseGuestWindow { task_id: 7 }
+            dsa_protocol::control::CloseGuestWindow { window_id: 7 }
         ))
     );
     let second = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
@@ -2794,7 +2794,7 @@ fn fr6_the_cursor_of_a_tasks_editor_reaches_a_watcher() {
     let watch = session.watch_tasks();
     send_body(&mut agent, task_updated(7, "Clock"));
     let cursor = Body::ImeCursor(dsa_protocol::control::ImeCursor {
-        task_id: 7,
+        window_id: 7,
         cursor: Some(dsa_protocol::control::Rect {
             left: 12,
             top: 30,
@@ -2807,7 +2807,7 @@ fn fr6_the_cursor_of_a_tasks_editor_reaches_a_watcher() {
     send_body(&mut agent, cursor);
     send_body(
         &mut agent,
-        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { window_id: 7 }),
     );
     let events: Vec<TaskEvent> = (0..3)
         .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
@@ -2837,7 +2837,7 @@ fn fr6_the_editor_of_a_task_reaches_a_watcher_and_a_description_that_makes_no_se
     send_body(&mut agent, task_updated(7, "Clock"));
     let described = |selection_end| {
         Body::ImeEditor(dsa_protocol::control::ImeEditor {
-            task_id: 7,
+            window_id: 7,
             kind: dsa_protocol::control::ImeInputKind::Password as i32,
             text: "ab".into(),
             text_start: 10,
@@ -2852,7 +2852,7 @@ fn fr6_the_editor_of_a_task_reaches_a_watcher_and_a_description_that_makes_no_se
     send_body(&mut agent, described(11));
     send_body(
         &mut agent,
-        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { window_id: 7 }),
     );
     let events: Vec<TaskEvent> = (0..3)
         .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
@@ -4368,7 +4368,7 @@ fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
     *available.lock().unwrap() = 200;
     send_body(
         &mut agent,
-        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { window_id: 7 }),
     );
     assert_eq!(
         host_memory_words(&mut agent, Duration::from_secs(1)),
@@ -7396,7 +7396,7 @@ fn nfr5_word_on_an_install_that_is_not_under_way_is_dropped() {
 
 fn accessibility_watch(task_id: i32, on: bool) -> Body {
     Body::AccessibilityWatch(dsa_protocol::control::AccessibilityWatch {
-        task_id,
+        window_id: task_id,
         on,
         widget_id: 0,
     })
@@ -7404,7 +7404,7 @@ fn accessibility_watch(task_id: i32, on: bool) -> Body {
 
 fn widget_accessibility_watch(widget_id: i32, on: bool) -> Body {
     Body::AccessibilityWatch(dsa_protocol::control::AccessibilityWatch {
-        task_id: 0,
+        window_id: 0,
         on,
         widget_id,
     })
@@ -7413,7 +7413,7 @@ fn widget_accessibility_watch(widget_id: i32, on: bool) -> Body {
 fn accessibility_tree(task_id: i32, epoch: u32, nodes: u32) -> Body {
     use dsa_protocol::control::{AccessibilityNode, AccessibilityTree};
     Body::AccessibilityTree(AccessibilityTree {
-        task_id,
+        window_id: task_id,
         epoch,
         full: true,
         root_ids: vec![1],
@@ -7536,7 +7536,7 @@ fn fr18_actions_go_to_the_guest_and_their_results_come_back() {
     send_body(
         &mut agent,
         Body::AccessibilityActionResult(dsa_protocol::control::AccessibilityActionResult {
-            task_id: 7,
+            window_id: 7,
             request_id: 5,
             done: true,
             error: String::new(),
@@ -7593,7 +7593,7 @@ fn fr18_widget_tree_watch_names_the_widget() {
     session.widget_accessibility_action(12, &action).unwrap();
     match next_body(&mut agent) {
         Body::AccessibilityAction(sent) => {
-            assert_eq!((sent.task_id, sent.widget_id), (0, 12));
+            assert_eq!((sent.window_id, sent.widget_id), (0, 12));
             assert_eq!(sent.node_id, 2);
         }
         other => panic!("expected the widget's action, got {other:?}"),
@@ -7601,7 +7601,7 @@ fn fr18_widget_tree_watch_names_the_widget() {
     send_body(
         &mut agent,
         Body::AccessibilityActionResult(dsa_protocol::control::AccessibilityActionResult {
-            task_id: 0,
+            window_id: 0,
             request_id: 9,
             done: true,
             error: String::new(),
@@ -7642,7 +7642,7 @@ fn nfr5_an_oversized_accessibility_tree_is_dropped_and_the_session_goes_on() {
 fn clock_widget() -> dsa_protocol::control::WidgetProvider {
     dsa_protocol::control::WidgetProvider {
         provider: "com.example.clock/.ClockWidget".into(),
-        package_name: "com.example.clock".into(),
+        app_id: "com.example.clock".into(),
         label: "Clock".into(),
         preview_png: vec![0x89, b'P', b'N', b'G'],
         min_width_dp: 110,
@@ -7902,7 +7902,7 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
     };
     let battery = dsa_protocol::control::WidgetProvider {
         provider: "com.appslab.widgets/.Battery".into(),
-        package_name: "com.appslab.widgets".into(),
+        app_id: "com.appslab.widgets".into(),
         label: "Battery".into(),
         preview_png: Vec::new(),
         ..clock_widget()
@@ -7915,11 +7915,11 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
             complete: true,
             app_icons: vec![
                 dsa_protocol::control::WidgetAppIcon {
-                    package_name: "com.appslab.widgets".into(),
+                    app_id: "com.appslab.widgets".into(),
                     icon_png: b"\x89PNGicon".to_vec(),
                 },
                 dsa_protocol::control::WidgetAppIcon {
-                    package_name: "../not a package".into(),
+                    app_id: "../not a package".into(),
                     icon_png: b"\x89PNG".to_vec(),
                 },
             ],
@@ -8139,7 +8139,7 @@ fn fr45_a_program_that_uses_a_task_wakes_a_dozing_guest_and_waits_for_the_task()
     assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
     // Android has no window of the task to show yet, so it takes no input either.
     let empty = dsa_protocol::control::AccessibilityTree {
-        task_id: 7,
+        window_id: 7,
         epoch: 1,
         full: true,
         ..Default::default()
@@ -8757,7 +8757,7 @@ const REPORT: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
 fn print_job(job_id: u32) -> Body {
     Body::PrintJob(dsa_protocol::control::PrintJob {
         job_id,
-        package_name: "com.example.docs".into(),
+        app_id: "com.example.docs".into(),
         app_label: "Docs".into(),
         document_name: "Report".into(),
     })

@@ -12,14 +12,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope, Response};
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
+use dsa_protocol::android_response;
+use dsa_protocol::host_api::types::{self, envelope::Body, response, Envelope, Response};
 use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 use crate::host_api::Dsa;
 use crate::host_api::{
-    carry_stream, error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid,
+    carry_stream, error, of_the_core, ClientError, GamepadStream, HostApiClient, HostApiService,
+    UserAndroid,
 };
 
 use super::AndroidApi;
@@ -55,7 +59,7 @@ impl AndroidApi {
         peer: &Peer,
     ) -> Result<GameSettings, Box<response::Body>> {
         let Some((store, _)) = service.settings_store() else {
-            return Err(Box::new(HostApiService::no_settings()));
+            return Err(Box::new(of_the_core(HostApiService::no_settings())));
         };
         let games = store
             .games(&peer.user)
@@ -83,7 +87,7 @@ impl AndroidApi {
         games: &GameSettings,
     ) -> Result<(), Box<response::Body>> {
         let Some((store, _)) = service.settings_store() else {
-            return Err(Box::new(HostApiService::no_settings()));
+            return Err(Box::new(of_the_core(HostApiService::no_settings())));
         };
         store
             .set_games(&peer.user, games)
@@ -144,10 +148,10 @@ impl AndroidApi {
         let (controllers, watched) = self
             .gamepad_hub
             .list(&peer.user, &games.controllers_not_in_android);
-        response::Body::Gamepads(types::Gamepads {
+        android_response!(Gamepads(types::Gamepads {
             controllers: controllers.iter().map(GamepadReport::to_wire).collect(),
             watched,
-        })
+        }))
     }
 
     /// Answers TestGamepadRumble: the user's window manager runs the controller's motors.
@@ -217,7 +221,7 @@ impl AndroidApi {
             service.settings_saved();
         }
         if let Some(set) = set {
-            let package = set.package_name.clone();
+            let package = set.app_id.clone();
             let replaced = KeyMap::from_wire(&set)
                 .checked(&crate::GUEST_MODEL)
                 .and_then(|map| key_map::replace(&games.key_maps, map));
@@ -234,10 +238,10 @@ impl AndroidApi {
             // the settings were saved, so none of them reads it on a timer.
             service.settings_saved();
         }
-        response::Body::KeyMaps(types::KeyMaps {
+        android_response!(KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
             look: Some(games.key_map_look.to_wire()),
-        })
+        }))
     }
 
     /// Serves PressKeys (`dsa key`) on the connection it came on, which carries nothing else:
@@ -500,10 +504,10 @@ impl AndroidApi {
             pressed.mapped,
             pressed.key_events
         );
-        response::Body::KeysPressed(types::KeysPressed {
+        android_response!(KeysPressed(types::KeysPressed {
             mapped: pressed.mapped,
             key_events: pressed.key_events,
-        })
+        }))
     }
 
     /// Answers AnswerWindowKeys: the window manager says how its window took a press of
@@ -903,7 +907,7 @@ impl GamepadListStream {
 impl HostApiClient {
     /// The controllers the caller's window manager sees, whether Android has them or not.
     pub fn gamepads(&mut self) -> Result<GamepadList, ClientError> {
-        let body = request::Body::ListGamepads(types::ListGamepads {});
+        let body = android_request!(ListGamepads(types::ListGamepads {}));
         gamepad_list(self.exchange(body, self.timeout())?)
     }
 
@@ -914,10 +918,10 @@ impl HostApiClient {
         key: &str,
         android: bool,
     ) -> Result<GamepadList, ClientError> {
-        let body = request::Body::GiveGamepad(types::GiveGamepad {
+        let body = android_request!(GiveGamepad(types::GiveGamepad {
             key: key.to_string(),
             android,
-        });
+        }));
         gamepad_list(self.exchange(body, self.timeout())?)
     }
 
@@ -929,19 +933,21 @@ impl HostApiClient {
         weak: u16,
         duration_ms: u32,
     ) -> Result<(), ClientError> {
-        self.done(request::Body::TestGamepadRumble(types::TestGamepadRumble {
-            key: key.to_string(),
-            strong: u32::from(strong),
-            weak: u32::from(weak),
-            duration_ms,
-        }))
+        self.done(android_request!(TestGamepadRumble(
+            types::TestGamepadRumble {
+                key: key.to_string(),
+                strong: u32::from(strong),
+                weak: u32::from(weak),
+                duration_ms,
+            }
+        )))
     }
 
     /// Watches the caller's controllers for the Games page: the list as it is now, and a
     /// stream that gives it again each time it changes. The connection carries nothing else
     /// from here on, so the client is used up.
     pub fn watch_gamepad_list(mut self) -> Result<(GamepadList, GamepadListStream), ClientError> {
-        let body = request::Body::WatchGamepadList(types::WatchGamepadList {});
+        let body = android_request!(WatchGamepadList(types::WatchGamepadList {}));
         let list = gamepad_list(self.exchange(body, self.timeout())?)?;
         Ok((
             list,
@@ -953,7 +959,7 @@ impl HostApiClient {
 
     /// The caller's key maps, one for each app that has one.
     pub fn key_maps(&mut self) -> Result<Vec<KeyMap>, ClientError> {
-        let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
+        let body = android_request!(ListKeyMaps(types::ListKeyMaps {}));
         key_maps_of(self.exchange(body, self.timeout())?)
     }
 
@@ -969,7 +975,7 @@ impl HostApiClient {
     pub fn watch_key_maps_and_look(
         mut self,
     ) -> Result<((Vec<KeyMap>, KeyMapLook), KeyMapStream), ClientError> {
-        let body = request::Body::WatchKeyMaps(types::WatchKeyMaps {});
+        let body = android_request!(WatchKeyMaps(types::WatchKeyMaps {}));
         let maps = key_maps_and_look(self.exchange(body, self.timeout())?)?;
         Ok((
             maps,
@@ -991,15 +997,15 @@ impl HostApiClient {
         key_codes: &[u32],
         hold_ms: u32,
     ) -> Result<PressedKeys, ClientError> {
-        let body = request::Body::PressKeys(types::PressKeys {
+        let body = android_request!(PressKeys(types::PressKeys {
             package_name: package.to_string(),
             key_codes: key_codes.to_vec(),
             hold_ms,
-        });
+        }));
         // The answer comes once the keys are released, after the hold.
         let wait = self.timeout() + Duration::from_millis(u64::from(hold_ms));
         match self.exchange(body, wait)? {
-            response::Body::KeysPressed(pressed) => Ok(PressedKeys {
+            android_response!(KeysPressed(pressed)) => Ok(PressedKeys {
                 mapped: pressed.mapped,
                 key_events: pressed.key_events,
             }),
@@ -1011,30 +1017,30 @@ impl HostApiClient {
 
     /// How the caller's key maps are drawn.
     pub fn key_map_look(&mut self) -> Result<KeyMapLook, ClientError> {
-        let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
+        let body = android_request!(ListKeyMaps(types::ListKeyMaps {}));
         Ok(key_maps_and_look(self.exchange(body, self.timeout())?)?.1)
     }
 
     /// Replaces how the caller's key maps are drawn, and returns it as the service kept it.
     pub fn set_key_map_look(&mut self, look: &KeyMapLook) -> Result<KeyMapLook, ClientError> {
-        let body = request::Body::SetKeyMapLook(types::SetKeyMapLook {
+        let body = android_request!(SetKeyMapLook(types::SetKeyMapLook {
             look: Some(look.to_wire()),
-        });
+        }));
         Ok(key_maps_and_look(self.exchange(body, self.timeout())?)?.1)
     }
 
     /// Replaces the caller's key map for one app, and returns every map as it is then.
     pub fn set_key_map(&mut self, map: &KeyMap) -> Result<Vec<KeyMap>, ClientError> {
-        let body = request::Body::SetKeyMap(types::SetKeyMap {
+        let body = android_request!(SetKeyMap(types::SetKeyMap {
             map: Some(map.to_wire()),
-        });
+        }));
         key_maps_of(self.exchange(body, self.timeout())?)
     }
 }
 
 fn gamepad_list(body: response::Body) -> Result<GamepadList, ClientError> {
     match body {
-        response::Body::Gamepads(list) => Ok(GamepadList {
+        android_response!(Gamepads(list)) => Ok(GamepadList {
             controllers: list
                 .controllers
                 .iter()
@@ -1048,7 +1054,7 @@ fn gamepad_list(body: response::Body) -> Result<GamepadList, ClientError> {
 
 fn key_maps_and_look(body: response::Body) -> Result<(Vec<KeyMap>, KeyMapLook), ClientError> {
     match body {
-        response::Body::KeyMaps(list) => Ok((
+        android_response!(KeyMaps(list)) => Ok((
             list.maps.iter().map(KeyMap::from_wire).collect(),
             list.look
                 .as_ref()
@@ -1061,7 +1067,7 @@ fn key_maps_and_look(body: response::Body) -> Result<(Vec<KeyMap>, KeyMapLook), 
 
 fn key_maps_of(body: response::Body) -> Result<Vec<KeyMap>, ClientError> {
     match body {
-        response::Body::KeyMaps(list) => Ok(list.maps.iter().map(KeyMap::from_wire).collect()),
+        android_response!(KeyMaps(list)) => Ok(list.maps.iter().map(KeyMap::from_wire).collect()),
         _ => Err(ClientError::Malformed("expected the key maps".into())),
     }
 }
@@ -1071,13 +1077,13 @@ impl GamepadStream {
     pub fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
         send(
             &mut *self.connection,
-            Body::GamepadEvent(types::GamepadEvent {
+            android_frame!(GamepadEvent(types::GamepadEvent {
                 event: Some(types::gamepad_event::Event::Inventory(
                     types::GamepadInventory {
                         controllers: inventory.iter().map(GamepadReport::to_wire).collect(),
                     },
                 )),
-            }),
+            })),
         )
         .map_err(ClientError::Transport)
     }
@@ -1125,7 +1131,7 @@ impl GamepadStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::GamepadRumble(rumble)),
+                body: Some(android_frame!(GamepadRumble(rumble))),
             }) => {
                 let strong = rumble.strong.min(u32::from(u16::MAX)) as u16;
                 let weak = rumble.weak.min(u32::from(u16::MAX)) as u16;
@@ -1146,7 +1152,7 @@ impl GamepadStream {
                 }
             }
             Ok(Envelope {
-                body: Some(Body::GamepadChoices(choices)),
+                body: Some(android_frame!(GamepadChoices(choices))),
             }) => Ok(Some(FromService::Choices(choices.not_in_android))),
             Ok(_) => Err(ClientError::Malformed(
                 "expected a rumble effect or the controller choices".into(),
@@ -1169,39 +1175,41 @@ impl GamepadSender {
 
     /// Passes a change to a controller on, as [`GamepadStream::send`] does.
     pub fn send(&mut self, event: &crate::gamepads::GamepadEvent) -> Result<(), ClientError> {
-        self.send_body(Body::GamepadEvent(crate::host_api::gamepad_to_wire(event)))
+        self.send_body(android_frame!(GamepadEvent(
+            crate::host_api::gamepad_to_wire(event)
+        )))
     }
 
     /// Tells the service every controller the window manager sees now, as
     /// [`GamepadStream::report`] does.
     pub fn report(&mut self, inventory: &[GamepadReport]) -> Result<(), ClientError> {
-        self.send_body(Body::GamepadEvent(types::GamepadEvent {
+        self.send_body(android_frame!(GamepadEvent(types::GamepadEvent {
             event: Some(types::gamepad_event::Event::Inventory(
                 types::GamepadInventory {
                     controllers: inventory.iter().map(GamepadReport::to_wire).collect(),
                 },
             )),
-        }))
+        })))
     }
 }
 
 /// The frame that hands a window manager's connection a command of the hub.
 pub(super) fn hub_frame(command: HubCommand) -> Body {
     match command {
-        HubCommand::Choices(keys) => Body::GamepadChoices(types::GamepadChoices {
+        HubCommand::Choices(keys) => android_frame!(GamepadChoices(types::GamepadChoices {
             not_in_android: keys,
-        }),
+        })),
         HubCommand::TestRumble {
             key,
             strong,
             weak,
             duration_ms,
-        } => Body::GamepadRumble(types::GamepadRumble {
+        } => android_frame!(GamepadRumble(types::GamepadRumble {
             pad_id: 0,
             strong: u32::from(strong),
             weak: u32::from(weak),
             duration_ms,
             key,
-        }),
+        })),
     }
 }

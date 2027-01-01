@@ -93,7 +93,7 @@ class KeyMapPacing(
                 if (contact == null) {
                     send(event, x, y)
                     if (event.action != PointerAction.POINTER_ACTION_MOVE) {
-                        wrote(Contact(event.taskId).also { waiting[pointerId] = it }, event)
+                        wrote(Contact(event.windowId).also { waiting[pointerId] = it }, event)
                     }
                 } else {
                     hold(contact, Held(event, x, y))

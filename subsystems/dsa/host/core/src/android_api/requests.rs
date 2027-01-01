@@ -9,13 +9,16 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
+use dsa_protocol::android_response;
 use dsa_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Response,
 };
 use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::Connection;
-use dsx_api::service::unknown_request;
+use dsx_api::service::unknown;
 use dsx_api::service::{nothing_expected, pass_on};
 
 use crate::app_audio::VolumeChange;
@@ -111,12 +114,12 @@ impl AndroidApi {
             };
             match decode(&frame) {
                 Ok(Envelope {
-                    body: Some(Body::FileChunk(chunk)),
+                    body: Some(android_frame!(FileChunk(chunk))),
                 }) if content.len() as u64 + chunk.data.len() as u64 <= open.size => {
                     content.extend_from_slice(&chunk.data);
                 }
                 Ok(Envelope {
-                    body: Some(Body::FileChunk(_)),
+                    body: Some(android_frame!(FileChunk(_))),
                 }) => {
                     eprintln!(
                         "files: a client of {} sent more than the {} bytes it announced; \
@@ -248,13 +251,13 @@ impl AndroidApi {
                         if !ours {
                             continue;
                         }
-                        let frame = Body::GamepadRumble(types::GamepadRumble {
+                        let frame = android_frame!(GamepadRumble(types::GamepadRumble {
                             pad_id: effect.pad_id,
                             strong: u32::from(effect.strong),
                             weak: u32::from(effect.weak),
                             duration_ms: effect.duration_ms,
                             key: String::new(),
-                        });
+                        }));
                         if !out.send(frame) {
                             return false;
                         }
@@ -285,9 +288,11 @@ impl AndroidApi {
         match decode(frame) {
             Ok(Envelope {
                 body:
-                    Some(Body::GamepadEvent(types::GamepadEvent {
-                        event: Some(types::gamepad_event::Event::Inventory(inventory)),
-                    })),
+                    Some(
+                        android_frame!(GamepadEvent(types::GamepadEvent {
+                            event: Some(types::gamepad_event::Event::Inventory(inventory)),
+                        })),
+                    ),
             }) => {
                 let list = inventory
                     .controllers
@@ -299,7 +304,7 @@ impl AndroidApi {
                 self.tell_gamepads(&peer.user);
             }
             Ok(Envelope {
-                body: Some(Body::GamepadEvent(event)),
+                body: Some(android_frame!(GamepadEvent(event))),
             }) => {
                 let Some(event) = gamepad_from_wire(event) else {
                     return true;
@@ -468,9 +473,13 @@ impl AndroidApi {
                 match watch.try_recv() {
                     Ok(clip) => {
                         let frame = match clip {
-                            Clip::Text(text) => Body::ClipboardText(types::ClipboardText { text }),
+                            Clip::Text(text) => {
+                                android_frame!(ClipboardText(types::ClipboardText { text }))
+                            }
                             Clip::Image(png) => {
-                                Body::ClipboardImage(types::ClipboardImage { png: png.to_vec() })
+                                android_frame!(ClipboardImage(types::ClipboardImage {
+                                    png: png.to_vec()
+                                }))
                             }
                         };
                         if !out.send(frame) {
@@ -484,10 +493,10 @@ impl AndroidApi {
             |frame, _| {
                 match decode(&frame) {
                     Ok(Envelope {
-                        body: Some(Body::ClipboardText(clip)),
+                        body: Some(android_frame!(ClipboardText(clip))),
                     }) => android.host_clipboard(clip.text),
                     Ok(Envelope {
-                        body: Some(Body::ClipboardImage(image)),
+                        body: Some(android_frame!(ClipboardImage(image))),
                     }) => android.host_clipboard_image(image.png),
                     Ok(_) => {
                         eprintln!(
@@ -665,7 +674,7 @@ impl AndroidApi {
                 if !std::mem::replace(&mut started, true) {
                     return true;
                 }
-                out.send(Body::MemoryChanged(types::MemoryChanged {}))
+                out.send(android_frame!(MemoryChanged(types::MemoryChanged {})))
             },
             |frame, _| nothing_expected(&frame, peer, "watches the memory"),
         );
@@ -721,7 +730,7 @@ impl AndroidApi {
             |out| {
                 pass_on(&watch, |request| {
                     let share_id = request.share_id;
-                    if out.send(Body::ShareOffer(request.to_host_api())) {
+                    if out.send(android_frame!(ShareOffer(request.to_host_api()))) {
                         return true;
                     }
                     let outcome = ShareOutcome::Failed(
@@ -772,7 +781,7 @@ impl AndroidApi {
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         match android.uninstall_app(package) {
-            Ok(outcome) => response::Body::UninstallResult(outcome.to_wire()),
+            Ok(outcome) => android_response!(UninstallResult(outcome.to_wire())),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
         }
@@ -866,7 +875,7 @@ impl AndroidApi {
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         let (apps, media) = android.background_apps();
-        response::Body::BackgroundApps(background_to_wire(apps, media))
+        android_response!(BackgroundApps(background_to_wire(apps, media)))
     }
 
     /// Answers a WatchBackgroundApps request with the apps there are now, then passes every
@@ -903,10 +912,10 @@ impl AndroidApi {
         };
         let answer = Response {
             id,
-            body: Some(response::Body::BackgroundApps(background_to_wire(
+            body: Some(android_response!(BackgroundApps(background_to_wire(
                 watch.apps,
                 watch.media,
-            ))),
+            )))),
         };
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
@@ -1098,7 +1107,7 @@ impl AndroidApi {
         wanted: Option<types::DeviceIdentity>,
     ) -> response::Body {
         let Some((store, build)) = &self.identities else {
-            return HostApiService::no_settings();
+            return of_the_core(HostApiService::no_settings());
         };
         let chosen = match wanted {
             Some(wanted) => {
@@ -1117,7 +1126,9 @@ impl AndroidApi {
             None => crate::computer_identity::ComputerIdentity::dsa(),
         };
         let report = IdentityReport::new(&chosen, build(&peer.user).as_ref(), &computer);
-        response::Body::DeviceIdentity(crate::device_identity::report_to_wire(&report))
+        android_response!(DeviceIdentity(crate::device_identity::report_to_wire(
+            &report
+        )))
     }
 
     /// Reports the Android version, after choosing `chosen` when there is one.
@@ -1197,20 +1208,20 @@ impl AndroidApi {
                     "local API: {} asked to restart Android into {version} now",
                     peer.user
                 );
-                response::Body::UpdateRestart(types::UpdateRestart {
+                android_response!(UpdateRestart(types::UpdateRestart {
                     detail: format!(
                         "Android restarts now into Android {version}. Its app windows close; \
                          open the apps again once it has started"
                     ),
                     version,
-                })
+                }))
             }
-            Ok(None) => response::Body::UpdateRestart(types::UpdateRestart {
+            Ok(None) => android_response!(UpdateRestart(types::UpdateRestart {
                 version: String::new(),
                 detail: "no downloaded Android image waits: Android is not running, or it \
                          already runs the newest image"
                     .into(),
-            }),
+            })),
             Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
@@ -1276,10 +1287,10 @@ impl AndroidApi {
             body: Some(body),
         };
         let given = |handle, passed| {
-            answer(response::Body::LogReaderGiven(types::LogReaderGiven {
+            answer(android_response!(LogReaderGiven(types::LogReaderGiven {
                 handle,
                 passed,
-            }))
+            })))
         };
         let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
@@ -1329,12 +1340,12 @@ impl AndroidApi {
         body: Option<request::Body>,
     ) -> Option<(Box<dyn Connection>, Response)> {
         let body = match body {
-            Some(request::Body::WatchLog(watch)) => {
+            Some(android_request!(WatchLog(watch))) => {
                 let android = service.guests().guest(&peer.user);
                 crate::guest_log_api::serve_watch_log(connection, peer, android, id, &watch);
                 return None;
             }
-            Some(request::Body::CollectDiagnostics(_)) => {
+            Some(android_request!(CollectDiagnostics(_))) => {
                 let android = service.guests().guest(&peer.user);
                 // Taken first, so the memory files and the guest's part are one moment's.
                 let memory = android
@@ -1356,11 +1367,11 @@ impl AndroidApi {
                 );
                 return None;
             }
-            Some(request::Body::PressKeys(press)) => {
+            Some(android_request!(PressKeys(press))) => {
                 self.serve_press_keys(service, connection, peer, id, press);
                 return None;
             }
-            Some(request::Body::WatchClipboard(_)) => {
+            Some(android_request!(WatchClipboard(_))) => {
                 self.watch_clipboard(service, connection, peer, id);
                 return None;
             }
@@ -1368,27 +1379,27 @@ impl AndroidApi {
                 self.open_shell(service, connection, peer, id, open);
                 return None;
             }
-            Some(request::Body::WatchGamepads(_)) => {
+            Some(android_request!(WatchGamepads(_))) => {
                 self.watch_gamepads(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchKeyMaps(_)) => {
+            Some(android_request!(WatchKeyMaps(_))) => {
                 self.watch_key_maps(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchGamepadList(_)) => {
+            Some(android_request!(WatchGamepadList(_))) => {
                 self.watch_gamepad_list(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchNotifications(_)) => {
+            Some(android_request!(WatchNotifications(_))) => {
                 self.watch_notifications(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchMemory(_)) => {
+            Some(android_request!(WatchMemory(_))) => {
                 self.watch_memory(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchPasskeys(_)) => {
+            Some(android_request!(WatchPasskeys(_))) => {
                 self.watch_passkeys(service, connection, peer, id);
                 return None;
             }
@@ -1396,19 +1407,19 @@ impl AndroidApi {
                 self.serve_language(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchShares(_)) => {
+            Some(android_request!(WatchShares(_))) => {
                 self.watch_shares(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::WatchBackgroundApps(_)) => {
+            Some(android_request!(WatchBackgroundApps(_))) => {
                 self.watch_background(service, connection, peer, id);
                 return None;
             }
-            Some(request::Body::OpenFile(open)) => {
+            Some(android_request!(OpenFile(open))) => {
                 self.open_file(service, connection, peer, id, open);
                 return None;
             }
-            Some(request::Body::SetSystemSettings(set)) => {
+            Some(android_request!(SetSystemSettings(set))) => {
                 match service.guests().guest(&peer.user) {
                     Err(why) => error(ErrorCode::Unavailable, why),
                     Ok(android) => {
@@ -1418,34 +1429,38 @@ impl AndroidApi {
                     }
                 }
             }
-            Some(request::Body::OpenLogReader(_)) => {
+            Some(android_request!(OpenLogReader(_))) => {
                 return self.open_log_reader(service, connection, peer, id);
             }
-            Some(request::Body::ResetData(_)) => self.reset_data(service, peer),
-            Some(request::Body::BackupNow(_)) => self.backup_now(service, peer),
-            Some(request::Body::GetBackup(_)) => self.get_backup(service, peer),
-            Some(request::Body::RestoreBackup(_)) => self.restore_backup(service, peer),
-            Some(request::Body::GetBackupRecoveryKey(_)) => self.backup_recovery_key(service, peer),
-            Some(request::Body::SetBackupRecoveryKey(set)) => {
+            Some(android_request!(ResetData(_))) => self.reset_data(service, peer),
+            Some(android_request!(BackupNow(_))) => self.backup_now(service, peer),
+            Some(android_request!(GetBackup(_))) => self.get_backup(service, peer),
+            Some(android_request!(RestoreBackup(_))) => self.restore_backup(service, peer),
+            Some(android_request!(GetBackupRecoveryKey(_))) => {
+                self.backup_recovery_key(service, peer)
+            }
+            Some(android_request!(SetBackupRecoveryKey(set))) => {
                 self.set_backup_recovery_key(service, peer, &set.key)
             }
-            Some(request::Body::SetBackup(set)) => self.set_backup(service, peer, &set),
-            Some(request::Body::GetKeyProtection(_)) => self.key_protection(service, peer),
-            Some(request::Body::ExportKeys(_)) => self.export_keys(service, peer),
-            Some(request::Body::ImportKeys(import)) => self.import_keys(service, peer, &import),
-            Some(request::Body::ReportPasskeyCeremony(report)) => {
+            Some(android_request!(SetBackup(set))) => self.set_backup(service, peer, &set),
+            Some(android_request!(GetKeyProtection(_))) => self.key_protection(service, peer),
+            Some(android_request!(ExportKeys(_))) => self.export_keys(service, peer),
+            Some(android_request!(ImportKeys(import))) => self.import_keys(service, peer, &import),
+            Some(android_request!(ReportPasskeyCeremony(report))) => {
                 self.report_passkey_ceremony(service, peer, report)
             }
-            Some(request::Body::GetGuestVersions(_)) => self.android_versions(service, peer, None),
-            Some(request::Body::UseGuestVersion(chosen)) => {
+            Some(android_request!(GetGuestVersions(_))) => {
+                self.android_versions(service, peer, None)
+            }
+            Some(android_request!(UseGuestVersion(chosen))) => {
                 self.android_versions(service, peer, Some(chosen))
             }
-            Some(request::Body::RestartForUpdate(_)) => self.restart_for_update(service, peer),
-            Some(request::Body::GetDeviceIdentity(_)) => self.device_identity(peer, None),
-            Some(request::Body::SetDeviceIdentity(set)) => {
+            Some(android_request!(RestartForUpdate(_))) => self.restart_for_update(service, peer),
+            Some(android_request!(GetDeviceIdentity(_))) => self.device_identity(peer, None),
+            Some(android_request!(SetDeviceIdentity(set))) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))
             }
-            Some(request::Body::GetMemory(get)) => match service.guests().guest(&peer.user) {
+            Some(android_request!(GetMemory(get))) => match service.guests().guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
                     let memory = if get.last_report {
@@ -1453,14 +1468,14 @@ impl AndroidApi {
                     } else {
                         self.memory_of(&peer.user, &*android)
                     };
-                    response::Body::Memory(snapshot_to_wire(&memory))
+                    android_response!(Memory(snapshot_to_wire(&memory)))
                 }
             },
-            Some(request::Body::GetGuestFiles(_)) => match service.guests().guest(&peer.user) {
+            Some(android_request!(GetGuestFiles(_))) => match service.guests().guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => match android.android_files() {
                     Ok(url) => {
-                        response::Body::GuestFiles(types::GuestFilesLocation { location: url })
+                        android_response!(GuestFiles(types::GuestFilesLocation { location: url }))
                     }
                     Err(why) => {
                         eprintln!("files: Android's files for {}: {why}", peer.user);
@@ -1468,33 +1483,33 @@ impl AndroidApi {
                     }
                 },
             },
-            Some(request::Body::UninstallApp(uninstall)) => {
+            Some(android_request!(UninstallApp(uninstall))) => {
                 self.uninstall_app(service, peer, &uninstall.package_name)
             }
-            Some(request::Body::ListGamepads(_)) => self.gamepads(service, peer, None),
-            Some(request::Body::GiveGamepad(set)) => self.gamepads(service, peer, Some(set)),
-            Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
-            Some(request::Body::ListKeyMaps(_)) => self.key_maps(service, peer, None),
-            Some(request::Body::SetKeyMap(set)) => {
+            Some(android_request!(ListGamepads(_))) => self.gamepads(service, peer, None),
+            Some(android_request!(GiveGamepad(set))) => self.gamepads(service, peer, Some(set)),
+            Some(android_request!(TestGamepadRumble(test))) => self.test_gamepad_rumble(peer, test),
+            Some(android_request!(ListKeyMaps(_))) => self.key_maps(service, peer, None),
+            Some(android_request!(SetKeyMap(set))) => {
                 self.key_maps(service, peer, Some(set.map.unwrap_or_default()))
             }
-            Some(request::Body::SetKeyMapLook(set)) => {
+            Some(android_request!(SetKeyMapLook(set))) => {
                 self.key_map_look(service, peer, set.look.unwrap_or_default())
             }
             Some(request::Body::AnswerWindowKeys(answer)) => self.answer_window_keys(peer, answer),
-            Some(request::Body::ActOnNotification(act)) => {
+            Some(android_request!(ActOnNotification(act))) => {
                 self.act_on_notification(service, peer, act)
             }
-            Some(request::Body::ReportShare(report)) => self.report_share(service, peer, report),
+            Some(android_request!(ReportShare(report))) => self.report_share(service, peer, report),
             Some(request::Body::SetAppVolume(set)) => self.set_app_volume(service, peer, set),
-            Some(request::Body::ListBackgroundApps(_)) => self.list_background(service, peer),
-            Some(request::Body::ActOnBackgroundApp(act)) => {
+            Some(android_request!(ListBackgroundApps(_))) => self.list_background(service, peer),
+            Some(android_request!(ActOnBackgroundApp(act))) => {
                 self.act_on_background(service, peer, act)
             }
-            Some(request::Body::ControlMedia(control)) => {
+            Some(android_request!(ControlMedia(control))) => {
                 self.control_media(service, peer, control)
             }
-            _ => return Some((connection, unknown_request(id))),
+            _ => of_the_core(unknown()),
         };
         Some((
             connection,
@@ -1624,7 +1639,7 @@ const FILE_CHUNK_WAIT: Duration = Duration::from_secs(30);
 fn versions_to_wire(report: &crate::update::versions::VersionReport) -> types::GuestVersions {
     types::GuestVersions {
         version: report.version.clone(),
-        android_major: report.android_major,
+        guest_major: report.android_major,
         build: report.build,
         build_id: report.build_id.clone().unwrap_or_default(),
         security_patch: report.security_patch.clone().unwrap_or_default(),
@@ -1688,12 +1703,14 @@ fn background_event_to_wire(event: BackgroundEvent) -> Body {
             Event::MediaRemoved(types::MediaSessionRemoved { package_name })
         }
     };
-    Body::BackgroundAppEvent(types::BackgroundAppEvent { body: Some(body) })
+    android_frame!(BackgroundAppEvent(types::BackgroundAppEvent {
+        body: Some(body)
+    }))
 }
 
 fn notification_to_wire(event: NotificationEvent) -> Body {
     match event {
-        NotificationEvent::Posted(n) => Body::Notification(types::Notification {
+        NotificationEvent::Posted(n) => android_frame!(Notification(types::Notification {
             key: n.key,
             package_name: n.package_name,
             app_label: n.app_label,
@@ -1729,9 +1746,9 @@ fn notification_to_wire(event: NotificationEvent) -> Body {
             ongoing: n.ongoing,
             silenced: n.silenced,
             category: n.category,
-        }),
+        })),
         NotificationEvent::Removed { key } => {
-            Body::NotificationRemoved(types::NotificationRemoved { key })
+            android_frame!(NotificationRemoved(types::NotificationRemoved { key }))
         }
     }
 }

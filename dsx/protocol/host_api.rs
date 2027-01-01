@@ -1,7 +1,9 @@
 //! The local API in Rust: the generated message types, the frame codec and the
 //! connection handshake.
 //!
-//! The types come from `dsx/protocol/host_api.proto` through `dsx-protocol-codegen`. The
+//! The types come from `dsx/protocol/host_api.proto` and `host_api_envelope.proto` through
+//! `dsx-protocol-codegen`. What only one system says travels in the envelope's places for a system,
+//! which hold bytes here: the system's own protocol crate reads and writes them. The
 //! handshake follows the control channel's: the client sends a `Hello` with its protocol
 //! version and schema hash, and the service answers `HelloAccepted` or `HelloRejected`
 //! and refuses a client generated from a different definition.
@@ -40,16 +42,52 @@ pub fn decode(frame: &[u8]) -> Result<Envelope, crate::DecodeError> {
     Envelope::decode(frame).map_err(|error| crate::DecodeError(error.to_string()))
 }
 
-/// Wraps `body` in an envelope and sends it as one frame.
-pub fn send(connection: &mut dyn Connection, body: Body) -> Result<(), TransportError> {
-    connection.send(&encode(&Envelope { body: Some(body) }))
+/// Decodes one frame the caller gives up. What a system says in it ([`Body::System`] and its like)
+/// is that part of the frame, not a copy.
+pub fn decode_owned(frame: Vec<u8>) -> Result<Envelope, crate::DecodeError> {
+    crate::read(frame.into())
 }
 
-/// This build's `Hello` for `role`.
+/// What one side of a connection can say: a frame's body, in the envelope of the core or of a system.
+pub trait Said {
+    /// The frame that says it.
+    fn frame(self) -> Vec<u8>;
+}
+
+impl Said for Body {
+    fn frame(self) -> Vec<u8> {
+        encode(&Envelope { body: Some(self) })
+    }
+}
+
+/// What a client can ask: a request's body, of the core or of a system.
+pub trait Asked {
+    /// The frame that asks it, as request `id`.
+    fn frame(self, id: u64) -> Vec<u8>;
+}
+
+impl Asked for types::request::Body {
+    fn frame(self, id: u64) -> Vec<u8> {
+        let body = Some(self);
+        Body::Request(types::Request { id, body }).frame()
+    }
+}
+
+/// Sends `body` as one frame.
+pub fn send(connection: &mut dyn Connection, body: impl Said) -> Result<(), TransportError> {
+    connection.send(&body.frame())
+}
+
+/// This build's `Hello` for `role`, of a system that adds nothing to the local API.
 pub fn local_hello(role: Role, build: &str) -> Hello {
+    hello_of(&SCHEMA_HASH, role, build)
+}
+
+/// This build's `Hello` for `role`, of the system whose whole local API has the hash `schema`.
+pub fn hello_of(schema: &[u8; 32], role: Role, build: &str) -> Hello {
     Hello {
         protocol_version: PROTOCOL_VERSION,
-        schema_hash: SCHEMA_HASH.to_vec(),
+        schema_hash: schema.to_vec(),
         role: role as i32,
         build: build.to_string(),
     }

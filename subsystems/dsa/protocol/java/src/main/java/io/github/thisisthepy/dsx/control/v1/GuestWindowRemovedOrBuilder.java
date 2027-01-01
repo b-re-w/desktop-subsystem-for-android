@@ -8,8 +8,8 @@ public interface GuestWindowRemovedOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 }

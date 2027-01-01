@@ -180,7 +180,7 @@ class AgentTest {
         started()
 
         assertEquals(WINDOWING_MODE_FREEFORM, windowing.mode)
-        assertEquals(listOf(1), taskUpdates().map { it.taskId })
+        assertEquals(listOf(1), taskUpdates().map { it.windowId })
     }
 
     @Test
@@ -189,13 +189,13 @@ class AgentTest {
         tasks.running = listOf(appTask(6))
         started()
         for (task in listOf(4, 6)) {
-            daemon.deliver(Envelope.newBuilder().setGuestWindowUpdated(GuestWindowUpdated.newBuilder().setTaskId(task)).build().toByteArray())
+            daemon.deliver(Envelope.newBuilder().setGuestWindowUpdated(GuestWindowUpdated.newBuilder().setWindowId(task)).build().toByteArray())
         }
         scheduler.runDue()
 
-        val ended = daemon.sentMessages().filter { it.hasGuestWindowRemoved() }.map { it.guestWindowRemoved.taskId }
+        val ended = daemon.sentMessages().filter { it.hasGuestWindowRemoved() }.map { it.guestWindowRemoved.windowId }
         assertEquals(listOf(4), ended)
-        assertEquals(listOf(6), taskUpdates().map { it.taskId })
+        assertEquals(listOf(6), taskUpdates().map { it.windowId })
     }
 
     @Test
@@ -213,8 +213,8 @@ class AgentTest {
         scheduler.runDue()
 
         val update = taskUpdates().single()
-        assertEquals(9, update.taskId)
-        assertEquals("org.example.mail", update.packageName)
+        assertEquals(9, update.windowId)
+        assertEquals("org.example.mail", update.appId)
         assertEquals("Mail", update.label)
         assertTrue(update.focused)
     }
@@ -225,13 +225,13 @@ class AgentTest {
         started()
         actions.closable = setOf(4)
 
-        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(4)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setWindowId(4)).build().toByteArray())
         scheduler.runDue()
         assertEquals(listOf(4), actions.closed)
 
         tasks.change(emptyList())
         scheduler.runDue()
-        assertEquals(4, daemon.sentMessages().last().guestWindowRemoved.taskId)
+        assertEquals(4, daemon.sentMessages().last().guestWindowRemoved.windowId)
     }
 
     @Test
@@ -261,7 +261,7 @@ class AgentTest {
         locator.up = restarted
         scheduler.advance(1000)
 
-        assertEquals(listOf(1), taskUpdates(restarted).map { it.taskId })
+        assertEquals(listOf(1), taskUpdates(restarted).map { it.windowId })
     }
 
     @Test
@@ -456,7 +456,7 @@ class AgentTest {
         assertEquals(listOf(5 to target), actions.moved)
         // The host never hears of the two tasks overlapping: the moving task is reported at
         // the place it is going to.
-        val reported = taskUpdates().associate { it.taskId to it.bounds }
+        val reported = taskUpdates().associate { it.windowId to it.bounds }
         assertEquals(686, reported.getValue(4).left)
         assertEquals(0, reported.getValue(5).left)
         assertEquals(548, reported.getValue(5).right)
@@ -486,7 +486,7 @@ class AgentTest {
 
         assertEquals(1, actions.moved.size)
         val last = daemon.sentMessages().last().guestWindowUpdated
-        assertEquals(5, last.taskId)
+        assertEquals(5, last.windowId)
         assertEquals(686, last.bounds.left)
         assertTrue(log.lines.any { it.startsWith("warn: task 5 did not move") })
     }
@@ -516,7 +516,7 @@ class AgentTest {
         scheduler.advance(1000)
 
         assertEquals(1, actions.moved.size)
-        assertEquals(listOf(4, 5), taskUpdates().map { it.taskId }.sorted())
+        assertEquals(listOf(4, 5), taskUpdates().map { it.windowId }.sorted())
     }
 
     @Test
@@ -526,7 +526,7 @@ class AgentTest {
         started()
 
         assertTrue(actions.moved.isEmpty())
-        assertEquals(listOf(4, 5), taskUpdates().map { it.taskId }.sorted())
+        assertEquals(listOf(4, 5), taskUpdates().map { it.windowId }.sorted())
     }
 
     @Test
@@ -537,12 +537,12 @@ class AgentTest {
         actions.closable = setOf(3, 4)
         started()
 
-        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(3)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setWindowId(3)).build().toByteArray())
         resize(3, 800, 600)
         density(3, 320)
         scheduler.runDue()
 
-        assertEquals(listOf(4), daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated.taskId })
+        assertEquals(listOf(4), daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated.windowId })
         assertTrue(daemon.sentMessages().none { it.system.hasAppInfo() && it.system.appInfo.packageName == AGENT })
         assertTrue(actions.closed.isEmpty())
         assertTrue(actions.moved.isEmpty())
@@ -641,7 +641,7 @@ class AgentTest {
         Agent(AGENT, tasks, actions, locator, windowing, injector, scheduler, log, overlayWindows = overlays).start()
         scheduler.runDue()
         val lyrics = io.github.thisisthepy.dsa.agent.overlays.OverlayRules.FIRST_ID
-        assertEquals(0, taskUpdates().last { it.taskId == lyrics }.overlay.densityDpi)
+        assertEquals(0, taskUpdates().last { it.windowId == lyrics }.overlay.densityDpi)
 
         // The lyrics are on the 200% monitor: their window alone is given 262 dpi, by its name.
         overlayDensity(lyrics, 262)
@@ -651,7 +651,7 @@ class AgentTest {
         // FLO lays the window out at 262, 508 by 137: the host hears it is drawn at 262.
         overlays.list(listOf(floLyrics(508, 137)))
         scheduler.runDue()
-        assertEquals(262, taskUpdates().last { it.taskId == lyrics }.overlay.densityDpi)
+        assertEquals(262, taskUpdates().last { it.windowId == lyrics }.overlay.densityDpi)
 
         // An overlay the host was never told of is given nothing.
         overlayDensity(lyrics + 1, 262)
@@ -708,7 +708,7 @@ class AgentTest {
         assertEquals(listOf(Triple(1, target, null as Int?)), actions.resized)
         // Reported at the size it is taking, before the window manager applies it.
         val reported = daemon.sentMessages().last().guestWindowUpdated
-        assertEquals(1, reported.taskId)
+        assertEquals(1, reported.windowId)
         assertEquals(700, reported.bounds.right)
         assertEquals(600, reported.bounds.bottom)
     }
@@ -1045,7 +1045,7 @@ class AgentTest {
         scheduler.runDue()
 
         assertEquals(TaskBounds(0, 0, 300, 250), actions.resizedLive.single().second)
-        val reported = daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.last { it.guestWindowUpdated.taskId == 1 }.guestWindowUpdated
+        val reported = daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.last { it.guestWindowUpdated.windowId == 1 }.guestWindowUpdated
         assertEquals(300, reported.bounds.right)
         assertEquals(250, reported.bounds.bottom)
     }
@@ -1100,8 +1100,8 @@ class AgentTest {
         assertEquals(TaskBounds(0, 0, 700, 400), actions.resizedLive.single().second)
         assertEquals(listOf(2 to TaskBounds(700, 0, 1100, 400)), actions.moved)
         val reported = daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated }
-        assertEquals(700, reported.last { it.taskId == 1 }.bounds.right)
-        assertEquals(700, reported.last { it.taskId == 2 }.bounds.left)
+        assertEquals(700, reported.last { it.windowId == 1 }.bounds.right)
+        assertEquals(700, reported.last { it.windowId == 2 }.bounds.left)
     }
 
     @Test
@@ -1182,7 +1182,7 @@ class AgentTest {
         scheduler.runDue()
 
         val again = daemon.sentMessages().drop(before).filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated }
-        assertEquals(setOf(1, 2), again.map { it.taskId }.toSet())
+        assertEquals(setOf(1, 2), again.map { it.windowId }.toSet())
         assertTrue(again.all { it.maxWidth == 4095 && it.maxHeight == 4095 })
     }
 
@@ -1208,13 +1208,13 @@ class AgentTest {
         tasks.change(listOf(appTask(1), appTask(2)))
         scheduler.runDue()
 
-        assertEquals(listOf(1, 2), taskUpdates().map { it.taskId })
+        assertEquals(listOf(1, 2), taskUpdates().map { it.windowId })
     }
 
     private fun keyFrame(taskId: Int, action: KeyAction, keyCode: Int, meta: Int = 0): ByteArray =
         Envelope.newBuilder().setKeyEvent(
             KeyEvent.newBuilder()
-                .setTaskId(taskId)
+                .setWindowId(taskId)
                 .setAction(action)
                 .setKeyCode(keyCode)
                 .setMetaState(meta),
@@ -1255,7 +1255,7 @@ class AgentTest {
     ): ByteArray =
         Envelope.newBuilder().setPointerEvent(
             PointerEvent.newBuilder()
-                .setTaskId(taskId)
+                .setWindowId(taskId)
                 .setAction(action)
                 .setTool(tool)
                 .setX(x)
@@ -1295,7 +1295,7 @@ class AgentTest {
         val keyMapTouch = { action: PointerAction ->
             Envelope.newBuilder().setPointerEvent(
                 PointerEvent.newBuilder()
-                    .setTaskId(4)
+                    .setWindowId(4)
                     .setAction(action)
                     .setTool(PointerTool.POINTER_TOOL_TOUCH)
                     .setPointerId(io.github.thisisthepy.dsa.agent.input.PointerInput.KEY_MAP_POINTERS)
@@ -1430,11 +1430,11 @@ class AgentTest {
 
         daemon.deliver(
             Envelope.newBuilder().setImeComposition(
-                ImeComposition.newBuilder().setTaskId(4).setText("\ud55c").setCursor(1),
+                ImeComposition.newBuilder().setWindowId(4).setText("\ud55c").setCursor(1),
             ).build().toByteArray(),
         )
         daemon.deliver(
-            Envelope.newBuilder().setImeCommit(ImeCommit.newBuilder().setTaskId(4).setText("\ud55c"))
+            Envelope.newBuilder().setImeCommit(ImeCommit.newBuilder().setWindowId(4).setText("\ud55c"))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -1455,7 +1455,7 @@ class AgentTest {
         scheduler.runDue()
 
         val cursor = daemon.sentMessages().last().imeCursor
-        assertEquals(4, cursor.taskId)
+        assertEquals(4, cursor.windowId)
         assertEquals(listOf(30, 40, 32, 70), cursor.cursor.let { listOf(it.left, it.top, it.right, it.bottom) })
     }
 
@@ -1465,7 +1465,7 @@ class AgentTest {
         // while the app's search field has the agent's input method.
         tasks.running = listOf(appTask(3), appTask(4, packageName = "com.spotify.music"))
         val agent = started()
-        val bounds = daemon.sentMessages().last { it.hasGuestWindowUpdated() && it.guestWindowUpdated.taskId == 4 }.guestWindowUpdated.bounds
+        val bounds = daemon.sentMessages().last { it.hasGuestWindowUpdated() && it.guestWindowUpdated.windowId == 4 }.guestWindowUpdated.bounds
         val focusedBefore = actions.focused.size
 
         agent.editorChanged(
@@ -1477,16 +1477,16 @@ class AgentTest {
         scheduler.runDue()
 
         val described = daemon.sentMessages().last { it.hasImeEditor() }.imeEditor
-        assertEquals(4, described.taskId)
+        assertEquals(4, described.windowId)
         assertEquals(ImeInputKind.IME_INPUT_KIND_SEARCH, described.kind)
         val cursor = daemon.sentMessages().last { it.hasImeCursor() }.imeCursor
-        assertEquals(4, cursor.taskId)
+        assertEquals(4, cursor.windowId)
         assertEquals(listOf(30, 40, 31, 70), cursor.cursor.let { listOf(it.left, it.top, it.right, it.bottom) })
         // The task is given the focus its editor has, and a composition then asks for no more.
         assertEquals(listOf(4), actions.focused.drop(focusedBefore))
         daemon.deliver(
             Envelope.newBuilder().setImeComposition(
-                ImeComposition.newBuilder().setTaskId(4).setText("한").setCursor(1),
+                ImeComposition.newBuilder().setWindowId(4).setText("한").setCursor(1),
             ).build().toByteArray(),
         )
         scheduler.runDue()
@@ -1517,7 +1517,7 @@ class AgentTest {
 
         // The player's task is given a band the framework consumes, as wide as the task, and
         // the host is told it starts below the title bar and does not draw its own.
-        val player = taskUpdates().last { it.taskId == 1 }
+        val player = taskUpdates().last { it.windowId == 1 }
         assertTrue(player.belowTitleBar)
         assertFalse(player.transparentCaption)
         assertTrue(player.captionInteractiveList.isEmpty())
@@ -1527,7 +1527,7 @@ class AgentTest {
         assertEquals(listOf(player.bounds.left, player.bounds.top, player.bounds.right), listOf(frame.left, frame.top, frame.right))
         assertEquals(58, frame.bottom - frame.top)
         // The other app's task stays under the unified title bar.
-        val notes = taskUpdates().last { it.taskId == 2 }
+        val notes = taskUpdates().last { it.windowId == 2 }
         assertFalse(notes.belowTitleBar)
         assertEquals(false, actions.captionOpaque[actions.captionInsets.indexOfLast { it.first == 2 }])
     }
@@ -1538,7 +1538,7 @@ class AgentTest {
         val first = appTask(1, densityDpi = 262).copy(packageName = "com.example.player")
         tasks.running = listOf(first)
         started()
-        assertFalse(taskUpdates().last { it.taskId == 1 }.belowTitleBar)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.belowTitleBar)
 
         // The user turns the switch on while the app is open: its task keeps what it started
         // with, since its screens have laid out for the insets they were given.
@@ -1546,14 +1546,14 @@ class AgentTest {
         scheduler.runDue()
         tasks.change(listOf(first.copy(label = "Player, another screen")))
         scheduler.runDue()
-        assertFalse(taskUpdates().last { it.taskId == 1 }.belowTitleBar)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.belowTitleBar)
         assertTrue(actions.captionOpaque.none { it })
 
         // The next task of the app starts below the title bar.
         val second = appTask(2, densityDpi = 262).copy(packageName = "com.example.player")
         tasks.change(listOf(second))
         scheduler.runDue()
-        assertTrue(taskUpdates().last { it.taskId == 2 }.belowTitleBar)
+        assertTrue(taskUpdates().last { it.windowId == 2 }.belowTitleBar)
         assertEquals(true, actions.captionOpaque[actions.captionInsets.indexOfLast { it.first == 2 }])
 
         // Turned off again, that task stays as it started too.
@@ -1561,7 +1561,7 @@ class AgentTest {
         scheduler.runDue()
         tasks.change(listOf(second.copy(label = "Player, another screen")))
         scheduler.runDue()
-        assertTrue(taskUpdates().last { it.taskId == 2 }.belowTitleBar)
+        assertTrue(taskUpdates().last { it.windowId == 2 }.belowTitleBar)
     }
 
     /**
@@ -1628,7 +1628,7 @@ class AgentTest {
         val notes = appTask(2, packageName = "com.example.notes", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
         tasks.change(listOf(browser, notes))
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         val width = at.right - at.left
         fun lastInset(taskId: Int) = actions.captionInsets.indexOfLast { it.first == taskId }
 
@@ -1659,7 +1659,7 @@ class AgentTest {
         val chromeTask = appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))
         tasks.change(listOf(chromeTask))
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         val width = at.right - at.left
 
         // Chrome's window opens before Chrome asks for anything, and already gives it the tab
@@ -1674,7 +1674,7 @@ class AgentTest {
         val before = actions.captionInsets.size
         tasks.change(listOf(chromeTask.copy(transparentCaption = true)))
         scheduler.runDue()
-        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.transparentCaption)
         assertTrue(actions.captionInsets.drop(before).none { it.first == 1 })
     }
 
@@ -1697,7 +1697,7 @@ class AgentTest {
             ),
         )
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         val width = at.right - at.left
         val given = actions.captionInsets.indexOfLast { it.first == 1 }
         assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 69), actions.captionInsets[given].second)
@@ -1738,21 +1738,21 @@ class AgentTest {
 
         // Only the task the agent forced is reported forced: not an app that asked itself, nor
         // one that draws nothing in the title bar.
-        assertTrue(taskUpdates().last { it.taskId == 1 }.titleBarContractForced)
-        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
-        assertFalse(taskUpdates().last { it.taskId == 2 }.titleBarContractForced)
-        assertFalse(taskUpdates().last { it.taskId == 3 }.titleBarContractForced)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.titleBarContractForced)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 2 }.titleBarContractForced)
+        assertFalse(taskUpdates().last { it.windowId == 3 }.titleBarContractForced)
 
         // Told so, the window leaves out its icon's cell and says nothing reaches in from the
         // left end: Firefox's first tab, at the window's left edge, is its control, and the band
         // is the tab strip's height.
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         daemon.deliver(titleBar(1, 31, 0, 138, appDrawnHeight = 35))
         scheduler.runDue()
         assertEquals(1 to 35, actions.captionBands.last())
         exclusionChanged!!.invoke(listOf(TaskBounds(at.left, at.top, at.left + 240, at.top + 35)))
         scheduler.runDue()
-        val update = taskUpdates().last { it.taskId == 1 }
+        val update = taskUpdates().last { it.windowId == 1 }
         assertTrue(update.titleBarContractForced)
         assertEquals(
             listOf(listOf(0, 0, 240, 35)),
@@ -1777,7 +1777,7 @@ class AgentTest {
 
         // Firefox's task is told to the host as one that draws its own title bar, and it is
         // given no band at all, so its tab strip starts at the window's top edge.
-        val firefox = taskUpdates().last { it.taskId == 1 }
+        val firefox = taskUpdates().last { it.windowId == 1 }
         assertTrue(firefox.transparentCaption)
         assertFalse(firefox.belowTitleBar)
         assertTrue(actions.captionInsets.none { it.first == 1 && it.second != null })
@@ -1785,10 +1785,10 @@ class AgentTest {
         daemon.deliver(titleBar(1, 58, 70, 200))
         scheduler.runDue()
         assertTrue(actions.captionInsets.none { it.first == 1 && it.second != null })
-        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.transparentCaption)
         // The other app keeps its band under the unified title bar.
         assertTrue(actions.captionInsets.any { it.first == 2 && it.second != null })
-        assertFalse(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 2 }.transparentCaption)
     }
 
     @Test
@@ -1796,19 +1796,19 @@ class AgentTest {
         val first = appTask(1, packageName = "org.mozilla.firefox")
         tasks.running = listOf(first)
         started()
-        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.transparentCaption)
 
         // Turned on while Firefox is open: its task keeps the insets it started with.
         daemon.deliver(captionLists(drawIn = listOf("org.mozilla.firefox")))
         scheduler.runDue()
         tasks.change(listOf(first.copy(label = "Firefox, another page")))
         scheduler.runDue()
-        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.transparentCaption)
 
         // Its next task draws in the title bar.
         tasks.change(listOf(appTask(2, packageName = "org.mozilla.firefox")))
         scheduler.runDue()
-        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 2 }.transparentCaption)
     }
 
     @Test
@@ -1830,7 +1830,7 @@ class AgentTest {
         scheduler.runDue()
 
         // The player starts below the title bar, as the user's other switch says.
-        val player = taskUpdates().last { it.taskId == 1 }
+        val player = taskUpdates().last { it.windowId == 1 }
         assertTrue(player.belowTitleBar)
         assertFalse(player.transparentCaption)
         // Chrome asks for the transparent caption itself: it gets the contract's band with the
@@ -1840,7 +1840,7 @@ class AgentTest {
         val chrome = actions.captionInsets.indexOfLast { it.first == 2 }
         assertTrue(actions.captionInsets[chrome].second != null)
         assertEquals(2, actions.captionBoundingRects[chrome].size)
-        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 2 }.transparentCaption)
     }
 
     @Test
@@ -1868,7 +1868,7 @@ class AgentTest {
         val notes = appTask(2, packageName = "com.example.notes", densityDpi = 262)
         tasks.change(listOf(chromeTask, notes))
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         fun lastInset(taskId: Int) = actions.captionInsets.indexOfLast { it.first == taskId }
 
         // Before its window says anything, Chrome's task has the expected band as a caption bar
@@ -1878,7 +1878,7 @@ class AgentTest {
         assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[expected].second)
         assertFalse(actions.captionStatusBar[expected])
         assertTrue(actions.captionStatusBar[lastInset(2)])
-        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.transparentCaption)
 
         // The window says how high its title bar is and how far its icon and buttons reach: the
         // caption bar inset carries them as its bounding rectangles before Chrome asks for
@@ -1899,7 +1899,7 @@ class AgentTest {
         tasks.change(listOf(chromeTask.copy(transparentCaption = true), notes))
         exclusionChanged!!.invoke(listOf(TaskBounds(at.left + 80, at.top, at.left + 400, at.top + 58)))
         scheduler.runDue()
-        val chrome = taskUpdates().last { it.taskId == 1 }
+        val chrome = taskUpdates().last { it.windowId == 1 }
         assertTrue(chrome.transparentCaption)
         assertFalse(chrome.belowTitleBar)
         assertEquals(
@@ -1926,7 +1926,7 @@ class AgentTest {
         // Chrome finds its room in the title bar row from its first screen.
         tasks.change(listOf(appTask(1, packageName = "com.android.chrome", densityDpi = 262, bounds = TaskBounds(100, 50, 1100, 750))))
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
         val width = at.right - at.left
         val given = actions.captionInsets.indexOfLast { it.first == 1 }
         assertEquals(TaskBounds(at.left, at.top, at.right, at.top + 58), actions.captionInsets[given].second)
@@ -1959,11 +1959,11 @@ class AgentTest {
         )
         scheduler.runDue()
         // Below the title bar: the consumed caption inset of an app that starts below the band.
-        assertTrue(taskUpdates().last { it.taskId == 1 }.belowTitleBar)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.belowTitleBar)
         assertTrue(actions.captionOpaque[actions.captionInsets.indexOfLast { it.first == 1 }])
         // Forced: no inset at all.
         assertTrue(actions.captionInsets.none { it.first == 2 && it.second != null })
-        assertTrue(taskUpdates().last { it.taskId == 2 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 2 }.transparentCaption)
     }
 
     @Test
@@ -2011,7 +2011,7 @@ class AgentTest {
         val notes = appTask(2, packageName = "com.example.notes")
         tasks.change(listOf(firefox, notes))
         scheduler.runDue()
-        val at = taskUpdates().last { it.taskId == 1 }.bounds
+        val at = taskUpdates().last { it.windowId == 1 }.bounds
 
         // The window's title bar: 31 pixels high, its icon 48 pixels in, its buttons 138. The
         // framework is told the band's height over Firefox's task, and over no other.
@@ -2034,8 +2034,8 @@ class AgentTest {
             ),
         )
         scheduler.runDue()
-        fun controls() = taskUpdates().last { it.taskId == 1 }.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) }
-        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        fun controls() = taskUpdates().last { it.windowId == 1 }.captionInteractiveList.map { listOf(it.left, it.top, it.right, it.bottom) }
+        assertTrue(taskUpdates().last { it.windowId == 1 }.transparentCaption)
         assertEquals(
             listOf(listOf(60, 0, 260, 31), listOf(264, 0, 464, 31), listOf(468, 0, 508, 31), listOf(820, 0, 862, 31)),
             controls(),
@@ -2080,7 +2080,7 @@ class AgentTest {
 
         // Its tabs could not be pressed in a band that only drags, so Firefox stays as it is
         // without the switch: under the unified title bar with its band, drawing nothing there.
-        assertFalse(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertFalse(taskUpdates().last { it.windowId == 1 }.transparentCaption)
         assertTrue(actions.captionInsets.any { it.first == 1 && it.second != null })
         assertTrue(actions.captionBands.isEmpty())
         // The framework is asked once.
@@ -2107,7 +2107,7 @@ class AgentTest {
         scheduler.runDue()
         daemon.deliver(titleBar(1, 31, 48, 138))
         scheduler.runDue()
-        assertTrue(taskUpdates().last { it.taskId == 1 }.transparentCaption)
+        assertTrue(taskUpdates().last { it.windowId == 1 }.transparentCaption)
         // With no accessibility client on the host, every app in the guest stays as it is
         // without accessibility: the service is never turned on.
         assertFalse(service.on)
@@ -2123,7 +2123,7 @@ class AgentTest {
 
         // The only band the task is given is its title bar, along its top edge: nothing along
         // its bottom edge stands in for a navigation bar the host does not have.
-        val at = taskUpdates().first { it.taskId == 1 }.bounds
+        val at = taskUpdates().first { it.windowId == 1 }.bounds
         val given = actions.captionInsets.filter { it.first == 1 }.mapNotNull { it.second }
         assertTrue(given.isNotEmpty())
         for (frame in given) {

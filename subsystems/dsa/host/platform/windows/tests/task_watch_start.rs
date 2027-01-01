@@ -189,14 +189,14 @@ fn fr3_a_compositor_started_before_android_opens_a_window_once_android_reports_a
     agent
         .send(&dsa_protocol::encode(&Envelope {
             body: Some(Body::GuestWindowUpdated(control::GuestWindowUpdated {
-                task_id: 7,
+                window_id: 7,
                 bounds: Some(control::Rect {
                     left: 0,
                     top: 0,
                     right: 548,
                     bottom: 974,
                 }),
-                package_name: "com.android.settings".into(),
+                app_id: "com.android.settings".into(),
                 label: "Settings".into(),
                 focused: true,
                 ..Default::default()

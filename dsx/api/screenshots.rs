@@ -166,8 +166,8 @@ fn picture(frame: FrameCapture, size: types::ScreenshotSize) -> Result<types::Sc
         width: shot.width,
         height: shot.height,
         png: png_of(shot),
-        android_width: view.width,
-        android_height: view.height,
+        guest_width: view.width,
+        guest_height: view.height,
         scale: view.scale,
         secure,
     })
@@ -206,7 +206,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         } else {
             CaptureAsk::Frame
         };
-        let frame = match self.ask_window(peer, take.task_id, ask) {
+        let frame = match self.ask_window(peer, take.window_id, ask) {
             Ok(frame) => frame,
             Err(refused) => return *refused,
         };
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!((android.width, android.height), (4, 2));
         let window = picture(frame, types::ScreenshotSize::Window).unwrap();
         assert_eq!((window.width, window.height), (2, 1));
-        assert_eq!((window.android_width, window.android_height), (4, 2));
+        assert_eq!((window.guest_width, window.guest_height), (4, 2));
         assert!(!window.secure);
     }
 }

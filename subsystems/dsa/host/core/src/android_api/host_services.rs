@@ -9,6 +9,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
+use dsa_protocol::android_response;
 use dsa_protocol::control::BackupStatus;
 use dsa_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Response,
@@ -271,7 +274,7 @@ impl AndroidApi {
 
     pub(super) fn get_backup(&self, service: &HostApiService, peer: &Peer) -> response::Body {
         match self.user_backup(service, peer) {
-            Ok((_, backup)) => response::Body::BackupReport(report_to_wire(&backup.report())),
+            Ok((_, backup)) => android_response!(BackupReport(report_to_wire(&backup.report()))),
             Err(body) => *body,
         }
     }
@@ -290,7 +293,7 @@ impl AndroidApi {
                 if result.status != BackupStatus::Ok as i32 && !result.message.is_empty() {
                     report.last_error = result.message;
                 }
-                response::Body::BackupReport(report_to_wire(&report))
+                android_response!(BackupReport(report_to_wire(&report)))
             }
             Err(why) => task_error(why),
         }
@@ -311,7 +314,7 @@ impl AndroidApi {
                 report.succeeded = outcome.result.succeeded;
                 report.failed = outcome.result.failed + outcome.install_failures.len() as u32;
                 report.installed = outcome.installed;
-                response::Body::BackupReport(report_to_wire(&report))
+                android_response!(BackupReport(report_to_wire(&report)))
             }
             Err(why) => task_error(why),
         }
@@ -324,7 +327,7 @@ impl AndroidApi {
     ) -> response::Body {
         match self.user_backup(service, peer) {
             Ok((_, backup)) => match backup.recovery_key() {
-                Ok(key) => response::Body::BackupRecoveryKey(types::BackupRecoveryKey { key }),
+                Ok(key) => android_response!(BackupRecoveryKey(types::BackupRecoveryKey { key })),
                 Err(why) => error(ErrorCode::Unavailable, why.0),
             },
             Err(body) => *body,
@@ -352,7 +355,7 @@ impl AndroidApi {
             }
         );
         match android.set_backup(set.enabled, set.delete_backups) {
-            Ok(report) => response::Body::BackupReport(report_to_wire(&report)),
+            Ok(report) => android_response!(BackupReport(report_to_wire(&report))),
             Err(why) => task_error(why),
         }
     }
@@ -363,7 +366,7 @@ impl AndroidApi {
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         match android.keymint_key_state() {
-            Some(state) => response::Body::KeyProtection(protection_to_wire(&state)),
+            Some(state) => android_response!(KeyProtection(protection_to_wire(&state))),
             None => error(
                 ErrorCode::Unavailable,
                 "this Android's KeyMint takes no root key from the host".into(),
@@ -378,7 +381,7 @@ impl AndroidApi {
         };
         eprintln!("local API: {} makes a key backup", peer.user);
         match android.export_keys() {
-            Ok(data) => response::Body::KeyBackup(types::KeyBackup { data }),
+            Ok(data) => android_response!(KeyBackup(types::KeyBackup { data })),
             Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
@@ -411,7 +414,7 @@ impl AndroidApi {
     ) -> response::Body {
         match self.user_backup(service, peer) {
             Ok((_, backup)) => match backup.use_recovery_key(key) {
-                Ok(()) => response::Body::BackupReport(report_to_wire(&backup.report())),
+                Ok(()) => android_response!(BackupReport(report_to_wire(&backup.report()))),
                 Err(why) => error(ErrorCode::InvalidSetting, why),
             },
             Err(body) => *body,
@@ -469,7 +472,8 @@ impl AndroidApi {
             |out| {
                 pass_on(&watch, |event| match event {
                     PasskeyEvent::Ceremony { id, ceremony } => {
-                        let frame = Body::PasskeyCeremony(ceremony_to_wire(id, &ceremony));
+                        let frame =
+                            android_frame!(PasskeyCeremony(ceremony_to_wire(id, &ceremony)));
                         if out.send(frame) {
                             return true;
                         }
@@ -481,9 +485,11 @@ impl AndroidApi {
                         );
                         false
                     }
-                    PasskeyEvent::Withdrawn { id } => out.send(Body::PasskeyCeremonyWithdrawn(
-                        types::PasskeyCeremonyWithdrawn { ceremony_id: id },
-                    )),
+                    PasskeyEvent::Withdrawn { id } => {
+                        out.send(android_frame!(PasskeyCeremonyWithdrawn(
+                            types::PasskeyCeremonyWithdrawn { ceremony_id: id },
+                        )))
+                    }
                 })
             },
             |frame, _| {
@@ -525,7 +531,7 @@ impl HostApiClient {
         wait: Duration,
     ) -> Result<BackupReport, ClientError> {
         match self.exchange(body, wait)? {
-            response::Body::BackupReport(report) => Ok(report_from_wire(report)),
+            android_response!(BackupReport(report)) => Ok(report_from_wire(report)),
             _ => Err(ClientError::Malformed(
                 "expected where the backup stands".into(),
             )),
@@ -535,13 +541,13 @@ impl HostApiClient {
     /// Where the caller's backup stands.
     pub fn backup(&mut self) -> Result<BackupReport, ClientError> {
         let wait = self.timeout();
-        self.backup_request(request::Body::GetBackup(types::GetBackup {}), wait)
+        self.backup_request(android_request!(GetBackup(types::GetBackup {})), wait)
     }
 
     /// Backs up every app of the caller's Android now, and waits until Android has.
     pub fn backup_now(&mut self) -> Result<BackupOutcome, ClientError> {
         self.backup_request(
-            request::Body::BackupNow(types::BackupNow {}),
+            android_request!(BackupNow(types::BackupNow {})),
             RUN_ANSWER_WAIT,
         )
     }
@@ -550,7 +556,7 @@ impl HostApiClient {
     /// data.
     pub fn restore_backup(&mut self) -> Result<BackupOutcome, ClientError> {
         self.backup_request(
-            request::Body::RestoreBackup(types::RestoreBackup {}),
+            android_request!(RestoreBackup(types::RestoreBackup {})),
             RUN_ANSWER_WAIT,
         )
     }
@@ -558,10 +564,10 @@ impl HostApiClient {
     /// The caller's backup recovery key.
     pub fn backup_recovery_key(&mut self) -> Result<String, ClientError> {
         match self.exchange(
-            request::Body::GetBackupRecoveryKey(types::GetBackupRecoveryKey {}),
+            android_request!(GetBackupRecoveryKey(types::GetBackupRecoveryKey {})),
             self.timeout(),
         )? {
-            response::Body::BackupRecoveryKey(key) => Ok(key.key),
+            android_response!(BackupRecoveryKey(key)) => Ok(key.key),
             _ => Err(ClientError::Malformed("expected the recovery key".into())),
         }
     }
@@ -575,10 +581,10 @@ impl HostApiClient {
     ) -> Result<BackupReport, ClientError> {
         let wait = self.timeout();
         self.backup_request(
-            request::Body::SetBackup(types::SetBackup {
+            android_request!(SetBackup(types::SetBackup {
                 enabled,
                 delete_backups,
-            }),
+            })),
             wait,
         )
     }
@@ -586,10 +592,10 @@ impl HostApiClient {
     /// How the caller's KeyMint root key is protected on this computer.
     pub fn key_protection(&mut self) -> Result<KeyMintKeyState, ClientError> {
         match self.exchange(
-            request::Body::GetKeyProtection(types::GetKeyProtection {}),
+            android_request!(GetKeyProtection(types::GetKeyProtection {})),
             self.timeout(),
         )? {
-            response::Body::KeyProtection(wire) => Ok(protection_from_wire(wire)),
+            android_response!(KeyProtection(wire)) => Ok(protection_from_wire(wire)),
             _ => Err(ClientError::Malformed(
                 "expected how the KeyMint root key is protected".into(),
             )),
@@ -600,10 +606,10 @@ impl HostApiClient {
     /// computer.
     pub fn export_keys(&mut self) -> Result<Vec<u8>, ClientError> {
         match self.exchange(
-            request::Body::ExportKeys(types::ExportKeys {}),
+            android_request!(ExportKeys(types::ExportKeys {})),
             self.timeout(),
         )? {
-            response::Body::KeyBackup(backup) => Ok(backup.data),
+            android_response!(KeyBackup(backup)) => Ok(backup.data),
             _ => Err(ClientError::Malformed("expected a key backup".into())),
         }
     }
@@ -612,10 +618,10 @@ impl HostApiClient {
     /// computer, opened with `recovery_key`.
     pub fn import_keys(&mut self, recovery_key: &str, data: &[u8]) -> Result<(), ClientError> {
         match self.exchange(
-            request::Body::ImportKeys(types::ImportKeys {
+            android_request!(ImportKeys(types::ImportKeys {
                 recovery_key: recovery_key.to_string(),
                 data: data.to_vec(),
-            }),
+            })),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(()),
@@ -629,9 +635,9 @@ impl HostApiClient {
     pub fn set_backup_recovery_key(&mut self, key: &str) -> Result<BackupReport, ClientError> {
         let wait = self.timeout();
         self.backup_request(
-            request::Body::SetBackupRecoveryKey(types::SetBackupRecoveryKey {
+            android_request!(SetBackupRecoveryKey(types::SetBackupRecoveryKey {
                 key: key.to_string(),
-            }),
+            })),
             wait,
         )
     }
@@ -639,7 +645,10 @@ impl HostApiClient {
     /// Turns this connection into a watch of the caller's passkey ceremonies.
     pub fn watch_passkeys(mut self) -> Result<PasskeyCeremonyWatch, ClientError> {
         let wait = self.timeout();
-        match self.exchange(request::Body::WatchPasskeys(types::WatchPasskeys {}), wait)? {
+        match self.exchange(
+            android_request!(WatchPasskeys(types::WatchPasskeys {})),
+            wait,
+        )? {
             response::Body::Done(_) => Ok(PasskeyCeremonyWatch {
                 connection: self.0.into_connection(),
             }),
@@ -657,7 +666,7 @@ impl HostApiClient {
     ) -> Result<(), ClientError> {
         let wait = self.timeout();
         match self.exchange(
-            request::Body::ReportPasskeyCeremony(result_to_wire(id, result)),
+            android_request!(ReportPasskeyCeremony(result_to_wire(id, result))),
             wait,
         )? {
             response::Body::Done(_) => Ok(()),
@@ -685,7 +694,7 @@ impl PasskeyCeremonyWatch {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::PasskeyCeremony(ceremony)),
+                body: Some(android_frame!(PasskeyCeremony(ceremony))),
             }) => {
                 let (id, ceremony) = ceremony_from_wire(ceremony);
                 Ok(Some(PasskeyEvent::Ceremony {
@@ -694,7 +703,7 @@ impl PasskeyCeremonyWatch {
                 }))
             }
             Ok(Envelope {
-                body: Some(Body::PasskeyCeremonyWithdrawn(withdrawn)),
+                body: Some(android_frame!(PasskeyCeremonyWithdrawn(withdrawn))),
             }) => Ok(Some(PasskeyEvent::Withdrawn {
                 id: withdrawn.ceremony_id,
             })),

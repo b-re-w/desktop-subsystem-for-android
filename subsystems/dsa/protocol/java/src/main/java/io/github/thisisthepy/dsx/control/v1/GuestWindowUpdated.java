@@ -18,46 +18,46 @@ public  final class GuestWindowUpdated extends
     // @@protoc_insertion_point(message_implements:dsx.control.v1.GuestWindowUpdated)
     GuestWindowUpdatedOrBuilder {
   private GuestWindowUpdated() {
-    packageName_ = "";
+    appId_ = "";
     label_ = "";
     captionInteractive_ = emptyProtobufList();
   }
-  public static final int TASK_ID_FIELD_NUMBER = 1;
-  private int taskId_;
+  public static final int WINDOW_ID_FIELD_NUMBER = 1;
+  private int windowId_;
   /**
    * <pre>
    * The guest's task ID, unique while the task lives.
    * </pre>
    *
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
   @java.lang.Override
-  public int getTaskId() {
-    return taskId_;
+  public int getWindowId() {
+    return windowId_;
   }
   /**
    * <pre>
    * The guest's task ID, unique while the task lives.
    * </pre>
    *
-   * <code>int32 task_id = 1;</code>
-   * @param value The taskId to set.
+   * <code>int32 window_id = 1;</code>
+   * @param value The windowId to set.
    */
-  private void setTaskId(int value) {
+  private void setWindowId(int value) {
     
-    taskId_ = value;
+    windowId_ = value;
   }
   /**
    * <pre>
    * The guest's task ID, unique while the task lives.
    * </pre>
    *
-   * <code>int32 task_id = 1;</code>
+   * <code>int32 window_id = 1;</code>
    */
-  private void clearTaskId() {
+  private void clearWindowId() {
     
-    taskId_ = 0;
+    windowId_ = 0;
   }
 
   public static final int BOUNDS_FIELD_NUMBER = 2;
@@ -126,70 +126,70 @@ public  final class GuestWindowUpdated extends
     
   }
 
-  public static final int PACKAGE_NAME_FIELD_NUMBER = 3;
-  private java.lang.String packageName_;
+  public static final int APP_ID_FIELD_NUMBER = 3;
+  private java.lang.String appId_;
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @return The packageName.
+   * <code>string app_id = 3;</code>
+   * @return The appId.
    */
   @java.lang.Override
-  public java.lang.String getPackageName() {
-    return packageName_;
+  public java.lang.String getAppId() {
+    return appId_;
   }
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @return The bytes for packageName.
+   * <code>string app_id = 3;</code>
+   * @return The bytes for appId.
    */
   @java.lang.Override
   public com.google.protobuf.ByteString
-      getPackageNameBytes() {
-    return com.google.protobuf.ByteString.copyFromUtf8(packageName_);
+      getAppIdBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(appId_);
   }
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @param value The packageName to set.
+   * <code>string app_id = 3;</code>
+   * @param value The appId to set.
    */
-  private void setPackageName(
+  private void setAppId(
       java.lang.String value) {
     java.lang.Class<?> valueClass = value.getClass();
   
-    packageName_ = value;
+    appId_ = value;
   }
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
+   * <code>string app_id = 3;</code>
    */
-  private void clearPackageName() {
+  private void clearAppId() {
     
-    packageName_ = getDefaultInstance().getPackageName();
+    appId_ = getDefaultInstance().getAppId();
   }
   /**
    * <pre>
    * The package of the task's root activity, for the window's icon and grouping.
    * </pre>
    *
-   * <code>string package_name = 3;</code>
-   * @param value The bytes for packageName to set.
+   * <code>string app_id = 3;</code>
+   * @param value The bytes for appId to set.
    */
-  private void setPackageNameBytes(
+  private void setAppIdBytes(
       com.google.protobuf.ByteString value) {
     checkByteStringIsUtf8(value);
-    packageName_ = value.toStringUtf8();
+    appId_ = value.toStringUtf8();
     
   }
 
@@ -1259,8 +1259,8 @@ public  final class GuestWindowUpdated extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -1274,8 +1274,8 @@ public  final class GuestWindowUpdated extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -1289,8 +1289,8 @@ public  final class GuestWindowUpdated extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -1305,8 +1305,8 @@ public  final class GuestWindowUpdated extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -1328,8 +1328,8 @@ public  final class GuestWindowUpdated extends
   /**
    * <pre>
    * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-   * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-   * of its surface on the guest's display, `package_name` the app that added it, `label` its
+   * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+   * of its surface on the guest's display, `app_id` the app that added it, `label` its
    * window title, `density_dpi` the display's density, which the overlay is drawn at, and
    * `max_width` by `max_height` the display's size. The rest are left at their defaults.
    * </pre>
@@ -1696,25 +1696,25 @@ public  final class GuestWindowUpdated extends
      * The guest's task ID, unique while the task lives.
      * </pre>
      *
-     * <code>int32 task_id = 1;</code>
-     * @return The taskId.
+     * <code>int32 window_id = 1;</code>
+     * @return The windowId.
      */
     @java.lang.Override
-    public int getTaskId() {
-      return instance.getTaskId();
+    public int getWindowId() {
+      return instance.getWindowId();
     }
     /**
      * <pre>
      * The guest's task ID, unique while the task lives.
      * </pre>
      *
-     * <code>int32 task_id = 1;</code>
-     * @param value The taskId to set.
+     * <code>int32 window_id = 1;</code>
+     * @param value The windowId to set.
      * @return This builder for chaining.
      */
-    public Builder setTaskId(int value) {
+    public Builder setWindowId(int value) {
       copyOnWrite();
-      instance.setTaskId(value);
+      instance.setWindowId(value);
       return this;
     }
     /**
@@ -1722,12 +1722,12 @@ public  final class GuestWindowUpdated extends
      * The guest's task ID, unique while the task lives.
      * </pre>
      *
-     * <code>int32 task_id = 1;</code>
+     * <code>int32 window_id = 1;</code>
      * @return This builder for chaining.
      */
-    public Builder clearTaskId() {
+    public Builder clearWindowId() {
       copyOnWrite();
-      instance.clearTaskId();
+      instance.clearWindowId();
       return this;
     }
 
@@ -1807,39 +1807,39 @@ public  final class GuestWindowUpdated extends
      * The package of the task's root activity, for the window's icon and grouping.
      * </pre>
      *
-     * <code>string package_name = 3;</code>
-     * @return The packageName.
+     * <code>string app_id = 3;</code>
+     * @return The appId.
      */
     @java.lang.Override
-    public java.lang.String getPackageName() {
-      return instance.getPackageName();
+    public java.lang.String getAppId() {
+      return instance.getAppId();
     }
     /**
      * <pre>
      * The package of the task's root activity, for the window's icon and grouping.
      * </pre>
      *
-     * <code>string package_name = 3;</code>
-     * @return The bytes for packageName.
+     * <code>string app_id = 3;</code>
+     * @return The bytes for appId.
      */
     @java.lang.Override
     public com.google.protobuf.ByteString
-        getPackageNameBytes() {
-      return instance.getPackageNameBytes();
+        getAppIdBytes() {
+      return instance.getAppIdBytes();
     }
     /**
      * <pre>
      * The package of the task's root activity, for the window's icon and grouping.
      * </pre>
      *
-     * <code>string package_name = 3;</code>
-     * @param value The packageName to set.
+     * <code>string app_id = 3;</code>
+     * @param value The appId to set.
      * @return This builder for chaining.
      */
-    public Builder setPackageName(
+    public Builder setAppId(
         java.lang.String value) {
       copyOnWrite();
-      instance.setPackageName(value);
+      instance.setAppId(value);
       return this;
     }
     /**
@@ -1847,12 +1847,12 @@ public  final class GuestWindowUpdated extends
      * The package of the task's root activity, for the window's icon and grouping.
      * </pre>
      *
-     * <code>string package_name = 3;</code>
+     * <code>string app_id = 3;</code>
      * @return This builder for chaining.
      */
-    public Builder clearPackageName() {
+    public Builder clearAppId() {
       copyOnWrite();
-      instance.clearPackageName();
+      instance.clearAppId();
       return this;
     }
     /**
@@ -1860,14 +1860,14 @@ public  final class GuestWindowUpdated extends
      * The package of the task's root activity, for the window's icon and grouping.
      * </pre>
      *
-     * <code>string package_name = 3;</code>
-     * @param value The bytes for packageName to set.
+     * <code>string app_id = 3;</code>
+     * @param value The bytes for appId to set.
      * @return This builder for chaining.
      */
-    public Builder setPackageNameBytes(
+    public Builder setAppIdBytes(
         com.google.protobuf.ByteString value) {
       copyOnWrite();
-      instance.setPackageNameBytes(value);
+      instance.setAppIdBytes(value);
       return this;
     }
 
@@ -2996,8 +2996,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3011,8 +3011,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3026,8 +3026,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3042,8 +3042,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3059,8 +3059,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3075,8 +3075,8 @@ public  final class GuestWindowUpdated extends
     /**
      * <pre>
      * Set when this is not an app task but an app overlay window (see OverlayWindow). The
-     * other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-     * of its surface on the guest's display, `package_name` the app that added it, `label` its
+     * other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+     * of its surface on the guest's display, `app_id` the app that added it, `label` its
      * window title, `density_dpi` the display's density, which the overlay is drawn at, and
      * `max_width` by `max_height` the display's size. The rest are left at their defaults.
      * </pre>
@@ -3364,9 +3364,9 @@ public  final class GuestWindowUpdated extends
       }
       case BUILD_MESSAGE_INFO: {
           java.lang.Object[] objects = new java.lang.Object[] {
-            "taskId_",
+            "windowId_",
             "bounds_",
-            "packageName_",
+            "appId_",
             "label_",
             "focused_",
             "densityDpi_",

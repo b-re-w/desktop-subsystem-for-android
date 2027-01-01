@@ -47,15 +47,15 @@ class CoreNames(unittest.TestCase):
         at.parent.mkdir(parents=True, exist_ok=True)
         at.write_text(text, encoding="utf-8")
 
-    def problems(self, exceptions=None, limit=None):
-        exceptions = exceptions or {}
-        return core_names.check(self.root, exceptions, len(exceptions) if limit is None else limit)
+    def problems(self):
+        return core_names.check(self.root)
 
     def test_a_core_that_names_no_system_passes(self):
         self.assertEqual(self.problems(), [])
 
     def test_a_message_named_after_a_system_fails(self):
         self.write("dsx/protocol/host_api.proto", "package dsx.hostapi.v1;\nmessage AdbLink { bool on = 1; }\n")
+        self.write("dsx/api/link.rs", "use dsx_protocol::host_api::types::AdbLink;\n")
         self.assertEqual(len(self.problems()), 1)
         self.assertIn("AdbLink", self.problems()[0])
 
@@ -89,13 +89,23 @@ class CoreNames(unittest.TestCase):
         # Role is in no code here; Hello holds it.
         self.assertEqual(self.problems(), [])
 
-    def test_the_list_only_gets_shorter(self):
-        self.write("dsx/files/share.rs", "pub struct UbuntuShare;\n")
-        self.assertEqual(self.problems({"UbuntuShare": "why"}), [])
-        self.assertEqual(len(self.problems({"UbuntuShare": ""})), 1)
-        self.assertEqual(len(self.problems({"UbuntuShare": "why"}, limit=0)), 1)
-        self.write("dsx/files/share.rs", "pub struct Share;\n")
-        self.assertIn("not in the core any more", self.problems({"UbuntuShare": "why"})[0])
+    def test_a_message_of_the_local_api_no_code_of_the_core_uses_fails(self):
+        self.write(
+            "dsx/protocol/host_api.proto",
+            "package dsx.hostapi.v1;\nmessage Hello { bool on = 1; }\nmessage ListKeys { bool on = 1; }\n",
+        )
+        self.write(
+            "dsx/protocol/host_api_envelope.proto",
+            "package dsx.hostapi.v1;\nmessage Request {\n  oneof body {\n    ListKeys list_keys = 1;\n  }\n}\n",
+        )
+        self.write("dsx/api/keys.rs", "use dsx_protocol::host_api::types::{self, Hello};\n")
+        self.assertEqual(len(self.problems()), 1)
+        self.assertIn("ListKeys", self.problems()[0])
+        self.write(
+            "dsx/api/list.rs",
+            "use dsx_protocol::host_api::types::request::Body;\nfn f(b: Body) { if let Body::ListKeys(_) = b {} }\n",
+        )
+        self.assertEqual(self.problems(), [])
 
 
 if __name__ == "__main__":

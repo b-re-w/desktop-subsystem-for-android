@@ -151,7 +151,7 @@ class HostPrinter(
         document.start { post { ended(id) } }
         val message = PrintJob.newBuilder()
             .setJobId(id)
-            .setPackageName(document.packageName.take(MAX_NAME_CHARS))
+            .setAppId(document.packageName.take(MAX_NAME_CHARS))
             .setAppLabel(document.appLabel.take(MAX_NAME_CHARS))
             .setDocumentName(document.documentName.take(MAX_NAME_CHARS))
         if (!send(Envelope.newBuilder().setPrintJob(message).build().toByteArray())) {

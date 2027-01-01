@@ -130,7 +130,7 @@ data class WidgetInfo(
 
     fun toProto(): WidgetProvider = WidgetProvider.newBuilder()
         .setProvider(provider)
-        .setPackageName(packageName)
+        .setAppId(packageName)
         .setLabel(label)
         .setPreviewPng(
             if (previewPng.size <= WidgetManager.MAX_PREVIEW_BYTES) ByteString.copyFrom(previewPng) else ByteString.EMPTY,
@@ -906,7 +906,7 @@ class WidgetManager(
             ByteArray(0)
         }
         return WidgetAppIcon.newBuilder()
-            .setPackageName(packageName)
+            .setAppId(packageName)
             .setIconPng(if (png.size <= MAX_PREVIEW_BYTES) ByteString.copyFrom(png) else ByteString.EMPTY)
             .build()
     }

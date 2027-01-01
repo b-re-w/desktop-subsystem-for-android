@@ -451,17 +451,18 @@ pub(crate) fn install_policy_from_wire(
 }
 
 /// The settings in a service's answer, with what the Android part adds to them.
-pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsReport {
-    let adb_auto_connect_state = AutoConnectState::parse(&settings.adb_auto_connect_state);
-    let adb_shell_root = std::mem::take(&mut settings.adb_shell_root);
-    let root_approval = std::mem::take(&mut settings.root_approval);
-    let root_approver_unrecorded = settings.root_approver_unrecorded;
+pub(crate) fn settings_from_wire(settings: types::Settings) -> SettingsReport {
+    let own = own_settings(&settings);
+    let adb_auto_connect_state = AutoConnectState::parse(&own.adb_auto_connect_state);
+    let adb_shell_root = own.adb_shell_root;
+    let root_approval = own.root_approval;
+    let root_approver_unrecorded = own.root_approver_unrecorded;
     let install = install_policy_from_wire(
-        &settings.install_policy,
-        &settings.install_allowlist,
+        &own.install_policy,
+        &own.install_allowlist,
         settings.managed.clone(),
-        settings.alternative_stores_allowed,
-        settings.google_play_allowed,
+        own.alternative_stores_allowed,
+        own.google_play_allowed,
     );
     let ServiceSettings {
         settings,
@@ -488,8 +489,26 @@ pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsRepor
     }
 }
 
+/// Android's own part of a settings message. One that does not read counts as one with nothing in it.
+fn own_settings(wire: &types::Settings) -> types::SystemSettingsPart {
+    dsx_protocol::read(wire.system.clone()).unwrap_or_else(|why| {
+        eprintln!("local API: Android's own settings do not read: {why}");
+        types::SystemSettingsPart::default()
+    })
+}
+
+/// Changes Android's own part of a settings message.
+pub(crate) fn change_own_settings(
+    wire: &mut types::Settings,
+    change: impl FnOnce(&mut types::SystemSettingsPart),
+) {
+    let mut own = own_settings(wire);
+    change(&mut own);
+    wire.system = dsa_protocol::encode(&own).into();
+}
+
 /// How Android's own settings travel in the local API's settings message: the link, developer
-/// mode, adb, ARM translation and root elevation fields.
+/// mode, adb, ARM translation and root elevation fields of its own part.
 pub struct AndroidSettingsWire;
 
 /// Android's own settings in the local API's settings message, for its part of the service and
@@ -499,6 +518,7 @@ pub static SETTINGS_WIRE: AndroidSettingsWire = AndroidSettingsWire;
 impl GuestSettingsWire for AndroidSettingsWire {
     fn read(&self, wire: &types::Settings) -> GuestSettings {
         let mut guest = GuestSettings::default();
+        let wire = own_settings(wire);
         AndroidOptions {
             links_in_android: wire.links_in_android,
             developer_mode: wire.developer_mode,
@@ -514,22 +534,31 @@ impl GuestSettingsWire for AndroidSettingsWire {
     }
 
     fn refusal(&self, wire: &types::Settings) -> Option<String> {
-        u16::try_from(wire.adb_port).err().map(|_| {
+        let own: types::SystemSettingsPart = match dsx_protocol::read(wire.system.clone()) {
+            Ok(own) => own,
+            Err(why) => return Some(format!("Android's own settings do not read: {why}")),
+        };
+        u16::try_from(own.adb_port).err().map(|_| {
             format!(
                 "the adb port {} is not a TCP port; use one from 1 to 65535",
-                wire.adb_port
+                own.adb_port
             )
         })
     }
 
     fn write(&self, settings: &GuestSettings, wire: &mut types::Settings) {
         let android = AndroidOptions::of_guest(settings);
-        wire.links_in_android = android.links_in_android;
-        wire.root_elevation = android.root_elevation;
-        wire.developer_mode = android.developer_mode;
-        wire.adb_port = android.adb_port.into();
-        wire.adb_auto_connect = android.adb_auto_connect;
-        wire.arm_translation = android.arm_translation;
-        wire.cellular = android.cellular;
+        change_own_settings(wire, |own| {
+            own.links_in_android = android.links_in_android;
+            own.root_elevation = android.root_elevation;
+            own.developer_mode = android.developer_mode;
+            own.adb_port = android.adb_port.into();
+            own.adb_auto_connect = android.adb_auto_connect;
+            own.arm_translation = android.arm_translation;
+            own.cellular = android.cellular;
+            // Nothing is locked until the service says what the organization's policy locks.
+            own.alternative_stores_allowed = true;
+            own.google_play_allowed = true;
+        });
     }
 }

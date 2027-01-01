@@ -77,6 +77,11 @@ pub fn decode(frame: &[u8]) -> Result<Envelope, DecodeError> {
     Envelope::decode(frame).map_err(|error| DecodeError(error.to_string()))
 }
 
+/// Reads a message from bytes that a frame holds, without copying what it holds as shared bytes.
+pub fn read<M: Message + Default>(bytes: Bytes) -> Result<M, DecodeError> {
+    M::decode(bytes).map_err(|error| DecodeError(error.to_string()))
+}
+
 /// Decodes one frame as the envelope of a system, for the code of the core that carries a system's
 /// messages without reading them.
 pub fn decode_as<E: Message + Default>(frame: &[u8]) -> Result<E, DecodeError> {

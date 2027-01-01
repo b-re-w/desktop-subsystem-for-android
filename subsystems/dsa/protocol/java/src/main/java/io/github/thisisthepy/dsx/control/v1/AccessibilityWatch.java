@@ -13,7 +13,7 @@ package io.github.thisisthepy.dsx.control.v1;
  * nothing for it. The host says `on` again for every watched task each time the agent
  * connects, and a repeated `on` makes the agent send a full tree again.
  * A watch with a `widget_id` (never 0) is for the window of that desktop widget instead, and
- * its `task_id` is 0: the agent reads the nodes of the widget's own views, which live in the
+ * its `window_id` is 0: the agent reads the nodes of the widget's own views, which live in the
  * agent, and sends them as the widget's tree, in the pixels of the widget's image. Reading a
  * widget needs no accessibility service, and the agent reads it only while it is watched.
  * </pre>
@@ -27,30 +27,30 @@ public  final class AccessibilityWatch extends
     AccessibilityWatchOrBuilder {
   private AccessibilityWatch() {
   }
-  public static final int TASK_ID_FIELD_NUMBER = 1;
-  private int taskId_;
+  public static final int WINDOW_ID_FIELD_NUMBER = 1;
+  private int windowId_;
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
   @java.lang.Override
-  public int getTaskId() {
-    return taskId_;
+  public int getWindowId() {
+    return windowId_;
   }
   /**
-   * <code>int32 task_id = 1;</code>
-   * @param value The taskId to set.
+   * <code>int32 window_id = 1;</code>
+   * @param value The windowId to set.
    */
-  private void setTaskId(int value) {
+  private void setWindowId(int value) {
     
-    taskId_ = value;
+    windowId_ = value;
   }
   /**
-   * <code>int32 task_id = 1;</code>
+   * <code>int32 window_id = 1;</code>
    */
-  private void clearTaskId() {
+  private void clearWindowId() {
     
-    taskId_ = 0;
+    windowId_ = 0;
   }
 
   public static final int ON_FIELD_NUMBER = 2;
@@ -196,7 +196,7 @@ public  final class AccessibilityWatch extends
    * nothing for it. The host says `on` again for every watched task each time the agent
    * connects, and a repeated `on` makes the agent send a full tree again.
    * A watch with a `widget_id` (never 0) is for the window of that desktop widget instead, and
-   * its `task_id` is 0: the agent reads the nodes of the widget's own views, which live in the
+   * its `window_id` is 0: the agent reads the nodes of the widget's own views, which live in the
    * agent, and sends them as the widget's tree, in the pixels of the widget's image. Reading a
    * widget needs no accessibility service, and the agent reads it only while it is watched.
    * </pre>
@@ -215,30 +215,30 @@ public  final class AccessibilityWatch extends
 
 
     /**
-     * <code>int32 task_id = 1;</code>
-     * @return The taskId.
+     * <code>int32 window_id = 1;</code>
+     * @return The windowId.
      */
     @java.lang.Override
-    public int getTaskId() {
-      return instance.getTaskId();
+    public int getWindowId() {
+      return instance.getWindowId();
     }
     /**
-     * <code>int32 task_id = 1;</code>
-     * @param value The taskId to set.
+     * <code>int32 window_id = 1;</code>
+     * @param value The windowId to set.
      * @return This builder for chaining.
      */
-    public Builder setTaskId(int value) {
+    public Builder setWindowId(int value) {
       copyOnWrite();
-      instance.setTaskId(value);
+      instance.setWindowId(value);
       return this;
     }
     /**
-     * <code>int32 task_id = 1;</code>
+     * <code>int32 window_id = 1;</code>
      * @return This builder for chaining.
      */
-    public Builder clearTaskId() {
+    public Builder clearWindowId() {
       copyOnWrite();
-      instance.clearTaskId();
+      instance.clearWindowId();
       return this;
     }
 
@@ -314,7 +314,7 @@ public  final class AccessibilityWatch extends
       }
       case BUILD_MESSAGE_INFO: {
           java.lang.Object[] objects = new java.lang.Object[] {
-            "taskId_",
+            "windowId_",
             "on_",
             "widgetId_",
           };

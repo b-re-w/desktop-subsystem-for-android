@@ -187,9 +187,9 @@ pub fn read<A, P>(
             continue;
         };
         if let Body::FramePresented(shown) = &body {
-            presented(shown.task_id, shown.sequence, Instant::now());
+            presented(shown.window_id, shown.sequence, Instant::now());
         } else if let Body::WindowCovered(covered) = &body {
-            covers.reported(id, covered.task_id, covered.covered);
+            covers.reported(id, covered.window_id, covered.covered);
         } else if let Some(report) = report_from_wire(&body) {
             if events
                 .send(Wake::Manager(ManagerEvent::Report { host: id, report }))

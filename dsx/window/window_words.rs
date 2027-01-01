@@ -336,7 +336,7 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
     match word {
         WindowWord::Call(call) => {
             let mut wire = types::CallWindow {
-                task_id,
+                window_id: task_id,
                 ..Default::default()
             };
             let kind = match call {
@@ -364,7 +364,7 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
             let at = own.and_then(|own| own.maximize);
             let button = at.unwrap_or_default();
             Body::SetOwnFrame(types::SetOwnFrame {
-                task_id,
+                window_id: task_id,
                 own: own.is_some(),
                 has_maximize: at.is_some(),
                 left: button.left,
@@ -375,7 +375,7 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
         }
         WindowWord::Pointer(look) => {
             let mut wire = types::SetPointerLook {
-                task_id,
+                window_id: task_id,
                 ..Default::default()
             };
             match look {
@@ -389,9 +389,9 @@ pub(crate) fn to_wire(task_id: i32, word: WindowWord) -> Body {
             }
             Body::SetPointerLook(wire)
         }
-        WindowWord::PopupOf(owner_id) => Body::SetPopup(types::SetPopup { task_id, owner_id }),
+        WindowWord::PopupOf(owner_id) => Body::SetPopup(types::SetPopup { window_id: task_id, owner_id }),
         WindowWord::OwnedBy(owner) => Body::SetOwner(types::SetOwner {
-            task_id,
+            window_id: task_id,
             owner_id: owner.unwrap_or(0),
         }),
     }
@@ -476,7 +476,7 @@ mod tests {
             let Body::CallWindow(wire) = to_wire(7, WindowWord::Call(call)) else {
                 panic!("a call goes as a call");
             };
-            assert_eq!(wire.task_id, 7);
+            assert_eq!(wire.window_id, 7);
             assert_eq!(call_from_wire(&wire), Some(WindowWord::Call(call)));
         }
         assert_eq!(call_from_wire(&types::CallWindow::default()), None);
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(
             to_wire(0x4000_0001, popup.clone()),
             Body::SetPopup(types::SetPopup {
-                task_id: 0x4000_0001,
+                window_id: 0x4000_0001,
                 owner_id: 12,
             })
         );
@@ -509,7 +509,7 @@ mod tests {
             let Body::SetOwner(wire) = to_wire(3, word.clone()) else {
                 panic!("an owner goes as an owner");
             };
-            assert_eq!(wire.task_id, 3);
+            assert_eq!(wire.window_id, 3);
             assert_eq!(owner_from_wire(&wire), word);
             assert!(words.take(&word));
             assert!(!words.take(&word));

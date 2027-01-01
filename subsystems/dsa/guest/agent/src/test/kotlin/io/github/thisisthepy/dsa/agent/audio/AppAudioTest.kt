@@ -74,7 +74,7 @@ class AppAudioTest {
     private fun host(packageName: String, volume: Float, muted: Boolean = false): Boolean =
         audio.handle(
             Envelope.newBuilder()
-                .setSetAppVolume(SetAppVolume.newBuilder().setPackageName(packageName).setVolume(volume).setMuted(muted))
+                .setSetAppVolume(SetAppVolume.newBuilder().setAppId(packageName).setVolume(volume).setMuted(muted))
                 .build(),
         )
 
@@ -84,7 +84,7 @@ class AppAudioTest {
         // media volume becomes its own.
         audio.tasks(setOf("com.example.music"), "com.example.music")
         assertEquals(listOf<Pair<String, Int?>>("com.example.music" to 0), port.routes)
-        assertEquals("com.example.music", stream("app 0").packageName)
+        assertEquals("com.example.music", stream("app 0").appId)
         assertEquals("Music", stream("app 0").appLabel)
         assertEquals(1f, stream("app 0").volume, 0.001f)
         assertEquals(15, port.volume.index)
@@ -143,15 +143,15 @@ class AppAudioTest {
         // A's window closes; its music plays on.
         port.playing = setOf("com.example.a")
         audio.tasks(setOf("com.example.b"), "com.example.b")
-        assertEquals("com.example.a", stream("app 0").packageName)
+        assertEquals("com.example.a", stream("app 0").appId)
         // A third app: A still plays, B has a window, so there is no output for it.
         audio.tasks(setOf("com.example.b", "com.example.c"), "com.example.c")
-        assertTrue(last().streamsList.none { it.packageName == "com.example.c" })
+        assertTrue(last().streamsList.none { it.appId == "com.example.c" })
         // A stops playing: C takes its output.
         port.playing = emptySet()
         audio.tasks(setOf("com.example.b", "com.example.c"), "com.example.c")
         assertTrue(("com.example.a" to null) in port.routes)
-        assertEquals("com.example.c", stream("app 0").packageName)
+        assertEquals("com.example.c", stream("app 0").appId)
     }
 
     @Test
@@ -169,7 +169,7 @@ class AppAudioTest {
         val list = shared.last().streamsList
         assertEquals(1, list.size)
         assertEquals(AppAudio.PRIMARY_STREAM, list[0].stream)
-        assertEquals("", list[0].packageName)
+        assertEquals("", list[0].appId)
         assertEquals(0.2f, list[0].volume, 0.001f)
     }
 

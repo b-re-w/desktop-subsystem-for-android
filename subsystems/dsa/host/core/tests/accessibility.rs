@@ -215,7 +215,7 @@ fn fr18_a_tree_over_the_node_cap_is_dropped() {
 #[test]
 fn fr18_an_oversized_tree_from_the_guest_is_refused_and_long_text_cut() {
     let many = control::AccessibilityTree {
-        task_id: 7,
+        window_id: 7,
         epoch: 1,
         full: true,
         nodes: (1..=MAX_NODES as u32 + 1)
@@ -228,7 +228,7 @@ fn fr18_an_oversized_tree_from_the_guest_is_refused_and_long_text_cut() {
     };
     assert!(TreeUpdate::from_control(many).is_err());
     let long = control::AccessibilityTree {
-        task_id: 7,
+        window_id: 7,
         epoch: 1,
         full: true,
         root_ids: vec![1],
@@ -256,7 +256,7 @@ fn fr18_widget_tree_watch_names_the_widget_on_the_wire() {
     assert_eq!(
         widget.to_control_watch(true),
         control::AccessibilityWatch {
-            task_id: 0,
+            window_id: 0,
             on: true,
             widget_id: 12,
         }
@@ -278,9 +278,9 @@ fn fr18_widget_tree_watch_names_the_widget_on_the_wire() {
         ..ActionRequest::default()
     };
     let sent = action.to_control_for(widget);
-    assert_eq!((sent.task_id, sent.widget_id, sent.node_id), (0, 12, 2));
+    assert_eq!((sent.window_id, sent.widget_id, sent.node_id), (0, 12, 2));
     let task = action.to_control(3);
-    assert_eq!((task.task_id, task.widget_id), (3, 0));
+    assert_eq!((task.window_id, task.widget_id), (3, 0));
 }
 
 #[test]
@@ -307,7 +307,7 @@ fn fr18_the_tree_crosses_the_local_api_unchanged() {
         request
     );
     let control = request.to_control(7);
-    assert_eq!(control.task_id, 7);
+    assert_eq!(control.window_id, 7);
     assert_eq!(control.action, control::NodeAction::SetText as i32);
     let refused = ActionResult {
         request_id: 9,
@@ -712,7 +712,7 @@ fn fr18_selection_and_accessibility_focus_cross_both_wires() {
     assert_eq!((control.selection_start, control.selection_end), (2, 7));
     // A node that says it has no selection has none, whatever its numbers.
     let none = control::AccessibilityTree {
-        task_id: 7,
+        window_id: 7,
         epoch: 1,
         full: true,
         root_ids: vec![1],

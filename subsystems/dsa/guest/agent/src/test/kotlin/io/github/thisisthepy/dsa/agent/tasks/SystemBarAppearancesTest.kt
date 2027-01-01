@@ -150,13 +150,13 @@ class SystemBarAppearancesTest {
         reporter.update(appearances.apply(tasks, mapOf(flo.taskId to TaskBars(described = browsing))))
         assertEquals(
             Wire.TOP_BAR_APPEARANCE_LIGHT,
-            sent.single { it.guestWindowUpdated.taskId == flo.taskId }.guestWindowUpdated.topBarAppearance,
+            sent.single { it.guestWindowUpdated.windowId == flo.taskId }.guestWindowUpdated.topBarAppearance,
         )
 
         sent.clear()
         reporter.update(appearances.apply(tasks, mapOf(flo.taskId to TaskBars(described = LIGHT_NAVIGATION_BARS))))
         assertEquals(Wire.TOP_BAR_APPEARANCE_DARK, sent.single().guestWindowUpdated.topBarAppearance)
-        assertEquals(flo.taskId, sent.single().guestWindowUpdated.taskId)
+        assertEquals(flo.taskId, sent.single().guestWindowUpdated.windowId)
         // The focused store keeps what the window manager reported of it.
         assertEquals(StatusBarAppearance.LIGHT, appearanceOf(1))
     }

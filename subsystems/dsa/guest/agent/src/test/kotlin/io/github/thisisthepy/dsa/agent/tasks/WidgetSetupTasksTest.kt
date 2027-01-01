@@ -36,7 +36,7 @@ class WidgetSetupTasksTest {
         val task = appTask(9, packageName = setups.owner(9, AGENT, setupActivity, flo, 3)!!, label = "FLO", focused = true)
         reporter.update(listOf(task))
         val update = sent.single { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_UPDATED }.guestWindowUpdated
-        assertEquals(flo, update.packageName)
+        assertEquals(flo, update.appId)
         assertEquals("FLO", update.label)
         assertTrue(update.focused)
 

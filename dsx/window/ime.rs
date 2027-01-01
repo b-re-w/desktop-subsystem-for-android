@@ -109,19 +109,19 @@ impl ImeEvent {
                 text,
                 cursor,
             } => control::envelope::Body::ImeComposition(control::ImeComposition {
-                task_id,
+                window_id: task_id,
                 text,
                 cursor,
             }),
             ImeEvent::Commit { task_id, text } => {
-                control::envelope::Body::ImeCommit(control::ImeCommit { task_id, text })
+                control::envelope::Body::ImeCommit(control::ImeCommit { window_id: task_id, text })
             }
             ImeEvent::DeleteSurrounding {
                 task_id,
                 before,
                 after,
             } => control::envelope::Body::ImeDeleteSurrounding(control::ImeDeleteSurrounding {
-                task_id,
+                window_id: task_id,
                 before_length: before,
                 after_length: after,
             }),
@@ -130,7 +130,7 @@ impl ImeEvent {
                 start,
                 end,
             } => control::envelope::Body::ImeSetSelection(control::ImeSetSelection {
-                task_id,
+                window_id: task_id,
                 start,
                 end,
             }),
@@ -139,7 +139,7 @@ impl ImeEvent {
                 start,
                 end,
             } => control::envelope::Body::ImeSetComposingRegion(control::ImeSetComposingRegion {
-                task_id,
+                window_id: task_id,
                 start,
                 end,
             }),
@@ -154,19 +154,19 @@ impl ImeEvent {
                 text,
                 cursor,
             } => wire::envelope::Body::ImeComposition(wire::ImeComposition {
-                task_id,
+                window_id: task_id,
                 text,
                 cursor,
             }),
             ImeEvent::Commit { task_id, text } => {
-                wire::envelope::Body::ImeCommit(wire::ImeCommit { task_id, text })
+                wire::envelope::Body::ImeCommit(wire::ImeCommit { window_id: task_id, text })
             }
             ImeEvent::DeleteSurrounding {
                 task_id,
                 before,
                 after,
             } => wire::envelope::Body::ImeDeleteSurrounding(wire::ImeDeleteSurrounding {
-                task_id,
+                window_id: task_id,
                 before_length: before,
                 after_length: after,
             }),
@@ -175,7 +175,7 @@ impl ImeEvent {
                 start,
                 end,
             } => wire::envelope::Body::ImeSetSelection(wire::ImeSetSelection {
-                task_id,
+                window_id: task_id,
                 start,
                 end,
             }),
@@ -184,7 +184,7 @@ impl ImeEvent {
                 start,
                 end,
             } => wire::envelope::Body::ImeSetComposingRegion(wire::ImeSetComposingRegion {
-                task_id,
+                window_id: task_id,
                 start,
                 end,
             }),
@@ -204,7 +204,7 @@ impl ImeEvent {
             ));
         }
         Ok(ImeEvent::Composition {
-            task_id: composition.task_id,
+            task_id: composition.window_id,
             text: composition.text.clone(),
             cursor: composition.cursor,
         })
@@ -218,7 +218,7 @@ impl ImeEvent {
         }
         check_text(&commit.text)?;
         Ok(ImeEvent::Commit {
-            task_id: commit.task_id,
+            task_id: commit.window_id,
             text: commit.text.clone(),
         })
     }
@@ -237,7 +237,7 @@ impl ImeEvent {
             ));
         }
         Ok(ImeEvent::DeleteSurrounding {
-            task_id: delete.task_id,
+            task_id: delete.window_id,
             before: delete.before_length,
             after: delete.after_length,
         })
@@ -250,7 +250,7 @@ impl ImeEvent {
     pub fn from_wire_selection(selection: &wire::ImeSetSelection) -> Result<ImeEvent, String> {
         let (start, end) = check_range(selection.start, selection.end)?;
         Ok(ImeEvent::SetSelection {
-            task_id: selection.task_id,
+            task_id: selection.window_id,
             start,
             end,
         })
@@ -269,7 +269,7 @@ impl ImeEvent {
         }
         let (start, end) = check_range(region.start, region.end)?;
         Ok(ImeEvent::SetComposingRegion {
-            task_id: region.task_id,
+            task_id: region.window_id,
             start,
             end,
         })
@@ -414,7 +414,7 @@ impl ImeEditor {
             (editor.selection_start, editor.selection_end),
             (editor.composition_start, editor.composition_end),
         )
-        .map(|checked| (editor.task_id, checked))
+        .map(|checked| (editor.window_id, checked))
     }
 
     /// The editor as the local API carries it.
@@ -423,7 +423,7 @@ impl ImeEditor {
             .composition
             .unwrap_or((self.selection.1, self.selection.1));
         wire::ImeEditor {
-            task_id,
+            window_id: task_id,
             kind: self.kind.number(),
             text: self.text.clone(),
             text_start: self.text_start,
@@ -443,7 +443,7 @@ impl ImeEditor {
             (editor.selection_start, editor.selection_end),
             (editor.composition_start, editor.composition_end),
         )
-        .map(|checked| (editor.task_id, checked))
+        .map(|checked| (editor.window_id, checked))
     }
 
     /// An editor from the fields every protocol carries it in, or a reason they make no
@@ -792,13 +792,13 @@ mod tests {
         assert!(matches!(
             event.to_control(),
             control::envelope::Body::ImeDeleteSurrounding(control::ImeDeleteSurrounding {
-                task_id: 3,
+                window_id: 3,
                 before_length: 2,
                 after_length: 1,
             })
         ));
         let nothing = wire::ImeDeleteSurrounding {
-            task_id: 3,
+            window_id: 3,
             before_length: 0,
             after_length: 0,
         };
@@ -1002,24 +1002,24 @@ mod tests {
     #[test]
     fn fr6_text_input_that_makes_no_sense_is_refused() {
         assert!(ImeEvent::from_wire_composition(&wire::ImeComposition {
-            task_id: 1,
+            window_id: 1,
             text: "ab".into(),
             cursor: 3,
         })
         .is_err());
         assert!(ImeEvent::from_wire_commit(&wire::ImeCommit {
-            task_id: 1,
+            window_id: 1,
             text: String::new(),
         })
         .is_err());
         assert!(ImeEvent::from_wire_commit(&wire::ImeCommit {
-            task_id: 1,
+            window_id: 1,
             text: "a".repeat(MAX_TEXT_UNITS + 1),
         })
         .is_err());
         // A removal is a composition with no text.
         assert!(ImeEvent::from_wire_composition(&wire::ImeComposition {
-            task_id: 1,
+            window_id: 1,
             text: String::new(),
             cursor: 0,
         })
@@ -1140,7 +1140,7 @@ mod editor_tests {
         assert!(matches!(
             select.to_control(),
             control::envelope::Body::ImeSetSelection(control::ImeSetSelection {
-                task_id: 3,
+                window_id: 3,
                 start: 4,
                 end: 2,
             })
@@ -1160,7 +1160,7 @@ mod editor_tests {
         assert!(matches!(
             region.to_control(),
             control::envelope::Body::ImeSetComposingRegion(control::ImeSetComposingRegion {
-                task_id: 3,
+                window_id: 3,
                 start: 1,
                 end: 2,
             })
@@ -1168,14 +1168,14 @@ mod editor_tests {
         // A region that ends before it starts, and an offset no editor holds.
         assert!(
             ImeEvent::from_wire_composing_region(&wire::ImeSetComposingRegion {
-                task_id: 3,
+                window_id: 3,
                 start: 2,
                 end: 1,
             })
             .is_err()
         );
         assert!(ImeEvent::from_wire_selection(&wire::ImeSetSelection {
-            task_id: 3,
+            window_id: 3,
             start: u32::MAX,
             end: 0,
         })

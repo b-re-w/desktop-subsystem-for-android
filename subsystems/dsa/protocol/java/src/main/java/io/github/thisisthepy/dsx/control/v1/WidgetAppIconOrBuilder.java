@@ -8,16 +8,16 @@ public interface WidgetAppIconOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>string package_name = 1;</code>
-   * @return The packageName.
+   * <code>string app_id = 1;</code>
+   * @return The appId.
    */
-  java.lang.String getPackageName();
+  java.lang.String getAppId();
   /**
-   * <code>string package_name = 1;</code>
-   * @return The bytes for packageName.
+   * <code>string app_id = 1;</code>
+   * @return The bytes for appId.
    */
   com.google.protobuf.ByteString
-      getPackageNameBytes();
+      getAppIdBytes();
 
   /**
    * <pre>

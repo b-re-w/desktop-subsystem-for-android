@@ -90,6 +90,12 @@ This file is shared by both repositories and kept identical in them (rule 5).
    subsystem must implement for itself depends on the core and stays in
    `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
 
+   A new message starts in its system's own definition (`subsystems/<name>/protocol/`). It moves to
+   `dsx/protocol/` only when a layer of the core or a second system needs it, under a name that fits
+   every guest. `scripts/tests/core-names.test.sh` fails when the core has a name of
+   one system, or a message that no code of the core uses. The reason: DSA's protocol was moved into the
+   core whole on 2026-12-14, and nothing said that Android's next messages did not belong there.
+
    **The list of folders is closed** (owner, 2027-01-02). `dsx/` has these ten folders,
    `Cargo.toml`, `Cargo.lock` and `README.md`, and nothing is added to it without the owner's
    permission. The settings and the setup had been put there only because `dsx/` was what the

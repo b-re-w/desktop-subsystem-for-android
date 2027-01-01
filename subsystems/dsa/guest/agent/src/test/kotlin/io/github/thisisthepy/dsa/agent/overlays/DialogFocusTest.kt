@@ -50,7 +50,7 @@ class DialogFocusTest {
     private fun press(keyCode: Int, taskId: Int) {
         for (action in listOf(KeyAction.KEY_ACTION_DOWN, KeyAction.KEY_ACTION_UP)) {
             keys.handle(
-                KeyEvent.newBuilder().setTaskId(taskId).setAction(action).setKeyCode(keyCode).build(),
+                KeyEvent.newBuilder().setWindowId(taskId).setAction(action).setKeyCode(keyCode).build(),
             )
         }
     }

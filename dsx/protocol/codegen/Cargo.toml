@@ -14,3 +14,4 @@ path = "main.rs"
 [dependencies]
 dsx-protocol-schema.workspace = true
 prost-build = "0.14"
+prost-types = "0.14"

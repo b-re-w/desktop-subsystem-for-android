@@ -17,30 +17,30 @@ public  final class CloseGuestWindow extends
     CloseGuestWindowOrBuilder {
   private CloseGuestWindow() {
   }
-  public static final int TASK_ID_FIELD_NUMBER = 1;
-  private int taskId_;
+  public static final int WINDOW_ID_FIELD_NUMBER = 1;
+  private int windowId_;
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
   @java.lang.Override
-  public int getTaskId() {
-    return taskId_;
+  public int getWindowId() {
+    return windowId_;
   }
   /**
-   * <code>int32 task_id = 1;</code>
-   * @param value The taskId to set.
+   * <code>int32 window_id = 1;</code>
+   * @param value The windowId to set.
    */
-  private void setTaskId(int value) {
+  private void setWindowId(int value) {
     
-    taskId_ = value;
+    windowId_ = value;
   }
   /**
-   * <code>int32 task_id = 1;</code>
+   * <code>int32 window_id = 1;</code>
    */
-  private void clearTaskId() {
+  private void clearWindowId() {
     
-    taskId_ = 0;
+    windowId_ = 0;
   }
 
   public static io.github.thisisthepy.dsx.control.v1.CloseGuestWindow parseFrom(
@@ -143,30 +143,30 @@ public  final class CloseGuestWindow extends
 
 
     /**
-     * <code>int32 task_id = 1;</code>
-     * @return The taskId.
+     * <code>int32 window_id = 1;</code>
+     * @return The windowId.
      */
     @java.lang.Override
-    public int getTaskId() {
-      return instance.getTaskId();
+    public int getWindowId() {
+      return instance.getWindowId();
     }
     /**
-     * <code>int32 task_id = 1;</code>
-     * @param value The taskId to set.
+     * <code>int32 window_id = 1;</code>
+     * @param value The windowId to set.
      * @return This builder for chaining.
      */
-    public Builder setTaskId(int value) {
+    public Builder setWindowId(int value) {
       copyOnWrite();
-      instance.setTaskId(value);
+      instance.setWindowId(value);
       return this;
     }
     /**
-     * <code>int32 task_id = 1;</code>
+     * <code>int32 window_id = 1;</code>
      * @return This builder for chaining.
      */
-    public Builder clearTaskId() {
+    public Builder clearWindowId() {
       copyOnWrite();
-      instance.clearTaskId();
+      instance.clearWindowId();
       return this;
     }
 
@@ -186,7 +186,7 @@ public  final class CloseGuestWindow extends
       }
       case BUILD_MESSAGE_INFO: {
           java.lang.Object[] objects = new java.lang.Object[] {
-            "taskId_",
+            "windowId_",
           };
           java.lang.String info =
               "\u0000\u0001\u0000\u0000\u0001\u0001\u0001\u0000\u0000\u0000\u0001\u0004";

@@ -1636,19 +1636,19 @@ pub fn to_wire(message: &ToHost) -> Body {
             height,
             focused,
         } => Body::ShowWindow(ShowWindow {
-            task_id,
+            window_id: task_id,
             title,
             width,
             height,
             focused,
         }),
-        ToHost::Retitle { task_id, title } => Body::SetTitle(SetTitle { task_id, title }),
+        ToHost::Retitle { task_id, title } => Body::SetTitle(SetTitle { window_id: task_id, title }),
         ToHost::Resize {
             task_id,
             width,
             height,
         } => Body::SetSize(SetSize {
-            task_id,
+            window_id: task_id,
             width,
             height,
             turn: false,
@@ -1658,12 +1658,12 @@ pub fn to_wire(message: &ToHost) -> Body {
             width,
             height,
         } => Body::SetSize(SetSize {
-            task_id,
+            window_id: task_id,
             width,
             height,
             turn: true,
         }),
-        ToHost::Close { task_id } => Body::CloseWindow(CloseWindow { task_id }),
+        ToHost::Close { task_id } => Body::CloseWindow(CloseWindow { window_id: task_id }),
         ToHost::TaskSize {
             task_id,
             width,
@@ -1675,7 +1675,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             let (max_width, max_height) = max.unwrap_or((0, 0));
             let (min_width, min_height) = min.unwrap_or((0, 0));
             Body::TaskSize(dsx_protocol::window_host::types::TaskSize {
-                task_id,
+                window_id: task_id,
                 width,
                 height,
                 max_width,
@@ -1688,7 +1688,7 @@ pub fn to_wire(message: &ToHost) -> Body {
         }
         ToHost::ImeCursor { task_id, cursor } => {
             Body::ImeCursor(dsx_protocol::window_host::types::ImeCursor {
-                task_id,
+                window_id: task_id,
                 left: cursor.left,
                 top: cursor.top,
                 right: cursor.right,
@@ -1700,7 +1700,7 @@ pub fn to_wire(message: &ToHost) -> Body {
                 .composition
                 .unwrap_or((editor.selection.1, editor.selection.1));
             Body::ImeEditor(dsx_protocol::window_host::types::ImeEditor {
-                task_id,
+                window_id: task_id,
                 kind: editor.kind.number(),
                 text: editor.text,
                 text_start: editor.text_start,
@@ -1718,7 +1718,7 @@ pub fn to_wire(message: &ToHost) -> Body {
                 None => WireTone::Unspecified,
             };
             Body::SetCaptionTone(SetCaptionTone {
-                task_id,
+                window_id: task_id,
                 tone: tone as i32,
             })
         }
@@ -1736,7 +1736,7 @@ pub fn to_wire(message: &ToHost) -> Body {
                 WindowMode::Overlay => WireMode::Overlay,
             };
             Body::SetWindowMode(SetWindowMode {
-                task_id,
+                window_id: task_id,
                 mode: mode as i32,
                 resizable,
                 top_edge_reveal,
@@ -1746,7 +1746,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             use dsx_protocol::window_host::types::SetWindowAspect;
             let (width, height) = Aspect::to_wire(aspect);
             Body::SetWindowAspect(SetWindowAspect {
-                task_id,
+                window_id: task_id,
                 width,
                 height,
             })
@@ -1760,7 +1760,7 @@ pub fn to_wire(message: &ToHost) -> Body {
         } => {
             use dsx_protocol::window_host::types::{ClientRect, SetCaptionMode};
             Body::SetCaptionMode(SetCaptionMode {
-                task_id,
+                window_id: task_id,
                 below,
                 app_drawn,
                 forced,
@@ -1776,15 +1776,15 @@ pub fn to_wire(message: &ToHost) -> Body {
             })
         }
         ToHost::CaptionBack { task_id, back } => {
-            Body::SetCaptionBack(dsx_protocol::window_host::types::SetCaptionBack { task_id, back })
+            Body::SetCaptionBack(dsx_protocol::window_host::types::SetCaptionBack { window_id: task_id, back })
         }
         ToHost::AppColor { task_id, color } => {
-            Body::SetAppColor(dsx_protocol::window_host::types::SetAppColor { task_id, color })
+            Body::SetAppColor(dsx_protocol::window_host::types::SetAppColor { window_id: task_id, color })
         }
         ToHost::Word { task_id, word } => window_words::to_wire(task_id, word),
         ToHost::PointerCapture { task_id, captured } => {
             Body::SetPointerCapture(dsx_protocol::window_host::types::SetPointerCapture {
-                task_id,
+                window_id: task_id,
                 captured,
             })
         }
@@ -1794,7 +1794,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             down,
             press_id,
         } => Body::PressWindowKeys(dsx_protocol::window_host::types::PressWindowKeys {
-            task_id,
+            window_id: task_id,
             key_codes,
             down,
             press_id,
@@ -1804,7 +1804,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             capture_id,
             picture,
         } => Body::CaptureWindowFrame(dsx_protocol::window_host::types::CaptureWindowFrame {
-            task_id,
+            window_id: task_id,
             capture_id,
             next_frame: picture == WindowPicture::Next,
             ended: picture == WindowPicture::Ended,
@@ -1817,7 +1817,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             left,
             right,
         } => Body::PadInput(dsx_protocol::window_host::types::PadInput {
-            task_id,
+            window_id: task_id,
             pad_id,
             connected,
             buttons,
@@ -1830,7 +1830,7 @@ pub fn to_wire(message: &ToHost) -> Body {
             task_id,
             shown_task_id,
         } => Body::SetShownTask(dsx_protocol::window_host::types::SetShownTask {
-            task_id,
+            window_id: task_id,
             shown_task_id,
         }),
         ToHost::Overlay {
@@ -1843,14 +1843,14 @@ pub fn to_wire(message: &ToHost) -> Body {
             owner_task_id,
             system_dialog,
         } => Body::SetOverlay(dsx_protocol::window_host::types::SetOverlay {
-            task_id,
+            window_id: task_id,
             left,
             top,
             display_width,
             display_height,
             focusable,
             touchable,
-            owner_task_id,
+            owner_window_id: owner_task_id,
             system_dialog,
         }),
         ToHost::AppMenu { new_window } => {
@@ -1881,31 +1881,31 @@ pub fn to_wire(message: &ToHost) -> Body {
 pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
     Some(match body.clone() {
         Body::ShowWindow(show) => ToHost::Show {
-            task_id: show.task_id,
+            task_id: show.window_id,
             title: show.title,
             width: show.width,
             height: show.height,
             focused: show.focused,
         },
         Body::SetTitle(set) => ToHost::Retitle {
-            task_id: set.task_id,
+            task_id: set.window_id,
             title: set.title,
         },
         Body::SetSize(set) if set.turn => ToHost::Turn {
-            task_id: set.task_id,
+            task_id: set.window_id,
             width: set.width,
             height: set.height,
         },
         Body::SetSize(set) => ToHost::Resize {
-            task_id: set.task_id,
+            task_id: set.window_id,
             width: set.width,
             height: set.height,
         },
         Body::CloseWindow(close) => ToHost::Close {
-            task_id: close.task_id,
+            task_id: close.window_id,
         },
         Body::TaskSize(size) => ToHost::TaskSize {
-            task_id: size.task_id,
+            task_id: size.window_id,
             width: size.width,
             height: size.height,
             max: (size.max_width > 0 && size.max_height > 0)
@@ -1920,7 +1920,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             },
         },
         Body::ImeCursor(cursor) => ToHost::ImeCursor {
-            task_id: cursor.task_id,
+            task_id: cursor.window_id,
             cursor: crate::ime::ImeCursor {
                 left: cursor.left,
                 top: cursor.top,
@@ -1930,7 +1930,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         },
         // A description that makes no sense is dropped; the next one replaces it.
         Body::ImeEditor(editor) => ToHost::ImeEditor {
-            task_id: editor.task_id,
+            task_id: editor.window_id,
             editor: crate::ime::ImeEditor::checked(
                 editor.kind,
                 &editor.text,
@@ -1943,7 +1943,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetCaptionTone(set) => {
             use dsx_protocol::window_host::types::CaptionTone as WireTone;
             ToHost::CaptionTone {
-                task_id: set.task_id,
+                task_id: set.window_id,
                 // An unspecified tone, or one this build does not know, says nothing: the
                 // window reads the tone from its pixels.
                 tone: match set.tone() {
@@ -1956,7 +1956,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetWindowMode(set) => {
             use dsx_protocol::window_host::types::WindowMode as WireMode;
             ToHost::Mode {
-                task_id: set.task_id,
+                task_id: set.window_id,
                 // A mode this build does not know reads as an ordinary window.
                 mode: match set.mode() {
                     WireMode::Fullscreen => WindowMode::Fullscreen,
@@ -1969,11 +1969,11 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             }
         }
         Body::SetWindowAspect(set) => ToHost::Aspect {
-            task_id: set.task_id,
+            task_id: set.window_id,
             aspect: Aspect::from_wire(set.width, set.height),
         },
         Body::SetCaptionMode(set) => ToHost::CaptionMode {
-            task_id: set.task_id,
+            task_id: set.window_id,
             // An app that starts below the title bar never draws its own.
             app_drawn: set.app_drawn && !set.below,
             below: set.below,
@@ -1995,45 +1995,45 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             forced: set.forced && set.app_drawn && !set.below,
         },
         Body::SetCaptionBack(set) => ToHost::CaptionBack {
-            task_id: set.task_id,
+            task_id: set.window_id,
             back: set.back,
         },
         Body::SetAppColor(set) => ToHost::AppColor {
-            task_id: set.task_id,
+            task_id: set.window_id,
             color: set.color,
         },
         Body::SetOwnFrame(set) => ToHost::Word {
-            task_id: set.task_id,
+            task_id: set.window_id,
             word: window_words::own_frame_from_wire(&set),
         },
         Body::SetPopup(set) => ToHost::Word {
-            task_id: set.task_id,
+            task_id: set.window_id,
             word: window_words::WindowWord::PopupOf(set.owner_id),
         },
         Body::SetOwner(set) => ToHost::Word {
-            task_id: set.task_id,
+            task_id: set.window_id,
             word: window_words::owner_from_wire(&set),
         },
         Body::SetPointerLook(set) => ToHost::Word {
-            task_id: set.task_id,
+            task_id: set.window_id,
             word: window_words::pointer_from_wire(set.clone())?,
         },
         Body::CallWindow(call) => ToHost::Word {
-            task_id: call.task_id,
+            task_id: call.window_id,
             word: window_words::call_from_wire(&call)?,
         },
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
-            task_id: set.task_id,
+            task_id: set.window_id,
             captured: set.captured,
         },
         Body::PressWindowKeys(keys) => ToHost::Keys {
-            task_id: keys.task_id,
+            task_id: keys.window_id,
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
         },
         Body::CaptureWindowFrame(capture) => ToHost::Capture {
-            task_id: capture.task_id,
+            task_id: capture.window_id,
             capture_id: capture.capture_id,
             picture: match (capture.ended, capture.next_frame) {
                 (true, _) => WindowPicture::Ended,
@@ -2042,7 +2042,7 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             },
         },
         Body::PadInput(pad) => ToHost::Pad {
-            task_id: pad.task_id,
+            task_id: pad.window_id,
             pad_id: pad.pad_id,
             connected: pad.connected,
             buttons: pad.buttons,
@@ -2050,17 +2050,17 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
             right: (pad.right_x, pad.right_y),
         },
         Body::SetShownTask(set) => ToHost::ShownTask {
-            task_id: set.task_id,
+            task_id: set.window_id,
             shown_task_id: set.shown_task_id,
         },
         Body::SetOverlay(set) => ToHost::Overlay {
-            task_id: set.task_id,
+            task_id: set.window_id,
             left: set.left,
             top: set.top,
             display: (set.display_width, set.display_height),
             focusable: set.focusable,
             touchable: set.touchable,
-            owner_task_id: set.owner_task_id,
+            owner_task_id: set.owner_window_id,
             system_dialog: set.system_dialog,
         },
         Body::AppMenu(menu) => ToHost::AppMenu {
@@ -2092,35 +2092,35 @@ pub fn report_to_wire(report: &FromHost) -> Body {
         WindowRoom, WindowShown,
     };
     match *report {
-        FromHost::Closed { task_id } => Body::WindowClosed(WindowClosed { task_id }),
+        FromHost::Closed { task_id } => Body::WindowClosed(WindowClosed { window_id: task_id }),
         FromHost::Resized {
             task_id,
             width,
             height,
         } => Body::WindowResized(WindowResized {
-            task_id,
+            window_id: task_id,
             width,
             height,
         }),
-        FromHost::Dpi { task_id, dpi } => Body::WindowDpi(WindowDpi { task_id, dpi }),
-        FromHost::Focus { task_id, focused } => Body::WindowFocus(WindowFocus { task_id, focused }),
+        FromHost::Dpi { task_id, dpi } => Body::WindowDpi(WindowDpi { window_id: task_id, dpi }),
+        FromHost::Focus { task_id, focused } => Body::WindowFocus(WindowFocus { window_id: task_id, focused }),
         FromHost::Dragging { task_id, dragging } => {
-            Body::WindowDragging(WindowDragging { task_id, dragging })
+            Body::WindowDragging(WindowDragging { window_id: task_id, dragging })
         }
-        FromHost::Shown { task_id, shown } => Body::WindowShown(WindowShown { task_id, shown }),
-        FromHost::Held { task_id, held } => Body::WindowHeld(WindowHeld { task_id, held }),
+        FromHost::Shown { task_id, shown } => Body::WindowShown(WindowShown { window_id: task_id, shown }),
+        FromHost::Held { task_id, held } => Body::WindowHeld(WindowHeld { window_id: task_id, held }),
         FromHost::Room {
             task_id,
             width,
             height,
         } => Body::WindowRoom(WindowRoom {
-            task_id,
+            window_id: task_id,
             width,
             height,
         }),
         FromHost::Placed { task_id, place } => {
             Body::WindowPlaced(dsx_protocol::window_host::types::WindowPlaced {
-                task_id,
+                window_id: task_id,
                 left: place.left,
                 top: place.top,
                 width: place.width,
@@ -2133,7 +2133,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
         }
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsx_protocol::window_host::types::WindowCaption {
-                task_id,
+                window_id: task_id,
                 height: band.height,
                 start_width: band.start_width,
                 end_width: band.end_width,
@@ -2150,7 +2150,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 MenuAction::Turn => WireAction::Turn,
             };
             Body::MenuChosen(MenuChosen {
-                task_id,
+                window_id: task_id,
                 action: action as i32,
             })
         }
@@ -2163,7 +2163,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 MediaButton::Next => WireButton::Next,
             };
             Body::MediaButtonPressed(MediaButtonPressed {
-                task_id,
+                window_id: task_id,
                 button: button as i32,
             })
         }
@@ -2172,7 +2172,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             since_vblank,
             period,
         } => Body::WindowPresented(dsx_protocol::window_host::types::WindowPresented {
-            task_id,
+            window_id: task_id,
             since_vblank_ns: i64::try_from(since_vblank.as_nanos()).unwrap_or(i64::MAX),
             period_ns: period.map_or(0, |p| i64::try_from(p.as_nanos()).unwrap_or(0)),
         }),
@@ -2190,7 +2190,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
                 KeysOutcome::NoWindow => (WireOutcome::NoWindow, PressedKeys::default()),
             };
             Body::WindowKeysAnswered(WindowKeysAnswered {
-                task_id,
+                window_id: task_id,
                 press_id,
                 outcome: kind as i32,
                 mapped: pressed.mapped,
@@ -2201,7 +2201,7 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             task_id,
             ref capture,
         } => Body::WindowFrameCaptured(dsx_protocol::window_host::types::WindowFrameCaptured {
-            task_id,
+            window_id: task_id,
             capture_id: capture.capture_id,
             png: capture.png.clone(),
             width: capture.width,
@@ -2218,35 +2218,35 @@ pub fn report_to_wire(report: &FromHost) -> Body {
 pub fn report_from_wire(body: &Body) -> Option<FromHost> {
     Some(match *body {
         Body::WindowClosed(ref closed) => FromHost::Closed {
-            task_id: closed.task_id,
+            task_id: closed.window_id,
         },
         Body::WindowResized(ref resized) => FromHost::Resized {
-            task_id: resized.task_id,
+            task_id: resized.window_id,
             width: resized.width,
             height: resized.height,
         },
         Body::WindowDpi(ref dpi) => FromHost::Dpi {
-            task_id: dpi.task_id,
+            task_id: dpi.window_id,
             dpi: dpi.dpi,
         },
         Body::WindowFocus(ref focus) => FromHost::Focus {
-            task_id: focus.task_id,
+            task_id: focus.window_id,
             focused: focus.focused,
         },
         Body::WindowDragging(ref dragging) => FromHost::Dragging {
-            task_id: dragging.task_id,
+            task_id: dragging.window_id,
             dragging: dragging.dragging,
         },
         Body::WindowShown(ref shown) => FromHost::Shown {
-            task_id: shown.task_id,
+            task_id: shown.window_id,
             shown: shown.shown,
         },
         Body::WindowHeld(ref held) => FromHost::Held {
-            task_id: held.task_id,
+            task_id: held.window_id,
             held: held.held,
         },
         Body::WindowPlaced(ref placed) => FromHost::Placed {
-            task_id: placed.task_id,
+            task_id: placed.window_id,
             place: WindowPlace {
                 left: placed.left,
                 top: placed.top,
@@ -2259,12 +2259,12 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
             },
         },
         Body::WindowRoom(ref room) => FromHost::Room {
-            task_id: room.task_id,
+            task_id: room.window_id,
             width: room.width,
             height: room.height,
         },
         Body::WindowCaption(ref caption) => FromHost::Caption {
-            task_id: caption.task_id,
+            task_id: caption.window_id,
             band: CaptionBand {
                 height: caption.height,
                 start_width: caption.start_width,
@@ -2275,7 +2275,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::MenuChosen(ref chosen) => {
             use dsx_protocol::window_host::types::MenuAction as WireAction;
             FromHost::MenuChosen {
-                task_id: chosen.task_id,
+                task_id: chosen.window_id,
                 // An item this build does not know is no choice at all.
                 action: match chosen.action() {
                     WireAction::NewWindow => MenuAction::NewWindow,
@@ -2290,7 +2290,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::MediaButtonPressed(ref pressed) => {
             use dsx_protocol::window_host::types::MediaButton as WireButton;
             FromHost::MediaButton {
-                task_id: pressed.task_id,
+                task_id: pressed.window_id,
                 // A button this build does not know is no press at all.
                 button: match pressed.button() {
                     WireButton::Previous => MediaButton::Previous,
@@ -2302,7 +2302,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
             }
         }
         Body::WindowFrameCaptured(ref captured) => FromHost::FrameCaptured {
-            task_id: captured.task_id,
+            task_id: captured.window_id,
             capture: crate::screenshot::FrameCapture {
                 capture_id: captured.capture_id,
                 png: captured.png.clone(),
@@ -2318,7 +2318,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::WindowKeysAnswered(ref answered) => {
             use dsx_protocol::window_host::types::KeysOutcome as WireOutcome;
             FromHost::KeysAnswered {
-                task_id: answered.task_id,
+                task_id: answered.window_id,
                 press_id: answered.press_id,
                 // An outcome this build does not know answers nothing.
                 outcome: match answered.outcome() {
@@ -2333,7 +2333,7 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
             }
         }
         Body::WindowPresented(ref presented) => FromHost::Presented {
-            task_id: presented.task_id,
+            task_id: presented.window_id,
             since_vblank: Duration::from_nanos(presented.since_vblank_ns.max(0) as u64),
             period: (presented.period_ns > 0)
                 .then(|| Duration::from_nanos(presented.period_ns as u64)),

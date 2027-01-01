@@ -25,9 +25,9 @@ object Messages {
             .setRight(task.bounds.right)
             .setBottom(task.bounds.bottom)
         val update = GuestWindowUpdated.newBuilder()
-            .setTaskId(task.taskId)
+            .setWindowId(task.taskId)
             .setBounds(bounds)
-            .setPackageName(task.packageName.orEmpty())
+            .setAppId(task.packageName.orEmpty())
             .setLabel(task.label)
             .setFocused(task.focused)
             .setDensityDpi(maxOf(0, task.densityDpi))
@@ -167,5 +167,5 @@ object Messages {
             .toByteArray()
 
     fun guestWindowRemoved(taskId: Int): ByteArray =
-        Envelope.newBuilder().setGuestWindowRemoved(GuestWindowRemoved.newBuilder().setTaskId(taskId)).build().toByteArray()
+        Envelope.newBuilder().setGuestWindowRemoved(GuestWindowRemoved.newBuilder().setWindowId(taskId)).build().toByteArray()
 }

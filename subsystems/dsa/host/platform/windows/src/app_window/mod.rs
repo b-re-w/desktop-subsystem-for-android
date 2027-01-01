@@ -215,7 +215,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
     run_host(HostRun {
         connector,
         attach: Attach {
-            package_name: package,
+            app_id: package,
             process_id,
             launch,
             shortcut_id: shortcut.unwrap_or_default(),

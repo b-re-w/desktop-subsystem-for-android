@@ -114,11 +114,11 @@ message Rect {
 // keeps only the latest. An app overlay window is reported with it too (`overlay`).
 message GuestWindowUpdated {
   // The guest's task ID, unique while the task lives.
-  int32 task_id = 1;
+  int32 window_id = 1;
   // Where the task's window is on the guest's freeform display.
   Rect bounds = 2;
   // The package of the task's root activity, for the window's icon and grouping.
-  string package_name = 3;
+  string app_id = 3;
   // The title the window shows.
   string label = 4;
   // Whether the task has input focus in the guest.
@@ -192,8 +192,8 @@ message GuestWindowUpdated {
   // kind of request says.
   FullScreenRequest fullscreen_request = 27;
   // Set when this is not an app task but an app overlay window (see OverlayWindow). The
-  // other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-  // of its surface on the guest's display, `package_name` the app that added it, `label` its
+  // other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+  // of its surface on the guest's display, `app_id` the app that added it, `label` its
   // window title, `density_dpi` the display's density, which the overlay is drawn at, and
   // `max_width` by `max_height` the display's size. The rest are left at their defaults.
   OverlayWindow overlay = 28;
@@ -241,7 +241,7 @@ message GuestWindowUpdated {
 // keeps its ID while it lives.
 //
 // The host sends an overlay's window PointerEvent, KeyEvent and the text input messages with
-// the overlay's ID as `task_id`, the positions relative to the top left corner of `bounds`.
+// the overlay's ID as `window_id`, the positions relative to the top left corner of `bounds`.
 // It never sends CloseGuestWindow, ResizeTask, SetTaskDensity, SetTaskCaption or SetTaskFullScreen
 // for one, and the agent ignores them: how an overlay moves, changes size and closes is its
 // app's. The one thing it asks of an overlay is a density (SetOverlayDensity), and only for an
@@ -271,8 +271,8 @@ message OverlayWindow {
   // For a dialog of the system (an app not responding, an app that keeps stopping): the task
   // of the app it is about. The host shows it in a window that task's window owns, modal to
   // that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-  // app with no task, which the host shows on its own. `package_name` is then that app's.
-  int32 owner_task_id = 5;
+  // app with no task, which the host shows on its own. `app_id` is then that app's.
+  int32 owner_window_id = 5;
   // Whether the window is a dialog of the system rather than an app's overlay, about an app or
   // about none. The type does not say it: an app built for Android 7.1 or older adds its
   // overlays with the same types. The host's window of a dialog of the system is an ordinary
@@ -317,13 +317,13 @@ enum TopBarAppearance {
 
 // Guest to host, from the agent: the task ended; the host closes its window.
 message GuestWindowRemoved {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // Guest to host, from the hwcomposer: the frames of the task now arrive on the graphics
 // stream as posts to `display_id`. Sent when the pairing begins or changes.
 message GuestWindowFrames {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 display_id = 2;
 }
 
@@ -333,12 +333,12 @@ message GuestWindowFrames {
 // settings page) would otherwise never draw into the new window. The host asks again, a
 // bounded number of times, while no frame arrives.
 message RequestGuestWindowFrame {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // Host to guest: the user closed the task's window; the agent ends the task.
 message CloseGuestWindow {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // What a pointer did.
@@ -375,7 +375,7 @@ enum PointerTool {
 // Host to guest: pointer input in a task's window. One message per event, sent as it
 // happens; the agent injects it into the task at once.
 message PointerEvent {
-  int32 task_id = 1;
+  int32 window_id = 1;
   PointerAction action = 2;
   PointerTool tool = 3;
   // Tells the fingers of one touch apart. Stays the same from DOWN to UP.
@@ -412,7 +412,7 @@ enum KeyAction {
 // keyboard focus. One message per event, sent as it happens; the agent injects it into the
 // task at once.
 message KeyEvent {
-  int32 task_id = 1;
+  int32 window_id = 1;
   KeyAction action = 2;
   // The guest's key code (android.view.KeyEvent.KEYCODE_*), which the host maps its own keys
   // to, so the guest passes it through unchanged.
@@ -437,7 +437,7 @@ message KeyEvent {
 // of the previous composition. An empty `text` removes the composition: the user deleted it
 // or the input method canceled it.
 message ImeComposition {
-  int32 task_id = 1;
+  int32 window_id = 1;
   string text = 2;
   // Where the cursor is in `text`, in UTF-16 code units from its start: 0 before the first
   // character, the length of `text` after the last.
@@ -448,7 +448,7 @@ message ImeComposition {
 // committed, or a character a key typed without one. The agent commits it to the focused
 // editor, in place of the composition if there is one, and the composition ends.
 message ImeCommit {
-  int32 task_id = 1;
+  int32 window_id = 1;
   string text = 2;
 }
 
@@ -457,7 +457,7 @@ message ImeCommit {
 // `before_length` UTF-16 code units before the cursor (or the selection) and `after_length`
 // after it. The agent deletes them in the editor, keeping any composition.
 message ImeDeleteSurrounding {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 before_length = 2;
   uint32 after_length = 3;
 }
@@ -467,7 +467,7 @@ message ImeDeleteSurrounding {
 // so the host can put its input method's windows (the candidate list, say) beside it. Sent
 // when the editor gains the focus and when its cursor moves.
 message ImeCursor {
-  int32 task_id = 1;
+  int32 window_id = 1;
   Rect cursor = 2;
 }
 
@@ -503,7 +503,7 @@ enum ImeInputKind {
 // editor's text, selection or composition change. Every offset is in UTF-16 code units from
 // the start of the editor's whole text.
 message ImeEditor {
-  int32 task_id = 1;
+  int32 window_id = 1;
   ImeInputKind kind = 2;
   // The editor's text around the selection, at most 4096 UTF-16 code units: what the agent
   // read before the selection, the selection, and what it read after it.
@@ -524,7 +524,7 @@ message ImeEditor {
 // cursor at `start` when they are equal. The agent sets the editor's selection; a composition
 // stays as it is.
 message ImeSetSelection {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 start = 2;
   uint32 end = 3;
 }
@@ -534,7 +534,7 @@ message ImeSetSelection {
 // text, as it does when it reconverts a word typed earlier. The next ImeComposition replaces
 // that text. Equal `start` and `end` end the composition and keep its text as typed.
 message ImeSetComposingRegion {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 start = 2;
   uint32 end = 3;
 }
@@ -554,7 +554,7 @@ message ImeSetComposingRegion {
 // releases the app's capture as Android does when its window loses the focus, so the app is told
 // (View.onPointerCaptureChange with false), and the user always gets the pointer back.
 message PointerCapture {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool captured = 2;
 }
 
@@ -565,7 +565,7 @@ message PointerCapture {
 // which the framework hands to the capturing view's onCapturedPointerEvent. It is dropped while
 // the task does not hold capture.
 message CapturedPointer {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // How far the mouse moved since the previous message, in the mouse's own counts, without the
   // host's pointer acceleration: positive `dx` is to the right, positive `dy` toward the user.
   float dx = 2;
@@ -1569,7 +1569,7 @@ enum WidgetPreviewSource {
 
 // An app's icon, for a gallery that groups the widgets by the app that offers them.
 message WidgetAppIcon {
-  string package_name = 1;
+  string app_id = 1;
   // A PNG image of at most 160 pixels on a side and 48 KiB.
   bytes icon_png = 2;
 }
@@ -1587,7 +1587,7 @@ message WidgetPreview {
 message WidgetProvider {
   // The provider's component, as `package/class` (ComponentName.flattenToString).
   string provider = 1;
-  string package_name = 2;
+  string app_id = 2;
   // The widget's name, as the app labels it.
   string label = 3;
   // The widget's preview, else the app's icon, as a PNG image of at most 160 pixels on a
@@ -1656,11 +1656,11 @@ message WidgetPointer {
 // connects, and a repeated `on` makes the agent send a full tree again.
 //
 // A watch with a `widget_id` (never 0) is for the window of that desktop widget instead, and
-// its `task_id` is 0: the agent reads the nodes of the widget's own views, which live in the
+// its `window_id` is 0: the agent reads the nodes of the widget's own views, which live in the
 // agent, and sends them as the widget's tree, in the pixels of the widget's image. Reading a
 // widget needs no accessibility service, and the agent reads it only while it is watched.
 message AccessibilityWatch {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool on = 2;
   int32 widget_id = 3;
 }
@@ -1798,7 +1798,7 @@ message AccessibilityNode {
 // Guest to host, from the agent: something a screen reader should say for a watched task: an
 // app's announcement or a toast it showed. Sent only while a screen reader listens.
 message AccessibilityAnnouncement {
-  int32 task_id = 1;
+  int32 window_id = 1;
   string text = 2;
   // Said at once, cutting what is being said, rather than after it.
   bool assertive = 3;
@@ -1813,7 +1813,7 @@ message AccessibilityAnnouncement {
 // a second at most, however fast the task's content changes, except while a screen reader
 // listens (AccessibilityListening), when a focus change goes at once.
 message AccessibilityTree {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 epoch = 2;
   bool full = 3;
   // The nodes that have no parent in the task (the root of each of its windows), in order.
@@ -1824,7 +1824,7 @@ message AccessibilityTree {
   uint32 focused_id = 7;
   // The node with the accessibility focus, or 0 for none.
   uint32 accessibility_focused_id = 8;
-  // Set (never 0) for the tree of a watched desktop widget, whose `task_id` is 0. Its bounds
+  // Set (never 0) for the tree of a watched desktop widget, whose `window_id` is 0. Its bounds
   // are in pixels of the widget's image: (0, 0) is its top left.
   int32 widget_id = 9;
 }
@@ -1833,7 +1833,7 @@ message AccessibilityTree {
 // client (an Invoke from a screen reader, say). The agent answers with
 // AccessibilityActionResult.
 message AccessibilityAction {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The epoch the node's ID belongs to. An action for an earlier epoch is refused, because
   // its ID may now name another node.
   uint32 epoch = 2;
@@ -1851,13 +1851,13 @@ message AccessibilityAction {
   // The place, for NODE_ACTION_SCROLL_TO_POSITION.
   int32 row = 10;
   int32 column = 11;
-  // Set (never 0) for a node of a watched desktop widget, whose `task_id` is 0.
+  // Set (never 0) for a node of a watched desktop widget, whose `window_id` is 0.
   int32 widget_id = 12;
 }
 
 // Guest to host, from the agent: what came of an AccessibilityAction.
 message AccessibilityActionResult {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 request_id = 2;
   // True when the node did it.
   bool done = 3;
@@ -1994,7 +1994,7 @@ message AppAudioStream {
   // The output, as its AudioOutputOpen names it on the audio port ("app 0", "primary").
   string stream = 1;
   // The app that plays on it. Empty for the shared output.
-  string package_name = 2;
+  string app_id = 2;
   // The app's name as a launcher shows it. Empty for the shared output.
   string app_label = 3;
   // The app's volume, from 0 (silent) to 1 (full): Android's media volume index over its
@@ -2009,11 +2009,11 @@ message AppAudio {
   repeated AppAudioStream streams = 1;
 }
 
-// Host to guest: the user set an app's volume or mute on the host. Empty `package_name` is the
+// Host to guest: the user set an app's volume or mute on the host. Empty `app_id` is the
 // shared output. The agent keeps it as the app's volume, and makes it Android's media volume
 // while that app is the one it stands for.
 message SetAppVolume {
-  string package_name = 1;
+  string app_id = 1;
   float volume = 2;
   bool muted = 3;
 }
@@ -2055,7 +2055,7 @@ message PrintJob {
   // The agent's number for the job, unique while the agent's connection lasts.
   uint32 job_id = 1;
   // The app that printed, and its name as the guest shows it; empty when unknown.
-  string package_name = 2;
+  string app_id = 2;
   string app_label = 3;
   // The document's name, as the app gave it.
   string document_name = 4;

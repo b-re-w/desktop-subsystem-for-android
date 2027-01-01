@@ -32,7 +32,7 @@ class InputTrace(
         }
         val utc = UTC.format(Instant.ofEpochMilli(wallMillis()))
         log.info(
-            "$TAG stage=agent.inject task=${event.taskId} action=${event.action} utc=$utc " +
+            "$TAG stage=agent.inject task=${event.windowId} action=${event.action} utc=$utc " +
                 "mono=${fmt(monoMillis(), 3)} queued=${fmt(queuedNanos / NANOS_PER_MILLI, 1)} " +
                 "inject=${fmt(injectNanos / NANOS_PER_MILLI, 1)}",
         )

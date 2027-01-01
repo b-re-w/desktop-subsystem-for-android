@@ -112,47 +112,28 @@ pub struct ListApps {
     pub refresh: bool,
 }
 /// Opens Android's own settings for an app (its permissions, storage and notifications) in a
-/// window of its own. An empty `package_name` opens Android's list of every installed app.
+/// window of its own. An empty `app_id` opens Android's list of every installed app.
 /// Answered with Done once Android has been asked.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OpenAppSettings {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// Which of Android's pages for the app. Ignored without a package.
     #[prost(enumeration = "AppSettingsPage", tag = "2")]
     pub page: i32,
-}
-/// Uninstalls an app the user installed in the caller's Android. Android must be running. The
-/// answer is UninstallResult.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct UninstallApp {
-    /// An Android package name, such as "com.example.notes".
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-}
-/// The answer to UninstallApp.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct UninstallResult {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "UninstallStatus", tag = "2")]
-    pub status: i32,
-    /// Android's own words, for the log and a bug report.
-    #[prost(string, tag = "3")]
-    pub message: ::prost::alloc::string::String,
 }
 /// The user closed a task's window: asks the caller's Android to end the task.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CloseGuestWindow {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Asks the caller's Android to start an app's launcher activity as a new task in its own
 /// window.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LaunchApp {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// Start another task of the app even when it has one, in a window of its own. Only for an
     /// app that supports several windows (AppInfo.multiple_windows).
     #[prost(bool, tag = "2")]
@@ -163,7 +144,7 @@ pub struct LaunchApp {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct StopApp {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
 }
 /// The user resized a task's window: asks the caller's Android to give the task the
 /// window's client size, in Android display pixels. `live` is true while the user is still
@@ -172,7 +153,7 @@ pub struct StopApp {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ResizeTask {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -191,7 +172,7 @@ pub struct ResizeTask {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskDensity {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub density_dpi: u32,
     #[prost(bool, tag = "3")]
@@ -244,7 +225,7 @@ pub struct LaunchPlacement {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskCaption {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub height: u32,
     #[prost(uint32, tag = "3")]
@@ -310,7 +291,7 @@ pub struct DensityCaption {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskFullScreen {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub in_window: bool,
 }
@@ -320,7 +301,7 @@ pub struct SetTaskFullScreen {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskReturnSize {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -333,7 +314,7 @@ pub struct SetTaskReturnSize {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTaskTurnSize {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -344,7 +325,7 @@ pub struct SetTaskTurnSize {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestGuestWindowFrame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Turns the connection into a stream of input for the caller's Android: after the answer
 /// (Done), the client sends only PointerEvent, KeyEvent, text input and pointer capture frames,
@@ -380,7 +361,7 @@ pub struct SetDisplayVsync {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTasksShown {
     #[prost(int32, repeated, tag = "1")]
-    pub task_ids: ::prost::alloc::vec::Vec<i32>,
+    pub window_ids: ::prost::alloc::vec::Vec<i32>,
 }
 /// Says which processes of the caller's guest the window manager's graphics renderer waits for
 /// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
@@ -531,43 +512,6 @@ pub struct OpenLink {
     #[prost(string, tag = "1")]
     pub url: ::prost::alloc::string::String,
 }
-/// Sends a file from the host to the caller's Android, which asks the user which app opens or
-/// takes it. The service answers at once: Done when it takes a file of this name and size, or
-/// an error. After Done the client sends the file's `size` bytes in FileChunk frames, which
-/// are not answered, and the service answers the same request id once more: Done once Android
-/// has the whole file and has asked the user, or an error. The connection then ends.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct OpenFile {
-    /// The file's name, without any folder.
-    #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    /// The file's length in bytes.
-    #[prost(uint64, tag = "2")]
-    pub size: u64,
-    #[prost(enumeration = "FileAction", tag = "3")]
-    pub action: i32,
-    /// The app to share the file with, as when the user drops the file on that app's window.
-    /// Empty to let the user pick.
-    #[prost(string, tag = "4")]
-    pub package: ::prost::alloc::string::String,
-}
-/// Asks where the host's programs open the caller's Android's whole file tree. The service
-/// starts the caller's Android when it is not running, and answers with GuestFilesLocation.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetGuestFiles {}
-/// The path every program of the caller opens their Android's files at, such as
-/// \\dsx\Android on Windows. It does not change.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GuestFilesLocation {
-    #[prost(string, tag = "1")]
-    pub location: ::prost::alloc::string::String,
-}
-/// Part of a file's content, on a connection that sends a file (OpenFile).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct FileChunk {
-    #[prost(bytes = "vec", tag = "1")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
-}
 /// One thing an app drags out of its window: a file or text. Only the file's name, never a
 /// path in Android, reaches the host.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -588,14 +532,14 @@ pub struct DragItem {
     #[prost(string, tag = "6")]
     pub text: ::prost::alloc::string::String,
 }
-/// The pointer left the window of task `task_id` with a button held, at (`x`, `y`) relative
+/// The pointer left the window of task `window_id` with a button held, at (`x`, `y`) relative
 /// to the task. If an app in the caller's Android is dragging something the host can take,
 /// Android ends its drag and the service answers DragOffer with what it carries, which the
 /// client then drags on the host; otherwise DragOffer with no items. Android must be running.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct DragOut {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(float, tag = "2")]
     pub x: f32,
     #[prost(float, tag = "3")]
@@ -643,72 +587,6 @@ pub struct EndDrag {
     pub drag_id: u32,
     #[prost(bool, tag = "2")]
     pub dropped: bool,
-}
-/// Turns the connection into the caller's clipboard: after the answer (Done), the client sends
-/// a ClipboardText each time the user's host clipboard gets new text, and the service sends a
-/// ClipboardText each time the caller's Android copies text, which the client puts on the host
-/// clipboard. Neither is answered. The service passes on nothing while the user has turned
-/// clipboard sharing off. The connection lasts across restarts of the Android: the service keeps
-/// the host's latest text and gives it to the Android when it is next ready.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchClipboard {}
-/// Asks for the program an app's window runs from (OpenedAppProgram). The window manager asks for
-/// each installed app, for its shortcuts, and before it opens a window of an app that has none.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct OpenAppProgram {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    /// A window opens now: the process it is to be a child of is wanted too, and stays while the
-    /// connection does.
-    #[prost(bool, tag = "2")]
-    pub for_window: bool,
-}
-/// The answer to OpenAppProgram.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct OpenedAppProgram {
-    /// The program's file. Empty when the app has none of its own: its window runs from the installed
-    /// window program.
-    #[prost(string, tag = "1")]
-    pub program: ::prost::alloc::string::String,
-    /// The process the window is to be a child of, by the host's number. It is there while the
-    /// connection is, and from then on while the app has a window or a process, unless somebody ends
-    /// it. 0 for none.
-    #[prost(uint64, tag = "2")]
-    pub parent: u64,
-    /// Why there is no program or no parent, for the log.
-    #[prost(string, tag = "3")]
-    pub why: ::prost::alloc::string::String,
-    /// Names the icon the program shows. The host's shell, which keeps icons by the program's file, is
-    /// told when it is another than before.
-    #[prost(string, tag = "4")]
-    pub icon: ::prost::alloc::string::String,
-}
-/// A window program that the user started says which app it is of, before it shows anything
-/// (JoinedApp). The window manager says it of one it started itself, on the connection that opened
-/// the app's program (OpenAppProgram).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct JoinApp {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    /// The window program's process: the caller's own, or the one it started.
-    #[prost(uint32, tag = "2")]
-    pub process_id: u32,
-}
-/// The answer to JoinApp.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct JoinedApp {
-    /// Whether the app's other processes are shown with that one. False when they run under another
-    /// process already: the caller starts itself again under that one (OpenAppProgram, for_window),
-    /// says so on the same connection, and ends.
-    #[prost(bool, tag = "1")]
-    pub together: bool,
-}
-/// Every shortcut of the user's to the app runs the program of its present name. The service then
-/// removes those of its earlier names (Done).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppShortcutsFollowed {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
 }
 /// Turns the connection into a shell in the caller's Android, for the host's terminal. The
 /// service starts the Android first when it is stopped, and wakes it when it is frozen. After
@@ -782,28 +660,6 @@ pub struct ShellInputTaken {
     #[prost(uint32, tag = "1")]
     pub count: u32,
 }
-/// Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ClipboardText {
-    #[prost(string, tag = "1")]
-    pub text: ::prost::alloc::string::String,
-}
-/// An image on a clipboard, as PNG, on a connection that carries the clipboard
-/// (WatchClipboard), in the same way as ClipboardText. The client sends one each time the user's
-/// host clipboard gets an image, and the service sends one each time the caller's Android copies
-/// an image. Neither sends a PNG longer than 12 MiB, so one always fits a frame.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ClipboardImage {
-    #[prost(bytes = "vec", tag = "1")]
-    pub png: ::prost::alloc::vec::Vec<u8>,
-}
-/// Turns the connection into a watch of the notifications of the caller's Android: after the
-/// answer (Done), the service sends a Notification each time an app posts one or changes one,
-/// and a NotificationRemoved when one is gone, including every one that was shown when the
-/// Android stops. The client sends nothing more on it. The watch lasts across restarts of the
-/// Android.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchNotifications {}
 /// Turns the connection into the location of the caller's Android: after the answer (Done),
 /// the service sends a LocationWanted at once and each time the Android starts or stops
 /// wanting locations. While one is wanted, the client runs the host's location service in the
@@ -927,20 +783,6 @@ pub struct SharedFolderState {
     #[prost(string, tag = "2")]
     pub state: ::prost::alloc::string::String,
 }
-/// Asks whether the settings app is to show the first setup, the recommended first choices, by
-/// itself now: this installation was a new one, not an update, and the caller has neither finished
-/// the first setup nor put it off. The service answers FirstSetup.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetFirstSetup {}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct FirstSetup {
-    #[prost(bool, tag = "1")]
-    pub due: bool,
-}
-/// Says that the caller finished the first setup or put it off, so it is not due any more. The
-/// service answers Done.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct FinishFirstSetup {}
 /// Turns the connection into a watch of what the service has the user told: it runs in no session
 /// of the user's, so a program that does shows it. After the answer (Done), the service sends a
 /// HostNotice for each there is and for each that comes, and a HostNoticeGone once one is not so
@@ -1074,124 +916,6 @@ pub struct BluetoothServiceFrame {
     #[prost(bytes = "vec", tag = "1")]
     pub control: ::prost::alloc::vec::Vec<u8>,
 }
-/// A notification of the caller's Android, on a connection that watches them
-/// (WatchNotifications). One with the key of an earlier one replaces it.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Notification {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub app_label: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub title: ::prost::alloc::string::String,
-    #[prost(string, tag = "5")]
-    pub text: ::prost::alloc::string::String,
-    /// A PNG image; empty for none.
-    #[prost(bytes = "vec", tag = "6")]
-    pub icon_png: ::prost::alloc::vec::Vec<u8>,
-    /// As Android numbers it: 1 minimum, 2 low, 3 default, 4 high.
-    #[prost(int32, tag = "7")]
-    pub importance: i32,
-    #[prost(bool, tag = "8")]
-    pub high_priority: bool,
-    /// Whether the user may dismiss it.
-    #[prost(bool, tag = "9")]
-    pub clearable: bool,
-    #[prost(int64, tag = "10")]
-    pub when_millis: i64,
-    /// Its action buttons, in the app's order, at most 5. The client shows each, with a field
-    /// for the reply beside one that takes a reply, and passes the one chosen with
-    /// ActOnNotification.
-    #[prost(message, repeated, tag = "11")]
-    pub buttons: ::prost::alloc::vec::Vec<NotificationButton>,
-    /// Its progress: `progress` of `progress_max`; none when `progress_max` is 0 and it is not
-    /// `progress_indeterminate`.
-    #[prost(int32, tag = "12")]
-    pub progress: i32,
-    #[prost(int32, tag = "13")]
-    pub progress_max: i32,
-    #[prost(bool, tag = "14")]
-    pub progress_indeterminate: bool,
-    /// The app's own icon, a PNG image; empty for none. `icon_png` is the notification's own.
-    #[prost(bytes = "vec", tag = "15")]
-    pub app_icon_png: ::prost::alloc::vec::Vec<u8>,
-    /// The line Android shows beside the app's name; empty for none.
-    #[prost(string, tag = "16")]
-    pub sub_text: ::prost::alloc::string::String,
-    /// A new version of it replaces the old one without a sound or a pop-up.
-    #[prost(bool, tag = "17")]
-    pub alert_once: bool,
-    /// The app's group of notifications and the group's title; empty for none.
-    #[prost(string, tag = "18")]
-    pub group: ::prost::alloc::string::String,
-    #[prost(string, tag = "19")]
-    pub group_title: ::prost::alloc::string::String,
-    /// A big picture, a JPEG image; empty for none.
-    #[prost(bytes = "vec", tag = "20")]
-    pub picture_jpeg: ::prost::alloc::vec::Vec<u8>,
-    /// Whether `icon_png` is a person's picture, shown round.
-    #[prost(bool, tag = "21")]
-    pub icon_is_person: bool,
-    /// Whether the app keeps it until its work ends.
-    #[prost(bool, tag = "22")]
-    pub ongoing: bool,
-    /// Whether Android's Do Not Disturb holds it back: no sound and no pop-up.
-    #[prost(bool, tag = "23")]
-    pub silenced: bool,
-    /// What it is about, as Android names it ("call", "alarm", "msg"); empty for none.
-    #[prost(string, tag = "24")]
-    pub category: ::prost::alloc::string::String,
-}
-/// One action button of a notification.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct NotificationButton {
-    #[prost(string, tag = "1")]
-    pub title: ::prost::alloc::string::String,
-    /// Whether it takes a reply the user writes or picks.
-    #[prost(bool, tag = "2")]
-    pub reply: bool,
-    /// The words the reply field shows while it is empty; empty for none.
-    #[prost(string, tag = "3")]
-    pub reply_label: ::prost::alloc::string::String,
-    /// The replies offered to pick from; empty for none.
-    #[prost(string, repeated, tag = "4")]
-    pub reply_choices: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// True when the reply must be one of `reply_choices`.
-    #[prost(bool, tag = "5")]
-    pub reply_choices_only: bool,
-    /// What it does, as Android numbers it: 0 none, 1 reply, 2 mark as read, 3 mark as unread,
-    /// 4 delete, 5 archive, 6 mute, 7 unmute, 8 thumbs up, 9 thumbs down, 10 call.
-    #[prost(int32, tag = "6")]
-    pub semantic_action: i32,
-}
-/// The notification with this key is gone, on a connection that watches them.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct NotificationRemoved {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-}
-/// Passes what the user did with a notification of the caller's Android to it. Answered with
-/// Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ActOnNotification {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-    #[prost(enumeration = "NotificationAction", tag = "2")]
-    pub action: i32,
-    /// For NOTIFICATION_ACTION_BUTTON: the button's place in Notification.buttons and its title,
-    /// which Android checks, so a notification whose app changed its buttons since runs the one
-    /// the user saw.
-    #[prost(uint32, tag = "3")]
-    pub button: u32,
-    #[prost(string, tag = "4")]
-    pub button_title: ::prost::alloc::string::String,
-    /// For NOTIFICATION_ACTION_BUTTON: what the user wrote or picked; empty for a button that
-    /// takes no reply. At most 4096 characters.
-    #[prost(string, tag = "5")]
-    pub reply_text: ::prost::alloc::string::String,
-}
 /// Turns the connection into a watch of the print jobs of the caller's Android: after the
 /// answer (Done), the service sends a PrintJobOffer each time an app starts printing, and the
 /// client opens its print dialog for it at once. The client asks for the job's document with
@@ -1218,7 +942,7 @@ pub struct PrintJobOffer {
     #[prost(uint32, tag = "1")]
     pub job_id: u32,
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub app_label: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
@@ -1420,156 +1144,6 @@ pub struct ReportGeocode {
     #[prost(string, tag = "4")]
     pub message: ::prost::alloc::string::String,
 }
-/// Turns the connection into a watch of what apps in the caller's Android share with the
-/// host ("Share on PC" in Android's share sheet): after the answer (Done), the service sends a
-/// ShareOffer for each share. Each share goes to one watcher only. The client reads its files
-/// with ReadDrag (the share's ID is the drag's), ends it with EndDrag, shows the host's share
-/// UI, and answers with ReportShare on another connection. It sends nothing on this one. The
-/// watch lasts across restarts of the Android.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchShares {}
-/// Content an app in the caller's Android shares with the host, on a connection that watches
-/// shares.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ShareOffer {
-    /// The drag ID its files are read with, unique among the Android's shares and drags.
-    #[prost(uint32, tag = "1")]
-    pub share_id: u32,
-    /// The subject or title the app gave; empty when none.
-    #[prost(string, tag = "2")]
-    pub title: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub app_label: ::prost::alloc::string::String,
-    #[prost(message, repeated, tag = "5")]
-    pub items: ::prost::alloc::vec::Vec<DragItem>,
-}
-/// Tells the caller's Android what became of one of its shares. Answered with Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ReportShare {
-    #[prost(uint32, tag = "1")]
-    pub share_id: u32,
-    #[prost(enumeration = "ShareOutcome", tag = "2")]
-    pub outcome: i32,
-    #[prost(string, tag = "3")]
-    pub message: ::prost::alloc::string::String,
-}
-/// An app in the caller's Android that runs a foreground service, so it keeps running with no
-/// window: music playback, a download, a VPN. One per package.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackgroundApp {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub app_label: ::prost::alloc::string::String,
-    /// The app's icon, a PNG image; empty for none.
-    #[prost(bytes = "vec", tag = "3")]
-    pub icon_png: ::prost::alloc::vec::Vec<u8>,
-    /// The title and text of the notification the service keeps shown.
-    #[prost(string, tag = "4")]
-    pub title: ::prost::alloc::string::String,
-    #[prost(string, tag = "5")]
-    pub text: ::prost::alloc::string::String,
-    /// The titles of that notification's actions, in its order ("Pause", "Next").
-    #[prost(string, repeated, tag = "6")]
-    pub actions: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
-/// An app's active media session in the caller's Android. One per package.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MediaSession {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub app_label: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub title: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub artist: ::prost::alloc::string::String,
-    #[prost(string, tag = "5")]
-    pub album: ::prost::alloc::string::String,
-    /// The album art, a PNG image; empty for none.
-    #[prost(bytes = "vec", tag = "6")]
-    pub art_png: ::prost::alloc::vec::Vec<u8>,
-    #[prost(enumeration = "MediaPlayback", tag = "7")]
-    pub playback: i32,
-    #[prost(bool, tag = "8")]
-    pub can_play: bool,
-    #[prost(bool, tag = "9")]
-    pub can_pause: bool,
-    #[prost(bool, tag = "10")]
-    pub can_next: bool,
-    #[prost(bool, tag = "11")]
-    pub can_previous: bool,
-}
-/// Asks for the apps that run in the background in the caller's Android and their media
-/// sessions. The answer is BackgroundApps; an Android that is not running has none.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListBackgroundApps {}
-/// The apps that run in the background, and the active media sessions.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct BackgroundApps {
-    #[prost(message, repeated, tag = "1")]
-    pub apps: ::prost::alloc::vec::Vec<BackgroundApp>,
-    #[prost(message, repeated, tag = "2")]
-    pub media: ::prost::alloc::vec::Vec<MediaSession>,
-}
-/// Watches the apps that run in the background. The answer is BackgroundApps, and the
-/// connection then carries a BackgroundAppEvent for each change. The client sends nothing
-/// more on it. When the Android stops, every app and session is removed. The watch lasts
-/// across restarts of the Android.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchBackgroundApps {}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackgroundAppRemoved {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MediaSessionRemoved {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-}
-/// A change to the apps that run in the background, on a connection that watches them.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackgroundAppEvent {
-    #[prost(oneof = "background_app_event::Body", tags = "1, 2, 3, 4")]
-    pub body: ::core::option::Option<background_app_event::Body>,
-}
-/// Nested message and enum types in `BackgroundAppEvent`.
-pub mod background_app_event {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
-    pub enum Body {
-        /// An app started to run in the background, or its notification changed.
-        #[prost(message, tag = "1")]
-        App(super::BackgroundApp),
-        #[prost(message, tag = "2")]
-        AppRemoved(super::BackgroundAppRemoved),
-        /// A session became active, or its metadata or playback changed.
-        #[prost(message, tag = "3")]
-        Media(super::MediaSession),
-        #[prost(message, tag = "4")]
-        MediaRemoved(super::MediaSessionRemoved),
-    }
-}
-/// Acts on an app of the caller's Android that runs in the background. Answered with Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ActOnBackgroundApp {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "BackgroundAppCommand", tag = "2")]
-    pub command: i32,
-    #[prost(int32, tag = "3")]
-    pub action: i32,
-}
-/// Runs a command on the package's media session, as a media key does. Answered with Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ControlMedia {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "MediaCommand", tag = "2")]
-    pub command: i32,
-}
 /// One output of the caller's Android's sound, and the app it plays. Android sends every
 /// output at full scale; the host plays it at `volume`, under the app's name and icon.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1579,7 +1153,7 @@ pub struct AppAudioStream {
     pub stream: ::prost::alloc::string::String,
     /// Empty for the shared output, which every sound of an app without its own plays on.
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub app_label: ::prost::alloc::string::String,
     /// From 0 (silent) to 1 (full).
@@ -1606,11 +1180,11 @@ pub struct AppAudio {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchAppAudio {}
 /// The user set an app's volume or mute in the host's volume mixer: it becomes the volume
-/// Android gives the app. Empty `package_name` is the shared output. Answered with Done.
+/// Android gives the app. Empty `app_id` is the shared output. Answered with Done.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SetAppVolume {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// From 0 to 1.
     #[prost(float, tag = "2")]
     pub volume: f32,
@@ -1632,7 +1206,7 @@ pub struct ListWidgetProviders {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WidgetAppIcon {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(bytes = "vec", tag = "2")]
     pub icon_png: ::prost::alloc::vec::Vec<u8>,
 }
@@ -1668,7 +1242,7 @@ pub struct WidgetProvider {
     #[prost(string, tag = "1")]
     pub provider: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub label: ::prost::alloc::string::String,
     /// A PNG image of at most 160 pixels on a side; empty for none.
@@ -1873,104 +1447,11 @@ pub struct WidgetPointer {
     #[prost(float, tag = "5")]
     pub y: f32,
 }
-/// One file of an install made of several: an APK of an app that comes as a base APK and
-/// split APKs, or an expansion (OBB) file of that app.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallPart {
-    /// The file's name, without any folder. An APK's ends in ".apk", an expansion file's in ".obb".
-    #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    /// The file's length in bytes.
-    #[prost(uint64, tag = "2")]
-    pub size: u64,
-    /// True for an expansion file, which Android gets in the app's folder under Android/obb/ once
-    /// the app is installed.
-    #[prost(bool, tag = "3")]
-    pub obb: bool,
-}
-/// Installs an APK, or an app made of several APKs, in the caller's Android. The service answers
-/// at once: Done when it takes an install of this name, size and parts, or an error. After Done
-/// the client sends the `size` bytes in ApkChunk frames, which are not answered, and the service
-/// answers the same request id once more: InstallResult once Android has installed the app or
-/// refused it, or an error when the files did not reach Android. The connection then ends. A
-/// second install waits for the first.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct InstallApk {
-    /// The file's name, without any folder. With no parts it ends in ".apk"; with parts it is the
-    /// name of the bundle the parts come from, such as "notes.xapk".
-    #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    /// The APK's length in bytes, or with parts the sum of their sizes.
-    #[prost(uint64, tag = "2")]
-    pub size: u64,
-    /// The native libraries the APK holds, by ABI, as the client read them from the file's
-    /// `lib/` folder. The service chooses the ABI the app is installed for from them: arm64-v8a
-    /// when translation is on and the x86_64 libraries leave out some of the arm64 ones,
-    /// otherwise what Android chooses. Empty for an APK without native code.
-    #[prost(message, repeated, tag = "3")]
-    pub native_libraries: ::prost::alloc::vec::Vec<NativeLibraries>,
-    /// Empty for one APK. Otherwise the files of the install, in the order their bytes follow one
-    /// another in the ApkChunk frames: the APKs first, then any expansion files. The native
-    /// libraries are then those of the APKs among them, together.
-    #[prost(message, repeated, tag = "4")]
-    pub parts: ::prost::alloc::vec::Vec<InstallPart>,
-}
-/// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
-/// and its splits together.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct NativeLibraries {
-    /// Such as "x86_64" or "arm64-v8a".
-    #[prost(string, tag = "1")]
-    pub abi: ::prost::alloc::string::String,
-    /// The library file names, such as "libmain.so", in name order, each once.
-    #[prost(string, repeated, tag = "2")]
-    pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
-/// Part of an APK's content, on a connection that installs one (InstallApk).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ApkChunk {
-    #[prost(bytes = "vec", tag = "1")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
-}
-/// The second answer to InstallApk: how the install ended.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallResult {
-    #[prost(enumeration = "InstallStatus", tag = "1")]
-    pub status: i32,
-    /// The package that was installed, or that the APK is, when Android says.
-    #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
-    /// Android's own words on what happened; empty when it gave none.
-    #[prost(string, tag = "3")]
-    pub message: ::prost::alloc::string::String,
-}
-/// Asks whether a package is installed in the caller's Android, and at which version and with
-/// which signing certificates. Android must be running; the answer is PackageState.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetPackage {
-    /// An Android package name, such as "com.example.notes".
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-}
-/// The answer to GetPackage.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PackageState {
-    /// False when the package is not installed; the fields below are then empty.
-    #[prost(bool, tag = "1")]
-    pub installed: bool,
-    #[prost(int64, tag = "2")]
-    pub version_code: i64,
-    #[prost(string, tag = "3")]
-    pub version_name: ::prost::alloc::string::String,
-    /// The SHA-256 digest of each certificate the installed package is signed with.
-    #[prost(bytes = "vec", repeated, tag = "4")]
-    pub signer_sha256: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
-}
 /// Pointer input in a task's window, sent on a connection that streams input.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct PointerEvent {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "PointerAction", tag = "2")]
     pub action: i32,
     #[prost(enumeration = "PointerTool", tag = "3")]
@@ -2008,7 +1489,7 @@ pub struct PointerEvent {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct KeyEvent {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "KeyAction", tag = "2")]
     pub action: i32,
     /// Android's key code (android.view.KeyEvent.KEYCODE_*).
@@ -2034,7 +1515,7 @@ pub struct KeyEvent {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeComposition {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub text: ::prost::alloc::string::String,
     /// Where the cursor is in `text`, in UTF-16 code units from its start.
@@ -2047,7 +1528,7 @@ pub struct ImeComposition {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeCommit {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub text: ::prost::alloc::string::String,
 }
@@ -2057,7 +1538,7 @@ pub struct ImeCommit {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeDeleteSurrounding {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub before_length: u32,
     #[prost(uint32, tag = "3")]
@@ -2068,7 +1549,7 @@ pub struct ImeDeleteSurrounding {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeCursor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(message, optional, tag = "2")]
     pub cursor: ::core::option::Option<Rect>,
 }
@@ -2079,7 +1560,7 @@ pub struct ImeCursor {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeEditor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "ImeInputKind", tag = "2")]
     pub kind: i32,
     #[prost(string, tag = "3")]
@@ -2101,7 +1582,7 @@ pub struct ImeEditor {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeSetSelection {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub start: u32,
     #[prost(uint32, tag = "3")]
@@ -2113,7 +1594,7 @@ pub struct ImeSetSelection {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeSetComposingRegion {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub start: u32,
     #[prost(uint32, tag = "3")]
@@ -2126,7 +1607,7 @@ pub struct ImeSetComposingRegion {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PointerCapture {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub captured: bool,
 }
@@ -2138,7 +1619,7 @@ pub struct PointerCapture {
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct CapturedPointer {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(float, tag = "2")]
     pub dx: f32,
     #[prost(float, tag = "3")]
@@ -2169,13 +1650,13 @@ pub struct Rect {
 pub struct Task {
     /// Android's task ID, unique while the task lives.
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// Where the task is on Android's display.
     #[prost(message, optional, tag = "2")]
     pub bounds: ::core::option::Option<Rect>,
     /// The package of the task's root activity.
     #[prost(string, tag = "3")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// The title the task's window shows.
     #[prost(string, tag = "4")]
     pub label: ::prost::alloc::string::String,
@@ -2242,9 +1723,9 @@ pub struct Task {
     /// Which kind of full screen the task's app asks for, if any.
     #[prost(enumeration = "FullScreenRequest", tag = "27")]
     pub fullscreen_request: i32,
-    /// Set when this is not an app task but an app overlay window (see OverlayWindow): `task_id`
+    /// Set when this is not an app task but an app overlay window (see OverlayWindow): `window_id`
     /// is then the overlay's ID, `bounds` the frame of its surface on Android's display,
-    /// `package_name` the app that added it, `density_dpi` the display's density and `max_width`
+    /// `app_id` the app that added it, `density_dpi` the display's density and `max_width`
     /// by `max_height` the display's size.
     #[prost(message, optional, tag = "28")]
     pub overlay: ::core::option::Option<OverlayWindow>,
@@ -2294,7 +1775,7 @@ pub struct OverlayWindow {
     /// For a dialog of the system about one app's task (an app not responding): that task, whose
     /// window owns the overlay's window, which is modal to it. 0 for any other.
     #[prost(int32, tag = "5")]
-    pub owner_task_id: i32,
+    pub owner_window_id: i32,
     /// Whether the window is a dialog of the system rather than an app's overlay. Its window is an
     /// ordinary one that others may cover, not one that stays above them.
     #[prost(bool, tag = "6")]
@@ -2304,88 +1785,15 @@ pub struct OverlayWindow {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestWindowRemoved {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// The frames of the task now arrive on the graphics stream as posts to `display_id`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestWindowFrames {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub display_id: u32,
-}
-/// The name and launcher icon of an app the caller's Android has a task of. Sent before the
-/// app's first task, and again before the next one once the app has had no task. In the list
-/// of installed apps it also carries the app's version, dates and sizes; for a task they are
-/// left empty.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AppInfo {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    /// The app's own name, as a launcher shows it.
-    #[prost(string, tag = "2")]
-    pub label: ::prost::alloc::string::String,
-    /// The app's launcher icon, as a square PNG image of at most 256 pixels on a side. Empty
-    /// when Android gave none.
-    #[prost(bytes = "vec", tag = "3")]
-    pub icon_png: ::prost::alloc::vec::Vec<u8>,
-    /// The installed version, as the package manager reports it.
-    #[prost(string, tag = "4")]
-    pub version_name: ::prost::alloc::string::String,
-    #[prost(int64, tag = "5")]
-    pub version_code: i64,
-    /// When the app was first installed and last updated, in milliseconds since the Unix epoch.
-    #[prost(uint64, tag = "6")]
-    pub first_install_time_ms: u64,
-    #[prost(uint64, tag = "7")]
-    pub last_update_time_ms: u64,
-    /// True for an app that is part of the Android image, which cannot be uninstalled.
-    #[prost(bool, tag = "8")]
-    pub system_app: bool,
-    /// The storage the app takes, in bytes: its code, its data and its cache. Zero when the
-    /// agent could not read them.
-    #[prost(uint64, tag = "9")]
-    pub app_bytes: u64,
-    #[prost(uint64, tag = "10")]
-    pub data_bytes: u64,
-    #[prost(uint64, tag = "11")]
-    pub cache_bytes: u64,
-    /// The ABI the app's native code runs as, such as "x86_64" or "arm64-v8a". Empty for an app
-    /// without native code.
-    #[prost(string, tag = "12")]
-    pub primary_abi: ::prost::alloc::string::String,
-    /// The native libraries the app's APKs on the device hold, base and splits together, by
-    /// ABI. Empty for an app without native code.
-    #[prost(message, repeated, tag = "13")]
-    pub native_libraries: ::prost::alloc::vec::Vec<NativeLibraries>,
-    /// The icon a window's title bar shows: an adaptive icon's foreground layer alone, as a
-    /// square PNG image. Empty for an app whose icon is not adaptive, which shows `icon_png`.
-    #[prost(bytes = "vec", tag = "14")]
-    pub caption_icon_png: ::prost::alloc::vec::Vec<u8>,
-    /// Whether the app supports several windows at once, so its windows offer New window.
-    #[prost(bool, tag = "15")]
-    pub multiple_windows: bool,
-    /// How far the app may elevate to root: "off" (the default, su does not exist
-    /// for it), "ask" (each su call waits for the host's administrator approval) or "remember"
-    /// (approved without asking, within the grace). "unavailable" when root elevation is off for
-    /// the whole computer, so the level cannot be set. Set it with SetAppRoot.
-    #[prost(string, tag = "16")]
-    pub root: ::prost::alloc::string::String,
-    /// The app's launcher shortcuts, in the list of installed apps: the static and dynamic ones
-    /// in rank order, then the pinned ones. Empty for a task's app.
-    #[prost(message, repeated, tag = "17")]
-    pub shortcuts: ::prost::alloc::vec::Vec<AppShortcut>,
-    /// The user ID the app shares with other apps (its manifest's `android:sharedUserId`), in
-    /// the list of installed apps. Apps with the same value run under one Android uid and are
-    /// one group for root elevation: their level and grace apply to all of them, and a settings
-    /// app shows them together. Empty for an app with a user ID of its own, and for a task's app.
-    #[prost(string, tag = "18")]
-    pub shared_user_id: ::prost::alloc::string::String,
-    /// Whether the app says it is a game (ApplicationInfo.category CATEGORY_GAME, or the older
-    /// android:isGame), in the list of installed apps. A settings app lists games first. False
-    /// for a task's app.
-    #[prost(bool, tag = "19")]
-    pub game: bool,
 }
 /// One of an app's launcher shortcuts in Android: a static one from its manifest, a dynamic
 /// one it published, or one pinned at its request. The host's jump list (Dock menu, desktop
@@ -2419,7 +1827,7 @@ pub struct AppShortcut {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LaunchShortcut {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub shortcut_id: ::prost::alloc::string::String,
 }
@@ -2431,7 +1839,7 @@ pub struct PinShortcutRequest {
     #[prost(uint32, tag = "1")]
     pub request_id: u32,
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub app_label: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "4")]
@@ -2444,344 +1852,6 @@ pub struct AnswerPinShortcut {
     pub request_id: u32,
     #[prost(bool, tag = "2")]
     pub accepted: bool,
-}
-/// Installs an app of the caller's Android again from the APKs it has there, with its native
-/// code for arm64-v8a (`on`, run through the ARM translator) or for x86_64. Android must be
-/// running, with translation on to turn it on. The app keeps its data; when Android cannot
-/// keep it, the answer is RUN_AS_ARM_STATUS_DATA_WOULD_BE_ERASED and nothing changes, unless
-/// `erase_data` is set, which reinstalls the app and erases its data. The answer is
-/// RunAsArmResult.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetRunAsArm {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(bool, tag = "2")]
-    pub on: bool,
-    #[prost(bool, tag = "3")]
-    pub erase_data: bool,
-}
-/// The answer to SetRunAsArm.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RunAsArmResult {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "RunAsArmStatus", tag = "2")]
-    pub status: i32,
-    /// Android's own words, for the log and a bug report.
-    #[prost(string, tag = "3")]
-    pub message: ::prost::alloc::string::String,
-    /// Whether the app's native code runs as arm64-v8a now.
-    #[prost(bool, tag = "4")]
-    pub on: bool,
-}
-/// Sets how far one app may elevate to root. `level` is "off", "ask" or
-/// "remember". Moving an app to "remember" needs the host's administrator approval, as turning
-/// the whole feature on does; the service refuses a caller who is not an administrator with
-/// ERROR_CODE_NOT_PERMITTED. A change clears that app's grace. The answer is AppRootResult.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetAppRoot {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub level: ::prost::alloc::string::String,
-}
-/// Sets how one account's root requests are approved: "admin" (the default: the host's
-/// administrator approval, and a check that the account's owner is present only when another
-/// account gave that approval) or "owner" (only the check that the account's owner is present).
-/// Switching an account to "owner" takes one administrator approval: a caller that is an
-/// administrator gives it by asking, and a caller that is not one is asked for it in its own
-/// session, through the prompt su calls use. Switching to "admin" needs no approval. `account`
-/// names the account whose mode is set, as the service names accounts (the caller's own when
-/// empty); only an administrator may name another account. The answer is Done, or
-/// ERROR_CODE_NOT_ALLOWED when the approval was not given or the caller may not name the
-/// account, or ERROR_CODE_INVALID_SETTING for a mode that is neither.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetRootApproval {
-    #[prost(string, tag = "1")]
-    pub mode: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub account: ::prost::alloc::string::String,
-}
-/// Sets the computer's install policy: the mode ("open", "no-sideload" or "allowlist") and the
-/// whole allowlist (entries as Settings.install_allowlist writes them). Tightening (a more
-/// restricted mode, fewer entries) needs no approval. Loosening (a freer mode, or an entry the
-/// allowlist does not have) needs the approval of one of the computer's administrators: an
-/// administrator caller gives it by asking, and a caller that is not one is asked for it in
-/// its own session, as root elevation asks. A part the organization's policy decides cannot be
-/// changed. The service answers Done, or an error that says why not (NOT_ALLOWED for a refused
-/// approval or a managed part, INVALID_SETTING for a value that does not read).
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetInstallPolicy {
-    #[prost(string, tag = "1")]
-    pub mode: ::prost::alloc::string::String,
-    #[prost(string, repeated, tag = "2")]
-    pub allowlist: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
-/// The answer to SetAppRoot.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct AppRootResult {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "AppRootStatus", tag = "2")]
-    pub status: i32,
-    /// The app's level as it stands now: "off", "ask" or "remember".
-    #[prost(string, tag = "3")]
-    pub level: ::prost::alloc::string::String,
-    /// Words a person can act on, for the log and the settings app.
-    #[prost(string, tag = "4")]
-    pub message: ::prost::alloc::string::String,
-}
-/// The apps installed in the caller's Android that a launcher lists. The list is kept while
-/// the Android is stopped, because its apps stay installed.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct InstalledApps {
-    /// False until the caller's Android has said which apps it has since the service started.
-    /// The list is then empty and says nothing about which apps are installed.
-    #[prost(bool, tag = "1")]
-    pub known: bool,
-    /// In package order.
-    #[prost(message, repeated, tag = "2")]
-    pub apps: ::prost::alloc::vec::Vec<AppInfo>,
-}
-/// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12")]
-    pub body: ::core::option::Option<task_event::Body>,
-}
-/// Nested message and enum types in `TaskEvent`.
-pub mod task_event {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Body {
-        #[prost(message, tag = "1")]
-        Updated(super::Task),
-        #[prost(message, tag = "2")]
-        Removed(super::GuestWindowRemoved),
-        #[prost(message, tag = "3")]
-        Frames(super::GuestWindowFrames),
-        #[prost(message, tag = "4")]
-        App(super::AppInfo),
-        #[prost(message, tag = "5")]
-        ImeCursor(super::ImeCursor),
-        /// The editor focused in the task changed, as the input method reads it.
-        #[prost(message, tag = "7")]
-        ImeEditor(super::ImeEditor),
-        /// The apps installed in the caller's Android changed: the whole list, as it is now.
-        #[prost(message, tag = "6")]
-        Installed(super::InstalledApps),
-        /// An app asks for one of its shortcuts on the desktop. It is passed on as it comes and is
-        /// not part of the tasks a late watcher starts from.
-        #[prost(message, tag = "8")]
-        PinShortcut(super::PinShortcutRequest),
-        /// Whether a view of the task's app holds pointer capture now.
-        #[prost(message, tag = "9")]
-        PointerCapture(super::PointerCapture),
-        /// Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
-        /// and is not part of the tasks a late watcher starts from.
-        #[prost(message, tag = "10")]
-        WindowKeys(super::WindowKeys),
-        /// An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
-        /// not part of the tasks a late watcher starts from.
-        #[prost(message, tag = "11")]
-        AppLaunched(super::AppLaunched),
-        /// Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
-        /// comes and is not part of the tasks a late watcher starts from.
-        #[prost(message, tag = "12")]
-        CaptureFrame(super::CaptureFrame),
-    }
-}
-/// The answer to ListTasks and WatchTasks: the tasks there are now.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Tasks {
-    /// In task ID order.
-    #[prost(message, repeated, tag = "1")]
-    pub tasks: ::prost::alloc::vec::Vec<Task>,
-    /// The display of each task whose frames have been placed, in task ID order. A task may
-    /// appear here before it appears in `tasks`.
-    #[prost(message, repeated, tag = "2")]
-    pub frames: ::prost::alloc::vec::Vec<GuestWindowFrames>,
-    /// The name and icon of each app that has a task, in package order.
-    #[prost(message, repeated, tag = "3")]
-    pub apps: ::prost::alloc::vec::Vec<AppInfo>,
-    /// The apps installed in the caller's Android. Unset until it has said which apps it has.
-    #[prost(message, optional, tag = "4")]
-    pub installed: ::core::option::Option<InstalledApps>,
-}
-/// Asks how much memory the caller's Android takes: inside the guest, as it last reported,
-/// and on the host, the processes that run it. Unless `last_report`, the service first asks
-/// the guest for a new report and waits a moment for it; with `last_report` it answers with
-/// the guest's last report as it is, as a client that follows WatchMemory does.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetMemory {
-    #[prost(bool, tag = "1")]
-    pub last_report: bool,
-}
-/// Asks for word of every change to what GetMemory answers that the service hears of, so a
-/// client that shows it live reads it then and not on a timer. The service answers Done, then
-/// sends a MemoryChanged each time the guest reports its memory, the VM's memory grows or is
-/// given back to the host, the caller's Android changes state (Doze among them), or one of
-/// its app windows opens or closes; it sends nothing while none of that happens. What no
-/// event tells (the host processes' working sets) the client reads at the rate it shows them.
-/// From the answer on, the connection carries only these frames from the service; a client
-/// that sends anything more on it is disconnected.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchMemory {}
-/// Something GetMemory answers changed, on a WatchMemory connection: the client reads it
-/// again, with `last_report`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MemoryChanged {}
-/// One Android process's share of the guest's memory.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GuestProcessMemory {
-    #[prost(int32, tag = "1")]
-    pub pid: i32,
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// Its proportional set size in KiB: its private pages plus its share of shared pages.
-    #[prost(uint64, tag = "3")]
-    pub pss_kb: u64,
-    /// How much of it is swapped out to compressed memory, proportionally, in KiB, at the size
-    /// before compression; it is counted in pss_kb.
-    #[prost(uint64, tag = "4")]
-    pub swap_pss_kb: u64,
-    /// The process belongs to Google Play services (the Google apps the user installed).
-    #[prost(bool, tag = "5")]
-    pub google_play: bool,
-    /// How much of pss_kb is files on a disk the guest maps in place (the system disk), in KiB:
-    /// the host's file cache, not memory the VM holds. 0 when the guest could not say.
-    #[prost(uint64, tag = "6")]
-    pub dax_pss_kb: u64,
-}
-/// How Android uses the guest's memory, as it last reported it. Sizes in KiB; 0 when Android
-/// could not read the value.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GuestMemory {
-    #[prost(uint64, tag = "1")]
-    pub mem_total_kb: u64,
-    #[prost(uint64, tag = "2")]
-    pub mem_free_kb: u64,
-    #[prost(uint64, tag = "3")]
-    pub mem_available_kb: u64,
-    #[prost(uint64, tag = "4")]
-    pub buffers_kb: u64,
-    #[prost(uint64, tag = "5")]
-    pub cached_kb: u64,
-    #[prost(uint64, tag = "6")]
-    pub anon_pages_kb: u64,
-    #[prost(uint64, tag = "7")]
-    pub shmem_kb: u64,
-    #[prost(uint64, tag = "8")]
-    pub slab_reclaimable_kb: u64,
-    #[prost(uint64, tag = "9")]
-    pub swap_total_kb: u64,
-    #[prost(uint64, tag = "10")]
-    pub swap_free_kb: u64,
-    #[prost(uint64, tag = "11")]
-    pub zram_original_kb: u64,
-    #[prost(uint64, tag = "12")]
-    pub zram_used_kb: u64,
-    /// The proportional set size of the apps and the system server together; native daemons
-    /// are not counted.
-    #[prost(uint64, tag = "13")]
-    pub total_pss_kb: u64,
-    /// Largest first, at most 10.
-    #[prost(message, repeated, tag = "14")]
-    pub top_processes: ::prost::alloc::vec::Vec<GuestProcessMemory>,
-    /// How long ago Android sent this report, in seconds.
-    #[prost(uint64, tag = "15")]
-    pub age_seconds: u64,
-    /// What the guest's kernel itself holds, and the memory it was given, as the control
-    /// channel's GuestMemory says.
-    #[prost(uint64, tag = "16")]
-    pub slab_unreclaimable_kb: u64,
-    #[prost(uint64, tag = "17")]
-    pub kernel_stack_kb: u64,
-    #[prost(uint64, tag = "18")]
-    pub page_tables_kb: u64,
-    #[prost(uint64, tag = "19")]
-    pub vmalloc_used_kb: u64,
-    #[prost(uint64, tag = "20")]
-    pub percpu_kb: u64,
-    #[prost(uint64, tag = "21")]
-    pub cma_total_kb: u64,
-    #[prost(uint64, tag = "22")]
-    pub hugetlb_kb: u64,
-    #[prost(uint64, tag = "23")]
-    pub mem_online_kb: u64,
-    /// How much of total_pss_kb is swapped out to zram, at the size before compression.
-    #[prost(uint64, tag = "24")]
-    pub swap_pss_kb: u64,
-    /// Every process of Google Play services: how many, their proportional set size, and how
-    /// much of it is swapped out to zram at the size before compression.
-    #[prost(uint32, tag = "25")]
-    pub google_play_processes: u32,
-    #[prost(uint64, tag = "26")]
-    pub google_play_pss_kb: u64,
-    #[prost(uint64, tag = "27")]
-    pub google_play_swap_pss_kb: u64,
-    /// Free page reporting, as the control channel's GuestMemory says: the free memory the host
-    /// has taken back now, the memory reported since boot, and the reported free memory the
-    /// host took back in again with a neighbour since boot. All 0 when the guest could not read
-    /// them.
-    #[prost(uint64, tag = "28")]
-    pub free_reported_kb: u64,
-    #[prost(uint64, tag = "29")]
-    pub reported_total_kb: u64,
-    #[prost(uint64, tag = "30")]
-    pub refaulted_total_kb: u64,
-    /// How fast memory went back to the host between the report before this one and this one,
-    /// in KiB a minute, when reported_rate_known is set: the growth of reported_total_kb over
-    /// the time between the two.
-    #[prost(uint64, tag = "31")]
-    pub reported_kb_per_minute: u64,
-    #[prost(bool, tag = "32")]
-    pub reported_rate_known: bool,
-    /// Memory hot-added while the guest ran that the host has since taken back, in KiB: the
-    /// guest's online memory blocks beyond the VM's size. 0 when none, or from a service that
-    /// does not count it.
-    #[prost(uint64, tag = "33")]
-    pub ballooned_kb: u64,
-    /// The swap cache, and the page structures the guest's kernel made after boot (persistent
-    /// memory and hot-added memory) and at boot, in KiB, as the control channel's GuestMemory
-    /// says. 0 from a guest or a service that does not count them.
-    #[prost(uint64, tag = "34")]
-    pub swap_cached_kb: u64,
-    #[prost(uint64, tag = "35")]
-    pub memmap_kb: u64,
-    #[prost(uint64, tag = "36")]
-    pub memmap_boot_kb: u64,
-}
-/// One host process that runs the caller's Android: its kernel, one of Android's processes, the
-/// window manager, the graphics renderer, an app window, the settings app, the service.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct HostProcessMemory {
-    /// What it is: "kernel", "android process", "window manager", "graphics renderer",
-    /// "app window", "settings app" or "service".
-    #[prost(string, tag = "1")]
-    pub role: ::prost::alloc::string::String,
-    #[prost(uint32, tag = "2")]
-    pub pid: u32,
-    /// The memory of it resident in RAM now, in KiB, with the pages it shares: they are in the
-    /// working set of every process that has them, so these do not add up.
-    #[prost(uint64, tag = "3")]
-    pub working_set_kb: u64,
-    /// The memory committed to it alone, in KiB.
-    #[prost(uint64, tag = "4")]
-    pub private_kb: u64,
-    /// Of working_set_kb, the pages no other process shares, in KiB, when
-    /// private_working_set_known is set: the figure Task Manager's Memory column shows.
-    #[prost(uint64, tag = "6")]
-    pub private_working_set_kb: u64,
-    #[prost(bool, tag = "7")]
-    pub private_working_set_known: bool,
-    /// Of private_kb, in KiB, when elsewhere_known is set: what the host packed or wrote to its disk, and
-    /// what is in RAM and no process holds. The rest that is not in private_working_set_kb was never touched.
-    #[prost(uint64, tag = "9")]
-    pub moved_kb: u64,
-    #[prost(uint64, tag = "10")]
-    pub unheld_kb: u64,
-    #[prost(bool, tag = "11")]
-    pub elsewhere_known: bool,
 }
 /// The kernel's process asks which program the guest's processes known by a name run from
 /// (GuestProgram). It asks as the first of them starts, and again for the next one once it said
@@ -2895,186 +1965,9 @@ pub struct KernelMemory {
     #[prost(message, repeated, tag = "4")]
     pub processes: ::prost::alloc::vec::Vec<GuestProcess>,
 }
-/// One thing that holds memory.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct MemoryRow {
-    /// Which description it has: a word a client has a text for ("system_server", "renderer").
-    /// Empty when nobody described it: `name` is then all there is to say.
-    #[prost(string, tag = "1")]
-    pub about: ::prost::alloc::string::String,
-    /// An app's own name, or a process's name in Android. Empty where `about` says all.
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    /// The app's package, whose icon the list of installed apps has. Empty for no app.
-    #[prost(string, tag = "3")]
-    pub package_name: ::prost::alloc::string::String,
-    #[prost(enumeration = "AppPresence", tag = "4")]
-    pub presence: i32,
-    /// Its processes on the host. None for memory that processes share.
-    #[prost(uint32, repeated, tag = "5")]
-    pub pids: ::prost::alloc::vec::Vec<u32>,
-    #[prost(uint64, tag = "6")]
-    pub size_kb: u64,
-}
-/// A part of the memory, its rows largest first.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MemoryPartUse {
-    #[prost(enumeration = "MemoryPart", tag = "1")]
-    pub part: i32,
-    /// Its rows together.
-    #[prost(uint64, tag = "2")]
-    pub size_kb: u64,
-    #[prost(message, repeated, tag = "3")]
-    pub rows: ::prost::alloc::vec::Vec<MemoryRow>,
-}
-/// The memory of the caller's Android and all of DSA's programs on the host, each page once.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MemoryBreakdown {
-    /// private_kb and shared_kb together, and the parts together.
-    #[prost(uint64, tag = "1")]
-    pub total_kb: u64,
-    /// What each process has alone, over all the parts: what the host's own task list shows.
-    #[prost(uint64, tag = "2")]
-    pub private_kb: u64,
-    /// What processes share, each page once, which the host's task list leaves out. Unset when
-    /// nobody could count it: the total is then without it.
-    #[prost(uint64, optional, tag = "3")]
-    pub shared_kb: ::core::option::Option<u64>,
-    /// Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
-    /// something else needs the room, and reads them again.
-    #[prost(uint64, tag = "4")]
-    pub files_kb: u64,
-    /// Of shared_kb, what the kernel holds and does not use.
-    #[prost(uint64, tag = "5")]
-    pub free_kb: u64,
-    #[prost(message, repeated, tag = "6")]
-    pub parts: ::prost::alloc::vec::Vec<MemoryPartUse>,
-}
-/// The answer to GetMemory.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Memory {
-    /// Absent until Android has sent its first report since it started.
-    #[prost(message, optional, tag = "1")]
-    pub guest: ::core::option::Option<GuestMemory>,
-    /// In the order: the kernel, Android's processes, the window manager, the graphics renderer,
-    /// the app windows, the settings app, the service.
-    #[prost(message, repeated, tag = "2")]
-    pub host: ::prost::alloc::vec::Vec<HostProcessMemory>,
-    /// The same processes by what they are, as a page shows them.
-    #[prost(message, optional, tag = "3")]
-    pub breakdown: ::core::option::Option<MemoryBreakdown>,
-}
 /// The answer to a request that has nothing to report but that it was carried out.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Done {}
-/// One tag's least priority in a log filter, as logcat's TAG:P. The tag "*" sets the
-/// priority of every tag not named.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct LogTagFilter {
-    #[prost(string, tag = "1")]
-    pub tag: ::prost::alloc::string::String,
-    /// Android's priority (2 verbose to 7 fatal); 8 silences the tag.
-    #[prost(uint32, tag = "2")]
-    pub min_priority: u32,
-}
-/// Reads the guest log of the caller's Android. The service answers Done, then the
-/// connection carries only LogEntries frames from the service: the recent records it holds,
-/// then each new one that passes, until the client closes the connection. With `dump`, the
-/// service sends what Android's log holds now and ends with a LogEntries whose `end` is set.
-/// The service reads Android's log only while such a connection is open.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct WatchLog {
-    /// Bit (1 << buffer) for each buffer to read, with the buffers numbered as LogEntry's;
-    /// 0 reads main, system and crash, as logcat does.
-    #[prost(uint32, tag = "1")]
-    pub buffers: u32,
-    #[prost(message, repeated, tag = "2")]
-    pub tags: ::prost::alloc::vec::Vec<LogTagFilter>,
-    #[prost(bool, tag = "3")]
-    pub dump: bool,
-}
-/// One record of the guest log.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct LogEntry {
-    /// logd's log ID plus one: 1 main, 2 radio, 3 events, 4 system, 5 crash, 6 stats,
-    /// 7 security, 8 kernel.
-    #[prost(uint32, tag = "1")]
-    pub buffer: u32,
-    #[prost(uint32, tag = "2")]
-    pub priority: u32,
-    /// Nanoseconds since the Unix epoch, by Android's clock.
-    #[prost(uint64, tag = "3")]
-    pub time_ns: u64,
-    #[prost(int32, tag = "4")]
-    pub pid: i32,
-    #[prost(int32, tag = "5")]
-    pub tid: i32,
-    #[prost(uint32, tag = "6")]
-    pub uid: u32,
-    #[prost(string, tag = "7")]
-    pub tag: ::prost::alloc::string::String,
-    #[prost(string, tag = "8")]
-    pub message: ::prost::alloc::string::String,
-    /// Not 0: stands for that many records that were dropped, by Android or by the service,
-    /// because they came faster than they were read.
-    #[prost(uint64, tag = "9")]
-    pub dropped: u64,
-}
-/// Records of the guest log, on a connection that reads it.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct LogEntries {
-    #[prost(message, repeated, tag = "1")]
-    pub entries: ::prost::alloc::vec::Vec<LogEntry>,
-    /// The last frame of a dump.
-    #[prost(bool, tag = "2")]
-    pub end: bool,
-    /// Why the log could not be read, or why a dump ended early.
-    #[prost(string, tag = "3")]
-    pub error: ::prost::alloc::string::String,
-}
-/// Asks for a connection to logd's reader socket of the caller's Android, where its kernel is a
-/// program of this host and carries the connection. Only the service and the kernel's process may
-/// open that connection, so the service opens it and gives it to the calling process, which the
-/// operating system names (on Windows), or passes it with its answer over the local connection
-/// (on Unix sockets); the service then neither reads nor keeps what goes over it. The caller
-/// reads logd over it itself: it sends logd's request, and gets logd's records, each message
-/// behind its length in four bytes, lowest byte first. A length whose top bit is set is no
-/// message: its other bits count the records the kernel dropped there because the caller did not
-/// take them in time. The service answers LogReaderGiven.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct OpenLogReader {}
-/// The answer to OpenLogReader.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct LogReaderGiven {
-    /// The connection's handle in the calling process (Windows), which the caller now owns. 0 when
-    /// it is passed instead, or when the caller's Android sends its log through the service (one
-    /// that does not run now, or a host without this way): the caller then reads it with WatchLog.
-    #[prost(uint64, tag = "1")]
-    pub handle: u64,
-    /// The connection came with this answer over the local connection, as a descriptor of the
-    /// caller's own (SCM_RIGHTS over a Unix socket). The service ends the local connection after
-    /// it.
-    #[prost(bool, tag = "2")]
-    pub passed: bool,
-}
-/// Gathers the diagnostics of the caller's Android and of DSA on this computer into one zip
-/// archive. The service answers Done, then the connection carries only DiagnosticsData frames
-/// from the service, the archive's bytes in order, the last with `end` set.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct CollectDiagnostics {}
-/// A piece of the diagnostics archive.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DiagnosticsData {
-    #[prost(bytes = "vec", tag = "1")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
-    /// The archive's last piece.
-    #[prost(bool, tag = "2")]
-    pub end: bool,
-    /// Why the archive could not be made at all. A part that could not be gathered is named in
-    /// the archive's own summary instead.
-    #[prost(string, tag = "3")]
-    pub error: ::prost::alloc::string::String,
-}
 /// Where an update of DSA itself stands.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ProgramUpdateProgress {
@@ -3127,262 +2020,6 @@ pub struct VmId {
 /// Asks for the settings of the caller's DSA.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetSettings {}
-/// Changes the settings of the caller's DSA: each value of `settings` that a client may change
-/// replaces the current one. The service answers with the settings as they are now. Changing
-/// an update setting, which applies to every user, needs a caller acting as an administrator
-/// (on Windows, an elevated process); otherwise nothing changes and the answer is
-/// ERROR_CODE_NOT_ALLOWED.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct SetSettings {
-    #[prost(message, optional, tag = "1")]
-    pub settings: ::core::option::Option<Settings>,
-}
-/// The settings of the caller's DSA. `render_gpu`, `freeze`, `clipboard` and `links_in_android` are
-/// the caller's own; the update and trace settings are the machine's, shared by every user of it.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Settings {
-    /// The GPU the caller's window manager renders on: "display" (the GPU that drives the
-    /// primary monitor, the default), "integrated", "discrete", or part of a GPU's name. The
-    /// window manager reads it when it starts.
-    #[prost(string, tag = "1")]
-    pub render_gpu: ::prost::alloc::string::String,
-    /// Whether the caller's Android may be frozen when it is idle. Off unless the user turns it
-    /// on.
-    #[prost(bool, tag = "2")]
-    pub freeze: bool,
-    /// Whether the service updates DSA itself from the signed program list.
-    #[prost(bool, tag = "3")]
-    pub program_updates: bool,
-    /// Whether the service downloads new Android images from the signed release list.
-    #[prost(bool, tag = "4")]
-    pub image_updates: bool,
-    /// Whether this installation can update DSA itself, or the Android image, at all. A client
-    /// cannot change these.
-    #[prost(bool, tag = "5")]
-    pub program_updates_available: bool,
-    #[prost(bool, tag = "6")]
-    pub image_updates_available: bool,
-    /// The version of DSA the service runs. A client cannot change it.
-    #[prost(string, tag = "7")]
-    pub version: ::prost::alloc::string::String,
-    /// The folder the service writes its log to. Empty when it keeps none. A client cannot
-    /// change it.
-    #[prost(string, tag = "8")]
-    pub log_dir: ::prost::alloc::string::String,
-    /// Whether the web links apps in the caller's Android open go to apps in it, as on a phone.
-    /// Off by default: they open in the user's default browser on the host.
-    #[prost(bool, tag = "10")]
-    pub links_in_android: bool,
-    /// Whether text copied on the host can be pasted in the caller's Android, and the reverse.
-    /// On unless the user turns it off.
-    #[prost(bool, tag = "9")]
-    pub clipboard: bool,
-    /// The version of the Android image the caller's next start boots, such as
-    /// "17.0.0-16373615-7". Empty when the service does not know it. A client cannot change it.
-    #[prost(string, tag = "13")]
-    pub android_version: ::prost::alloc::string::String,
-    /// Whether every DSA process writes the input trace (a click's path from the host to the app
-    /// and back, on one clock) to its log. Off by default. It applies to the whole computer, so
-    /// only an administrator may change it; a process reads it when it starts.
-    #[prost(bool, tag = "11")]
-    pub input_trace: bool,
-    /// Whether every DSA process writes a line for each stage of each resize, rather than a
-    /// summary at the end of a drag. Off by default; the same rules as input_trace.
-    #[prost(bool, tag = "12")]
-    pub resize_trace: bool,
-    /// The most memory the caller's Android may have, in MiB. 0, the default, is automatic: the
-    /// service's default size. It takes effect
-    /// the next time Android starts.
-    #[prost(uint32, tag = "16")]
-    pub memory_limit_mb: u32,
-    /// Whether the caller's Android takes adb connections: the service then listens on
-    /// 127.0.0.1:adb_port and bridges each connection to the guest's adbd. Off by default, and
-    /// the caller's own. It applies at once, without restarting Android.
-    #[prost(bool, tag = "14")]
-    pub developer_mode: bool,
-    /// The loopback port adb connects to while developer mode is on. 58526 unless the user
-    /// chooses another; 0 in a request means the default.
-    #[prost(uint32, tag = "15")]
-    pub adb_port: u32,
-    /// Whether, while developer mode is on, the service attaches 127.0.0.1:adb_port to the
-    /// caller's adb server by itself (as `adb connect` would), so adb and Android Studio list it
-    /// with nothing typed. On unless the user turned it off; a client sends back the value it
-    /// read. Off, the service sends the adb server nothing.
-    #[prost(bool, tag = "21")]
-    pub adb_auto_connect: bool,
-    /// Where auto-connect stands: "off" (developer mode or auto-connect is off),
-    /// "waiting-for-server" (no adb server runs), "waiting-for-android" (Android is not running
-    /// or adb in Android has not answered yet), "attached" (the adb server lists it) or
-    /// "detached" (the user ran adb disconnect; it is attached again when the adb server
-    /// restarts). Empty from a service that does not report it. A client cannot change it.
-    #[prost(string, tag = "22")]
-    pub adb_auto_connect_state: ::prost::alloc::string::String,
-    /// Whether the caller's Android uses an installed ARM translation package. On unless the
-    /// user turned it off; a client sends back the value it read. It applies from the next start
-    /// of Android, because the ABIs Android installs apps for are fixed at boot.
-    #[prost(bool, tag = "17")]
-    pub arm_translation: bool,
-    /// Whether stopping an app that runs in the background skips the question that confirms
-    /// it. Off by default: the first stop asks, and the user may tick "do not ask again".
-    #[prost(bool, tag = "18")]
-    pub stop_without_asking: bool,
-    /// Whether the caller's host folders show in their Android's shared storage. On unless the
-    /// user turned it off; a client sends back the value it read. It applies at once.
-    #[prost(bool, tag = "30")]
-    pub file_sharing: bool,
-    /// The folders shared while file sharing is on, by name: any of "Documents", "Downloads",
-    /// "Pictures", "Music", "Videos" and "Desktop". All of them unless the user chose fewer; a
-    /// client sends back the list it read. A name the service does not know is refused.
-    #[prost(string, repeated, tag = "31")]
-    pub shared_folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The caller's network as it stands now. Absent when the service cannot say. A client cannot
-    /// change it.
-    #[prost(message, optional, tag = "20")]
-    pub network: ::core::option::Option<NetworkStatus>,
-    /// Whether DSA is updated to pre-releases as well as stable releases (the pre-release
-    /// channel). It applies to every user of the computer, so only an administrator may change
-    /// it. A computer starts on the channel of the installer that put DSA on it and keeps it
-    /// through upgrades; moving to the stable channel never installs a lower version.
-    #[prost(bool, tag = "32")]
-    pub prerelease_updates: bool,
-    /// Whether this installation follows a release channel at all: the service updates DSA
-    /// itself, or the package repository entries DSA's package registered follow the channel. A
-    /// client cannot change it.
-    #[prost(bool, tag = "33")]
-    pub update_channel_available: bool,
-    /// Whether the host's own three- and four-finger touch gestures are turned off while one of
-    /// the caller's task windows is in front, so apps get every finger, and put back to the
-    /// user's value when another window comes to the front. On unless the user turned it off; a
-    /// client sends back the value it read. The caller's window manager applies it.
-    #[prost(bool, tag = "34")]
-    pub touch_gestures_off: bool,
-    /// Whether the caller's window manager can turn those gestures off: "unsupported" (the host
-    /// has no such gestures, so a client hides the setting), "available", or "failed" (the
-    /// host refused, so a client shows the setting disabled with touch_gestures_problem). Empty
-    /// while the window manager has not said. A client cannot change it.
-    #[prost(string, tag = "35")]
-    pub touch_gestures_state: ::prost::alloc::string::String,
-    /// Why the host refused, in words, while touch_gestures_state is "failed". A client cannot
-    /// change it.
-    #[prost(string, tag = "36")]
-    pub touch_gestures_problem: ::prost::alloc::string::String,
-    /// Whether apps in the caller's Android may elevate to root through the host's administrator
-    /// approval. Off by default. It applies to every user of the computer, so only
-    /// an administrator may change it, and it takes effect from the next start of Android. With
-    /// it off, su exists for no app and the per-app levels do nothing. A client sends back the
-    /// value it read.
-    #[prost(bool, tag = "37")]
-    pub root_elevation: bool,
-    /// How far `adb shell` may elevate to root while developer mode is on, like an app's level:
-    /// "off", "ask" (the default) or "remember". Empty while developer mode is off, because adb
-    /// is closed and the level does nothing; "unavailable" while root_elevation is off. A client
-    /// cannot change it here: SetAppRoot with the package "com.android.shell" sets it.
-    #[prost(string, tag = "38")]
-    pub adb_shell_root: ::prost::alloc::string::String,
-    /// How the caller's root requests are approved: "admin" (the default) or "owner". A client
-    /// cannot change it here: SetRootApproval sets it.
-    #[prost(string, tag = "48")]
-    pub root_approval: ::prost::alloc::string::String,
-    /// Whether the computer's authorization service, at its default settings, keeps no record
-    /// of which administrator approved a root request, so a client says so and how to turn the
-    /// record on. Only a Linux service sets it: polkit after version 126 logs the authenticated
-    /// account at the INFO level, below its default threshold. The service reads polkit's
-    /// version when it starts and again when polkit is upgraded. A client cannot change it.
-    #[prost(bool, tag = "49")]
-    pub root_approver_unrecorded: bool,
-    /// Whether the caller's Android restarts by itself into an Android image the service has
-    /// downloaded: at once while no app window is open (Dozing), and otherwise after the user's
-    /// desktop asks, or once every window is closed and Android dozes. On unless the user turned
-    /// it off; a client sends back the value it read. Off, a downloaded image is used from the
-    /// next time the user starts Android.
-    #[prost(bool, tag = "39")]
-    pub image_auto_restart: bool,
-    /// Whether the caller's window manager starts Android when the caller signs in, so the first
-    /// app opens without waiting for a boot. On unless the user turned it off; a client sends back
-    /// the value it read. Off, the window manager and the notification area icon still start at
-    /// sign-in, and Android starts when an app opens, from \[Start\] or from `dsa start`.
-    #[prost(bool, tag = "95")]
-    pub start_at_sign_in: bool,
-    /// Whether the caller's Android trusts, as system certificates, the root certificates a user
-    /// or an administrator added to this computer (imported_certificates). On unless the user
-    /// turned it off; a client sends back the value it read. It applies at once, without
-    /// restarting Android.
-    #[prost(bool, tag = "40")]
-    pub host_certificates: bool,
-    /// Whether the caller's Android uses the SIM in this computer for text messages. On unless the
-    /// user turned it off; a client sends back the value it read. Turned on, it applies from the next
-    /// start of Android; turned off, Android sees the SIM go at once. It does nothing on a computer
-    /// without a SIM.
-    #[prost(bool, tag = "96")]
-    pub cellular: bool,
-    /// The root certificates the service found added to this computer's trust stores for the
-    /// caller, whether or not host_certificates is on. Those the operating system ships are left
-    /// out. A client cannot change it.
-    #[prost(message, repeated, tag = "41")]
-    pub imported_certificates: ::prost::alloc::vec::Vec<ImportedCertificate>,
-    /// Where the windows of every app show a clear full screen request, and where they show an
-    /// app hiding both its bars alone, unless the app has its own choice
-    /// (AppWindowSettings.fullscreen and immersive). SCREEN and WINDOW by default. DEFAULT in a
-    /// request means that default; an answer never carries it. A client sends back the values it
-    /// read. It applies at once, to the windows open already.
-    #[prost(enumeration = "FullScreenPlace", tag = "42")]
-    pub app_fullscreen: i32,
-    #[prost(enumeration = "FullScreenPlace", tag = "43")]
-    pub app_immersive: i32,
-    /// Which Vulkan implementation the caller's graphics renderer uses: "auto" (the default: a
-    /// native Vulkan driver, and Dozen, Vulkan on Direct3D 12, only when no native driver
-    /// works), "native" (never Dozen) or "dozen" (only Dozen, to test and compare). Any other
-    /// value is refused. The caller's window manager reads it when it starts. Hosts without a
-    /// choice of implementation keep it and do nothing with it.
-    #[prost(string, tag = "44")]
-    pub vulkan_driver: ::prost::alloc::string::String,
-    /// What the caller's window manager last said its graphics renderer runs on (see
-    /// ReportGraphics): "native", "dozen", "dozen-cpu", "unavailable", or empty while it has not
-    /// said. A client cannot change it.
-    #[prost(string, tag = "45")]
-    pub graphics_state: ::prost::alloc::string::String,
-    /// The window manager's words for it: the GPU and why, or what to install. A client cannot
-    /// change it.
-    #[prost(string, tag = "46")]
-    pub graphics_detail: ::prost::alloc::string::String,
-    /// Whether a window that fills its monitor shows its title bar when the pointer reaches the
-    /// top edge, for every app without its own choice (AppWindowSettings.top_edge_reveal). Off
-    /// by default, because in a game the pointer reaches the top all the time. Alt pressed and
-    /// released shows the title bar whatever this says, and Esc hides it. A client sends back
-    /// the value it read. It applies at once, to the windows open already.
-    #[prost(bool, tag = "47")]
-    pub app_top_edge_reveal: bool,
-    /// The computer's install policy: "open" (the default: every install goes through),
-    /// "no-sideload" (installs a store app makes, and APKs signed by a certificate on the
-    /// allowlist) or "allowlist" (only APKs signed by a certificate on the allowlist). The
-    /// organization's policy, when it sets one, wins. A client changes it with SetInstallPolicy;
-    /// SetSettings leaves it as it is.
-    #[prost(string, tag = "90")]
-    pub install_policy: ::prost::alloc::string::String,
-    /// The allowlist: each entry a signing certificate's SHA-256 (64 hex digits), then
-    /// optionally a space and the one package it allows. Changed with SetInstallPolicy.
-    #[prost(string, repeated, tag = "91")]
-    pub install_allowlist: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The settings the organization's policy decides on this computer, by the names
-    /// `dsa settings set` takes ("install-policy", "install-allowlist", "root-elevation",
-    /// "root-approval", "developer-mode", "alternative-stores", "google-play"). A client shows
-    /// them locked, as managed by the organization, and the service refuses to change them.
-    #[prost(string, repeated, tag = "92")]
-    pub managed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Whether the alternative stores and microG may be installed: true unless the
-    /// organization's policy does not allow them. A client cannot change it.
-    #[prost(bool, tag = "93")]
-    pub alternative_stores_allowed: bool,
-    /// Whether Google Play may be installed and used: true unless the organization's policy does
-    /// not allow it. A client cannot change it.
-    #[prost(bool, tag = "94")]
-    pub google_play_allowed: bool,
-    /// What became of each folder in shared_folders, on a host where the user is asked for each
-    /// (macOS). Empty while file sharing is off, and on every other host, where the folders need
-    /// no consent. A client cannot change it.
-    #[prost(message, repeated, tag = "100")]
-    pub shared_folder_states: ::prost::alloc::vec::Vec<SharedFolderState>,
-}
 /// One root certificate the service found added to the computer's trust stores.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImportedCertificate {
@@ -3588,265 +2225,6 @@ pub struct ListeningPorts {
     #[prost(message, repeated, tag = "1")]
     pub ports: ::prost::alloc::vec::Vec<ListeningPort>,
 }
-/// Erases the caller's Android data: the apps they installed, their accounts and every app's
-/// data. The service stops the caller's Android, waits for it to stop, and replaces their data
-/// disk with a fresh one from the Android image. The system image and DSA's settings stay as
-/// they are. The answer is Done once the new disk is in place; the next start boots it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ResetData {}
-/// Backs up every app of the caller's Android now, into the caller's backup folder, encrypted
-/// with the key the host's credential store keeps for them. Android has to be running
-/// (ERROR_CODE_NOT_RUNNING otherwise). The answer is BackupReport once Android's backup
-/// manager has finished.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackupNow {}
-/// Asks where the caller's backup stands. The service answers BackupReport. It reads only the
-/// backup folder, so it answers while Android is stopped too.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetBackup {}
-/// Restores the caller's Android from their backup folder: installs each app the backup holds
-/// the APKs of and Android does not have, then has Android restore every app's data. It is
-/// how the data comes back after a data reset, or on another computer once the folder and
-/// the recovery key are there. Android has to be running (ERROR_CODE_NOT_RUNNING otherwise).
-/// Answered with BackupReport.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RestoreBackup {}
-/// Asks for the caller's backup recovery key: the key their backup folder is encrypted with,
-/// as text to write down. With it the folder can be restored on another computer or under
-/// another user. Answered with BackupRecoveryKey.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetBackupRecoveryKey {}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackupRecoveryKey {
-    /// Groups of letters and digits with a check at the end, such as `ABCD-EFGH-...`.
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-}
-/// Asks for the caller's KeyMint root key, encrypted under their backup key, to carry to another
-/// computer: the root key is sealed by this computer's hardware, and only the recovery key
-/// opens the backup. Answered with KeyBackup.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ExportKeys {}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct KeyBackup {
-    /// `DSAKEYS1`, a 24-byte nonce, and the root key sealed by XChaCha20-Poly1305.
-    #[prost(bytes = "vec", tag = "1")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
-}
-/// Takes the caller's KeyMint root key from `data`, a KeyBackup made on another computer, opened
-/// with `recovery_key`, which also becomes the backup key here. Android must be stopped. A backup
-/// that does not open with the key is ERROR_CODE_INVALID_SETTING. Answered with Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ImportKeys {
-    #[prost(string, tag = "1")]
-    pub recovery_key: ::prost::alloc::string::String,
-    #[prost(bytes = "vec", tag = "2")]
-    pub data: ::prost::alloc::vec::Vec<u8>,
-}
-/// Keeps `key`, a recovery key GetBackupRecoveryKey gave, as the caller's backup key, so a
-/// backup folder made on another computer or under another user can be read here. Text that
-/// is not a recovery key, or one the folder was not made with, is ERROR_CODE_INVALID_SETTING.
-/// Answered with BackupReport.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetBackupRecoveryKey {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-}
-/// Where the caller's backup stands.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct BackupReport {
-    /// Whether backups can be made and read now.
-    #[prost(bool, tag = "1")]
-    pub available: bool,
-    /// Why not, in words a person can act on; empty when they can.
-    #[prost(string, tag = "2")]
-    pub problem: ::prost::alloc::string::String,
-    /// The backup folder.
-    #[prost(string, tag = "3")]
-    pub folder: ::prost::alloc::string::String,
-    /// When an app was last backed up, in milliseconds since the Unix epoch; 0 for never.
-    #[prost(int64, tag = "4")]
-    pub last_backup_unix_ms: i64,
-    /// The apps the backup holds, and the bytes their data and APKs take before encryption.
-    #[prost(uint32, tag = "5")]
-    pub packages: u32,
-    #[prost(uint64, tag = "6")]
-    pub size: u64,
-    /// What went wrong in the last backup or restore; empty when nothing did.
-    #[prost(string, tag = "7")]
-    pub last_error: ::prost::alloc::string::String,
-    /// BackupNow and RestoreBackup: the apps backed up or restored, those that failed, and the
-    /// apps a restore installed.
-    #[prost(uint32, tag = "8")]
-    pub succeeded: u32,
-    #[prost(uint32, tag = "9")]
-    pub failed: u32,
-    #[prost(uint32, tag = "10")]
-    pub installed: u32,
-    /// When the backup was last restored, in milliseconds since the Unix epoch; 0 for never.
-    #[prost(int64, tag = "11")]
-    pub last_restore_unix_ms: i64,
-    /// Whether the user turned backup on. Off by default: until the user turns it on, no backup
-    /// runs, and neither the backup folder nor its key is made. While it is off `available` is
-    /// false with no problem, and what an earlier backup left in the folder is still counted.
-    #[prost(bool, tag = "12")]
-    pub enabled: bool,
-}
-/// Turns the caller's backup on or off. On, Android's backup manager backs the apps' data up to
-/// the host on its own schedule, and BackupNow and RestoreBackup work. Off, Android's backup
-/// manager stops backing up to the host, and the host takes no more backups; with
-/// `delete_backups` the backup folder's files and the backup key are removed as well, else
-/// they stay for a later restore. Answered with BackupReport.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetBackup {
-    #[prost(bool, tag = "1")]
-    pub enabled: bool,
-    #[prost(bool, tag = "2")]
-    pub delete_backups: bool,
-}
-/// Asks how the root key of the caller's Android's KeyMint is protected on this computer.
-/// Answered with KeyProtection. It reads only what the key's file records, so it never asks
-/// for a password and answers while Android is stopped.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetKeyProtection {}
-/// How the root key of the guest's KeyMint is sealed on this computer.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct KeyProtection {
-    /// Whether a root key is kept yet: one is made the first time Android starts.
-    #[prost(bool, tag = "1")]
-    pub kept: bool,
-    /// What sealed it: "tpm" (the computer's TPM), "secure-enclave" (the Mac's Secure Enclave),
-    /// "dpapi" (Windows DPAPI under the user's account), "secret-service" (the user's Secret
-    /// Service keyring) or "keychain" (the user's login keychain). Empty while none is kept.
-    #[prost(string, tag = "2")]
-    pub sealed_by: ::prost::alloc::string::String,
-    /// Whether hardware of this computer (a TPM or the Secure Enclave) holds what seals it.
-    #[prost(bool, tag = "3")]
-    pub hardware: bool,
-    /// What sealed it, in words, such as "the computer's TPM 2.0 and DPAPI under your account".
-    #[prost(string, tag = "4")]
-    pub description: ::prost::alloc::string::String,
-    /// When it is not sealed by hardware: why this computer's hardware could not be used.
-    #[prost(string, tag = "5")]
-    pub fallback_reason: ::prost::alloc::string::String,
-    /// Why the kept key could not be opened for the latest start of Android, and what to do;
-    /// empty when it opened (or no start has asked for it yet).
-    #[prost(string, tag = "6")]
-    pub problem: ::prost::alloc::string::String,
-}
-/// Turns the connection into a watch of the passkey ceremonies of the caller's Android: after
-/// the answer (Done), the service sends a PasskeyCeremony for each request of an app that the
-/// service has checked (the app's signature against the relying party's Digital Asset Links,
-/// or a browser's origin against the relying party), and a PasskeyCeremonyWithdrawn when
-/// Android no longer waits for one. Requests that fail the check never reach a watcher. The
-/// watcher, which runs in the user's desktop session, brings up the host's passkey prompt and
-/// answers each ceremony with ReportPasskeyCeremony, on another connection, and sends
-/// nothing on this one.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchPasskeys {}
-/// A passkey ceremony the host's authenticator is to perform, already checked.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PasskeyCeremony {
-    #[prost(uint64, tag = "1")]
-    pub ceremony_id: u64,
-    #[prost(enumeration = "PasskeyOperation", tag = "2")]
-    pub operation: i32,
-    #[prost(string, tag = "3")]
-    pub rp_id: ::prost::alloc::string::String,
-    /// CREATE only: the relying party's name and the account the passkey is for.
-    #[prost(string, tag = "4")]
-    pub rp_name: ::prost::alloc::string::String,
-    #[prost(bytes = "vec", tag = "5")]
-    pub user_id: ::prost::alloc::vec::Vec<u8>,
-    #[prost(string, tag = "6")]
-    pub user_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "7")]
-    pub user_display_name: ::prost::alloc::string::String,
-    /// The client data the authenticator signs the hash of (WebAuthn's CollectedClientData
-    /// JSON); empty when a browser gave only its hash.
-    #[prost(bytes = "vec", tag = "8")]
-    pub client_data_json: ::prost::alloc::vec::Vec<u8>,
-    /// SHA-256 of client_data_json, or the browser's own hash.
-    #[prost(bytes = "vec", tag = "9")]
-    pub client_data_hash: ::prost::alloc::vec::Vec<u8>,
-    /// CREATE only: the COSE algorithms the relying party takes, the one it prefers first.
-    #[prost(int32, repeated, tag = "10")]
-    pub algorithms: ::prost::alloc::vec::Vec<i32>,
-    /// CREATE: the passkeys the authenticator must not already hold. GET: the passkeys it may
-    /// use; empty for any of the relying party's.
-    #[prost(bytes = "vec", repeated, tag = "11")]
-    pub credential_ids: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
-    /// CREATE only: "required", "preferred" or "discouraged".
-    #[prost(string, tag = "12")]
-    pub resident_key: ::prost::alloc::string::String,
-    /// "required", "preferred" or "discouraged".
-    #[prost(string, tag = "13")]
-    pub user_verification: ::prost::alloc::string::String,
-    /// How long the relying party waits; 0 for the authenticator's own default.
-    #[prost(uint32, tag = "14")]
-    pub timeout_ms: u32,
-    /// The app that asked, for the prompt.
-    #[prost(string, tag = "15")]
-    pub app_label: ::prost::alloc::string::String,
-    #[prost(string, tag = "16")]
-    pub package: ::prost::alloc::string::String,
-    /// The origin the client data names: the browser's https origin, or the app's
-    /// android:apk-key-hash origin.
-    #[prost(string, tag = "17")]
-    pub origin: ::prost::alloc::string::String,
-    /// CREATE only: "none", "indirect", "direct" or "enterprise".
-    #[prost(string, tag = "18")]
-    pub attestation: ::prost::alloc::string::String,
-}
-/// The ceremony is no longer wanted: its app went away, or Android stopped.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PasskeyCeremonyWithdrawn {
-    #[prost(uint64, tag = "1")]
-    pub ceremony_id: u64,
-}
-/// Tells the caller's Android what became of a passkey ceremony. Answered with Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ReportPasskeyCeremony {
-    #[prost(uint64, tag = "1")]
-    pub ceremony_id: u64,
-    #[prost(enumeration = "PasskeyResult", tag = "2")]
-    pub result: i32,
-    #[prost(string, tag = "3")]
-    pub message: ::prost::alloc::string::String,
-    #[prost(bytes = "vec", tag = "4")]
-    pub credential_id: ::prost::alloc::vec::Vec<u8>,
-    /// CREATE: the attestation object (CBOR), and the transports the passkey can be reached by.
-    #[prost(bytes = "vec", tag = "5")]
-    pub attestation_object: ::prost::alloc::vec::Vec<u8>,
-    #[prost(string, repeated, tag = "6")]
-    pub transports: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// GET: the authenticator data, the signature over it and the client data hash, and the
-    /// passkey's user handle.
-    #[prost(bytes = "vec", tag = "7")]
-    pub authenticator_data: ::prost::alloc::vec::Vec<u8>,
-    #[prost(bytes = "vec", tag = "8")]
-    pub signature: ::prost::alloc::vec::Vec<u8>,
-    #[prost(bytes = "vec", tag = "9")]
-    pub user_handle: ::prost::alloc::vec::Vec<u8>,
-}
-/// Asks which Android version runs and which can be chosen. The service answers
-/// GuestVersions.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetGuestVersions {}
-/// Chooses the Android version this computer follows. Where every user boots the same image,
-/// only an administrator may choose (ERROR_CODE_NOT_ALLOWED otherwise). A major that is not
-/// supported is ERROR_CODE_INVALID_SETTING. A major older than the running one erases every
-/// user's Android data, since Android cannot read data a newer version wrote, so it needs
-/// erase_data (ERROR_CODE_DATA_WOULD_BE_LOST otherwise). The service answers GuestVersions
-/// and downloads the image at once; it is used from the next start.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct UseGuestVersion {
-    /// The major version to follow; 0 follows the newest supported one.
-    #[prost(uint32, tag = "1")]
-    pub major: u32,
-    #[prost(bool, tag = "2")]
-    pub erase_data: bool,
-}
 /// The Android version: what runs, what is chosen, and what can be.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestVersions {
@@ -3854,7 +2232,7 @@ pub struct GuestVersions {
     #[prost(string, tag = "1")]
     pub version: ::prost::alloc::string::String,
     #[prost(uint32, tag = "2")]
-    pub android_major: u32,
+    pub guest_major: u32,
     #[prost(uint64, tag = "3")]
     pub build: u64,
     /// The AOSP build ID and the security patch level (YYYY-MM-DD); empty when unknown.
@@ -3868,7 +2246,7 @@ pub struct GuestVersions {
     /// The supported major versions, oldest first.
     #[prost(uint32, repeated, tag = "7")]
     pub supported_majors: ::prost::alloc::vec::Vec<u32>,
-    /// The major the choice leads to; it differs from android_major while a switch waits for
+    /// The major the choice leads to; it differs from guest_major while a switch waits for
     /// its image.
     #[prost(uint32, tag = "8")]
     pub target_major: u32,
@@ -3884,421 +2262,6 @@ pub struct GuestVersions {
     #[prost(string, tag = "11")]
     pub restart_pending: ::prost::alloc::string::String,
 }
-/// Restarts the caller's Android now into the Android image that waits for it
-/// (GuestVersions.restart_pending), as the \[Restart now\] of the desktop's question and of
-/// the settings app do. The service answers UpdateRestart at once; the restart then happens on
-/// its own, with the new image's trial boot and, when it fails, the rollback to the previous
-/// image.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RestartForUpdate {}
-/// The answer to RestartForUpdate.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct UpdateRestart {
-    /// The image Android restarts into. Empty when none waits, and nothing is restarted.
-    #[prost(string, tag = "1")]
-    pub version: ::prost::alloc::string::String,
-    /// What happens next, in words for the user.
-    #[prost(string, tag = "2")]
-    pub detail: ::prost::alloc::string::String,
-}
-/// What an ARM translation package says of itself, from its arm-translation.json.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ArmTranslationPackage {
-    #[prost(string, tag = "1")]
-    pub name: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub version: ::prost::alloc::string::String,
-    /// The translator's native bridge library, a file name in the package's system/lib64.
-    #[prost(string, tag = "3")]
-    pub library: ::prost::alloc::string::String,
-    /// The ABIs it translates. Only "arm64-v8a" is taken: the guest has no 32-bit zygote.
-    #[prost(string, repeated, tag = "4")]
-    pub abis: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The package's licence, as an SPDX expression.
-    #[prost(string, tag = "5")]
-    pub license: ::prost::alloc::string::String,
-}
-/// Installs an ARM translation package for the caller's Android. The service answers at once:
-/// Done when it takes a package with this description and size, or an error. After Done the
-/// client sends the package's system image, `size` bytes, in ApkChunk frames, and the service
-/// answers the same request id once more: ArmTranslation once the image is on the caller's
-/// add-on disk, or an error. The connection then ends. The package is used from Android's next
-/// start.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallArmTranslation {
-    #[prost(message, optional, tag = "1")]
-    pub package: ::core::option::Option<ArmTranslationPackage>,
-    #[prost(uint64, tag = "2")]
-    pub size: u64,
-    /// The SHA-256 digest of the system image.
-    #[prost(bytes = "vec", tag = "3")]
-    pub sha256: ::prost::alloc::vec::Vec<u8>,
-}
-/// Asks where ARM translation stands for the caller. Answered with ArmTranslation.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetArmTranslation {}
-/// Removes the caller's ARM translation package. Answered with ArmTranslation. Android goes
-/// on using a package it has mounted until it restarts.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveArmTranslation {}
-/// Where ARM translation stands for the caller.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ArmTranslation {
-    /// The package the caller installed (their own, or Google's translator); absent when there
-    /// is none. It is used in place of the default package.
-    #[prost(message, optional, tag = "1")]
-    pub package: ::core::option::Option<ArmTranslationPackage>,
-    /// The arm_translation setting.
-    #[prost(bool, tag = "2")]
-    pub enabled: bool,
-    /// Whether the running Android was asked, and answered: the three fields below hold only
-    /// then.
-    #[prost(bool, tag = "3")]
-    pub guest_known: bool,
-    /// The package image is on the caller's add-on disk, for Android's next start.
-    #[prost(bool, tag = "4")]
-    pub guest_installed: bool,
-    /// The running Android has a package laid over its system, so ARM64 apps install and run.
-    #[prost(bool, tag = "5")]
-    pub guest_active: bool,
-    /// The ABIs the running Android installs apps for.
-    #[prost(string, tag = "6")]
-    pub abilist: ::prost::alloc::string::String,
-    /// What is installed and switched on differs from what the running Android booted with, so
-    /// it applies once Android starts again.
-    #[prost(bool, tag = "7")]
-    pub restart_needed: bool,
-    /// The default package of the image the caller's Android starts from, which it uses while
-    /// the caller has installed none. Only an x86_64 image has one; absent otherwise.
-    #[prost(message, optional, tag = "8")]
-    pub default_package: ::core::option::Option<ArmTranslationPackage>,
-    /// The translator the caller's Android uses with these settings, from its next start: "default"
-    /// (default_package), "user" (package, the caller's own), "google" (package, Google's
-    /// translator), or empty for none.
-    #[prost(string, tag = "9")]
-    pub translator: ::prost::alloc::string::String,
-    /// The running Android still has a package image a DSA from before the add-on disk sent to
-    /// its own disk, which the service moves onto the add-on disk and then removes. Holds only
-    /// when guest_known.
-    #[prost(bool, tag = "10")]
-    pub guest_left_on_data: bool,
-}
-/// The Widevine module a user installed: the com.google.android.widevine APEX of Google's
-/// emulator system image for their Android version and architecture, which the client
-/// downloaded from Google's SDK repository and took out unchanged. DSA does not ship it.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WidevinePackage {
-    /// The APEX's file name in the image's /vendor/apex, such as
-    /// "com.google.android.widevine.apex". The guest's apexd reads it from there.
-    #[prost(string, tag = "1")]
-    pub apex: ::prost::alloc::string::String,
-    /// The image it came from: its build, API level and revision, such as
-    /// "BE2A.250530.026.F3 (API 36, r7)".
-    #[prost(string, tag = "2")]
-    pub version: ::prost::alloc::string::String,
-    /// The Android major version and the ABI ("x86_64", "arm64-v8a") of that image, which are
-    /// the caller's Android's.
-    #[prost(uint32, tag = "3")]
-    pub android_major: u32,
-    #[prost(string, tag = "4")]
-    pub abi: ::prost::alloc::string::String,
-    /// The system image archive it was taken from, on Google's download server.
-    #[prost(string, tag = "5")]
-    pub source: ::prost::alloc::string::String,
-    /// The APEX's size in bytes and its SHA-256 digest, as the image holds it.
-    #[prost(uint64, tag = "6")]
-    pub size: u64,
-    #[prost(bytes = "vec", tag = "7")]
-    pub sha256: ::prost::alloc::vec::Vec<u8>,
-    /// The licence Google offers the image under, as its list names it.
-    #[prost(string, tag = "8")]
-    pub license: ::prost::alloc::string::String,
-}
-/// Installs Widevine for the caller's Android. The service answers at once: Done when it takes
-/// an APEX with this description, or an error. After Done the client sends the APEX, exactly
-/// as the image holds it, package.size bytes, in ApkChunk frames, and the service answers the
-/// same request id once more: Widevine once the APEX is on the caller's add-on disk, or an
-/// error. The connection then ends. Android need not run: the module is used from its next
-/// start.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallWidevine {
-    #[prost(message, optional, tag = "1")]
-    pub package: ::core::option::Option<WidevinePackage>,
-}
-/// Asks where Widevine stands for the caller. Answered with Widevine.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetWidevine {}
-/// Removes the caller's Widevine module. Answered with Widevine. From Android's next start the
-/// module is gone, and so are the device certificates Widevine kept in /data/vendor/mediadrm.
-/// A running Android keeps the module it booted with until it restarts.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveWidevine {}
-/// Where Widevine stands for the caller.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Widevine {
-    /// The module the caller installed; absent when there is none.
-    #[prost(message, optional, tag = "1")]
-    pub package: ::core::option::Option<WidevinePackage>,
-    /// The caller's add-on disk holds the module, for Android's next start.
-    #[prost(bool, tag = "2")]
-    pub on_disk: bool,
-    /// The caller's Android runs now: the two fields below hold only then.
-    #[prost(bool, tag = "3")]
-    pub running: bool,
-    /// The running Android was started with Widevine.
-    #[prost(bool, tag = "4")]
-    pub active: bool,
-    /// What is installed differs from what the running Android was started with, so it applies
-    /// once Android starts again.
-    #[prost(bool, tag = "5")]
-    pub restart_needed: bool,
-}
-/// The Google apps package a user installed: LiteGapps' Core build for their Android, which the
-/// service downloaded from LiteGapps' file host. Or microG's release, which goes on the same
-/// add-on disk in the same place: then variant is "microg", version is microG Services' own, md5
-/// is empty, and services is absent.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GappsPackage {
-    /// LiteGapps' name for the build: "core", or "microg".
-    #[prost(string, tag = "1")]
-    pub variant: ::prost::alloc::string::String,
-    /// The build's date, yyyymmdd, from its file name.
-    #[prost(string, tag = "2")]
-    pub version: ::prost::alloc::string::String,
-    /// The Android version the build is for, as LiteGapps names it ("16.0").
-    #[prost(string, tag = "3")]
-    pub android_version: ::prost::alloc::string::String,
-    /// The Android API level the build is for.
-    #[prost(uint32, tag = "4")]
-    pub sdk: u32,
-    /// The processor architecture the build is for, as LiteGapps names it ("x86_64", "arm64").
-    #[prost(string, tag = "5")]
-    pub arch: ::prost::alloc::string::String,
-    /// The file the service downloaded.
-    #[prost(string, tag = "6")]
-    pub file: ::prost::alloc::string::String,
-    /// Where it downloaded it from.
-    #[prost(string, tag = "7")]
-    pub source: ::prost::alloc::string::String,
-    /// The MD5 digest the file host published for it, which the download matched.
-    #[prost(string, tag = "8")]
-    pub md5: ::prost::alloc::string::String,
-    /// The format of the system image the service made from it; 0 for an image made by a
-    /// service from before formats were recorded.
-    #[prost(uint32, tag = "9")]
-    pub image_format: u32,
-    /// The build Google Play services were taken from, when they are not this build's own: on
-    /// Android 16, whose own build carries Google Play services that do not work there, they
-    /// come from LiteGapps' build for Android 17. Absent when the build's own are used.
-    #[prost(message, optional, tag = "10")]
-    pub services: ::core::option::Option<GappsServices>,
-    /// When microG was last installed or updated, in milliseconds since the Unix epoch. 0 for Google
-    /// Play, whose store updates it, and for a microG from before this was recorded.
-    #[prost(int64, tag = "11")]
-    pub updated_unix_ms: i64,
-}
-/// The LiteGapps Core build of another Android version that the installed Google apps take
-/// Google Play services from.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GappsServices {
-    /// The build's date, yyyymmdd, from its file name.
-    #[prost(string, tag = "1")]
-    pub version: ::prost::alloc::string::String,
-    /// The Android version the build is for, as LiteGapps names it ("17.0").
-    #[prost(string, tag = "2")]
-    pub android_version: ::prost::alloc::string::String,
-    /// The Android API level the build is for.
-    #[prost(uint32, tag = "3")]
-    pub sdk: u32,
-    /// The file the service downloaded.
-    #[prost(string, tag = "4")]
-    pub file: ::prost::alloc::string::String,
-    /// Where it downloaded it from.
-    #[prost(string, tag = "5")]
-    pub source: ::prost::alloc::string::String,
-    /// The MD5 digest the file host published for it, which the download matched.
-    #[prost(string, tag = "6")]
-    pub md5: ::prost::alloc::string::String,
-    /// Google Play services' own version, as their manifest names it ("26.26.34"); empty when it
-    /// names none.
-    #[prost(string, tag = "7")]
-    pub services_version: ::prost::alloc::string::String,
-}
-/// Installs Google Play for the caller's Android: the service finds the newest LiteGapps Core
-/// build for the Android version and architecture the running Android reports, downloads it,
-/// checks it, makes a system image of its apps and permission files, and puts the image on
-/// the caller's add-on disk, from which Android lays it over its system from its next start.
-/// While it works it answers the request id with GappsProgress, as often as there is news; it
-/// then answers once more with Gapps, or an error. The connection then ends. Android must be
-/// running, because it says which Android version and processor the build is for.
-/// With kind GAPPS_KIND_MICROG the same is done with microG's newest release. Where the running
-/// Android has microG as a part of its system already, a newer release is installed over it, which
-/// needs no restart.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallGapps {
-    #[prost(enumeration = "GappsKind", tag = "1")]
-    pub kind: i32,
-}
-/// Asks where Google Play stands for the caller. Answered with Gapps.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetGapps {}
-/// Removes the caller's Google apps. Answered with Gapps. Android goes on using an image it
-/// has mounted until it restarts. Only what kind names is removed: a user who has the other one
-/// keeps it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveGapps {
-    #[prost(enumeration = "GappsKind", tag = "1")]
-    pub kind: i32,
-}
-/// News of an InstallGapps under way.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GappsProgress {
-    #[prost(enumeration = "GappsStage", tag = "1")]
-    pub stage: i32,
-    #[prost(uint64, tag = "2")]
-    pub done: u64,
-    /// 0 when not known.
-    #[prost(uint64, tag = "3")]
-    pub total: u64,
-}
-/// Where Google Play stands for the caller.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Gapps {
-    /// The installed package; absent when there is none.
-    #[prost(message, optional, tag = "1")]
-    pub package: ::core::option::Option<GappsPackage>,
-    /// Whether the running Android was asked, and answered: the fields below up to device_id
-    /// hold only then.
-    #[prost(bool, tag = "2")]
-    pub guest_known: bool,
-    /// The Google apps image is on the caller's add-on disk, for Android's next start.
-    #[prost(bool, tag = "3")]
-    pub guest_installed: bool,
-    /// The running Android has the Google apps laid over its system.
-    #[prost(bool, tag = "4")]
-    pub guest_active: bool,
-    /// The running Android's API level and primary ABI.
-    #[prost(uint32, tag = "5")]
-    pub sdk: u32,
-    #[prost(string, tag = "6")]
-    pub abi: ::prost::alloc::string::String,
-    /// The ABIs the running Android installs apps for, in the order it prefers them.
-    #[prost(string, tag = "7")]
-    pub abilist: ::prost::alloc::string::String,
-    /// The running Android's Google Services Framework Android ID, in decimal, which Google's
-    /// page for uncertified devices asks for; empty until Google's apps have one.
-    #[prost(string, tag = "8")]
-    pub device_id: ::prost::alloc::string::String,
-    /// What is installed differs from what the running Android booted with, so it applies once
-    /// Android starts again.
-    #[prost(bool, tag = "9")]
-    pub restart_needed: bool,
-    /// The installed package's image was made by an older DSA, which this one no longer lays
-    /// over the system, or is lost, so Android starts without Google's apps, and the service
-    /// could not make it again: no downloaded package is kept, and it could not download the
-    /// packages again (it tries again later) or make the image of them. Installing Google Play
-    /// makes it at once.
-    #[prost(bool, tag = "10")]
-    pub reinstall_needed: bool,
-    /// The running Android still has a Google apps image a DSA from before the add-on disk sent
-    /// to its own disk, which the service moves onto the add-on disk and then removes. Holds only
-    /// when guest_known.
-    #[prost(bool, tag = "11")]
-    pub guest_left_on_data: bool,
-    /// The installed package's image holds its own Google Play services on an Android where they
-    /// do not work (Android 16), as an install from before they came from the Android 17 build
-    /// does: Google sign-in fails until the image is made again, which the service does at
-    /// Android's next start by downloading the packages again (none is kept), and an install
-    /// does at once. Until then the image stays in use, and a download that fails is tried again
-    /// later.
-    #[prost(bool, tag = "12")]
-    pub services_update_needed: bool,
-    /// What the image laid over the running Android holds. Holds only when guest_active.
-    #[prost(enumeration = "GappsKind", tag = "13")]
-    pub active_kind: i32,
-}
-/// Asks for the device identity of the caller's Android.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GetDeviceIdentity {}
-/// Replaces the device identity of the caller's Android with `identity`. Android reads it when
-/// it starts, so a change applies from its next start. A value the service does not accept
-/// changes nothing and is answered with ERROR_CODE_INVALID_SETTING.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetDeviceIdentity {
-    #[prost(message, optional, tag = "1")]
-    pub identity: ::core::option::Option<DeviceIdentity>,
-}
-/// The names and build fingerprint Android reports to apps. An empty value is the default: the
-/// computer's manufacturer, brand and model, and DSA's own for the rest.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DeviceIdentity {
-    #[prost(string, tag = "1")]
-    pub manufacturer: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub brand: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub model: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub device: ::prost::alloc::string::String,
-    /// The product name.
-    #[prost(string, tag = "5")]
-    pub name: ::prost::alloc::string::String,
-    /// ro.build.characteristics: comma-separated words such as "tablet".
-    #[prost(string, tag = "6")]
-    pub characteristics: ::prost::alloc::string::String,
-    /// The whole fingerprint, brand/name/device:release/id/incremental:type/tags. When set it is
-    /// the fingerprint, whatever the parts below say.
-    #[prost(string, tag = "7")]
-    pub fingerprint: ::prost::alloc::string::String,
-    #[prost(string, tag = "8")]
-    pub fingerprint_release: ::prost::alloc::string::String,
-    #[prost(string, tag = "9")]
-    pub fingerprint_id: ::prost::alloc::string::String,
-    #[prost(string, tag = "10")]
-    pub fingerprint_incremental: ::prost::alloc::string::String,
-    #[prost(string, tag = "11")]
-    pub fingerprint_type: ::prost::alloc::string::String,
-    #[prost(string, tag = "12")]
-    pub fingerprint_tags: ::prost::alloc::string::String,
-    /// The values below follow the computer and are not chosen: a report carries them, and
-    /// SetDeviceIdentity ignores them. The name the product is sold under, such as
-    /// "Galaxy Book4 Ultra".
-    #[prost(string, tag = "13")]
-    pub model_name: ::prost::alloc::string::String,
-    /// Android's device name: the computer's name.
-    #[prost(string, tag = "14")]
-    pub device_name: ::prost::alloc::string::String,
-    /// The chip's maker and model, such as "Intel" and "Core Ultra 7 155H"; empty when the
-    /// computer does not say.
-    #[prost(string, tag = "15")]
-    pub soc_manufacturer: ::prost::alloc::string::String,
-    #[prost(string, tag = "16")]
-    pub soc_model: ::prost::alloc::string::String,
-    /// Whether Android declares the device a PC (the android.hardware.type.pc feature): "true" or
-    /// "false". Chosen like the fields above; empty is the default, which follows the host: a
-    /// desktop host is a PC, a phone or tablet host is not.
-    #[prost(string, tag = "17")]
-    pub pc: ::prost::alloc::string::String,
-}
-/// The answer to GetDeviceIdentity and SetDeviceIdentity.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct DeviceIdentityReport {
-    /// What the user chose; an empty value is the default.
-    #[prost(message, optional, tag = "1")]
-    pub chosen: ::core::option::Option<DeviceIdentity>,
-    /// Every value as Android reports it from its next start. The fingerprint's release, build ID
-    /// and incremental version are empty when the image does not say them.
-    #[prost(message, optional, tag = "2")]
-    pub effective: ::core::option::Option<DeviceIdentity>,
-    /// Every value as Android reports it when the user chooses nothing.
-    #[prost(message, optional, tag = "3")]
-    pub defaults: ::core::option::Option<DeviceIdentity>,
-    /// The fields whose default is the computer's, named as `dsa settings set device.<name>`
-    /// names them (and model_name, device_name, soc_manufacturer, soc_model). Every other
-    /// default is DSA's own.
-    #[prost(string, repeated, tag = "4")]
-    pub from_computer: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
 /// Turns the connection into the accessibility tree of one of the caller's task windows, for a
 /// host accessibility client (a screen reader, an inspection tool) that reads that window.
 /// After the answer (Done), the service sends an AccessibilityTree each time the task's tree
@@ -4307,14 +2270,14 @@ pub struct DeviceIdentityReport {
 /// only while at least one such connection for the task is open: closing the last one stops
 /// it. The connection lasts across restarts of the Android, which sends a full tree again.
 ///
-/// With a `widget_id` (never 0) set instead of `task_id`, the connection is the tree of that
+/// With a `widget_id` (never 0) set instead of `window_id`, the connection is the tree of that
 /// desktop widget's window: the widget's text, buttons and lists, with bounds in pixels of the
 /// widget's image, (0, 0) being its top left. The same rule holds: Android reads the widget's
 /// nodes only while a connection watches it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchAccessibility {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int32, tag = "2")]
     pub widget_id: i32,
 }
@@ -4465,7 +2428,7 @@ pub struct AccessibilityNode {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AccessibilityTree {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub epoch: u32,
     #[prost(bool, tag = "3")]
@@ -4529,7 +2492,7 @@ pub struct AccessibilityActionResult {
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
 }
-/// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+/// Takes a picture of the window of `window_id`: the frame of its task alone, whole and read from
 /// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
 /// app and nothing else, and a point of the picture is the same point of the task. The window is
 /// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
@@ -4542,7 +2505,7 @@ pub struct AccessibilityActionResult {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TakeScreenshot {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "ScreenshotSize", tag = "2")]
     pub size: i32,
     #[prost(bool, tag = "3")]
@@ -4559,9 +2522,9 @@ pub struct Screenshot {
     pub height: u32,
     /// The task's size in the guest's pixels.
     #[prost(uint32, tag = "4")]
-    pub android_width: u32,
+    pub guest_width: u32,
     #[prost(uint32, tag = "5")]
-    pub android_height: u32,
+    pub guest_height: u32,
     /// Window pixels per guest pixel: how the window's pixels and the task's map.
     #[prost(float, tag = "6")]
     pub scale: f32,
@@ -4569,7 +2532,7 @@ pub struct Screenshot {
     #[prost(bool, tag = "7")]
     pub secure: bool,
 }
-/// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+/// Service to the window manager, in a TaskEvent: read the frame the window of `window_id` shows
 /// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
 /// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
 /// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
@@ -4577,7 +2540,7 @@ pub struct Screenshot {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CaptureFrame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub capture_id: u64,
     #[prost(bool, tag = "3")]
@@ -4618,94 +2581,6 @@ pub struct Error {
     #[prost(string, tag = "2")]
     pub detail: ::prost::alloc::string::String,
 }
-/// A request from the client. The service answers each with one Response carrying the same
-/// id, in the order the requests arrived.
-/// Gives the caller's Android the system settings of the caller's host session: its time zone,
-/// languages, regional format, app theme and accent color. The caller's window manager sends
-/// them when it starts and whenever the user changes one; the Android takes them at once when
-/// it runs, and when it next starts otherwise. The service answers Done.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetSystemSettings {
-    #[prost(message, optional, tag = "1")]
-    pub settings: ::core::option::Option<SystemSettings>,
-}
-/// The system settings of a user's host session, which their Android follows.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SystemSettings {
-    /// The time zone as an IANA name, such as "Asia/Seoul"; empty when unknown.
-    #[prost(string, tag = "1")]
-    pub time_zone: ::prost::alloc::string::String,
-    /// The display languages as BCP 47 tags, preferred first.
-    #[prost(string, repeated, tag = "2")]
-    pub locales: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The locale dates, times and numbers are formatted by; empty when it is the first language.
-    #[prost(string, tag = "3")]
-    pub regional_format: ::prost::alloc::string::String,
-    #[prost(bool, tag = "4")]
-    pub time_24_hour: bool,
-    /// 1 is Monday through 7, Sunday; 0 when unknown.
-    #[prost(uint32, tag = "5")]
-    pub first_day_of_week: u32,
-    /// Whether apps use the dark theme.
-    #[prost(bool, tag = "6")]
-    pub dark_mode: bool,
-    /// The accent color as 0xAARRGGBB; 0 when there is none.
-    #[prost(fixed32, tag = "7")]
-    pub accent_color: u32,
-    /// The size of text the user asked for, in percent of the default: Windows' text size
-    /// setting (100 to 225), or the desktop's text scaling factor. 0 when unknown, which counts
-    /// as 100.
-    #[prost(uint32, tag = "8")]
-    pub text_scale_percent: u32,
-}
-/// Turns the connection into the caller's game controllers: after the answer (Done), the client
-/// sends a GamepadEvent each time a controller is connected, disconnected or changes state, and
-/// the service sends a GamepadRumble each time an app in the caller's Android plays a rumble
-/// effect on one. Neither is answered. The service keeps the controllers that are connected and
-/// gives them to the Android each time it is ready, so a controller connected before Android
-/// started is there too. When the connection ends, its controllers are disconnected.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchGamepads {}
-/// A controller changed, on a connection that carries the controllers (WatchGamepads).
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GamepadEvent {
-    #[prost(oneof = "gamepad_event::Event", tags = "1, 2, 3, 4")]
-    pub event: ::core::option::Option<gamepad_event::Event>,
-}
-/// Nested message and enum types in `GamepadEvent`.
-pub mod gamepad_event {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Event {
-        #[prost(message, tag = "1")]
-        Connected(super::GamepadConnected),
-        #[prost(message, tag = "2")]
-        Disconnected(super::GamepadDisconnected),
-        #[prost(message, tag = "3")]
-        State(super::GamepadState),
-        #[prost(message, tag = "4")]
-        Inventory(super::GamepadInventory),
-    }
-}
-/// A controller was connected.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GamepadConnected {
-    #[prost(uint32, tag = "1")]
-    pub pad_id: u32,
-    #[prost(string, tag = "2")]
-    pub name: ::prost::alloc::string::String,
-    #[prost(uint32, tag = "3")]
-    pub vendor_id: u32,
-    #[prost(uint32, tag = "4")]
-    pub product_id: u32,
-    #[prost(bool, tag = "5")]
-    pub rumble: bool,
-}
-/// A controller was disconnected.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GamepadDisconnected {
-    #[prost(uint32, tag = "1")]
-    pub pad_id: u32,
-}
 /// The state of a controller's buttons (the bits of the control protocol's GamepadButton),
 /// sticks (-32768 to 32767) and triggers (0 to 255).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4726,25 +2601,6 @@ pub struct GamepadState {
     pub left_trigger: u32,
     #[prost(uint32, tag = "8")]
     pub right_trigger: u32,
-}
-/// An app plays a rumble effect on a controller (both strengths 0 stops it), on a connection
-/// that carries the controllers.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GamepadRumble {
-    #[prost(uint32, tag = "1")]
-    pub pad_id: u32,
-    /// From 0 to 65535.
-    #[prost(uint32, tag = "2")]
-    pub strong: u32,
-    #[prost(uint32, tag = "3")]
-    pub weak: u32,
-    /// How long it lasts, in milliseconds; 0 until the next one.
-    #[prost(uint32, tag = "4")]
-    pub duration_ms: u32,
-    /// Set when the rumble is the settings app's test rather than an app's: the controller with
-    /// this key (GamepadReport.key), whether Android has it or not. pad_id is then 0.
-    #[prost(string, tag = "5")]
-    pub key: ::prost::alloc::string::String,
 }
 /// One controller the host sees, whether Android has it or not, as the Games page lists it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4770,7 +2626,7 @@ pub struct GamepadReport {
     pub rumble: bool,
     /// Whether the user gives it to Android (GiveGamepad). On by default.
     #[prost(bool, tag = "7")]
-    pub android: bool,
+    pub guest: bool,
     /// The pad ID Android knows it by.
     #[prost(uint32, tag = "8")]
     pub pad_id: u32,
@@ -4778,71 +2634,6 @@ pub struct GamepadReport {
     /// test.
     #[prost(message, optional, tag = "9")]
     pub state: ::core::option::Option<GamepadState>,
-}
-/// Every controller the host sees, sent by the window manager on a connection that carries
-/// the controllers (WatchGamepads, inside a GamepadEvent) when one comes or goes, its battery
-/// changes, or, at most a few dozen times a second, its state changes. The service keeps the
-/// latest for ListGamepads.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct GamepadInventory {
-    #[prost(message, repeated, tag = "1")]
-    pub controllers: ::prost::alloc::vec::Vec<GamepadReport>,
-}
-/// What the user chose for the controllers, sent by the service on a connection that carries
-/// the controllers when it starts, each time the choice changes and each time a Games page
-/// starts watching the list (WatchGamepadList), when the window manager reads the controllers'
-/// batteries again: the keys of the
-/// controllers that are not given to Android. A controller Android has is disconnected from it
-/// when its key comes in this list, and connected again when it leaves it.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GamepadChoices {
-    #[prost(string, repeated, tag = "1")]
-    pub not_in_android: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-}
-/// Lists the controllers the caller's window manager sees, whether Android has them or not.
-/// The service answers Gamepads.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListGamepads {}
-/// Gives Android a controller, or takes it away, and keeps the choice. The service answers
-/// Gamepads, with the choice made.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct GiveGamepad {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-    #[prost(bool, tag = "2")]
-    pub android: bool,
-}
-/// Runs a controller's motors for a moment, for the Games page's test. The service answers
-/// Done, or ERROR_CODE_UNAVAILABLE when no window manager of the caller's reads controllers.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct TestGamepadRumble {
-    #[prost(string, tag = "1")]
-    pub key: ::prost::alloc::string::String,
-    /// From 0 to 65535.
-    #[prost(uint32, tag = "2")]
-    pub strong: u32,
-    #[prost(uint32, tag = "3")]
-    pub weak: u32,
-    /// At most 2000.
-    #[prost(uint32, tag = "4")]
-    pub duration_ms: u32,
-}
-/// Watches the caller's controllers, for the Games page's list and input test. The service
-/// answers Gamepads with the list as it is now, and the connection then carries a Response with
-/// id 0 and Gamepads each time it changes: when the caller's window manager tells of a change,
-/// one starts or stops reading the controllers, or the caller's choice changes. The client sends
-/// nothing more; closing the connection ends the watch.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchGamepadList {}
-/// The answer to ListGamepads, GiveGamepad and WatchGamepadList.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Gamepads {
-    #[prost(message, repeated, tag = "1")]
-    pub controllers: ::prost::alloc::vec::Vec<GamepadReport>,
-    /// Whether a window manager of the caller's reads the controllers now. False when none
-    /// does, as before the user signs in to their desktop; the list is then empty.
-    #[prost(bool, tag = "2")]
-    pub watched: bool,
 }
 /// One step of a macro: after `delay_ms` (0 to 10000) from the step before (or from the
 /// press, for the first), a key press and release of `key_code` (an Android key code), or, when
@@ -4941,7 +2732,7 @@ pub struct KeyProfile {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct KeyMap {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// Whether the map is on for the app. Off by default; a shortcut turns it on and off while
     /// the user plays.
     #[prost(bool, tag = "2")]
@@ -4961,26 +2752,6 @@ pub struct KeyMap {
     #[prost(string, tag = "6")]
     pub theme: ::prost::alloc::string::String,
 }
-/// Lists the caller's key maps. The service answers KeyMaps.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListKeyMaps {}
-/// Replaces the caller's key map for one app; a map with no controls that is off removes it.
-/// The service answers KeyMaps with every map as it is now, or ERROR_CODE_INVALID_SETTING for a
-/// map it cannot take (a package name or a control out of range).
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct SetKeyMap {
-    #[prost(message, optional, tag = "1")]
-    pub map: ::core::option::Option<KeyMap>,
-}
-/// The caller's key maps, one for each app that has one.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct KeyMaps {
-    #[prost(message, repeated, tag = "1")]
-    pub maps: ::prost::alloc::vec::Vec<KeyMap>,
-    /// How every map is drawn unless an app chose otherwise.
-    #[prost(message, optional, tag = "2")]
-    pub look: ::core::option::Option<KeyMapLook>,
-}
 /// How the caller's key maps are drawn: the default design, whether the key hints show over
 /// a game, and whether a press shows its design's effect. Every field is off by default, so
 /// the default is SF with the hints and the effects on.
@@ -4994,46 +2765,6 @@ pub struct KeyMapLook {
     #[prost(bool, tag = "3")]
     pub no_press_effects: bool,
 }
-/// Replaces how the caller's key maps are drawn. The service answers KeyMaps with every map
-/// and the look as they are then, or ERROR_CODE_INVALID_SETTING for a design it does not
-/// know; the watches of the maps hear the change.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct SetKeyMapLook {
-    #[prost(message, optional, tag = "1")]
-    pub look: ::core::option::Option<KeyMapLook>,
-}
-/// Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
-/// the connection then carries a Response with id 0 and KeyMaps each time one of them changes,
-/// so the windows that show an app take its new map without asking again. The client sends
-/// nothing more; closing the connection ends the watch.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct WatchKeyMaps {}
-/// Presses keys in a window of an app, as the keyboard would in that window, without moving
-/// the desktop's focus to it (`dsa key`). The keys go through the app's key map as a keyboard's
-/// do, and become touches where the map takes them; the others go to the app as key events.
-/// The key map's shortcuts are never taken from them. The keys go down together in the order
-/// given, are held for `hold_ms` (0 releases them at once), and come up in the reverse order.
-/// The window is the app's task that holds the focus in Android, else its newest. The window
-/// that shows it says how it took the keys (AnswerWindowKeys), and the service answers with
-/// KeysPressed once the keys are released. It refuses with ERROR_CODE_NO_WINDOW when the app
-/// has no open window: no task, no window manager of the caller's shows windows, or the window
-/// manager shows none for the task. ERROR_CODE_KEYS_REFUSED says the window took no key (its
-/// key map editor is open), ERROR_CODE_NOT_RUNNING that the caller's Android is not running,
-/// and ERROR_CODE_INVALID_SETTING that the keys cannot be taken. A refused press holds nothing.
-/// PressKeys takes the connection it comes on: the client sends nothing more on it. Closing the
-/// connection before the answer ends the press: the service stops waiting for the window, ends
-/// the hold, and releases what was pressed.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PressKeys {
-    #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
-    /// The guest's key codes (android.view.KeyEvent.KEYCODE_*), each once: a modifier such as
-    /// KEYCODE_CTRL_LEFT before the key it modifies.
-    #[prost(uint32, repeated, tag = "2")]
-    pub key_codes: ::prost::alloc::vec::Vec<u32>,
-    #[prost(uint32, tag = "3")]
-    pub hold_ms: u32,
-}
 /// Keys PressKeys presses in a task's window (`down`), or releases, in a TaskEvent: only on a
 /// watch of a window manager (WatchTasks `window_manager`). The window that shows the task runs
 /// them through its app's key map as a keyboard's keys, without activating itself: released in
@@ -5042,7 +2773,7 @@ pub struct PressKeys {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowKeys {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, repeated, tag = "2")]
     pub key_codes: ::prost::alloc::vec::Vec<u32>,
     #[prost(bool, tag = "3")]
@@ -5058,7 +2789,7 @@ pub struct WindowKeys {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppLaunched {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
 }
 /// The window manager's answer to a press of WindowKeys: how its window took the keys. Sent by
 /// the caller's window manager; the service answers Done, and passes it to the PressKeys that
@@ -5074,20 +2805,11 @@ pub struct AnswerWindowKeys {
     #[prost(uint32, tag = "4")]
     pub key_events: u32,
 }
-/// The answer to PressKeys once the keys are released: how many of them went through the app's
-/// key map, and how many to the app as key events.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct KeysPressed {
-    #[prost(uint32, tag = "1")]
-    pub mapped: u32,
-    #[prost(uint32, tag = "2")]
-    pub key_events: u32,
-}
 /// The user's window settings for one app.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AppWindowSettings {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// Whether the app's windows keep the size they open at: the user cannot resize or maximise
     /// them. Off by default.
     #[prost(bool, tag = "2")]
@@ -5174,585 +2896,6 @@ pub struct AppWindowSettingsList {
     pub apps: ::prost::alloc::vec::Vec<AppWindowSettings>,
     #[prost(message, optional, tag = "2")]
     pub defaults: ::core::option::Option<FullScreenDefaults>,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Request {
-    #[prost(uint64, tag = "1")]
-    pub id: u64,
-    #[prost(
-        oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899"
-    )]
-    pub body: ::core::option::Option<request::Body>,
-}
-/// Nested message and enum types in `Request`.
-pub mod request {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Body {
-        #[prost(message, tag = "2")]
-        GetStatus(super::GetStatus),
-        #[prost(message, tag = "3")]
-        StartSession(super::StartSession),
-        #[prost(message, tag = "4")]
-        StopSession(super::StopSession),
-        #[prost(message, tag = "5")]
-        UpdateProgram(super::UpdateProgram),
-        #[prost(message, tag = "6")]
-        GetVmId(super::GetVmId),
-        #[prost(message, tag = "7")]
-        ListTasks(super::ListTasks),
-        #[prost(message, tag = "8")]
-        WatchTasks(super::WatchTasks),
-        #[prost(message, tag = "9")]
-        CloseGuestWindow(super::CloseGuestWindow),
-        #[prost(message, tag = "10")]
-        LaunchApp(super::LaunchApp),
-        #[prost(message, tag = "11")]
-        StreamInput(super::StreamInput),
-        #[prost(message, tag = "12")]
-        ResizeTask(super::ResizeTask),
-        #[prost(message, tag = "13")]
-        SetTaskDensity(super::SetTaskDensity),
-        #[prost(message, tag = "49")]
-        SetOverlayDensity(super::SetOverlayDensity),
-        #[prost(message, tag = "14")]
-        GetMemory(super::GetMemory),
-        #[prost(message, tag = "15")]
-        ListApps(super::ListApps),
-        #[prost(message, tag = "16")]
-        GetSettings(super::GetSettings),
-        #[prost(message, tag = "17")]
-        SetSettings(super::SetSettings),
-        #[prost(message, tag = "20")]
-        SetWindowsShown(super::SetWindowsShown),
-        #[prost(message, tag = "47")]
-        SetTasksShown(super::SetTasksShown),
-        #[prost(message, tag = "845")]
-        SetDisplayVsync(super::SetDisplayVsync),
-        #[prost(message, tag = "846")]
-        SetGraphicsWaits(super::SetGraphicsWaits),
-        #[prost(message, tag = "21")]
-        FreezeSession(super::FreezeSession),
-        #[prost(message, tag = "25")]
-        WatchLinks(super::WatchLinks),
-        #[prost(message, tag = "26")]
-        OpenFile(super::OpenFile),
-        #[prost(message, tag = "22")]
-        WatchClipboard(super::WatchClipboard),
-        #[prost(message, tag = "23")]
-        WatchNotifications(super::WatchNotifications),
-        #[prost(message, tag = "24")]
-        ActOnNotification(super::ActOnNotification),
-        #[prost(message, tag = "27")]
-        InstallApk(super::InstallApk),
-        #[prost(message, tag = "29")]
-        ListWidgetProviders(super::ListWidgetProviders),
-        #[prost(message, tag = "30")]
-        AddWidget(super::AddWidget),
-        #[prost(message, tag = "31")]
-        RemoveWidget(super::RemoveWidget),
-        #[prost(message, tag = "46")]
-        ReconfigureWidget(super::ReconfigureWidget),
-        #[prost(message, tag = "32")]
-        ListWidgets(super::ListWidgets),
-        #[prost(message, tag = "33")]
-        WatchWidgets(super::WatchWidgets),
-        #[prost(message, tag = "34")]
-        PlaceWidget(super::PlaceWidget),
-        #[prost(message, tag = "28")]
-        WatchAccessibility(super::WatchAccessibility),
-        #[prost(message, tag = "35")]
-        WidgetPointer(super::WidgetPointer),
-        #[prost(message, tag = "36")]
-        GetPackage(super::GetPackage),
-        #[prost(message, tag = "39")]
-        OpenAppSettings(super::OpenAppSettings),
-        #[prost(message, tag = "38")]
-        UninstallApp(super::UninstallApp),
-        #[prost(message, tag = "45")]
-        SetTaskCaption(super::SetTaskCaption),
-        #[prost(message, tag = "48")]
-        SetTaskFullScreen(super::SetTaskFullScreen),
-        #[prost(message, tag = "822")]
-        SetTaskReturnSize(super::SetTaskReturnSize),
-        #[prost(message, tag = "824")]
-        SetTaskTurnSize(super::SetTaskTurnSize),
-        #[prost(message, tag = "716")]
-        RequestGuestWindowFrame(super::RequestGuestWindowFrame),
-        #[prost(message, tag = "70")]
-        WatchLog(super::WatchLog),
-        #[prost(message, tag = "71")]
-        CollectDiagnostics(super::CollectDiagnostics),
-        #[prost(message, tag = "75")]
-        OpenLogReader(super::OpenLogReader),
-        #[prost(message, tag = "37")]
-        StopApp(super::StopApp),
-        #[prost(message, tag = "120")]
-        WatchPrintJobs(super::WatchPrintJobs),
-        #[prost(message, tag = "121")]
-        ReportPrintJob(super::ReportPrintJob),
-        #[prost(message, tag = "122")]
-        LayOutPrintJob(super::LayOutPrintJob),
-        #[prost(message, tag = "123")]
-        ReleasePrintJobDocument(super::ReleasePrintJobDocument),
-        #[prost(message, tag = "200")]
-        WatchLocation(super::WatchLocation),
-        #[prost(message, tag = "72")]
-        InstallArmTranslation(super::InstallArmTranslation),
-        #[prost(message, tag = "73")]
-        GetArmTranslation(super::GetArmTranslation),
-        #[prost(message, tag = "74")]
-        RemoveArmTranslation(super::RemoveArmTranslation),
-        #[prost(message, tag = "80")]
-        GetDeviceIdentity(super::GetDeviceIdentity),
-        #[prost(message, tag = "81")]
-        SetDeviceIdentity(super::SetDeviceIdentity),
-        #[prost(message, tag = "41")]
-        ListBackgroundApps(super::ListBackgroundApps),
-        #[prost(message, tag = "42")]
-        WatchBackgroundApps(super::WatchBackgroundApps),
-        #[prost(message, tag = "43")]
-        ActOnBackgroundApp(super::ActOnBackgroundApp),
-        #[prost(message, tag = "44")]
-        ControlMedia(super::ControlMedia),
-        #[prost(message, tag = "300")]
-        SetSystemSettings(super::SetSystemSettings),
-        #[prost(message, tag = "301")]
-        WatchGamepads(super::WatchGamepads),
-        #[prost(message, tag = "302")]
-        ListAppWindowSettings(super::ListAppWindowSettings),
-        #[prost(message, tag = "303")]
-        SetAppWindowSettings(super::SetAppWindowSettings),
-        #[prost(message, tag = "90")]
-        GetGuestFiles(super::GetGuestFiles),
-        #[prost(message, tag = "310")]
-        ResetData(super::ResetData),
-        #[prost(message, tag = "320")]
-        DragOut(super::DragOut),
-        #[prost(message, tag = "321")]
-        ReadDrag(super::ReadDrag),
-        #[prost(message, tag = "322")]
-        EndDrag(super::EndDrag),
-        #[prost(message, tag = "330")]
-        GetGuestVersions(super::GetGuestVersions),
-        #[prost(message, tag = "331")]
-        UseGuestVersion(super::UseGuestVersion),
-        #[prost(message, tag = "332")]
-        RestartForUpdate(super::RestartForUpdate),
-        #[prost(message, tag = "400")]
-        InstallGapps(super::InstallGapps),
-        #[prost(message, tag = "401")]
-        GetGapps(super::GetGapps),
-        #[prost(message, tag = "402")]
-        RemoveGapps(super::RemoveGapps),
-        #[prost(message, tag = "340")]
-        SetRunAsArm(super::SetRunAsArm),
-        #[prost(message, tag = "341")]
-        SetAppRoot(super::SetAppRoot),
-        #[prost(message, tag = "342")]
-        SetRootApproval(super::SetRootApproval),
-        #[prost(message, tag = "343")]
-        SetInstallPolicy(super::SetInstallPolicy),
-        #[prost(message, tag = "350")]
-        ReportTouchGestures(super::ReportTouchGestures),
-        #[prost(message, tag = "351")]
-        ReportGraphics(super::ReportGraphics),
-        #[prost(message, tag = "620")]
-        ServeLanguageServices(super::ServeLanguageServices),
-        #[prost(message, tag = "470")]
-        WatchGeocoding(super::WatchGeocoding),
-        #[prost(message, tag = "471")]
-        ReportGeocode(super::ReportGeocode),
-        #[prost(message, tag = "472")]
-        WatchShares(super::WatchShares),
-        #[prost(message, tag = "473")]
-        ReportShare(super::ReportShare),
-        #[prost(message, tag = "640")]
-        BackupNow(super::BackupNow),
-        #[prost(message, tag = "641")]
-        GetBackup(super::GetBackup),
-        #[prost(message, tag = "642")]
-        RestoreBackup(super::RestoreBackup),
-        #[prost(message, tag = "643")]
-        GetBackupRecoveryKey(super::GetBackupRecoveryKey),
-        #[prost(message, tag = "644")]
-        SetBackupRecoveryKey(super::SetBackupRecoveryKey),
-        #[prost(message, tag = "645")]
-        WatchPasskeys(super::WatchPasskeys),
-        #[prost(message, tag = "646")]
-        ReportPasskeyCeremony(super::ReportPasskeyCeremony),
-        #[prost(message, tag = "647")]
-        SetBackup(super::SetBackup),
-        #[prost(message, tag = "649")]
-        ExportKeys(super::ExportKeys),
-        #[prost(message, tag = "650")]
-        ImportKeys(super::ImportKeys),
-        #[prost(message, tag = "648")]
-        GetKeyProtection(super::GetKeyProtection),
-        #[prost(message, tag = "660")]
-        WatchAppAudio(super::WatchAppAudio),
-        #[prost(message, tag = "661")]
-        SetAppVolume(super::SetAppVolume),
-        #[prost(message, tag = "680")]
-        LaunchShortcut(super::LaunchShortcut),
-        #[prost(message, tag = "681")]
-        AnswerPinShortcut(super::AnswerPinShortcut),
-        #[prost(message, tag = "700")]
-        InstallWidevine(super::InstallWidevine),
-        #[prost(message, tag = "701")]
-        GetWidevine(super::GetWidevine),
-        #[prost(message, tag = "702")]
-        RemoveWidevine(super::RemoveWidevine),
-        #[prost(message, tag = "710")]
-        LaunchPlacement(super::LaunchPlacement),
-        #[prost(message, tag = "715")]
-        SetCaptionCompat(super::SetCaptionCompat),
-        #[prost(message, tag = "717")]
-        SetCaptionGeometry(super::SetCaptionGeometry),
-        #[prost(message, tag = "740")]
-        GetWidgetPreviews(super::GetWidgetPreviews),
-        #[prost(message, tag = "741")]
-        ArrangeWidgetStack(super::ArrangeWidgetStack),
-        #[prost(message, tag = "760")]
-        ListGamepads(super::ListGamepads),
-        #[prost(message, tag = "761")]
-        GiveGamepad(super::GiveGamepad),
-        #[prost(message, tag = "762")]
-        TestGamepadRumble(super::TestGamepadRumble),
-        #[prost(message, tag = "763")]
-        ListKeyMaps(super::ListKeyMaps),
-        #[prost(message, tag = "764")]
-        SetKeyMap(super::SetKeyMap),
-        #[prost(message, tag = "765")]
-        WatchKeyMaps(super::WatchKeyMaps),
-        #[prost(message, tag = "766")]
-        WatchGamepadList(super::WatchGamepadList),
-        #[prost(message, tag = "767")]
-        PressKeys(super::PressKeys),
-        #[prost(message, tag = "768")]
-        AnswerWindowKeys(super::AnswerWindowKeys),
-        #[prost(message, tag = "769")]
-        SetKeyMapLook(super::SetKeyMapLook),
-        #[prost(message, tag = "800")]
-        ServeBluetooth(super::ServeBluetooth),
-        #[prost(message, tag = "810")]
-        ReportDevicePort(super::ReportDevicePort),
-        #[prost(message, tag = "820")]
-        WatchStatus(super::WatchStatus),
-        #[prost(message, tag = "821")]
-        WatchMemory(super::WatchMemory),
-        #[prost(message, tag = "840")]
-        GrowGraphicsMemory(super::GrowGraphicsMemory),
-        #[prost(message, tag = "841")]
-        ShrinkGraphicsMemory(super::ShrinkGraphicsMemory),
-        #[prost(message, tag = "842")]
-        ListGraphicsMemory(super::ListGraphicsMemory),
-        #[prost(message, tag = "843")]
-        GrowGraphicsTable(super::GrowGraphicsTable),
-        #[prost(message, tag = "844")]
-        ShrinkGraphicsTable(super::ShrinkGraphicsTable),
-        #[prost(message, tag = "870")]
-        OpenShell(super::OpenShell),
-        #[prost(message, tag = "880")]
-        SetGuestPort(super::SetGuestPort),
-        #[prost(message, tag = "881")]
-        WatchGuestPorts(super::WatchGuestPorts),
-        #[prost(message, tag = "890")]
-        OpenAppProgram(super::OpenAppProgram),
-        #[prost(message, tag = "891")]
-        JoinApp(super::JoinApp),
-        #[prost(message, tag = "892")]
-        AppShortcutsFollowed(super::AppShortcutsFollowed),
-        #[prost(message, tag = "893")]
-        ServeSharedFolders(super::ServeSharedFolders),
-        #[prost(message, tag = "894")]
-        IsKernelProcess(super::IsKernelProcess),
-        #[prost(message, tag = "895")]
-        TakeScreenshot(super::TakeScreenshot),
-        #[prost(message, tag = "896")]
-        AnswerCaptureFrame(super::AnswerCaptureFrame),
-        #[prost(message, tag = "897")]
-        WatchNotices(super::WatchNotices),
-        #[prost(message, tag = "898")]
-        GetFirstSetup(super::GetFirstSetup),
-        #[prost(message, tag = "899")]
-        FinishFirstSetup(super::FinishFirstSetup),
-    }
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Response {
-    #[prost(uint64, tag = "1")]
-    pub id: u64,
-    #[prost(
-        oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 898, 75"
-    )]
-    pub body: ::core::option::Option<response::Body>,
-}
-/// Nested message and enum types in `Response`.
-pub mod response {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Body {
-        #[prost(message, tag = "2")]
-        Status(super::Status),
-        #[prost(message, tag = "3")]
-        Error(super::Error),
-        #[prost(message, tag = "4")]
-        ProgramUpdate(super::ProgramUpdate),
-        #[prost(message, tag = "5")]
-        VmId(super::VmId),
-        #[prost(message, tag = "6")]
-        Tasks(super::Tasks),
-        #[prost(message, tag = "7")]
-        Done(super::Done),
-        #[prost(message, tag = "8")]
-        Memory(super::Memory),
-        #[prost(message, tag = "9")]
-        InstalledApps(super::InstalledApps),
-        #[prost(message, tag = "10")]
-        Settings(super::Settings),
-        #[prost(message, tag = "11")]
-        InstallResult(super::InstallResult),
-        #[prost(message, tag = "12")]
-        WidgetProviders(super::WidgetProviders),
-        #[prost(message, tag = "13")]
-        Widget(super::Widget),
-        #[prost(message, tag = "14")]
-        Widgets(super::Widgets),
-        #[prost(message, tag = "15")]
-        PackageState(super::PackageState),
-        #[prost(message, tag = "16")]
-        ArmTranslation(super::ArmTranslation),
-        #[prost(message, tag = "80")]
-        DeviceIdentity(super::DeviceIdentityReport),
-        #[prost(message, tag = "17")]
-        UninstallResult(super::UninstallResult),
-        #[prost(message, tag = "18")]
-        BackgroundApps(super::BackgroundApps),
-        #[prost(message, tag = "300")]
-        AppWindowSettings(super::AppWindowSettingsList),
-        #[prost(message, tag = "90")]
-        GuestFiles(super::GuestFilesLocation),
-        #[prost(message, tag = "320")]
-        DragOffer(super::DragOffer),
-        #[prost(message, tag = "321")]
-        DragData(super::DragData),
-        #[prost(message, tag = "330")]
-        GuestVersions(super::GuestVersions),
-        #[prost(message, tag = "332")]
-        UpdateRestart(super::UpdateRestart),
-        #[prost(message, tag = "400")]
-        Gapps(super::Gapps),
-        #[prost(message, tag = "401")]
-        GappsProgress(super::GappsProgress),
-        #[prost(message, tag = "340")]
-        RunAsArmResult(super::RunAsArmResult),
-        #[prost(message, tag = "341")]
-        AppRootResult(super::AppRootResult),
-        #[prost(message, tag = "620")]
-        BackupReport(super::BackupReport),
-        #[prost(message, tag = "621")]
-        BackupRecoveryKey(super::BackupRecoveryKey),
-        #[prost(message, tag = "622")]
-        KeyProtection(super::KeyProtection),
-        #[prost(message, tag = "623")]
-        KeyBackup(super::KeyBackup),
-        #[prost(message, tag = "660")]
-        AppAudio(super::AppAudio),
-        #[prost(message, tag = "700")]
-        Widevine(super::Widevine),
-        #[prost(message, tag = "740")]
-        WidgetPreviews(super::WidgetPreviews),
-        #[prost(message, tag = "760")]
-        Gamepads(super::Gamepads),
-        #[prost(message, tag = "763")]
-        KeyMaps(super::KeyMaps),
-        #[prost(message, tag = "767")]
-        KeysPressed(super::KeysPressed),
-        #[prost(message, tag = "840")]
-        GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
-        #[prost(message, tag = "841")]
-        GraphicsMemoryPieces(super::GraphicsMemoryPieces),
-        #[prost(message, tag = "890")]
-        OpenedAppProgram(super::OpenedAppProgram),
-        #[prost(message, tag = "891")]
-        JoinedApp(super::JoinedApp),
-        #[prost(message, tag = "894")]
-        KernelProcess(super::KernelProcess),
-        #[prost(message, tag = "895")]
-        Screenshot(super::Screenshot),
-        #[prost(message, tag = "898")]
-        FirstSetup(super::FirstSetup),
-        #[prost(message, tag = "75")]
-        LogReaderGiven(super::LogReaderGiven),
-    }
-}
-/// The one message type on the wire. Each frame carries exactly one.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Envelope {
-    #[prost(
-        oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894, 897, 898, 899"
-    )]
-    pub body: ::core::option::Option<envelope::Body>,
-}
-/// Nested message and enum types in `Envelope`.
-pub mod envelope {
-    #[derive(Clone, PartialEq, ::prost::Oneof)]
-    pub enum Body {
-        #[prost(message, tag = "1")]
-        Hello(super::Hello),
-        #[prost(message, tag = "2")]
-        HelloAccepted(super::HelloAccepted),
-        #[prost(message, tag = "3")]
-        HelloRejected(super::HelloRejected),
-        #[prost(message, tag = "4")]
-        Request(super::Request),
-        #[prost(message, tag = "5")]
-        Response(super::Response),
-        #[prost(message, tag = "6")]
-        TaskEvent(super::TaskEvent),
-        #[prost(message, tag = "7")]
-        PointerEvent(super::PointerEvent),
-        #[prost(message, tag = "8")]
-        KeyEvent(super::KeyEvent),
-        #[prost(message, tag = "9")]
-        ImeComposition(super::ImeComposition),
-        #[prost(message, tag = "10")]
-        ImeCommit(super::ImeCommit),
-        #[prost(message, tag = "333")]
-        ImeDeleteSurrounding(super::ImeDeleteSurrounding),
-        #[prost(message, tag = "334")]
-        ImeSetSelection(super::ImeSetSelection),
-        #[prost(message, tag = "335")]
-        ImeSetComposingRegion(super::ImeSetComposingRegion),
-        #[prost(message, tag = "336")]
-        PointerCapture(super::PointerCapture),
-        #[prost(message, tag = "337")]
-        CapturedPointer(super::CapturedPointer),
-        #[prost(message, tag = "12")]
-        OpenLink(super::OpenLink),
-        #[prost(message, tag = "13")]
-        FileChunk(super::FileChunk),
-        #[prost(message, tag = "11")]
-        ClipboardText(super::ClipboardText),
-        #[prost(message, tag = "24")]
-        ClipboardImage(super::ClipboardImage),
-        #[prost(message, tag = "15")]
-        Notification(super::Notification),
-        #[prost(message, tag = "16")]
-        NotificationRemoved(super::NotificationRemoved),
-        #[prost(message, tag = "14")]
-        ApkChunk(super::ApkChunk),
-        #[prost(message, tag = "17")]
-        AccessibilityTree(super::AccessibilityTree),
-        #[prost(message, tag = "18")]
-        AccessibilityAction(super::AccessibilityAction),
-        #[prost(message, tag = "19")]
-        AccessibilityActionResult(super::AccessibilityActionResult),
-        #[prost(message, tag = "22")]
-        AccessibilityListening(super::AccessibilityListening),
-        #[prost(message, tag = "23")]
-        AccessibilityAnnouncement(super::AccessibilityAnnouncement),
-        #[prost(message, tag = "20")]
-        WidgetEvent(super::WidgetEvent),
-        #[prost(message, tag = "50")]
-        LogEntries(super::LogEntries),
-        #[prost(message, tag = "51")]
-        DiagnosticsData(super::DiagnosticsData),
-        #[prost(message, tag = "120")]
-        PrintJobOffer(super::PrintJobOffer),
-        #[prost(message, tag = "121")]
-        PrintJobData(super::PrintJobData),
-        #[prost(message, tag = "122")]
-        PrintJobWithdrawn(super::PrintJobWithdrawn),
-        #[prost(message, tag = "123")]
-        PrintJobDocument(super::PrintJobDocument),
-        #[prost(message, tag = "124")]
-        PrintJobLayoutFailed(super::PrintJobLayoutFailed),
-        #[prost(message, tag = "200")]
-        LocationWanted(super::LocationWanted),
-        #[prost(message, tag = "201")]
-        LocationStatus(super::LocationStatus),
-        #[prost(message, tag = "202")]
-        LocationFix(super::LocationFix),
-        #[prost(message, tag = "21")]
-        BackgroundAppEvent(super::BackgroundAppEvent),
-        #[prost(message, tag = "300")]
-        GamepadEvent(super::GamepadEvent),
-        #[prost(message, tag = "301")]
-        GamepadRumble(super::GamepadRumble),
-        #[prost(message, tag = "302")]
-        GamepadChoices(super::GamepadChoices),
-        #[prost(message, tag = "620")]
-        LanguageServiceFrame(super::LanguageServiceFrame),
-        #[prost(message, tag = "470")]
-        GeocodeQuery(super::GeocodeQuery),
-        #[prost(message, tag = "471")]
-        ShareOffer(super::ShareOffer),
-        #[prost(message, tag = "640")]
-        PasskeyCeremony(super::PasskeyCeremony),
-        #[prost(message, tag = "641")]
-        PasskeyCeremonyWithdrawn(super::PasskeyCeremonyWithdrawn),
-        #[prost(message, tag = "660")]
-        AppAudio(super::AppAudio),
-        #[prost(message, tag = "800")]
-        BluetoothServiceFrame(super::BluetoothServiceFrame),
-        #[prost(message, tag = "820")]
-        OpenSensorBuffer(super::OpenSensorBuffer),
-        #[prost(message, tag = "821")]
-        SensorBufferOpened(super::SensorBufferOpened),
-        #[prost(message, tag = "822")]
-        SensorBufferRefused(super::SensorBufferRefused),
-        #[prost(message, tag = "823")]
-        SetSensorBufferRate(super::SetSensorBufferRate),
-        #[prost(message, tag = "830")]
-        StatusChange(super::StatusChange),
-        #[prost(message, tag = "831")]
-        SettingsChanged(super::SettingsChanged),
-        #[prost(message, tag = "832")]
-        GuestVersionsChanged(super::GuestVersionsChanged),
-        #[prost(message, tag = "833")]
-        MemoryChanged(super::MemoryChanged),
-        #[prost(message, tag = "850")]
-        KernelMemoryQuery(super::KernelMemoryQuery),
-        #[prost(message, tag = "851")]
-        KernelMemory(super::KernelMemory),
-        #[prost(message, tag = "852")]
-        ListeningPorts(super::ListeningPorts),
-        #[prost(message, tag = "853")]
-        LocalhostPorts(super::LocalhostPorts),
-        #[prost(message, tag = "854")]
-        GuestPorts(super::GuestPorts),
-        #[prost(message, tag = "855")]
-        GuestProgramQuery(super::GuestProgramQuery),
-        #[prost(message, tag = "856")]
-        GuestProgram(super::GuestProgram),
-        #[prost(message, tag = "857")]
-        GuestProgramEnded(super::GuestProgramEnded),
-        #[prost(message, tag = "870")]
-        ShellInput(super::ShellInput),
-        #[prost(message, tag = "871")]
-        ShellResize(super::ShellResize),
-        #[prost(message, tag = "872")]
-        ShellInputEnd(super::ShellInputEnd),
-        #[prost(message, tag = "873")]
-        ShellOutput(super::ShellOutput),
-        #[prost(message, tag = "874")]
-        ShellExited(super::ShellExited),
-        #[prost(message, tag = "875")]
-        ShellInputTaken(super::ShellInputTaken),
-        #[prost(message, tag = "893")]
-        SharedFoldersWanted(super::SharedFoldersWanted),
-        #[prost(message, tag = "894")]
-        SharedFolderStates(super::SharedFolderStates),
-        #[prost(message, tag = "897")]
-        HostNotice(super::HostNotice),
-        #[prost(message, tag = "898")]
-        HostNoticeGone(super::HostNoticeGone),
-        #[prost(message, tag = "899")]
-        HostNoticeAnswer(super::HostNoticeAnswer),
-    }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -5933,50 +3076,6 @@ impl AppSettingsPage {
         }
     }
 }
-/// Whether an app was uninstalled, and if not, why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum UninstallStatus {
-    Unspecified = 0,
-    /// The app is gone.
-    Success = 1,
-    /// No app of that package is installed.
-    NotInstalled = 2,
-    /// The app is part of the Android image; only apps the user installed can be uninstalled.
-    SystemApp = 3,
-    /// Android refused: the app is a device administrator, or a policy keeps it.
-    Blocked = 4,
-    /// Anything else. The message says what.
-    Other = 5,
-}
-impl UninstallStatus {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "UNINSTALL_STATUS_UNSPECIFIED",
-            Self::Success => "UNINSTALL_STATUS_SUCCESS",
-            Self::NotInstalled => "UNINSTALL_STATUS_NOT_INSTALLED",
-            Self::SystemApp => "UNINSTALL_STATUS_SYSTEM_APP",
-            Self::Blocked => "UNINSTALL_STATUS_BLOCKED",
-            Self::Other => "UNINSTALL_STATUS_OTHER",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "UNINSTALL_STATUS_UNSPECIFIED" => Some(Self::Unspecified),
-            "UNINSTALL_STATUS_SUCCESS" => Some(Self::Success),
-            "UNINSTALL_STATUS_NOT_INSTALLED" => Some(Self::NotInstalled),
-            "UNINSTALL_STATUS_SYSTEM_APP" => Some(Self::SystemApp),
-            "UNINSTALL_STATUS_BLOCKED" => Some(Self::Blocked),
-            "UNINSTALL_STATUS_OTHER" => Some(Self::Other),
-            _ => None,
-        }
-    }
-}
 /// Why a piece was not backed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -6018,38 +3117,6 @@ impl GraphicsMemoryRefusal {
             "GRAPHICS_MEMORY_REFUSAL_COMMIT_REFUSED" => Some(Self::CommitRefused),
             "GRAPHICS_MEMORY_REFUSAL_NO_WINDOW" => Some(Self::NoWindow),
             "GRAPHICS_MEMORY_REFUSAL_FAILED" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-/// What the user wants done with a file sent to their Android.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum FileAction {
-    Unspecified = 0,
-    /// Open it in an app the user picks.
-    View = 1,
-    /// Share it with an app the user picks.
-    Send = 2,
-}
-impl FileAction {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "FILE_ACTION_UNSPECIFIED",
-            Self::View => "FILE_ACTION_VIEW",
-            Self::Send => "FILE_ACTION_SEND",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "FILE_ACTION_UNSPECIFIED" => Some(Self::Unspecified),
-            "FILE_ACTION_VIEW" => Some(Self::View),
-            "FILE_ACTION_SEND" => Some(Self::Send),
             _ => None,
         }
     }
@@ -6124,44 +3191,6 @@ impl HostNoticeChoice {
             "HOST_NOTICE_CHOICE_SECOND" => Some(Self::Second),
             "HOST_NOTICE_CHOICE_CLOSED" => Some(Self::Closed),
             "HOST_NOTICE_CHOICE_UNSEEN" => Some(Self::Unseen),
-            _ => None,
-        }
-    }
-}
-/// What the user did with a notification on the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum NotificationAction {
-    Unspecified = 0,
-    /// Clicked it: the app opens it, and its task shows as a window. Android leaves Doze first.
-    Open = 1,
-    /// Dismissed it: it is removed in Android too, unless the app made it one the user cannot
-    /// dismiss.
-    Dismiss = 2,
-    /// Chose one of its buttons (`button`, `button_title`), with the reply the user wrote or
-    /// picked (`reply_text`) when the button takes one: Android runs that action.
-    Button = 3,
-}
-impl NotificationAction {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "NOTIFICATION_ACTION_UNSPECIFIED",
-            Self::Open => "NOTIFICATION_ACTION_OPEN",
-            Self::Dismiss => "NOTIFICATION_ACTION_DISMISS",
-            Self::Button => "NOTIFICATION_ACTION_BUTTON",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "NOTIFICATION_ACTION_UNSPECIFIED" => Some(Self::Unspecified),
-            "NOTIFICATION_ACTION_OPEN" => Some(Self::Open),
-            "NOTIFICATION_ACTION_DISMISS" => Some(Self::Dismiss),
-            "NOTIFICATION_ACTION_BUTTON" => Some(Self::Button),
             _ => None,
         }
     }
@@ -6274,149 +3303,6 @@ impl GeocodeStatus {
         }
     }
 }
-/// What became of a share on the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum ShareOutcome {
-    Unspecified = 0,
-    Shared = 1,
-    /// The user closed the share UI without sharing.
-    Canceled = 2,
-    /// It could not be shared; the message says why.
-    Failed = 3,
-}
-impl ShareOutcome {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "SHARE_OUTCOME_UNSPECIFIED",
-            Self::Shared => "SHARE_OUTCOME_SHARED",
-            Self::Canceled => "SHARE_OUTCOME_CANCELED",
-            Self::Failed => "SHARE_OUTCOME_FAILED",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "SHARE_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
-            "SHARE_OUTCOME_SHARED" => Some(Self::Shared),
-            "SHARE_OUTCOME_CANCELED" => Some(Self::Canceled),
-            "SHARE_OUTCOME_FAILED" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-/// The state of a media session's playback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum MediaPlayback {
-    Unspecified = 0,
-    Stopped = 1,
-    Playing = 2,
-    Paused = 3,
-}
-impl MediaPlayback {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "MEDIA_PLAYBACK_UNSPECIFIED",
-            Self::Stopped => "MEDIA_PLAYBACK_STOPPED",
-            Self::Playing => "MEDIA_PLAYBACK_PLAYING",
-            Self::Paused => "MEDIA_PLAYBACK_PAUSED",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "MEDIA_PLAYBACK_UNSPECIFIED" => Some(Self::Unspecified),
-            "MEDIA_PLAYBACK_STOPPED" => Some(Self::Stopped),
-            "MEDIA_PLAYBACK_PLAYING" => Some(Self::Playing),
-            "MEDIA_PLAYBACK_PAUSED" => Some(Self::Paused),
-            _ => None,
-        }
-    }
-}
-/// What the user does with an app that runs in the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum BackgroundAppCommand {
-    Unspecified = 0,
-    /// Opens the app's window, as clicking its notification does. Android leaves Doze first.
-    Open = 1,
-    /// Runs the notification's action with the index in `action`.
-    Action = 2,
-    /// Stops the app: Android force-stops it, which ends its services and frees its memory.
-    Stop = 3,
-}
-impl BackgroundAppCommand {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "BACKGROUND_APP_COMMAND_UNSPECIFIED",
-            Self::Open => "BACKGROUND_APP_COMMAND_OPEN",
-            Self::Action => "BACKGROUND_APP_COMMAND_ACTION",
-            Self::Stop => "BACKGROUND_APP_COMMAND_STOP",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "BACKGROUND_APP_COMMAND_UNSPECIFIED" => Some(Self::Unspecified),
-            "BACKGROUND_APP_COMMAND_OPEN" => Some(Self::Open),
-            "BACKGROUND_APP_COMMAND_ACTION" => Some(Self::Action),
-            "BACKGROUND_APP_COMMAND_STOP" => Some(Self::Stop),
-            _ => None,
-        }
-    }
-}
-/// A command for a media session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum MediaCommand {
-    Unspecified = 0,
-    Play = 1,
-    Pause = 2,
-    Next = 3,
-    Previous = 4,
-    Stop = 5,
-}
-impl MediaCommand {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "MEDIA_COMMAND_UNSPECIFIED",
-            Self::Play => "MEDIA_COMMAND_PLAY",
-            Self::Pause => "MEDIA_COMMAND_PAUSE",
-            Self::Next => "MEDIA_COMMAND_NEXT",
-            Self::Previous => "MEDIA_COMMAND_PREVIOUS",
-            Self::Stop => "MEDIA_COMMAND_STOP",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "MEDIA_COMMAND_UNSPECIFIED" => Some(Self::Unspecified),
-            "MEDIA_COMMAND_PLAY" => Some(Self::Play),
-            "MEDIA_COMMAND_PAUSE" => Some(Self::Pause),
-            "MEDIA_COMMAND_NEXT" => Some(Self::Next),
-            "MEDIA_COMMAND_PREVIOUS" => Some(Self::Previous),
-            "MEDIA_COMMAND_STOP" => Some(Self::Stop),
-            _ => None,
-        }
-    }
-}
 /// Where a widget's preview comes from, best first: the layout its app gives for a preview,
 /// drawn at the widget's default size; the app's preview image; else the app's icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -6492,60 +3378,6 @@ impl WidgetStackChange {
             "WIDGET_STACK_CHANGE_MOVE" => Some(Self::Move),
             "WIDGET_STACK_CHANGE_TAKE_OUT" => Some(Self::TakeOut),
             "WIDGET_STACK_CHANGE_BREAK" => Some(Self::Break),
-            _ => None,
-        }
-    }
-}
-/// Whether an APK was installed, and if not, why. The reasons are stable, so a client can say
-/// in the user's language what went wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum InstallStatus {
-    Unspecified = 0,
-    Success = 1,
-    /// The app does not run on this Android: its ABI, its minimum version or a feature it needs.
-    Incompatible = 2,
-    /// The app is installed already, signed with another key.
-    ConflictingSignature = 3,
-    /// The file is not an APK Android can read, or it is not signed.
-    InvalidApk = 4,
-    InsufficientStorage = 5,
-    /// A newer version of the app is installed.
-    Downgrade = 6,
-    /// A policy of the Android does not allow the app.
-    Blocked = 7,
-    Other = 8,
-}
-impl InstallStatus {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "INSTALL_STATUS_UNSPECIFIED",
-            Self::Success => "INSTALL_STATUS_SUCCESS",
-            Self::Incompatible => "INSTALL_STATUS_INCOMPATIBLE",
-            Self::ConflictingSignature => "INSTALL_STATUS_CONFLICTING_SIGNATURE",
-            Self::InvalidApk => "INSTALL_STATUS_INVALID_APK",
-            Self::InsufficientStorage => "INSTALL_STATUS_INSUFFICIENT_STORAGE",
-            Self::Downgrade => "INSTALL_STATUS_DOWNGRADE",
-            Self::Blocked => "INSTALL_STATUS_BLOCKED",
-            Self::Other => "INSTALL_STATUS_OTHER",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "INSTALL_STATUS_UNSPECIFIED" => Some(Self::Unspecified),
-            "INSTALL_STATUS_SUCCESS" => Some(Self::Success),
-            "INSTALL_STATUS_INCOMPATIBLE" => Some(Self::Incompatible),
-            "INSTALL_STATUS_CONFLICTING_SIGNATURE" => Some(Self::ConflictingSignature),
-            "INSTALL_STATUS_INVALID_APK" => Some(Self::InvalidApk),
-            "INSTALL_STATUS_INSUFFICIENT_STORAGE" => Some(Self::InsufficientStorage),
-            "INSTALL_STATUS_DOWNGRADE" => Some(Self::Downgrade),
-            "INSTALL_STATUS_BLOCKED" => Some(Self::Blocked),
-            "INSTALL_STATUS_OTHER" => Some(Self::Other),
             _ => None,
         }
     }
@@ -6828,179 +3660,6 @@ impl TopBarAppearance {
         }
     }
 }
-/// How a SetRunAsArm went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum RunAsArmStatus {
-    Unspecified = 0,
-    /// The app is installed again with the ABI asked for.
-    Success = 1,
-    /// Android cannot change the app's ABI and keep its data; nothing changed. Asking again
-    /// with `erase_data` does it and erases the data.
-    DataWouldBeErased = 2,
-    /// No app of that package is installed.
-    NotInstalled = 3,
-    /// The app is part of the Android image.
-    SystemApp = 4,
-    /// The app's APKs on the device hold no native libraries for that ABI.
-    NoLibraries = 5,
-    /// ARM translation is not on in the running Android, so the app cannot run as ARM.
-    TranslationOff = 6,
-    /// Anything else. The message says what.
-    Other = 7,
-}
-impl RunAsArmStatus {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "RUN_AS_ARM_STATUS_UNSPECIFIED",
-            Self::Success => "RUN_AS_ARM_STATUS_SUCCESS",
-            Self::DataWouldBeErased => "RUN_AS_ARM_STATUS_DATA_WOULD_BE_ERASED",
-            Self::NotInstalled => "RUN_AS_ARM_STATUS_NOT_INSTALLED",
-            Self::SystemApp => "RUN_AS_ARM_STATUS_SYSTEM_APP",
-            Self::NoLibraries => "RUN_AS_ARM_STATUS_NO_LIBRARIES",
-            Self::TranslationOff => "RUN_AS_ARM_STATUS_TRANSLATION_OFF",
-            Self::Other => "RUN_AS_ARM_STATUS_OTHER",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "RUN_AS_ARM_STATUS_UNSPECIFIED" => Some(Self::Unspecified),
-            "RUN_AS_ARM_STATUS_SUCCESS" => Some(Self::Success),
-            "RUN_AS_ARM_STATUS_DATA_WOULD_BE_ERASED" => Some(Self::DataWouldBeErased),
-            "RUN_AS_ARM_STATUS_NOT_INSTALLED" => Some(Self::NotInstalled),
-            "RUN_AS_ARM_STATUS_SYSTEM_APP" => Some(Self::SystemApp),
-            "RUN_AS_ARM_STATUS_NO_LIBRARIES" => Some(Self::NoLibraries),
-            "RUN_AS_ARM_STATUS_TRANSLATION_OFF" => Some(Self::TranslationOff),
-            "RUN_AS_ARM_STATUS_OTHER" => Some(Self::Other),
-            _ => None,
-        }
-    }
-}
-/// How a SetAppRoot went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum AppRootStatus {
-    Unspecified = 0,
-    /// The app's level is set as asked.
-    Success = 1,
-    /// Root elevation is off for the whole computer, so no app level can be set.
-    FeatureOff = 2,
-    /// The caller is not an administrator, and the change needs one ("remember").
-    NotPermitted = 3,
-    /// `level` was not "off", "ask" or "remember".
-    InvalidLevel = 4,
-    /// Anything else. The message says what.
-    Other = 5,
-}
-impl AppRootStatus {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "APP_ROOT_STATUS_UNSPECIFIED",
-            Self::Success => "APP_ROOT_STATUS_SUCCESS",
-            Self::FeatureOff => "APP_ROOT_STATUS_FEATURE_OFF",
-            Self::NotPermitted => "APP_ROOT_STATUS_NOT_PERMITTED",
-            Self::InvalidLevel => "APP_ROOT_STATUS_INVALID_LEVEL",
-            Self::Other => "APP_ROOT_STATUS_OTHER",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "APP_ROOT_STATUS_UNSPECIFIED" => Some(Self::Unspecified),
-            "APP_ROOT_STATUS_SUCCESS" => Some(Self::Success),
-            "APP_ROOT_STATUS_FEATURE_OFF" => Some(Self::FeatureOff),
-            "APP_ROOT_STATUS_NOT_PERMITTED" => Some(Self::NotPermitted),
-            "APP_ROOT_STATUS_INVALID_LEVEL" => Some(Self::InvalidLevel),
-            "APP_ROOT_STATUS_OTHER" => Some(Self::Other),
-            _ => None,
-        }
-    }
-}
-/// The parts a MemoryBreakdown has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum MemoryPart {
-    Unspecified = 0,
-    /// Apps, a row for each with all its processes.
-    Apps = 1,
-    /// Android's own processes.
-    System = 2,
-    /// Android's kernel: its process, and the memory it shares with the others by what it is for.
-    Kernel = 3,
-    /// DSA's programs on the host.
-    Programs = 4,
-}
-impl MemoryPart {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "MEMORY_PART_UNSPECIFIED",
-            Self::Apps => "MEMORY_PART_APPS",
-            Self::System => "MEMORY_PART_SYSTEM",
-            Self::Kernel => "MEMORY_PART_KERNEL",
-            Self::Programs => "MEMORY_PART_PROGRAMS",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "MEMORY_PART_UNSPECIFIED" => Some(Self::Unspecified),
-            "MEMORY_PART_APPS" => Some(Self::Apps),
-            "MEMORY_PART_SYSTEM" => Some(Self::System),
-            "MEMORY_PART_KERNEL" => Some(Self::Kernel),
-            "MEMORY_PART_PROGRAMS" => Some(Self::Programs),
-            _ => None,
-        }
-    }
-}
-/// How an app is in use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum AppPresence {
-    Unspecified = 0,
-    /// The user sees it.
-    Front = 1,
-    /// It works without a window the user sees.
-    Background = 2,
-    /// It does nothing and is kept to open again sooner.
-    Cached = 3,
-}
-impl AppPresence {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "APP_PRESENCE_UNSPECIFIED",
-            Self::Front => "APP_PRESENCE_FRONT",
-            Self::Background => "APP_PRESENCE_BACKGROUND",
-            Self::Cached => "APP_PRESENCE_CACHED",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "APP_PRESENCE_UNSPECIFIED" => Some(Self::Unspecified),
-            "APP_PRESENCE_FRONT" => Some(Self::Front),
-            "APP_PRESENCE_BACKGROUND" => Some(Self::Background),
-            "APP_PRESENCE_CACHED" => Some(Self::Cached),
-            _ => None,
-        }
-    }
-}
 /// How far an update of DSA itself has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -7085,159 +3744,6 @@ impl HostConnectionKind {
             "HOST_CONNECTION_KIND_WIRED" => Some(Self::Wired),
             "HOST_CONNECTION_KIND_WIFI" => Some(Self::Wifi),
             "HOST_CONNECTION_KIND_CELLULAR" => Some(Self::Cellular),
-            _ => None,
-        }
-    }
-}
-/// Which passkey ceremony.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum PasskeyOperation {
-    Unspecified = 0,
-    /// Make a new passkey.
-    Create = 1,
-    /// Sign in with a passkey.
-    Get = 2,
-}
-impl PasskeyOperation {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "PASSKEY_OPERATION_UNSPECIFIED",
-            Self::Create => "PASSKEY_OPERATION_CREATE",
-            Self::Get => "PASSKEY_OPERATION_GET",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "PASSKEY_OPERATION_UNSPECIFIED" => Some(Self::Unspecified),
-            "PASSKEY_OPERATION_CREATE" => Some(Self::Create),
-            "PASSKEY_OPERATION_GET" => Some(Self::Get),
-            _ => None,
-        }
-    }
-}
-/// What became of a passkey ceremony on the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum PasskeyResult {
-    Unspecified = 0,
-    Ok = 1,
-    /// The person canceled the prompt, or it timed out.
-    Canceled = 2,
-    /// The host has no authenticator, or the person turned passkeys off.
-    Unavailable = 3,
-    /// The authenticator failed; the message says why.
-    Error = 4,
-    /// CREATE: the authenticator already holds an excluded passkey. GET: it holds none allowed.
-    NotAllowed = 5,
-}
-impl PasskeyResult {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "PASSKEY_RESULT_UNSPECIFIED",
-            Self::Ok => "PASSKEY_RESULT_OK",
-            Self::Canceled => "PASSKEY_RESULT_CANCELED",
-            Self::Unavailable => "PASSKEY_RESULT_UNAVAILABLE",
-            Self::Error => "PASSKEY_RESULT_ERROR",
-            Self::NotAllowed => "PASSKEY_RESULT_NOT_ALLOWED",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "PASSKEY_RESULT_UNSPECIFIED" => Some(Self::Unspecified),
-            "PASSKEY_RESULT_OK" => Some(Self::Ok),
-            "PASSKEY_RESULT_CANCELED" => Some(Self::Canceled),
-            "PASSKEY_RESULT_UNAVAILABLE" => Some(Self::Unavailable),
-            "PASSKEY_RESULT_ERROR" => Some(Self::Error),
-            "PASSKEY_RESULT_NOT_ALLOWED" => Some(Self::NotAllowed),
-            _ => None,
-        }
-    }
-}
-/// Which stand-in for Google Play services an add-on image holds. Both take the same package
-/// names, so a user has one of them at most.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum GappsKind {
-    /// Google Play, as from a client that names none.
-    Unspecified = 0,
-    GooglePlay = 1,
-    /// microG, the open source one, from its own release.
-    Microg = 2,
-}
-impl GappsKind {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "GAPPS_KIND_UNSPECIFIED",
-            Self::GooglePlay => "GAPPS_KIND_GOOGLE_PLAY",
-            Self::Microg => "GAPPS_KIND_MICROG",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "GAPPS_KIND_UNSPECIFIED" => Some(Self::Unspecified),
-            "GAPPS_KIND_GOOGLE_PLAY" => Some(Self::GooglePlay),
-            "GAPPS_KIND_MICROG" => Some(Self::Microg),
-            _ => None,
-        }
-    }
-}
-/// What an InstallGapps is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum GappsStage {
-    Unspecified = 0,
-    /// Reading the file host's list of builds.
-    Listing = 1,
-    /// Downloading the build: `done` of `total` bytes.
-    Downloading = 2,
-    /// Checking the build and making the system image.
-    Building = 3,
-    /// Putting the image on the add-on disk: `done` of `total` bytes.
-    Sending = 4,
-    /// Downloading the build of the next Android version that Google Play services are taken
-    /// from: `done` of `total` bytes.
-    DownloadingServices = 5,
-}
-impl GappsStage {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "GAPPS_STAGE_UNSPECIFIED",
-            Self::Listing => "GAPPS_STAGE_LISTING",
-            Self::Downloading => "GAPPS_STAGE_DOWNLOADING",
-            Self::Building => "GAPPS_STAGE_BUILDING",
-            Self::Sending => "GAPPS_STAGE_SENDING",
-            Self::DownloadingServices => "GAPPS_STAGE_DOWNLOADING_SERVICES",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "GAPPS_STAGE_UNSPECIFIED" => Some(Self::Unspecified),
-            "GAPPS_STAGE_LISTING" => Some(Self::Listing),
-            "GAPPS_STAGE_DOWNLOADING" => Some(Self::Downloading),
-            "GAPPS_STAGE_BUILDING" => Some(Self::Building),
-            "GAPPS_STAGE_SENDING" => Some(Self::Sending),
-            "GAPPS_STAGE_DOWNLOADING_SERVICES" => Some(Self::DownloadingServices),
             _ => None,
         }
     }
@@ -7687,5 +4193,692 @@ impl DpiScaling {
             "DPI_SCALING_SYSTEM_FORCED" => Some(Self::SystemForced),
             _ => None,
         }
+    }
+}
+/// The name and launcher icon of an app the caller's Android has a task of. Sent before the
+/// app's first task, and again before the next one once the app has had no task. In the list
+/// of installed apps it also carries the app's version, dates and sizes; for a task they are
+/// left empty.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AppInfo {
+    #[prost(string, tag = "1")]
+    pub app_id: ::prost::alloc::string::String,
+    /// The app's own name, as a launcher shows it.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// The app's launcher icon, as a square PNG image of at most 256 pixels on a side. Empty
+    /// when Android gave none.
+    #[prost(bytes = "vec", tag = "3")]
+    pub icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// The installed version, as the package manager reports it.
+    #[prost(string, tag = "4")]
+    pub version_name: ::prost::alloc::string::String,
+    #[prost(int64, tag = "5")]
+    pub version_code: i64,
+    /// When the app was first installed and last updated, in milliseconds since the Unix epoch.
+    #[prost(uint64, tag = "6")]
+    pub first_install_time_ms: u64,
+    #[prost(uint64, tag = "7")]
+    pub last_update_time_ms: u64,
+    /// True for an app that is part of the Android image, which cannot be uninstalled.
+    #[prost(bool, tag = "8")]
+    pub system_app: bool,
+    /// The storage the app takes, in bytes: its code, its data and its cache. Zero when the
+    /// agent could not read them.
+    #[prost(uint64, tag = "9")]
+    pub app_bytes: u64,
+    #[prost(uint64, tag = "10")]
+    pub data_bytes: u64,
+    #[prost(uint64, tag = "11")]
+    pub cache_bytes: u64,
+    /// The icon a window's title bar shows: an adaptive icon's foreground layer alone, as a
+    /// square PNG image. Empty for an app whose icon is not adaptive, which shows `icon_png`.
+    #[prost(bytes = "vec", tag = "14")]
+    pub caption_icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// Whether the app supports several windows at once, so its windows offer New window.
+    #[prost(bool, tag = "15")]
+    pub multiple_windows: bool,
+    /// The app's launcher shortcuts, in the list of installed apps: the static and dynamic ones
+    /// in rank order, then the pinned ones. Empty for a task's app.
+    #[prost(message, repeated, tag = "17")]
+    pub shortcuts: ::prost::alloc::vec::Vec<AppShortcut>,
+    /// Whether the app says it is a game (ApplicationInfo.category CATEGORY_GAME, or the older
+    /// android:isGame), in the list of installed apps. A settings app lists games first. False
+    /// for a task's app.
+    #[prost(bool, tag = "19")]
+    pub game: bool,
+    /// What only this guest's system says of an app.
+    #[prost(bytes = "bytes", tag = "1000")]
+    pub system: ::prost::bytes::Bytes,
+}
+/// The apps installed in the caller's Android that a launcher lists. The list is kept while
+/// the Android is stopped, because its apps stay installed.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct InstalledApps {
+    /// False until the caller's Android has said which apps it has since the service started.
+    /// The list is then empty and says nothing about which apps are installed.
+    #[prost(bool, tag = "1")]
+    pub known: bool,
+    /// In package order.
+    #[prost(message, repeated, tag = "2")]
+    pub apps: ::prost::alloc::vec::Vec<AppInfo>,
+}
+/// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskEvent {
+    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12")]
+    pub body: ::core::option::Option<task_event::Body>,
+}
+/// Nested message and enum types in `TaskEvent`.
+pub mod task_event {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Body {
+        #[prost(message, tag = "1")]
+        Updated(super::Task),
+        #[prost(message, tag = "2")]
+        Removed(super::GuestWindowRemoved),
+        #[prost(message, tag = "3")]
+        Frames(super::GuestWindowFrames),
+        #[prost(message, tag = "4")]
+        App(super::AppInfo),
+        #[prost(message, tag = "5")]
+        ImeCursor(super::ImeCursor),
+        /// The editor focused in the task changed, as the input method reads it.
+        #[prost(message, tag = "7")]
+        ImeEditor(super::ImeEditor),
+        /// The apps installed in the caller's Android changed: the whole list, as it is now.
+        #[prost(message, tag = "6")]
+        Installed(super::InstalledApps),
+        /// An app asks for one of its shortcuts on the desktop. It is passed on as it comes and is
+        /// not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "8")]
+        PinShortcut(super::PinShortcutRequest),
+        /// Whether a view of the task's app holds pointer capture now.
+        #[prost(message, tag = "9")]
+        PointerCapture(super::PointerCapture),
+        /// Keys `dsa key` presses or releases in the task's window. It is passed on as it comes
+        /// and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "10")]
+        WindowKeys(super::WindowKeys),
+        /// An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
+        /// not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "11")]
+        AppLaunched(super::AppLaunched),
+        /// Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
+        /// comes and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "12")]
+        CaptureFrame(super::CaptureFrame),
+    }
+}
+/// The answer to ListTasks and WatchTasks: the tasks there are now.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Tasks {
+    /// In task ID order.
+    #[prost(message, repeated, tag = "1")]
+    pub tasks: ::prost::alloc::vec::Vec<Task>,
+    /// The display of each task whose frames have been placed, in task ID order. A task may
+    /// appear here before it appears in `tasks`.
+    #[prost(message, repeated, tag = "2")]
+    pub frames: ::prost::alloc::vec::Vec<GuestWindowFrames>,
+    /// The name and icon of each app that has a task, in package order.
+    #[prost(message, repeated, tag = "3")]
+    pub apps: ::prost::alloc::vec::Vec<AppInfo>,
+    /// The apps installed in the caller's Android. Unset until it has said which apps it has.
+    #[prost(message, optional, tag = "4")]
+    pub installed: ::core::option::Option<InstalledApps>,
+}
+/// Changes the settings of the caller's DSA: each value of `settings` that a client may change
+/// replaces the current one. The service answers with the settings as they are now. Changing
+/// an update setting, which applies to every user, needs a caller acting as an administrator
+/// (on Windows, an elevated process); otherwise nothing changes and the answer is
+/// ERROR_CODE_NOT_ALLOWED.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetSettings {
+    #[prost(message, optional, tag = "1")]
+    pub settings: ::core::option::Option<Settings>,
+}
+/// The settings of the caller's DSA. `render_gpu`, `freeze`, `clipboard` and `links_in_android` are
+/// the caller's own; the update and trace settings are the machine's, shared by every user of it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Settings {
+    /// The GPU the caller's window manager renders on: "display" (the GPU that drives the
+    /// primary monitor, the default), "integrated", "discrete", or part of a GPU's name. The
+    /// window manager reads it when it starts.
+    #[prost(string, tag = "1")]
+    pub render_gpu: ::prost::alloc::string::String,
+    /// Whether the caller's Android may be frozen when it is idle. Off unless the user turns it
+    /// on.
+    #[prost(bool, tag = "2")]
+    pub freeze: bool,
+    /// Whether the service updates DSA itself from the signed program list.
+    #[prost(bool, tag = "3")]
+    pub program_updates: bool,
+    /// Whether the service downloads new Android images from the signed release list.
+    #[prost(bool, tag = "4")]
+    pub image_updates: bool,
+    /// Whether this installation can update DSA itself, or the Android image, at all. A client
+    /// cannot change these.
+    #[prost(bool, tag = "5")]
+    pub program_updates_available: bool,
+    #[prost(bool, tag = "6")]
+    pub image_updates_available: bool,
+    /// The version of DSA the service runs. A client cannot change it.
+    #[prost(string, tag = "7")]
+    pub version: ::prost::alloc::string::String,
+    /// The folder the service writes its log to. Empty when it keeps none. A client cannot
+    /// change it.
+    #[prost(string, tag = "8")]
+    pub log_dir: ::prost::alloc::string::String,
+    /// Whether text copied on the host can be pasted in the caller's Android, and the reverse.
+    /// On unless the user turns it off.
+    #[prost(bool, tag = "9")]
+    pub clipboard: bool,
+    /// The version of the Android image the caller's next start boots, such as
+    /// "17.0.0-16373615-7". Empty when the service does not know it. A client cannot change it.
+    #[prost(string, tag = "13")]
+    pub guest_version: ::prost::alloc::string::String,
+    /// Whether every DSA process writes the input trace (a click's path from the host to the app
+    /// and back, on one clock) to its log. Off by default. It applies to the whole computer, so
+    /// only an administrator may change it; a process reads it when it starts.
+    #[prost(bool, tag = "11")]
+    pub input_trace: bool,
+    /// Whether every DSA process writes a line for each stage of each resize, rather than a
+    /// summary at the end of a drag. Off by default; the same rules as input_trace.
+    #[prost(bool, tag = "12")]
+    pub resize_trace: bool,
+    /// The most memory the caller's Android may have, in MiB. 0, the default, is automatic: the
+    /// service's default size. It takes effect
+    /// the next time Android starts.
+    #[prost(uint32, tag = "16")]
+    pub memory_limit_mb: u32,
+    /// Whether stopping an app that runs in the background skips the question that confirms
+    /// it. Off by default: the first stop asks, and the user may tick "do not ask again".
+    #[prost(bool, tag = "18")]
+    pub stop_without_asking: bool,
+    /// Whether the caller's host folders show in their Android's shared storage. On unless the
+    /// user turned it off; a client sends back the value it read. It applies at once.
+    #[prost(bool, tag = "30")]
+    pub file_sharing: bool,
+    /// The folders shared while file sharing is on, by name: any of "Documents", "Downloads",
+    /// "Pictures", "Music", "Videos" and "Desktop". All of them unless the user chose fewer; a
+    /// client sends back the list it read. A name the service does not know is refused.
+    #[prost(string, repeated, tag = "31")]
+    pub shared_folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The caller's network as it stands now. Absent when the service cannot say. A client cannot
+    /// change it.
+    #[prost(message, optional, tag = "20")]
+    pub network: ::core::option::Option<NetworkStatus>,
+    /// Whether DSA is updated to pre-releases as well as stable releases (the pre-release
+    /// channel). It applies to every user of the computer, so only an administrator may change
+    /// it. A computer starts on the channel of the installer that put DSA on it and keeps it
+    /// through upgrades; moving to the stable channel never installs a lower version.
+    #[prost(bool, tag = "32")]
+    pub prerelease_updates: bool,
+    /// Whether this installation follows a release channel at all: the service updates DSA
+    /// itself, or the package repository entries DSA's package registered follow the channel. A
+    /// client cannot change it.
+    #[prost(bool, tag = "33")]
+    pub update_channel_available: bool,
+    /// Whether the host's own three- and four-finger touch gestures are turned off while one of
+    /// the caller's task windows is in front, so apps get every finger, and put back to the
+    /// user's value when another window comes to the front. On unless the user turned it off; a
+    /// client sends back the value it read. The caller's window manager applies it.
+    #[prost(bool, tag = "34")]
+    pub touch_gestures_off: bool,
+    /// Whether the caller's window manager can turn those gestures off: "unsupported" (the host
+    /// has no such gestures, so a client hides the setting), "available", or "failed" (the
+    /// host refused, so a client shows the setting disabled with touch_gestures_problem). Empty
+    /// while the window manager has not said. A client cannot change it.
+    #[prost(string, tag = "35")]
+    pub touch_gestures_state: ::prost::alloc::string::String,
+    /// Why the host refused, in words, while touch_gestures_state is "failed". A client cannot
+    /// change it.
+    #[prost(string, tag = "36")]
+    pub touch_gestures_problem: ::prost::alloc::string::String,
+    /// Whether the caller's Android restarts by itself into an Android image the service has
+    /// downloaded: at once while no app window is open (Dozing), and otherwise after the user's
+    /// desktop asks, or once every window is closed and Android dozes. On unless the user turned
+    /// it off; a client sends back the value it read. Off, a downloaded image is used from the
+    /// next time the user starts Android.
+    #[prost(bool, tag = "39")]
+    pub image_auto_restart: bool,
+    /// Whether the caller's window manager starts Android when the caller signs in, so the first
+    /// app opens without waiting for a boot. On unless the user turned it off; a client sends back
+    /// the value it read. Off, the window manager and the notification area icon still start at
+    /// sign-in, and Android starts when an app opens, from \[Start\] or from `dsa start`.
+    #[prost(bool, tag = "95")]
+    pub start_at_sign_in: bool,
+    /// Whether the caller's Android trusts, as system certificates, the root certificates a user
+    /// or an administrator added to this computer (imported_certificates). On unless the user
+    /// turned it off; a client sends back the value it read. It applies at once, without
+    /// restarting Android.
+    #[prost(bool, tag = "40")]
+    pub host_certificates: bool,
+    /// The root certificates the service found added to this computer's trust stores for the
+    /// caller, whether or not host_certificates is on. Those the operating system ships are left
+    /// out. A client cannot change it.
+    #[prost(message, repeated, tag = "41")]
+    pub imported_certificates: ::prost::alloc::vec::Vec<ImportedCertificate>,
+    /// Where the windows of every app show a clear full screen request, and where they show an
+    /// app hiding both its bars alone, unless the app has its own choice
+    /// (AppWindowSettings.fullscreen and immersive). SCREEN and WINDOW by default. DEFAULT in a
+    /// request means that default; an answer never carries it. A client sends back the values it
+    /// read. It applies at once, to the windows open already.
+    #[prost(enumeration = "FullScreenPlace", tag = "42")]
+    pub app_fullscreen: i32,
+    #[prost(enumeration = "FullScreenPlace", tag = "43")]
+    pub app_immersive: i32,
+    /// Which Vulkan implementation the caller's graphics renderer uses: "auto" (the default: a
+    /// native Vulkan driver, and Dozen, Vulkan on Direct3D 12, only when no native driver
+    /// works), "native" (never Dozen) or "dozen" (only Dozen, to test and compare). Any other
+    /// value is refused. The caller's window manager reads it when it starts. Hosts without a
+    /// choice of implementation keep it and do nothing with it.
+    #[prost(string, tag = "44")]
+    pub vulkan_driver: ::prost::alloc::string::String,
+    /// What the caller's window manager last said its graphics renderer runs on (see
+    /// ReportGraphics): "native", "dozen", "dozen-cpu", "unavailable", or empty while it has not
+    /// said. A client cannot change it.
+    #[prost(string, tag = "45")]
+    pub graphics_state: ::prost::alloc::string::String,
+    /// The window manager's words for it: the GPU and why, or what to install. A client cannot
+    /// change it.
+    #[prost(string, tag = "46")]
+    pub graphics_detail: ::prost::alloc::string::String,
+    /// Whether a window that fills its monitor shows its title bar when the pointer reaches the
+    /// top edge, for every app without its own choice (AppWindowSettings.top_edge_reveal). Off
+    /// by default, because in a game the pointer reaches the top all the time. Alt pressed and
+    /// released shows the title bar whatever this says, and Esc hides it. A client sends back
+    /// the value it read. It applies at once, to the windows open already.
+    #[prost(bool, tag = "47")]
+    pub app_top_edge_reveal: bool,
+    /// The settings the organization's policy decides on this computer, by the names
+    /// `dsa settings set` takes ("install-policy", "install-allowlist", "root-elevation",
+    /// "root-approval", "developer-mode", "alternative-stores", "google-play"). A client shows
+    /// them locked, as managed by the organization, and the service refuses to change them.
+    #[prost(string, repeated, tag = "92")]
+    pub managed: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// What became of each folder in shared_folders, on a host where the user is asked for each
+    /// (macOS). Empty while file sharing is off, and on every other host, where the folders need
+    /// no consent. A client cannot change it.
+    #[prost(message, repeated, tag = "100")]
+    pub shared_folder_states: ::prost::alloc::vec::Vec<SharedFolderState>,
+    /// The settings and the facts that only this guest's system has.
+    #[prost(bytes = "bytes", tag = "1000")]
+    pub system: ::prost::bytes::Bytes,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Request {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    #[prost(
+        oneof = "request::Body",
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 15, 16, 17, 20, 47, 845, 846, 21, 25, 29, 30, 31, 46, 32, 33, 34, 28, 35, 39, 45, 48, 822, 824, 716, 37, 120, 121, 122, 123, 200, 302, 303, 320, 321, 322, 350, 351, 620, 470, 471, 660, 661, 680, 681, 710, 715, 717, 740, 741, 768, 800, 810, 820, 840, 841, 842, 843, 844, 870, 880, 881, 893, 894, 895, 896, 897, 1000"
+    )]
+    pub body: ::core::option::Option<request::Body>,
+}
+/// Nested message and enum types in `Request`.
+pub mod request {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Body {
+        #[prost(message, tag = "2")]
+        GetStatus(super::GetStatus),
+        #[prost(message, tag = "3")]
+        StartSession(super::StartSession),
+        #[prost(message, tag = "4")]
+        StopSession(super::StopSession),
+        #[prost(message, tag = "5")]
+        UpdateProgram(super::UpdateProgram),
+        #[prost(message, tag = "6")]
+        GetVmId(super::GetVmId),
+        #[prost(message, tag = "7")]
+        ListTasks(super::ListTasks),
+        #[prost(message, tag = "8")]
+        WatchTasks(super::WatchTasks),
+        #[prost(message, tag = "9")]
+        CloseGuestWindow(super::CloseGuestWindow),
+        #[prost(message, tag = "10")]
+        LaunchApp(super::LaunchApp),
+        #[prost(message, tag = "11")]
+        StreamInput(super::StreamInput),
+        #[prost(message, tag = "12")]
+        ResizeTask(super::ResizeTask),
+        #[prost(message, tag = "13")]
+        SetTaskDensity(super::SetTaskDensity),
+        #[prost(message, tag = "49")]
+        SetOverlayDensity(super::SetOverlayDensity),
+        #[prost(message, tag = "15")]
+        ListApps(super::ListApps),
+        #[prost(message, tag = "16")]
+        GetSettings(super::GetSettings),
+        #[prost(message, tag = "17")]
+        SetSettings(super::SetSettings),
+        #[prost(message, tag = "20")]
+        SetWindowsShown(super::SetWindowsShown),
+        #[prost(message, tag = "47")]
+        SetTasksShown(super::SetTasksShown),
+        #[prost(message, tag = "845")]
+        SetDisplayVsync(super::SetDisplayVsync),
+        #[prost(message, tag = "846")]
+        SetGraphicsWaits(super::SetGraphicsWaits),
+        #[prost(message, tag = "21")]
+        FreezeSession(super::FreezeSession),
+        #[prost(message, tag = "25")]
+        WatchLinks(super::WatchLinks),
+        #[prost(message, tag = "29")]
+        ListWidgetProviders(super::ListWidgetProviders),
+        #[prost(message, tag = "30")]
+        AddWidget(super::AddWidget),
+        #[prost(message, tag = "31")]
+        RemoveWidget(super::RemoveWidget),
+        #[prost(message, tag = "46")]
+        ReconfigureWidget(super::ReconfigureWidget),
+        #[prost(message, tag = "32")]
+        ListWidgets(super::ListWidgets),
+        #[prost(message, tag = "33")]
+        WatchWidgets(super::WatchWidgets),
+        #[prost(message, tag = "34")]
+        PlaceWidget(super::PlaceWidget),
+        #[prost(message, tag = "28")]
+        WatchAccessibility(super::WatchAccessibility),
+        #[prost(message, tag = "35")]
+        WidgetPointer(super::WidgetPointer),
+        #[prost(message, tag = "39")]
+        OpenAppSettings(super::OpenAppSettings),
+        #[prost(message, tag = "45")]
+        SetTaskCaption(super::SetTaskCaption),
+        #[prost(message, tag = "48")]
+        SetTaskFullScreen(super::SetTaskFullScreen),
+        #[prost(message, tag = "822")]
+        SetTaskReturnSize(super::SetTaskReturnSize),
+        #[prost(message, tag = "824")]
+        SetTaskTurnSize(super::SetTaskTurnSize),
+        #[prost(message, tag = "716")]
+        RequestGuestWindowFrame(super::RequestGuestWindowFrame),
+        #[prost(message, tag = "37")]
+        StopApp(super::StopApp),
+        #[prost(message, tag = "120")]
+        WatchPrintJobs(super::WatchPrintJobs),
+        #[prost(message, tag = "121")]
+        ReportPrintJob(super::ReportPrintJob),
+        #[prost(message, tag = "122")]
+        LayOutPrintJob(super::LayOutPrintJob),
+        #[prost(message, tag = "123")]
+        ReleasePrintJobDocument(super::ReleasePrintJobDocument),
+        #[prost(message, tag = "200")]
+        WatchLocation(super::WatchLocation),
+        #[prost(message, tag = "302")]
+        ListAppWindowSettings(super::ListAppWindowSettings),
+        #[prost(message, tag = "303")]
+        SetAppWindowSettings(super::SetAppWindowSettings),
+        #[prost(message, tag = "320")]
+        DragOut(super::DragOut),
+        #[prost(message, tag = "321")]
+        ReadDrag(super::ReadDrag),
+        #[prost(message, tag = "322")]
+        EndDrag(super::EndDrag),
+        #[prost(message, tag = "350")]
+        ReportTouchGestures(super::ReportTouchGestures),
+        #[prost(message, tag = "351")]
+        ReportGraphics(super::ReportGraphics),
+        #[prost(message, tag = "620")]
+        ServeLanguageServices(super::ServeLanguageServices),
+        #[prost(message, tag = "470")]
+        WatchGeocoding(super::WatchGeocoding),
+        #[prost(message, tag = "471")]
+        ReportGeocode(super::ReportGeocode),
+        #[prost(message, tag = "660")]
+        WatchAppAudio(super::WatchAppAudio),
+        #[prost(message, tag = "661")]
+        SetAppVolume(super::SetAppVolume),
+        #[prost(message, tag = "680")]
+        LaunchShortcut(super::LaunchShortcut),
+        #[prost(message, tag = "681")]
+        AnswerPinShortcut(super::AnswerPinShortcut),
+        #[prost(message, tag = "710")]
+        LaunchPlacement(super::LaunchPlacement),
+        #[prost(message, tag = "715")]
+        SetCaptionCompat(super::SetCaptionCompat),
+        #[prost(message, tag = "717")]
+        SetCaptionGeometry(super::SetCaptionGeometry),
+        #[prost(message, tag = "740")]
+        GetWidgetPreviews(super::GetWidgetPreviews),
+        #[prost(message, tag = "741")]
+        ArrangeWidgetStack(super::ArrangeWidgetStack),
+        #[prost(message, tag = "768")]
+        AnswerWindowKeys(super::AnswerWindowKeys),
+        #[prost(message, tag = "800")]
+        ServeBluetooth(super::ServeBluetooth),
+        #[prost(message, tag = "810")]
+        ReportDevicePort(super::ReportDevicePort),
+        #[prost(message, tag = "820")]
+        WatchStatus(super::WatchStatus),
+        #[prost(message, tag = "840")]
+        GrowGraphicsMemory(super::GrowGraphicsMemory),
+        #[prost(message, tag = "841")]
+        ShrinkGraphicsMemory(super::ShrinkGraphicsMemory),
+        #[prost(message, tag = "842")]
+        ListGraphicsMemory(super::ListGraphicsMemory),
+        #[prost(message, tag = "843")]
+        GrowGraphicsTable(super::GrowGraphicsTable),
+        #[prost(message, tag = "844")]
+        ShrinkGraphicsTable(super::ShrinkGraphicsTable),
+        #[prost(message, tag = "870")]
+        OpenShell(super::OpenShell),
+        #[prost(message, tag = "880")]
+        SetGuestPort(super::SetGuestPort),
+        #[prost(message, tag = "881")]
+        WatchGuestPorts(super::WatchGuestPorts),
+        #[prost(message, tag = "893")]
+        ServeSharedFolders(super::ServeSharedFolders),
+        #[prost(message, tag = "894")]
+        IsKernelProcess(super::IsKernelProcess),
+        #[prost(message, tag = "895")]
+        TakeScreenshot(super::TakeScreenshot),
+        #[prost(message, tag = "896")]
+        AnswerCaptureFrame(super::AnswerCaptureFrame),
+        #[prost(message, tag = "897")]
+        WatchNotices(super::WatchNotices),
+        /// What only this guest's system is asked.
+        #[prost(bytes, tag = "1000")]
+        System(::prost::bytes::Bytes),
+    }
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Response {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    #[prost(
+        oneof = "response::Body",
+        tags = "2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14, 300, 320, 321, 330, 660, 740, 840, 841, 894, 895, 1000"
+    )]
+    pub body: ::core::option::Option<response::Body>,
+}
+/// Nested message and enum types in `Response`.
+pub mod response {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Body {
+        #[prost(message, tag = "2")]
+        Status(super::Status),
+        #[prost(message, tag = "3")]
+        Error(super::Error),
+        #[prost(message, tag = "4")]
+        ProgramUpdate(super::ProgramUpdate),
+        #[prost(message, tag = "5")]
+        VmId(super::VmId),
+        #[prost(message, tag = "6")]
+        Tasks(super::Tasks),
+        #[prost(message, tag = "7")]
+        Done(super::Done),
+        #[prost(message, tag = "9")]
+        InstalledApps(super::InstalledApps),
+        #[prost(message, tag = "10")]
+        Settings(super::Settings),
+        #[prost(message, tag = "12")]
+        WidgetProviders(super::WidgetProviders),
+        #[prost(message, tag = "13")]
+        Widget(super::Widget),
+        #[prost(message, tag = "14")]
+        Widgets(super::Widgets),
+        #[prost(message, tag = "300")]
+        AppWindowSettings(super::AppWindowSettingsList),
+        #[prost(message, tag = "320")]
+        DragOffer(super::DragOffer),
+        #[prost(message, tag = "321")]
+        DragData(super::DragData),
+        #[prost(message, tag = "330")]
+        GuestVersions(super::GuestVersions),
+        #[prost(message, tag = "660")]
+        AppAudio(super::AppAudio),
+        #[prost(message, tag = "740")]
+        WidgetPreviews(super::WidgetPreviews),
+        #[prost(message, tag = "840")]
+        GraphicsMemoryGrowth(super::GraphicsMemoryGrowth),
+        #[prost(message, tag = "841")]
+        GraphicsMemoryPieces(super::GraphicsMemoryPieces),
+        #[prost(message, tag = "894")]
+        KernelProcess(super::KernelProcess),
+        #[prost(message, tag = "895")]
+        Screenshot(super::Screenshot),
+        /// What only this guest's system answers.
+        #[prost(bytes, tag = "1000")]
+        System(::prost::bytes::Bytes),
+    }
+}
+/// The one message type on the wire. Each frame carries exactly one.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Envelope {
+    #[prost(
+        oneof = "envelope::Body",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 17, 18, 19, 22, 23, 20, 120, 121, 122, 123, 124, 200, 201, 202, 620, 470, 660, 800, 820, 821, 822, 823, 830, 831, 832, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894, 897, 898, 899, 1000"
+    )]
+    pub body: ::core::option::Option<envelope::Body>,
+}
+/// Nested message and enum types in `Envelope`.
+pub mod envelope {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Body {
+        #[prost(message, tag = "1")]
+        Hello(super::Hello),
+        #[prost(message, tag = "2")]
+        HelloAccepted(super::HelloAccepted),
+        #[prost(message, tag = "3")]
+        HelloRejected(super::HelloRejected),
+        #[prost(message, tag = "4")]
+        Request(super::Request),
+        #[prost(message, tag = "5")]
+        Response(super::Response),
+        #[prost(message, tag = "6")]
+        TaskEvent(super::TaskEvent),
+        #[prost(message, tag = "7")]
+        PointerEvent(super::PointerEvent),
+        #[prost(message, tag = "8")]
+        KeyEvent(super::KeyEvent),
+        #[prost(message, tag = "9")]
+        ImeComposition(super::ImeComposition),
+        #[prost(message, tag = "10")]
+        ImeCommit(super::ImeCommit),
+        #[prost(message, tag = "333")]
+        ImeDeleteSurrounding(super::ImeDeleteSurrounding),
+        #[prost(message, tag = "334")]
+        ImeSetSelection(super::ImeSetSelection),
+        #[prost(message, tag = "335")]
+        ImeSetComposingRegion(super::ImeSetComposingRegion),
+        #[prost(message, tag = "336")]
+        PointerCapture(super::PointerCapture),
+        #[prost(message, tag = "337")]
+        CapturedPointer(super::CapturedPointer),
+        #[prost(message, tag = "12")]
+        OpenLink(super::OpenLink),
+        #[prost(message, tag = "17")]
+        AccessibilityTree(super::AccessibilityTree),
+        #[prost(message, tag = "18")]
+        AccessibilityAction(super::AccessibilityAction),
+        #[prost(message, tag = "19")]
+        AccessibilityActionResult(super::AccessibilityActionResult),
+        #[prost(message, tag = "22")]
+        AccessibilityListening(super::AccessibilityListening),
+        #[prost(message, tag = "23")]
+        AccessibilityAnnouncement(super::AccessibilityAnnouncement),
+        #[prost(message, tag = "20")]
+        WidgetEvent(super::WidgetEvent),
+        #[prost(message, tag = "120")]
+        PrintJobOffer(super::PrintJobOffer),
+        #[prost(message, tag = "121")]
+        PrintJobData(super::PrintJobData),
+        #[prost(message, tag = "122")]
+        PrintJobWithdrawn(super::PrintJobWithdrawn),
+        #[prost(message, tag = "123")]
+        PrintJobDocument(super::PrintJobDocument),
+        #[prost(message, tag = "124")]
+        PrintJobLayoutFailed(super::PrintJobLayoutFailed),
+        #[prost(message, tag = "200")]
+        LocationWanted(super::LocationWanted),
+        #[prost(message, tag = "201")]
+        LocationStatus(super::LocationStatus),
+        #[prost(message, tag = "202")]
+        LocationFix(super::LocationFix),
+        #[prost(message, tag = "620")]
+        LanguageServiceFrame(super::LanguageServiceFrame),
+        #[prost(message, tag = "470")]
+        GeocodeQuery(super::GeocodeQuery),
+        #[prost(message, tag = "660")]
+        AppAudio(super::AppAudio),
+        #[prost(message, tag = "800")]
+        BluetoothServiceFrame(super::BluetoothServiceFrame),
+        #[prost(message, tag = "820")]
+        OpenSensorBuffer(super::OpenSensorBuffer),
+        #[prost(message, tag = "821")]
+        SensorBufferOpened(super::SensorBufferOpened),
+        #[prost(message, tag = "822")]
+        SensorBufferRefused(super::SensorBufferRefused),
+        #[prost(message, tag = "823")]
+        SetSensorBufferRate(super::SetSensorBufferRate),
+        #[prost(message, tag = "830")]
+        StatusChange(super::StatusChange),
+        #[prost(message, tag = "831")]
+        SettingsChanged(super::SettingsChanged),
+        #[prost(message, tag = "832")]
+        GuestVersionsChanged(super::GuestVersionsChanged),
+        #[prost(message, tag = "850")]
+        KernelMemoryQuery(super::KernelMemoryQuery),
+        #[prost(message, tag = "851")]
+        KernelMemory(super::KernelMemory),
+        #[prost(message, tag = "852")]
+        ListeningPorts(super::ListeningPorts),
+        #[prost(message, tag = "853")]
+        LocalhostPorts(super::LocalhostPorts),
+        #[prost(message, tag = "854")]
+        GuestPorts(super::GuestPorts),
+        #[prost(message, tag = "855")]
+        GuestProgramQuery(super::GuestProgramQuery),
+        #[prost(message, tag = "856")]
+        GuestProgram(super::GuestProgram),
+        #[prost(message, tag = "857")]
+        GuestProgramEnded(super::GuestProgramEnded),
+        #[prost(message, tag = "870")]
+        ShellInput(super::ShellInput),
+        #[prost(message, tag = "871")]
+        ShellResize(super::ShellResize),
+        #[prost(message, tag = "872")]
+        ShellInputEnd(super::ShellInputEnd),
+        #[prost(message, tag = "873")]
+        ShellOutput(super::ShellOutput),
+        #[prost(message, tag = "874")]
+        ShellExited(super::ShellExited),
+        #[prost(message, tag = "875")]
+        ShellInputTaken(super::ShellInputTaken),
+        #[prost(message, tag = "893")]
+        SharedFoldersWanted(super::SharedFoldersWanted),
+        #[prost(message, tag = "894")]
+        SharedFolderStates(super::SharedFolderStates),
+        #[prost(message, tag = "897")]
+        HostNotice(super::HostNotice),
+        #[prost(message, tag = "898")]
+        HostNoticeGone(super::HostNoticeGone),
+        #[prost(message, tag = "899")]
+        HostNoticeAnswer(super::HostNoticeAnswer),
+        /// What only this guest's system says on a connection of its own.
+        #[prost(bytes, tag = "1000")]
+        System(::prost::bytes::Bytes),
     }
 }

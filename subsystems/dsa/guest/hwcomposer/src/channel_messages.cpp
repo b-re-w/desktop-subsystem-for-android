@@ -20,13 +20,13 @@ ChannelEvent decodeChannelFrame(const uint8_t* data, size_t size) {
         case v1::Envelope::kGuestWindowUpdated: {
             const v1::GuestWindowUpdated& updated = envelope.guest_window_updated();
             const v1::Rect& b = updated.bounds();
-            return TaskUpdate{updated.task_id(), Rect{b.left(), b.top(), b.right(), b.bottom()},
+            return TaskUpdate{updated.window_id(), Rect{b.left(), b.top(), b.right(), b.bottom()},
                               updated.has_overlay()};
         }
         case v1::Envelope::kGuestWindowRemoved:
-            return TaskEnd{envelope.guest_window_removed().task_id()};
+            return TaskEnd{envelope.guest_window_removed().window_id()};
         case v1::Envelope::kRequestGuestWindowFrame:
-            return FrameRequest{envelope.request_guest_window_frame().task_id()};
+            return FrameRequest{envelope.request_guest_window_frame().window_id()};
         case v1::Envelope::kSystem:
             if (envelope.system().has_display_size()) {
                 const auto& size = envelope.system().display_size();
@@ -44,7 +44,7 @@ ChannelEvent decodeChannelFrame(const uint8_t* data, size_t size) {
 std::vector<uint8_t> encodeTaskFrames(int32_t task, uint32_t displayId) {
     v1::Envelope envelope;
     v1::GuestWindowFrames* frames = envelope.mutable_guest_window_frames();
-    frames->set_task_id(task);
+    frames->set_window_id(task);
     frames->set_display_id(displayId);
     const std::string bytes = envelope.SerializeAsString();
     return std::vector<uint8_t>(bytes.begin(), bytes.end());

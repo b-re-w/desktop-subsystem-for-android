@@ -1,17 +1,17 @@
 //! Generates every language's code for the protocols from their definitions.
 //!
 //! Alone it makes the shared core's, all of it Rust: `control.proto` with `envelope.proto` (the
-//! control channel), `host_api.proto` (the local API), `window_host.proto` (the window manager and
-//! the app window hosts) and `renderer.proto` (the window manager and the graphics renderer
-//! process).
+//! control channel), `host_api.proto` with `host_api_envelope.proto` (the local API),
+//! `window_host.proto` (the window manager and the app window hosts) and `renderer.proto` (the
+//! window manager and the graphics renderer process).
 //!
 //! ```text
 //! cd dsx && PROTOC=/path/to/protoc cargo run -p dsx-protocol-codegen
 //! ```
 //!
-//! With `--system <folder>` it makes one system's part of the control channel instead, in that
-//! folder. The folder gives `system.proto`, the system's place in the envelope, and the
-//! definition that file imports.
+//! With `--system <folder>` it makes one system's part of the control channel and of the local API
+//! instead, in that folder. The folder gives `system.proto` and `system_api.proto`, the system's
+//! places in the two envelopes, and the definition that each of them imports.
 //!
 //! ```text
 //! cd dsx && PROTOC=... cargo run -p dsx-protocol-codegen -- --system ../subsystems/dsa/protocol
@@ -24,12 +24,14 @@
 //!   hashes, which the tests compare against.
 //!
 //! A system's output, under its folder:
-//! - `generated/`: the prost types of its own messages, `envelope.rs` (the envelope with the
-//!   system's messages in it, and the conversions from and to the core's) and `schema.rs`;
+//! - `generated/`: the prost types of its own messages, `envelope.rs` and `host_api_envelope.rs`
+//!   (the envelopes with the system's messages in them, and the conversions from and to the
+//!   core's), `schema.rs` and `host_api_schema.rs`;
 //! - `java/src/main/java/...`, when the folder has `java/`: the protobuf-lite classes of the
 //!   channel, the core's messages included, and a `ControlSchema.java` for each package;
 //! - `cpp/generated/`, when the folder has `cpp/`: the same in C++, and `control_schema.h`;
-//! - `schema.sha256`: the hash of the whole channel, the system's messages included.
+//! - `schema.sha256` and `host_api.sha256`: the hashes of the whole channel and of the whole local
+//!   API, the system's messages included.
 //!
 //! The core has no Java and no C++ of its own, because only guests speak them and a guest belongs
 //! to a system.
@@ -44,17 +46,32 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use dsx_protocol_schema::{normalize, schema_hash, to_hex};
+use prost_types::field_descriptor_proto::Type;
+use prost_types::FileDescriptorSet;
 
 /// The control channel's package in the core, and the two files that define it.
 const CONTROL: &str = "dsx.control.v1";
 const CONTROL_FILES: [&str; 2] = ["control.proto", "envelope.proto"];
 
+/// The same of the local API.
+const LOCAL: &str = "dsx.hostapi.v1";
+const LOCAL_FILES: [&str; 2] = ["host_api.proto", "host_api_envelope.proto"];
+
+/// The messages of the local API whose `body` has a place for a system. The others that have one
+/// (the settings, an app) are the core's type for every system.
+const LOCAL_ENVELOPES: [&str; 3] = ["Envelope", "Request", "Response"];
+
 /// The fields Rust keeps as shared byte strings rather than vectors: the sound, the packets and
-/// the pictures of the devices.
-const SHARED_BYTES: [&str; 3] = [
+/// the pictures of the devices, and what a system says in the local API.
+const SHARED_BYTES: [&str; 8] = [
     ".dsx.control.v1.AudioPcm.data",
     ".dsx.control.v1.VideoPacket.data",
     ".dsx.control.v1.CameraFrame.nv12",
+    ".dsx.hostapi.v1.Envelope.system",
+    ".dsx.hostapi.v1.Request.system",
+    ".dsx.hostapi.v1.Response.system",
+    ".dsx.hostapi.v1.Settings.system",
+    ".dsx.hostapi.v1.AppInfo.system",
 ];
 
 fn main() -> ExitCode {
@@ -141,7 +158,7 @@ fn generate_core(core: &Path) -> Result<(), String> {
             "schema hash",
         ),
         (
-            vec![core.join("host_api.proto")],
+            LOCAL_FILES.iter().map(|file| core.join(file)).collect(),
             "host_api_schema.rs",
             "host_api.sha256",
             "host API schema hash",
@@ -162,14 +179,20 @@ fn generate_core(core: &Path) -> Result<(), String> {
     let out = core.join("generated");
     reset(&out)?;
     let definitions: Vec<&PathBuf> = channels.iter().flat_map(|(files, ..)| files).collect();
-    prost_build::Config::new()
+    let mut config = prost_build::Config::new();
+    config
         .out_dir(&out)
         // The large data of the devices: shared byte strings, so a frame decoded where it lies in
         // memory both ends map hands its data on without a copy, and one encoded from data the
         // sender has goes out without one either (`dsx_protocol::encode_parts`).
-        .bytes(SHARED_BYTES)
-        // The core alone has no system: its place in the envelope is an empty message.
-        .compile_protos(&definitions, &[core.to_path_buf(), core.join("codegen")])
+        .bytes(SHARED_BYTES);
+    // The core alone has no system: its places in the envelopes are empty messages.
+    let mut definitions = config
+        .load_fds(&definitions, &[core.to_path_buf(), core.join("codegen")])
+        .map_err(|e| format!("reading the definitions: {e}"))?;
+    keep_what_systems_say(&mut definitions);
+    config
+        .compile_fds(definitions)
         .map_err(|e| format!("generating the Rust code: {e}"))?;
     for (files, rust, sha, what) in &channels {
         let hash = schema_hash(&joined(files)?);
@@ -178,6 +201,25 @@ fn generate_core(core: &Path) -> Result<(), String> {
         println!("{what} {}", to_hex(&hash));
     }
     Ok(())
+}
+
+/// Makes each place for a system in the local API the bytes that came in it. The core's service and
+/// client are built once for every system, and hand what only the system knows to its own part. On the
+/// wire a message in a field and its bytes in one are the same.
+fn keep_what_systems_say(definitions: &mut FileDescriptorSet) {
+    let place = format!(".{LOCAL}.System");
+    for file in &mut definitions.file {
+        if file.package() != LOCAL {
+            continue;
+        }
+        for field in file.message_type.iter_mut().flat_map(|it| &mut it.field) {
+            if field.type_name().starts_with(&place) {
+                field.set_type(Type::Bytes);
+                field.type_name = None;
+            }
+        }
+        (file.message_type).retain(|message| !message.name().starts_with("System"));
+    }
 }
 
 /// The files' names, for a comment.
@@ -238,14 +280,18 @@ fn top_level(definition: &str) -> Vec<String> {
     found
 }
 
-/// The variants of the envelope's `body`, as prost names them.
-fn envelope_variants(envelope: &str) -> Vec<String> {
-    let text = normalize(envelope);
+/// The variants of `body` in the message `of`, as prost names them.
+fn body_variants(definition: &str, of: &str) -> Vec<String> {
+    let text = normalize(definition);
     let tokens: Vec<&str> = text.split(' ').collect();
-    let start = tokens
+    let message = tokens
+        .windows(2)
+        .position(|window| window == ["message", of])
+        .unwrap_or(tokens.len());
+    let start = tokens[message..]
         .windows(3)
         .position(|window| window == ["oneof", "body", "{"])
-        .map_or(tokens.len(), |at| at + 3);
+        .map_or(tokens.len(), |at| message + at + 3);
     tokens[start..]
         .split(|token| *token == ";")
         .map_while(|field| match field {
@@ -266,36 +312,102 @@ fn upper_camel(name: &str) -> String {
         .collect()
 }
 
+/// One of a system's two places: its definitions in the core, the file of the system's that fills it,
+/// and what it gives.
+struct Place {
+    package: &'static str,
+    core: [&'static str; 2],
+    file: &'static str,
+    /// The core's module with its messages, and the system's.
+    core_module: &'static str,
+    own_module: &'static str,
+    /// The messages that are made again with the system's messages in them, and those of the
+    /// envelope's file that stay the core's.
+    made: &'static [&'static str],
+    envelope: &'static str,
+    schema: &'static str,
+    sha: &'static str,
+}
+
+const PLACES: [Place; 2] = [
+    Place {
+        package: CONTROL,
+        core: CONTROL_FILES,
+        file: "system.proto",
+        core_module: "::dsx_protocol::control",
+        own_module: "crate::control",
+        made: &["Envelope"],
+        envelope: "envelope.rs",
+        schema: "schema.rs",
+        sha: "schema.sha256",
+    },
+    Place {
+        package: LOCAL,
+        core: LOCAL_FILES,
+        file: "system_api.proto",
+        core_module: "::dsx_protocol::host_api::types",
+        own_module: "crate::host_api::types",
+        made: &LOCAL_ENVELOPES,
+        envelope: "host_api_envelope.rs",
+        schema: "host_api_schema.rs",
+        sha: "host_api.sha256",
+    },
+];
+
 fn generate_system(core: &Path, system: &Path) -> Result<(), String> {
     let system = system
         .canonicalize()
         .map_err(|e| format!("{}: {e}", system.display()))?;
     // protoc takes no `\\?\` path, which is what Windows makes of it.
     let system = PathBuf::from(system.to_string_lossy().trim_start_matches(r"\\?\"));
-    let place = about(&read(&system.join("system.proto"))?)?;
-    if place.package != CONTROL {
-        return Err(format!(
-            "system.proto is of the package {}; the envelope looks for SystemMessage in {CONTROL}",
-            place.package
-        ));
+    reset(&system.join("generated"))?;
+    for place in &PLACES {
+        let filled = about(&read(&system.join(place.file))?)?;
+        if filled.package != place.package {
+            return Err(format!(
+                "{} is of the package {}; the envelope looks for the system's messages in {}",
+                place.file, filled.package, place.package
+            ));
+        }
+        let [definition] = filled.imports.as_slice() else {
+            return Err(format!(
+                "{} must import exactly one definition, the system's own",
+                place.file
+            ));
+        };
+        let own = about(&read(&system.join(definition))?)?;
+        let includes = [core.to_path_buf(), system.clone()];
+        let shared: Vec<PathBuf> = place.core.iter().map(|file| core.join(file)).collect();
+        let mut channel = shared.clone();
+        channel.push(system.join(place.file));
+        channel.push(system.join(definition));
+        let hash = schema_hash(&joined(&channel)?);
+        generate_system_rust(core, &system, place, definition, &own, &includes)?;
+        write(
+            &system.join("generated").join(place.schema),
+            &rust_schema(&names(&channel), &hash),
+        )?;
+        if place.package == CONTROL {
+            generate_guests(&system, definition, &own, &includes, &shared, &channel)?;
+        }
+        write(&system.join(place.sha), &format!("{}\n", to_hex(&hash)))?;
+        println!("{} schema hash {}", own.package, to_hex(&hash));
     }
-    let [definition] = place.imports.as_slice() else {
-        return Err("system.proto must import exactly one definition, the system's own".into());
-    };
-    let own = about(&read(&system.join(definition))?)?;
-    let includes = [core.to_path_buf(), system.clone()];
-    let control: Vec<PathBuf> = CONTROL_FILES.iter().map(|file| core.join(file)).collect();
-    let mut channel = control.clone();
-    channel.push(system.join("system.proto"));
-    channel.push(system.join(definition));
-    let hash = schema_hash(&joined(&channel)?);
-    let core_hash = schema_hash(&joined(&control)?);
+    Ok(())
+}
 
-    generate_system_rust(core, &system, definition, &own, &includes)?;
-    write(
-        &system.join("generated/schema.rs"),
-        &rust_schema(&names(&channel), &hash),
-    )?;
+/// The Java and the C++ of the control channel, for the system's guest. The local API has neither,
+/// because both of its ends are Rust.
+fn generate_guests(
+    system: &Path,
+    definition: &str,
+    own: &About,
+    includes: &[PathBuf],
+    control: &[PathBuf],
+    channel: &[PathBuf],
+) -> Result<(), String> {
+    let hash = schema_hash(&joined(channel)?);
+    let core_hash = schema_hash(&joined(control)?);
     let files = [
         CONTROL_FILES[0],
         CONTROL_FILES[1],
@@ -309,13 +421,13 @@ fn generate_system(core: &Path, system: &Path) -> Result<(), String> {
             reset(&root.join(package.replace('.', "/")))?;
         }
         protoc(
-            &includes,
+            includes,
             format!("--java_out=lite:{}", root.display()),
             &files,
         )?;
         for (package, of, hash) in [
-            (&core_java, names(&control), &core_hash),
-            (&own.java_package, names(&channel), &hash),
+            (&core_java, names(control), &core_hash),
+            (&own.java_package, names(channel), &hash),
         ] {
             write(
                 &root
@@ -328,22 +440,17 @@ fn generate_system(core: &Path, system: &Path) -> Result<(), String> {
     if system.join("cpp").is_dir() {
         let out = system.join("cpp/generated");
         reset(&out)?;
-        protoc(&includes, format!("--cpp_out={}", out.display()), &files)?;
+        protoc(includes, format!("--cpp_out={}", out.display()), &files)?;
         write(
             &out.join("control_schema.h"),
             &format!(
                 "// {}\n\n#pragma once\n\n{}\n{}",
-                header(&names(&channel)),
-                cpp_schema(CONTROL, &names(&control), &to_hex(&core_hash)),
-                cpp_schema(&own.package, &names(&channel), &to_hex(&hash)),
+                header(&names(channel)),
+                cpp_schema(CONTROL, &names(control), &to_hex(&core_hash)),
+                cpp_schema(&own.package, &names(channel), &to_hex(&hash)),
             ),
         )?;
     }
-    write(
-        &system.join("schema.sha256"),
-        &format!("{}\n", to_hex(&hash)),
-    )?;
-    println!("{} schema hash {}", own.package, to_hex(&hash));
     Ok(())
 }
 
@@ -352,12 +459,12 @@ fn generate_system(core: &Path, system: &Path) -> Result<(), String> {
 fn generate_system_rust(
     core: &Path,
     system: &Path,
+    place: &Place,
     definition: &str,
     own: &About,
     includes: &[PathBuf],
 ) -> Result<(), String> {
     let out = system.join("generated");
-    reset(&out)?;
     let made = out.join("made");
     let compile = |config: &mut prost_build::Config, file: PathBuf| {
         reset(&made)?;
@@ -368,62 +475,94 @@ fn generate_system_rust(
     };
 
     let mut config = prost_build::Config::new();
-    config.extern_path(format!(".{CONTROL}"), "::dsx_protocol::control");
+    config.extern_path(format!(".{}", place.package), place.core_module);
     compile(&mut config, system.join(definition))?;
     let file = format!("{}.rs", own.package);
     write(&out.join(&file), &read(&made.join(&file))?)?;
 
     let mut config = prost_build::Config::new();
-    config.extern_path(format!(".{}", own.package), "crate::control");
-    for name in top_level(&read(&core.join(CONTROL_FILES[0]))?) {
-        config.extern_path(
-            format!(".{CONTROL}.{name}"),
-            format!("::dsx_protocol::control::{name}"),
-        );
+    config.extern_path(format!(".{}", own.package), place.own_module);
+    let envelope_path = core.join(place.core[1]);
+    let envelope_text = read(&envelope_path)?;
+    let mut theirs = top_level(&read(&core.join(place.core[0]))?);
+    theirs.extend(top_level(&envelope_text));
+    for name in theirs {
+        if !place.made.contains(&name.as_str()) {
+            config.extern_path(
+                format!(".{}.{name}", place.package),
+                format!("{}::{name}", place.core_module),
+            );
+        }
     }
-    let envelope_path = core.join(CONTROL_FILES[1]);
-    let variants = envelope_variants(&read(&envelope_path)?);
     compile(&mut config, envelope_path)?;
-    let mut envelope = read(&made.join(format!("{CONTROL}.rs")))?;
-    envelope.push_str(&conversions(&variants));
-    write(&out.join("envelope.rs"), &envelope)?;
+    let mut envelope = read(&made.join(format!("{}.rs", place.package)))?;
+    for message in place.made {
+        envelope.push_str(&conversions(
+            place,
+            message,
+            &body_variants(&envelope_text, message),
+        ));
+    }
+    write(&out.join(place.envelope), &envelope)?;
     fs::remove_dir_all(&made).map_err(|e| format!("clearing {}: {e}", made.display()))
 }
 
-/// From the core's envelope to the system's and back. Both hold the same messages, which move
-/// from one to the other as they are.
-fn conversions(variants: &[String]) -> String {
-    let mut text = String::from(
-        "/// A message of the core, in this system's envelope.\n\
-         impl From<::dsx_protocol::control::envelope::Body> for envelope::Body {\n    \
-         fn from(body: ::dsx_protocol::control::envelope::Body) -> Self {\n        \
-         use ::dsx_protocol::control::envelope::Body as Core;\n        match body {\n",
-    );
-    let shared: Vec<&String> = variants.iter().filter(|name| *name != "System").collect();
-    for name in &shared {
-        let _ = writeln!(
+/// From the core's `body` of a message to the system's and back. Both hold the same messages, which
+/// move from one to the other as they are.
+fn conversions(place: &Place, message: &str, variants: &[String]) -> String {
+    let (core, module) = (place.core_module, message.to_ascii_lowercase());
+    let bytes = place.package == LOCAL;
+    let arm = |from: &str, name: &str, fails: bool| {
+        // A message that has a body of its own is the system's as well.
+        let inner = if !place.made.contains(&name) {
+            "message".to_string()
+        } else if fails {
+            "message.try_into()?".to_string()
+        } else {
+            "message.into()".to_string()
+        };
+        format!("            {from}::{name}(message) => Self::{name}({inner}),\n")
+    };
+    let shared = || variants.iter().filter(|name| *name != "System");
+    let mut text = String::new();
+    if bytes {
+        // What the core kept as bytes is read here, so this can fail.
+        let _ = write!(
             text,
-            "            Core::{name}(message) => Self::{name}(message),"
+            "/// What the core took, with this system's own message read.\n\
+             impl TryFrom<{core}::{module}::Body> for {module}::Body {{\n    \
+             type Error = ::dsx_protocol::DecodeError;\n\n    \
+             fn try_from(body: {core}::{module}::Body) -> Result<Self, ::dsx_protocol::DecodeError> {{\n        \
+             use {core}::{module}::Body as Core;\n        Ok(match body {{\n"
+        );
+        shared().for_each(|name| text.push_str(&arm("Core", name, true)));
+        text.push_str(
+            "            Core::System(bytes) => Self::System(::dsx_protocol::read(bytes)?),\n        \
+             })\n    }\n}\n\n",
+        );
+    } else {
+        let _ = write!(
+            text,
+            "/// A message of the core, in this system's envelope.\n\
+             impl From<{core}::{module}::Body> for {module}::Body {{\n    \
+             fn from(body: {core}::{module}::Body) -> Self {{\n        \
+             use {core}::{module}::Body as Core;\n        match body {{\n"
+        );
+        shared().for_each(|name| text.push_str(&arm("Core", name, false)));
+        text.push_str(
+            "            // The core reads no system's messages, so there is nothing in it.\n            \
+             Core::System(_) => Self::System(SystemMessage::default()),\n        }\n    }\n}\n\n\
+             /// The message for a part of the core, or this system's own back.\n\
+             impl TryFrom<envelope::Body> for ::dsx_protocol::control::envelope::Body {\n    \
+             type Error = SystemMessage;\n\n    \
+             fn try_from(body: envelope::Body) -> Result<Self, SystemMessage> {\n        \
+             use envelope::Body as Own;\n        Ok(match body {\n",
+        );
+        shared().for_each(|name| text.push_str(&arm("Own", name, true)));
+        text.push_str(
+            "            Own::System(message) => return Err(message),\n        })\n    }\n}\n",
         );
     }
-    text.push_str(
-        "            // The core reads no system's messages, so there is nothing in it.\n            \
-         Core::System(_) => Self::System(SystemMessage::default()),\n        }\n    }\n}\n\n\
-         /// The message for a part of the core, or this system's own back.\n\
-         impl TryFrom<envelope::Body> for ::dsx_protocol::control::envelope::Body {\n    \
-         type Error = SystemMessage;\n\n    \
-         fn try_from(body: envelope::Body) -> Result<Self, SystemMessage> {\n        \
-         use envelope::Body as Own;\n        Ok(match body {\n",
-    );
-    for name in &shared {
-        let _ = writeln!(
-            text,
-            "            Own::{name}(message) => Self::{name}(message),"
-        );
-    }
-    text.push_str(
-        "            Own::System(message) => return Err(message),\n        })\n    }\n}\n",
-    );
     text
 }
 

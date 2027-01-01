@@ -366,8 +366,8 @@ impl Server<'_, '_> {
                     "task_id": task.task_id,
                     "width": shot.width,
                     "height": shot.height,
-                    "android_width": shot.android_width,
-                    "android_height": shot.android_height,
+                    "android_width": shot.guest_width,
+                    "android_height": shot.guest_height,
                     "scale": shot.scale,
                     "secure": shot.secure,
                 });

@@ -414,7 +414,7 @@ class OverlayReporter(
         /** [overlay] as the host and the hwcomposer read it: a GuestWindowUpdated with `overlay` set. */
         fun overlayUpdated(overlay: OverlaySnapshot, display: Size? = null): ByteArray {
             val update = GuestWindowUpdated.newBuilder()
-                .setTaskId(overlay.overlayId)
+                .setWindowId(overlay.overlayId)
                 .setBounds(
                     Rect.newBuilder()
                         .setLeft(overlay.surface.left)
@@ -422,7 +422,7 @@ class OverlayReporter(
                         .setRight(overlay.surface.right)
                         .setBottom(overlay.surface.bottom),
                 )
-                .setPackageName(overlay.packageName)
+                .setAppId(overlay.packageName)
                 .setLabel(overlay.label)
                 .setDensityDpi(overlay.densityDpi)
                 .setOverlay(
@@ -431,7 +431,7 @@ class OverlayReporter(
                         .setFocusable(overlay.focusable)
                         .setTouchable(overlay.touchable)
                         .setDensityDpi(overlay.windowDensityDpi)
-                        .setOwnerTaskId(overlay.ownerTaskId)
+                        .setOwnerWindowId(overlay.ownerTaskId)
                         .setSystemDialog(overlay.systemDialog),
                 )
             if (display != null && display.width > 0 && display.height > 0) {

@@ -200,14 +200,14 @@ class PointerCapture(
     /** Moves the guest's mouse as the host's captured mouse moved. Called on the input thread. */
     fun handle(event: CapturedPointer) {
         val generationNow = synchronized(lock) {
-            if (held?.taskId != event.taskId) return
+            if (held?.taskId != event.windowId) return
             generation
         }
         if (generationNow != seenGeneration) {
             seenGeneration = generationNow
             navigation = 0
         }
-        val taskId = event.taskId
+        val taskId = event.windowId
         val last = navigation
         val current = event.buttons and NAVIGATION_BUTTONS
         navigation = current
@@ -227,7 +227,7 @@ class PointerCapture(
             Envelope.newBuilder()
                 .setPointerCapture(
                     io.github.thisisthepy.dsx.control.v1.PointerCapture.newBuilder()
-                        .setTaskId(taskId)
+                        .setWindowId(taskId)
                         .setCaptured(captured),
                 )
                 .build()

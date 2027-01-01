@@ -4552,7 +4552,7 @@ impl Session {
             TaskRequest::TasksShown { task_ids } => return self.tasks_shown(task_ids),
             TaskRequest::GraphicsWaits { process_ids } => return self.graphics_waits(process_ids),
             TaskRequest::Close { task_id } => {
-                Body::CloseGuestWindow(control::CloseGuestWindow { task_id })
+                Body::CloseGuestWindow(control::CloseGuestWindow { window_id: task_id })
             }
             TaskRequest::CaptionCompat {
                 below_title_bar,
@@ -4666,7 +4666,7 @@ impl Session {
                 height,
             })),
             TaskRequest::RequestFrame { task_id } => {
-                Body::RequestGuestWindowFrame(control::RequestGuestWindowFrame { task_id })
+                Body::RequestGuestWindowFrame(control::RequestGuestWindowFrame { window_id: task_id })
             }
             // Where the host's screen is in its refresh, for the hwcomposer's vsync. It goes at
             // once: how long ago the screen refreshed is true only now.
@@ -9493,7 +9493,7 @@ impl Worker {
             Some(Body::GuestWindowUpdated(update)) => {
                 // A task the host has not heard of gets a window now; an overlay has no window
                 // the user sizes.
-                if update.overlay.is_none() && !self.shared.has_task(update.task_id) {
+                if update.overlay.is_none() && !self.shared.has_task(update.window_id) {
                     self.window_opens((update.max_width, update.max_height));
                     self.shared
                         .memory_moment(crate::power::MemoryMoment::WindowOpened);
@@ -9515,14 +9515,14 @@ impl Worker {
                     control::TopBarAppearance::Unspecified => TopBarAppearance::Unspecified,
                 };
                 self.shared.publish_task(TaskEvent::Updated(Task {
-                    task_id: update.task_id,
+                    task_id: update.window_id,
                     bounds: Bounds {
                         left: bounds.left,
                         top: bounds.top,
                         right: bounds.right,
                         bottom: bounds.bottom,
                     },
-                    package_name: update.package_name,
+                    package_name: update.app_id,
                     label: update.label,
                     focused: update.focused,
                     density_dpi: update.density_dpi,
@@ -9555,7 +9555,7 @@ impl Worker {
                         focusable: overlay.focusable,
                         touchable: overlay.touchable,
                         density_dpi: overlay.density_dpi,
-                        owner_task_id: overlay.owner_task_id,
+                        owner_task_id: overlay.owner_window_id,
                         system_dialog: overlay.system_dialog,
                     }),
                     below_title_bar: update.below_title_bar,
@@ -9566,14 +9566,14 @@ impl Worker {
             }
             Some(Body::GuestWindowRemoved(removed)) => {
                 self.shared.publish_task(TaskEvent::Removed {
-                    task_id: removed.task_id,
+                    task_id: removed.window_id,
                 });
                 self.shared
                     .memory_moment(crate::power::MemoryMoment::WindowClosed);
             }
             Some(Body::GuestWindowFrames(frames)) => {
                 self.shared.publish_task(TaskEvent::Frames {
-                    task_id: frames.task_id,
+                    task_id: frames.window_id,
                     display_id: frames.display_id,
                 });
             }
@@ -9676,7 +9676,7 @@ impl Worker {
             Some(Body::ImeCursor(cursor)) => {
                 let rect = cursor.cursor.unwrap_or_default();
                 self.shared.publish_task(TaskEvent::ImeCursor {
-                    task_id: cursor.task_id,
+                    task_id: cursor.window_id,
                     cursor: ImeCursor {
                         left: rect.left,
                         top: rect.top,
@@ -9692,12 +9692,12 @@ impl Worker {
                 Err(why) => eprintln!(
                     "text input: dropped the agent's description of the editor in task {}: \
                      {why}",
-                    editor.task_id
+                    editor.window_id
                 ),
             },
             Some(Body::PointerCapture(capture)) => {
                 self.shared.publish_task(TaskEvent::PointerCapture {
-                    task_id: capture.task_id,
+                    task_id: capture.window_id,
                     captured: capture.captured,
                 })
             }
@@ -9863,7 +9863,7 @@ impl Worker {
                 eprintln!("control channel: dropping a message that stops at the guest's daemon");
             }
             Some(Body::AccessibilityTree(tree)) => {
-                let target = AccessibilityTarget::of(tree.task_id, tree.widget_id);
+                let target = AccessibilityTarget::of(tree.window_id, tree.widget_id);
                 match TreeUpdate::from_control(tree) {
                     Ok(update) => self
                         .shared
@@ -9874,7 +9874,7 @@ impl Worker {
                 }
             }
             Some(Body::AccessibilityActionResult(result)) => {
-                let target = AccessibilityTarget::of(result.task_id, result.widget_id);
+                let target = AccessibilityTarget::of(result.window_id, result.widget_id);
                 self.shared.publish_accessibility(
                     target,
                     GuestAccessibility::ActionResult(ActionResult::from_control(
@@ -9885,7 +9885,7 @@ impl Worker {
             }
             Some(Body::AccessibilityAnnouncement(announcement)) => {
                 // An announcement comes from an app, so it is always about a task.
-                let target = AccessibilityTarget::Task(announcement.task_id);
+                let target = AccessibilityTarget::Task(announcement.window_id);
                 self.shared.publish_accessibility(
                     target,
                     GuestAccessibility::Announcement(

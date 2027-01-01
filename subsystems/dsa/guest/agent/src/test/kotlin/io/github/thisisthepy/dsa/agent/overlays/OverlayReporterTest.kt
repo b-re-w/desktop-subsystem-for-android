@@ -53,8 +53,8 @@ class OverlayReporterTest {
         assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), sent.map { it.saidCase })
         assertEquals(FLO, sent[0].system.appInfo.packageName)
         val update = sent[1].guestWindowUpdated
-        assertEquals(OverlayRules.FIRST_ID, update.taskId)
-        assertEquals(FLO, update.packageName)
+        assertEquals(OverlayRules.FIRST_ID, update.windowId)
+        assertEquals(FLO, update.appId)
         // A window whose title is only its package is named as its app.
         assertEquals("FLO", update.label)
         assertEquals(
@@ -83,7 +83,7 @@ class OverlayReporterTest {
 
         reporter.update(listOf(lyrics(left = 258, top = 122)), display, 262)
         val update = updates().single()
-        assertEquals(OverlayRules.FIRST_ID, update.taskId)
+        assertEquals(OverlayRules.FIRST_ID, update.windowId)
         assertEquals(listOf(258, 122), listOf(update.bounds.left, update.bounds.top))
         // Its app was told once.
         assertTrue(sent.none { it.saidCase == SystemMessage.BodyCase.APP_INFO })
@@ -96,21 +96,21 @@ class OverlayReporterTest {
         // Hidden: its window is still listed, but shows nothing.
         reporter.update(listOf(lyrics().copy(visible = false)), display, 262)
         assertEquals(Envelope.BodyCase.GUEST_WINDOW_REMOVED, sent.single().saidCase)
-        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.taskId)
+        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.windowId)
         assertTrue(reporter.reported.isEmpty())
 
         // Shown again, the same window is the same overlay.
         sent.clear()
         reporter.update(listOf(lyrics()), display, 262)
-        assertEquals(OverlayRules.FIRST_ID, updates().single().taskId)
+        assertEquals(OverlayRules.FIRST_ID, updates().single().windowId)
 
         // Removed (or its app's process died): gone, and a new window is a new overlay.
         sent.clear()
         reporter.update(emptyList(), display, 262)
-        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.taskId)
+        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.windowId)
         sent.clear()
         reporter.update(listOf(lyrics(identity = "b01dface")), display, 262)
-        assertEquals(OverlayRules.FIRST_ID + 1, updates().single().taskId)
+        assertEquals(OverlayRules.FIRST_ID + 1, updates().single().windowId)
     }
 
     @Test
@@ -145,8 +145,8 @@ class OverlayReporterTest {
         reporter.update(listOf(chat, lyrics()), display, 262)
         val told = updates()
         assertEquals(2, told.size)
-        assertEquals(setOf(OverlayRules.FIRST_ID, OverlayRules.FIRST_ID + 1), told.map { it.taskId }.toSet())
-        val head = told.single { it.packageName == "com.example.chat" }
+        assertEquals(setOf(OverlayRules.FIRST_ID, OverlayRules.FIRST_ID + 1), told.map { it.windowId }.toSet())
+        val head = told.single { it.appId == "com.example.chat" }
         // A window with a title of its own carries it, and says it may take the focus.
         assertEquals("Chat head", head.label)
         assertTrue(head.overlay.focusable)
@@ -180,8 +180,8 @@ class OverlayReporterTest {
 
         reporter.update(listOf(lyrics()), display, 262)
         val ended = sent.filter { it.saidCase == Envelope.BodyCase.GUEST_WINDOW_REMOVED }
-        assertEquals(listOf(OverlayRules.FIRST_ID + 1), ended.map { it.guestWindowRemoved.taskId })
-        assertEquals(OverlayRules.FIRST_ID, updates().single().taskId)
+        assertEquals(listOf(OverlayRules.FIRST_ID + 1), ended.map { it.guestWindowRemoved.windowId })
+        assertEquals(OverlayRules.FIRST_ID, updates().single().windowId)
     }
 
     @Test
@@ -191,7 +191,7 @@ class OverlayReporterTest {
         assertTrue(reporter.reported.isEmpty())
         channelUp = true
         reporter.update(listOf(lyrics()), display, 262)
-        assertEquals(OverlayRules.FIRST_ID, updates().single().taskId)
+        assertEquals(OverlayRules.FIRST_ID, updates().single().windowId)
     }
 
     /** The lyrics `width` by `height`, as FLO lays them out at another density. */
@@ -286,7 +286,7 @@ class OverlayReporterTest {
         val reporter = withTasks()
         // About an app with a task, and about the system itself, which has no owner.
         reporter.update(listOf(anrDialog(), anrDialog("system", "20ca75c")), display, 262)
-        assertEquals(listOf(42, 0), updates().map { it.overlay.ownerTaskId })
+        assertEquals(listOf(42, 0), updates().map { it.overlay.ownerWindowId })
         assertEquals(listOf(true, true), updates().map { it.overlay.systemDialog })
 
         // An app built for old Android adds its overlay with the type of the system's dialog.
@@ -304,10 +304,10 @@ class OverlayReporterTest {
         reporter.update(listOf(anrDialog()), display, 262)
 
         val update = updates().single()
-        assertEquals(OverlayRules.FIRST_ID, update.taskId)
+        assertEquals(OverlayRules.FIRST_ID, update.windowId)
         // The dialog's window is the app's, owned by the window of the app's task.
-        assertEquals(FIREFOX, update.packageName)
-        assertEquals(42, update.overlay.ownerTaskId)
+        assertEquals(FIREFOX, update.appId)
+        assertEquals(42, update.overlay.ownerWindowId)
         assertEquals(2010, update.overlay.windowType)
         assertTrue(update.overlay.focusable)
         assertTrue(update.overlay.touchable)
@@ -322,14 +322,14 @@ class OverlayReporterTest {
         sent.clear()
         reporter.update(listOf(anrDialog(), anrDialog("system", "20ca75c")), display, 262)
         val system = updates().single()
-        assertEquals("android", system.packageName)
-        assertEquals(0, system.overlay.ownerTaskId)
+        assertEquals("android", system.appId)
+        assertEquals(0, system.overlay.ownerWindowId)
         sent.clear()
         val crash = anrDialog("com.example.mail:sync", "5a1e").copy(type = 2003, title = "Application Error: com.example.mail:sync")
         reporter.update(listOf(crash), display, 262)
         val mail = updates().single()
-        assertEquals("com.example.mail", mail.packageName)
-        assertEquals(0, mail.overlay.ownerTaskId)
+        assertEquals("com.example.mail", mail.appId)
+        assertEquals(0, mail.overlay.ownerWindowId)
 
         // TYPE_SYSTEM_DIALOG is a system dialog too; the agent's own windows and the system's
         // windows of other types are not.
@@ -348,7 +348,7 @@ class OverlayReporterTest {
         // The user pressed Wait: the system removed the dialog, and its window goes.
         reporter.update(emptyList(), display, 262)
         assertEquals(listOf(Envelope.BodyCase.GUEST_WINDOW_REMOVED), sent.map { it.saidCase })
-        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.taskId)
+        assertEquals(OverlayRules.FIRST_ID, sent.single().guestWindowRemoved.windowId)
         assertTrue(reporter.reported.isEmpty())
     }
 

@@ -34,7 +34,7 @@ class PointerInputTest {
         pressure: Float = if (buttons != 0) 1f else 0f,
         taskId: Int = 7,
     ): PointerEvent = PointerEvent.newBuilder()
-        .setTaskId(taskId)
+        .setWindowId(taskId)
         .setAction(action)
         .setTool(tool)
         .setPointerId(pointerId)
@@ -325,10 +325,10 @@ class PointerInputTest {
 
     @Test
     fun fr5_fingers_on_two_task_windows_are_one_touch_of_the_display() {
-        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 60, 10f, 10f).toBuilder().setTaskId(7).build())
-        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 61, 10f, 10f).toBuilder().setTaskId(8).build())
-        input.handle(touch(PointerAction.POINTER_ACTION_UP, 61, 10f, 10f).toBuilder().setTaskId(8).build())
-        input.handle(touch(PointerAction.POINTER_ACTION_UP, 60, 10f, 10f).toBuilder().setTaskId(7).build())
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 60, 10f, 10f).toBuilder().setWindowId(7).build())
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 61, 10f, 10f).toBuilder().setWindowId(8).build())
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 61, 10f, 10f).toBuilder().setWindowId(8).build())
+        input.handle(touch(PointerAction.POINTER_ACTION_UP, 60, 10f, 10f).toBuilder().setWindowId(7).build())
 
         assertEquals(
             listOf(
@@ -356,7 +356,7 @@ class PointerInputTest {
         input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 1, 10f, 10f))
         input.retainTasks(setOf(8))
         input.handle(touch(PointerAction.POINTER_ACTION_UP, 1, 10f, 10f))
-        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 2, 10f, 10f).toBuilder().setTaskId(8).build())
+        input.handle(touch(PointerAction.POINTER_ACTION_DOWN, 2, 10f, 10f).toBuilder().setWindowId(8).build())
 
         assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN), actions())
     }

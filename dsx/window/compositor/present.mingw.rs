@@ -813,7 +813,7 @@ impl WindowPresenter {
         mut call: SurfaceCall,
         wait: Duration,
     ) -> Result<Vec<SurfaceAnswer>, String> {
-        call.task_id = self.task_id;
+        call.window_id = self.task_id;
         call.see_through = self.see_through;
         let answers = self.link.call(call, wait)?;
         self.take_answers(state, answers)
@@ -1044,7 +1044,7 @@ impl WindowPresenter {
         };
         let since_vblank = phase.since_vblank(Instant::now());
         self.link.tell(Body::WindowPresented(WindowPresented {
-            task_id: self.task_id,
+            window_id: self.task_id,
             since_vblank_ns: i64::try_from(since_vblank.as_nanos()).unwrap_or(i64::MAX),
             period_ns: phase
                 .period
@@ -1758,7 +1758,7 @@ impl WindowPresenter {
         };
         let pieces = image.pieces;
         let mut call = caption_call(image);
-        call.task_id = self.task_id;
+        call.window_id = self.task_id;
         call.see_through = self.see_through;
         let asked = (state.wm_generation, state.managers);
         let sent = self.link.send(call);

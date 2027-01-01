@@ -524,14 +524,14 @@ mod tests {
         use dsa_protocol::window_host::types::MenuChosen;
         assert_eq!(
             report_from_wire(&Body::MenuChosen(MenuChosen {
-                task_id: 1,
+                window_id: 1,
                 action: 0
             })),
             None
         );
         assert_eq!(
             report_from_wire(&Body::MenuChosen(MenuChosen {
-                task_id: 1,
+                window_id: 1,
                 action: 99
             })),
             None
@@ -977,7 +977,7 @@ mod tests {
             &mut *host_end,
             "host",
             Attach {
-                package_name: CLOCK.into(),
+                app_id: CLOCK.into(),
                 process_id: 42,
                 launch: true,
                 shortcut_id: String::new(),
@@ -987,7 +987,7 @@ mod tests {
         .unwrap();
         assert_eq!(luid, Some([1, 2, 3, 4, 5, 6, 7, 8]));
         let attach = manager.join().unwrap();
-        assert_eq!(attach.package_name, CLOCK);
+        assert_eq!(attach.app_id, CLOCK);
         assert_eq!(attach.process_id, 42);
         assert!(attach.launch);
     }
@@ -1302,7 +1302,7 @@ mod tests {
         // A button this build does not know is no press.
         let unknown =
             Body::MediaButtonPressed(dsa_protocol::window_host::types::MediaButtonPressed {
-                task_id: 4,
+                window_id: 4,
                 button: 99,
             });
         assert_eq!(report_from_wire(&unknown), None);

@@ -43,7 +43,7 @@ class KeyInputTest {
         canceled: Boolean = false,
         taskId: Int = 7,
     ): KeyEvent = KeyEvent.newBuilder()
-        .setTaskId(taskId)
+        .setWindowId(taskId)
         .setAction(action)
         .setKeyCode(keyCode)
         .setMetaState(meta)

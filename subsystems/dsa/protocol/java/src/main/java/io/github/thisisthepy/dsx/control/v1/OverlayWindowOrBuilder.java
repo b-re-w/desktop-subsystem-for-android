@@ -60,13 +60,13 @@ public interface OverlayWindowOrBuilder extends
    * For a dialog of the system (an app not responding, an app that keeps stopping): the task
    * of the app it is about. The host shows it in a window that task's window owns, modal to
    * that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-   * app with no task, which the host shows on its own. `package_name` is then that app's.
+   * app with no task, which the host shows on its own. `app_id` is then that app's.
    * </pre>
    *
-   * <code>int32 owner_task_id = 5;</code>
-   * @return The ownerTaskId.
+   * <code>int32 owner_window_id = 5;</code>
+   * @return The ownerWindowId.
    */
-  int getOwnerTaskId();
+  int getOwnerWindowId();
 
   /**
    * <pre>

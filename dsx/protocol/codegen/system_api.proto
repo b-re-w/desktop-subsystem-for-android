@@ -1,0 +1,25 @@
+// A system's places in the local API, for a build without a system: the core itself. A system gives its
+// own file of this name instead (see host_api_envelope.proto).
+
+syntax = "proto3";
+
+package dsx.hostapi.v1;
+
+option java_package = "io.github.thisisthepy.dsx.hostapi.v1";
+option java_multiple_files = true;
+option optimize_for = LITE_RUNTIME;
+
+// A frame of its own.
+message SystemFrame {}
+
+// A request.
+message SystemRequest {}
+
+// An answer.
+message SystemResponse {}
+
+// Its settings.
+message SystemSettingsPart {}
+
+// What it says of an app.
+message SystemApp {}

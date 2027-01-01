@@ -22,20 +22,20 @@ public interface PrintJobOrBuilder extends
    * The app that printed, and its name as the guest shows it; empty when unknown.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @return The packageName.
+   * <code>string app_id = 2;</code>
+   * @return The appId.
    */
-  java.lang.String getPackageName();
+  java.lang.String getAppId();
   /**
    * <pre>
    * The app that printed, and its name as the guest shows it; empty when unknown.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @return The bytes for packageName.
+   * <code>string app_id = 2;</code>
+   * @return The bytes for appId.
    */
   com.google.protobuf.ByteString
-      getPackageNameBytes();
+      getAppIdBytes();
 
   /**
    * <code>string app_label = 3;</code>

@@ -401,7 +401,7 @@ impl KeyEvent {
     /// The event as the control channel carries it to the guest.
     pub fn to_control(&self) -> control::KeyEvent {
         control::KeyEvent {
-            task_id: self.task_id,
+            window_id: self.task_id,
             action: match self.action {
                 KeyAction::Down => control::KeyAction::Down,
                 KeyAction::Up => control::KeyAction::Up,
@@ -417,7 +417,7 @@ impl KeyEvent {
     /// The event as the local API carries it to the service.
     pub fn to_wire(&self) -> wire::KeyEvent {
         wire::KeyEvent {
-            task_id: self.task_id,
+            window_id: self.task_id,
             action: match self.action {
                 KeyAction::Down => wire::KeyAction::Down,
                 KeyAction::Up => wire::KeyAction::Up,
@@ -448,7 +448,7 @@ impl KeyEvent {
             ));
         }
         Ok(KeyEvent {
-            task_id: event.task_id,
+            task_id: event.window_id,
             action,
             key_code: event.key_code,
             repeat_count: event.repeat_count,

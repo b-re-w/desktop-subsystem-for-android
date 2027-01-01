@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
 use dsa_protocol::host_api::types::{self, ErrorCode, Role};
 use dsa_protocol::host_api::{client_connect, local_hello, HandshakeError};
 use dsa_transport::local::LocalListener;
@@ -3594,11 +3596,9 @@ pub fn clipboard_client_that_sends_a_request_is_disconnected(make: MakeLocal<'_>
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = dsa_protocol::host_api::types::Request {
         id: 1,
-        body: Some(
-            dsa_protocol::host_api::types::request::Body::WatchClipboard(
-                dsa_protocol::host_api::types::WatchClipboard {},
-            ),
-        ),
+        body: Some(android_request!(WatchClipboard(
+            dsa_protocol::host_api::types::WatchClipboard {},
+        ))),
     };
     dsa_protocol::host_api::send(
         &mut *connection,
@@ -3824,7 +3824,7 @@ pub fn accessibility_client_that_sends_a_request_is_disconnected(make: MakeLocal
         id: 1,
         body: Some(wire::request::Body::WatchAccessibility(
             wire::WatchAccessibility {
-                task_id: 7,
+                window_id: 7,
                 widget_id: 0,
             },
         )),
@@ -4508,7 +4508,7 @@ fn raw_open_file(
         &mut *connection,
         wire::envelope::Body::Request(wire::Request {
             id: 7,
-            body: Some(wire::request::Body::OpenFile(open)),
+            body: Some(android_request!(OpenFile(open))),
         }),
     )
     .unwrap();
@@ -4609,9 +4609,9 @@ pub fn malformed_file_is_refused(make: MakeLocal<'_>) {
     assert!(refusal(&answer).is_none(), "the file is taken at first");
     dsa_protocol::host_api::send(
         &mut *connection,
-        wire::envelope::Body::FileChunk(wire::FileChunk {
+        android_frame!(FileChunk(wire::FileChunk {
             data: b"too long".to_vec(),
-        }),
+        })),
     )
     .unwrap();
     let (code, _) = refusal(&response_of(&mut *connection)).expect("refused");
@@ -5217,7 +5217,7 @@ pub fn notification_action_needs_a_running_android(make: MakeLocal<'_>) {
 
 pub fn malformed_notification_action_is_refused(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types::{
-        envelope::Body, request, response, ActOnNotification, Envelope, Request,
+        envelope::Body, response, ActOnNotification, Envelope, Request,
     };
     let (listener, mut connector, user) = make();
     let androids = Arc::new(PlainGuests::default());
@@ -5265,7 +5265,7 @@ pub fn malformed_notification_action_is_refused(make: MakeLocal<'_>) {
     for (id, act) in bad.into_iter().enumerate() {
         let request = Request {
             id: id as u64 + 1,
-            body: Some(request::Body::ActOnNotification(act)),
+            body: Some(android_request!(ActOnNotification(act))),
         };
         dsa_protocol::host_api::send(&mut *connection, Body::Request(request)).unwrap();
         let frame = connection.recv(Some(WAIT)).expect("an answer");
@@ -5301,11 +5301,9 @@ pub fn notification_watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = dsa_protocol::host_api::types::Request {
         id: 1,
-        body: Some(
-            dsa_protocol::host_api::types::request::Body::WatchNotifications(
-                dsa_protocol::host_api::types::WatchNotifications {},
-            ),
-        ),
+        body: Some(android_request!(WatchNotifications(
+            dsa_protocol::host_api::types::WatchNotifications {},
+        ))),
     };
     dsa_protocol::host_api::send(
         &mut *connection,

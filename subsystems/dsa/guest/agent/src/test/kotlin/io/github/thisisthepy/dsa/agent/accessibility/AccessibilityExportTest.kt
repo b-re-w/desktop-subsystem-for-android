@@ -168,7 +168,7 @@ class AccessibilityExportTest {
     }
 
     private fun watch(taskId: Int, on: Boolean) =
-        deliver(Envelope.newBuilder().setAccessibilityWatch(AccessibilityWatch.newBuilder().setTaskId(taskId).setOn(on)).build())
+        deliver(Envelope.newBuilder().setAccessibilityWatch(AccessibilityWatch.newBuilder().setWindowId(taskId).setOn(on)).build())
 
     private fun trees(): List<AccessibilityTree> = daemon.sentMessages().filter { it.hasAccessibilityTree() }.map { it.accessibilityTree }
 
@@ -332,7 +332,7 @@ class AccessibilityExportTest {
         assertEquals(rowId, again.nodesList.single { it.className == "android.widget.LinearLayout" }.id)
         deliver(
             Envelope.newBuilder().setAccessibilityAction(
-                AccessibilityAction.newBuilder().setTaskId(3).setEpoch(first.epoch).setNodeId(rowId)
+                AccessibilityAction.newBuilder().setWindowId(3).setEpoch(first.epoch).setNodeId(rowId)
                     .setAction(NodeAction.NODE_ACTION_CLICK).setRequestId(5),
             ).build(),
         )
@@ -375,7 +375,7 @@ class AccessibilityExportTest {
         assertEquals(listOf(link.id, archive.id), titleNode.childIdsList)
         fun press(id: Int, request: Int) = deliver(
             Envelope.newBuilder().setAccessibilityAction(
-                AccessibilityAction.newBuilder().setTaskId(3).setEpoch(tree.epoch).setNodeId(id)
+                AccessibilityAction.newBuilder().setWindowId(3).setEpoch(tree.epoch).setNodeId(id)
                     .setAction(NodeAction.NODE_ACTION_CLICK).setRequestId(request),
             ).build(),
         )
@@ -401,7 +401,7 @@ class AccessibilityExportTest {
         assertEquals(4, node.textSelectionEnd)
         deliver(
             Envelope.newBuilder().setAccessibilityAction(
-                AccessibilityAction.newBuilder().setTaskId(3).setEpoch(trees().single().epoch).setNodeId(node.id)
+                AccessibilityAction.newBuilder().setWindowId(3).setEpoch(trees().single().epoch).setNodeId(node.id)
                     .setAction(NodeAction.NODE_ACTION_SET_SELECTION).setSelectionStart(1).setSelectionEnd(3).setRequestId(1),
             ).build(),
         )
@@ -422,7 +422,7 @@ class AccessibilityExportTest {
         val said = announcements()
         assertEquals(listOf("Saved", "Page 2"), said.map { it.text })
         assertEquals(listOf(true, false), said.map { it.toast })
-        assertEquals(listOf(3, 3), said.map { it.taskId })
+        assertEquals(listOf(3, 3), said.map { it.windowId })
     }
 
     @Test
@@ -470,7 +470,7 @@ class AccessibilityExportTest {
         scheduler.advance(10)
         val tree = trees().single()
         assertTrue(tree.full)
-        assertEquals(3, tree.taskId)
+        assertEquals(3, tree.windowId)
         assertEquals(1, tree.rootIdsCount)
         // The hidden node is left out.
         assertEquals(3, tree.nodesCount)
@@ -535,7 +535,7 @@ class AccessibilityExportTest {
         val rowId = tree.nodesList.single { it.className == "android.widget.LinearLayout" }.id
         fun act(epoch: Int, node: Int, request: Int) = deliver(
             Envelope.newBuilder().setAccessibilityAction(
-                AccessibilityAction.newBuilder().setTaskId(3).setEpoch(epoch).setNodeId(node)
+                AccessibilityAction.newBuilder().setWindowId(3).setEpoch(epoch).setNodeId(node)
                     .setAction(NodeAction.NODE_ACTION_CLICK).setRequestId(request),
             ).build(),
         )
@@ -591,7 +591,7 @@ class AccessibilityExportTest {
         scheduler.advance(AccessibilityExport.SLOW_RETRY_MILLIS)
         val tree = trees().single()
         assertTrue(tree.full)
-        assertEquals(3, tree.taskId)
+        assertEquals(3, tree.windowId)
         assertTrue(log.lines.any { it.startsWith("info: sent task 3's accessibility tree to the host") })
         // Once connected, it is not asked to bind again.
         scheduler.advance(3 * AccessibilityExport.RECONNECT_MILLIS)
@@ -883,7 +883,7 @@ class AccessibilityExportTest {
         val tree = trees().single()
         assertTrue(tree.full)
         assertEquals(12, tree.widgetId)
-        assertEquals(0, tree.taskId)
+        assertEquals(0, tree.windowId)
         assertEquals(3, tree.nodesCount)
         val button = tree.nodesList.single { it.contentDescription == "Open Clock" }
         // In pixels of the widget's image, from its top left.
@@ -928,7 +928,7 @@ class AccessibilityExportTest {
         // A task of the same number is another tree: the action does not reach the widget.
         deliver(
             Envelope.newBuilder().setAccessibilityAction(
-                AccessibilityAction.newBuilder().setTaskId(12).setEpoch(tree.epoch).setNodeId(buttonId)
+                AccessibilityAction.newBuilder().setWindowId(12).setEpoch(tree.epoch).setNodeId(buttonId)
                     .setAction(NodeAction.NODE_ACTION_CLICK).setRequestId(5),
             ).build(),
         )

@@ -2447,11 +2447,11 @@ class GuestWindowUpdated final :
 
   enum : int {
     kCaptionInteractiveFieldNumber = 24,
-    kPackageNameFieldNumber = 3,
+    kAppIdFieldNumber = 3,
     kLabelFieldNumber = 4,
     kBoundsFieldNumber = 2,
     kOverlayFieldNumber = 28,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kDensityDpiFieldNumber = 6,
     kMaxWidthFieldNumber = 7,
     kMaxHeightFieldNumber = 8,
@@ -2492,18 +2492,18 @@ class GuestWindowUpdated final :
   const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsx::control::v1::Rect >&
       caption_interactive() const;
 
-  // string package_name = 3;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 3;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // string label = 4;
@@ -2556,13 +2556,13 @@ class GuestWindowUpdated final :
       ::dsx::control::v1::OverlayWindow* overlay);
   ::dsx::control::v1::OverlayWindow* unsafe_arena_release_overlay();
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 density_dpi = 6;
@@ -2763,11 +2763,11 @@ class GuestWindowUpdated final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsx::control::v1::Rect > caption_interactive_;
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr label_;
     ::dsx::control::v1::Rect* bounds_;
     ::dsx::control::v1::OverlayWindow* overlay_;
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t density_dpi_;
     uint32_t max_width_;
     uint32_t max_height_;
@@ -2904,7 +2904,7 @@ class OverlayWindow final :
     kTouchableFieldNumber = 3,
     kSystemDialogFieldNumber = 6,
     kDensityDpiFieldNumber = 4,
-    kOwnerTaskIdFieldNumber = 5,
+    kOwnerWindowIdFieldNumber = 5,
   };
   // int32 window_type = 1;
   void clear_window_type();
@@ -2951,13 +2951,13 @@ class OverlayWindow final :
   void _internal_set_density_dpi(uint32_t value);
   public:
 
-  // int32 owner_task_id = 5;
-  void clear_owner_task_id();
-  int32_t owner_task_id() const;
-  void set_owner_task_id(int32_t value);
+  // int32 owner_window_id = 5;
+  void clear_owner_window_id();
+  int32_t owner_window_id() const;
+  void set_owner_window_id(int32_t value);
   private:
-  int32_t _internal_owner_task_id() const;
-  void _internal_set_owner_task_id(int32_t value);
+  int32_t _internal_owner_window_id() const;
+  void _internal_set_owner_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.OverlayWindow)
@@ -2973,7 +2973,7 @@ class OverlayWindow final :
     bool touchable_;
     bool system_dialog_;
     uint32_t density_dpi_;
-    int32_t owner_task_id_;
+    int32_t owner_window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -3084,15 +3084,15 @@ class GuestWindowRemoved final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.GuestWindowRemoved)
@@ -3103,7 +3103,7 @@ class GuestWindowRemoved final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -3214,16 +3214,16 @@ class GuestWindowFrames final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kDisplayIdFieldNumber = 2,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 display_id = 2;
@@ -3243,7 +3243,7 @@ class GuestWindowFrames final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t display_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
@@ -3355,15 +3355,15 @@ class RequestGuestWindowFrame final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.RequestGuestWindowFrame)
@@ -3374,7 +3374,7 @@ class RequestGuestWindowFrame final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -3485,15 +3485,15 @@ class CloseGuestWindow final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.CloseGuestWindow)
@@ -3504,7 +3504,7 @@ class CloseGuestWindow final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -3615,7 +3615,7 @@ class PointerEvent final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kActionFieldNumber = 2,
     kToolFieldNumber = 3,
     kPointerIdFieldNumber = 4,
@@ -3628,13 +3628,13 @@ class PointerEvent final :
     kTiltXFieldNumber = 11,
     kTiltYFieldNumber = 12,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // .dsx.control.v1.PointerAction action = 2;
@@ -3744,7 +3744,7 @@ class PointerEvent final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     int action_;
     int tool_;
     uint32_t pointer_id_;
@@ -3866,7 +3866,7 @@ class KeyEvent final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kActionFieldNumber = 2,
     kKeyCodeFieldNumber = 3,
     kRepeatCountFieldNumber = 4,
@@ -3874,13 +3874,13 @@ class KeyEvent final :
     kEventTimeMsFieldNumber = 6,
     kCanceledFieldNumber = 7,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // .dsx.control.v1.KeyAction action = 2;
@@ -3945,7 +3945,7 @@ class KeyEvent final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     int action_;
     uint32_t key_code_;
     uint32_t repeat_count_;
@@ -4063,7 +4063,7 @@ class ImeComposition final :
 
   enum : int {
     kTextFieldNumber = 2,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kCursorFieldNumber = 3,
   };
   // string text = 2;
@@ -4080,13 +4080,13 @@ class ImeComposition final :
   std::string* _internal_mutable_text();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 cursor = 3;
@@ -4107,7 +4107,7 @@ class ImeComposition final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t cursor_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
@@ -4220,7 +4220,7 @@ class ImeCommit final :
 
   enum : int {
     kTextFieldNumber = 2,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
   };
   // string text = 2;
   void clear_text();
@@ -4236,13 +4236,13 @@ class ImeCommit final :
   std::string* _internal_mutable_text();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.ImeCommit)
@@ -4254,7 +4254,7 @@ class ImeCommit final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
-    int32_t task_id_;
+    int32_t window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -4365,17 +4365,17 @@ class ImeDeleteSurrounding final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kBeforeLengthFieldNumber = 2,
     kAfterLengthFieldNumber = 3,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 before_length = 2;
@@ -4404,7 +4404,7 @@ class ImeDeleteSurrounding final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t before_length_;
     uint32_t after_length_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -4518,7 +4518,7 @@ class ImeCursor final :
 
   enum : int {
     kCursorFieldNumber = 2,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
   };
   // .dsx.control.v1.Rect cursor = 2;
   bool has_cursor() const;
@@ -4538,13 +4538,13 @@ class ImeCursor final :
       ::dsx::control::v1::Rect* cursor);
   ::dsx::control::v1::Rect* unsafe_arena_release_cursor();
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsx.control.v1.ImeCursor)
@@ -4556,7 +4556,7 @@ class ImeCursor final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::dsx::control::v1::Rect* cursor_;
-    int32_t task_id_;
+    int32_t window_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -4668,7 +4668,7 @@ class ImeEditor final :
 
   enum : int {
     kTextFieldNumber = 3,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kKindFieldNumber = 2,
     kTextStartFieldNumber = 4,
     kSelectionStartFieldNumber = 5,
@@ -4690,13 +4690,13 @@ class ImeEditor final :
   std::string* _internal_mutable_text();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // .dsx.control.v1.ImeInputKind kind = 2;
@@ -4762,7 +4762,7 @@ class ImeEditor final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
-    int32_t task_id_;
+    int32_t window_id_;
     int kind_;
     uint32_t text_start_;
     uint32_t selection_start_;
@@ -4879,17 +4879,17 @@ class ImeSetSelection final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kStartFieldNumber = 2,
     kEndFieldNumber = 3,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 start = 2;
@@ -4918,7 +4918,7 @@ class ImeSetSelection final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t start_;
     uint32_t end_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -5031,17 +5031,17 @@ class ImeSetComposingRegion final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kStartFieldNumber = 2,
     kEndFieldNumber = 3,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 start = 2;
@@ -5070,7 +5070,7 @@ class ImeSetComposingRegion final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t start_;
     uint32_t end_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -5183,16 +5183,16 @@ class PointerCapture final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kCapturedFieldNumber = 2,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // bool captured = 2;
@@ -5212,7 +5212,7 @@ class PointerCapture final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     bool captured_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
@@ -5324,20 +5324,20 @@ class CapturedPointer final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kDxFieldNumber = 2,
     kDyFieldNumber = 3,
     kButtonsFieldNumber = 4,
     kScrollXFieldNumber = 5,
     kScrollYFieldNumber = 6,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // float dx = 2;
@@ -5393,7 +5393,7 @@ class CapturedPointer final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     float dx_;
     float dy_;
     uint32_t buttons_;
@@ -16788,21 +16788,21 @@ class WidgetAppIcon final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kPackageNameFieldNumber = 1,
+    kAppIdFieldNumber = 1,
     kIconPngFieldNumber = 2,
   };
-  // string package_name = 1;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 1;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // bytes icon_png = 2;
@@ -16827,7 +16827,7 @@ class WidgetAppIcon final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr icon_png_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
@@ -17102,7 +17102,7 @@ class WidgetProvider final :
 
   enum : int {
     kProviderFieldNumber = 1,
-    kPackageNameFieldNumber = 2,
+    kAppIdFieldNumber = 2,
     kLabelFieldNumber = 3,
     kPreviewPngFieldNumber = 4,
     kAppLabelFieldNumber = 13,
@@ -17130,18 +17130,18 @@ class WidgetProvider final :
   std::string* _internal_mutable_provider();
   public:
 
-  // string package_name = 2;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 2;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // string label = 3;
@@ -17276,7 +17276,7 @@ class WidgetProvider final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr provider_;
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr label_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr preview_png_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_label_;
@@ -17926,17 +17926,17 @@ class AccessibilityWatch final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kOnFieldNumber = 2,
     kWidgetIdFieldNumber = 3,
   };
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // bool on = 2;
@@ -17965,7 +17965,7 @@ class AccessibilityWatch final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    int32_t task_id_;
+    int32_t window_id_;
     bool on_;
     int32_t widget_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -19342,7 +19342,7 @@ class AccessibilityAnnouncement final :
 
   enum : int {
     kTextFieldNumber = 2,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kAssertiveFieldNumber = 3,
     kToastFieldNumber = 4,
   };
@@ -19360,13 +19360,13 @@ class AccessibilityAnnouncement final :
   std::string* _internal_mutable_text();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // bool assertive = 3;
@@ -19396,7 +19396,7 @@ class AccessibilityAnnouncement final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
-    int32_t task_id_;
+    int32_t window_id_;
     bool assertive_;
     bool toast_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -19512,7 +19512,7 @@ class AccessibilityTree final :
     kRootIdsFieldNumber = 4,
     kNodesFieldNumber = 5,
     kRemovedIdsFieldNumber = 6,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kEpochFieldNumber = 2,
     kFullFieldNumber = 3,
     kFocusedIdFieldNumber = 7,
@@ -19581,13 +19581,13 @@ class AccessibilityTree final :
   ::PROTOBUF_NAMESPACE_ID::RepeatedField< uint32_t >*
       mutable_removed_ids();
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 epoch = 2;
@@ -19648,7 +19648,7 @@ class AccessibilityTree final :
     ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsx::control::v1::AccessibilityNode > nodes_;
     ::PROTOBUF_NAMESPACE_ID::RepeatedField< uint32_t > removed_ids_;
     mutable std::atomic<int> _removed_ids_cached_byte_size_;
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t epoch_;
     bool full_;
     uint32_t focused_id_;
@@ -19765,7 +19765,7 @@ class AccessibilityAction final :
 
   enum : int {
     kTextFieldNumber = 5,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kEpochFieldNumber = 2,
     kNodeIdFieldNumber = 3,
     kActionFieldNumber = 4,
@@ -19791,13 +19791,13 @@ class AccessibilityAction final :
   std::string* _internal_mutable_text();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 epoch = 2;
@@ -19899,7 +19899,7 @@ class AccessibilityAction final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t epoch_;
     uint32_t node_id_;
     int action_;
@@ -20021,7 +20021,7 @@ class AccessibilityActionResult final :
 
   enum : int {
     kErrorFieldNumber = 4,
-    kTaskIdFieldNumber = 1,
+    kWindowIdFieldNumber = 1,
     kRequestIdFieldNumber = 2,
     kDoneFieldNumber = 3,
     kWidgetIdFieldNumber = 5,
@@ -20040,13 +20040,13 @@ class AccessibilityActionResult final :
   std::string* _internal_mutable_error();
   public:
 
-  // int32 task_id = 1;
-  void clear_task_id();
-  int32_t task_id() const;
-  void set_task_id(int32_t value);
+  // int32 window_id = 1;
+  void clear_window_id();
+  int32_t window_id() const;
+  void set_window_id(int32_t value);
   private:
-  int32_t _internal_task_id() const;
-  void _internal_set_task_id(int32_t value);
+  int32_t _internal_window_id() const;
+  void _internal_set_window_id(int32_t value);
   public:
 
   // uint32 request_id = 2;
@@ -20085,7 +20085,7 @@ class AccessibilityActionResult final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr error_;
-    int32_t task_id_;
+    int32_t window_id_;
     uint32_t request_id_;
     bool done_;
     int32_t widget_id_;
@@ -21379,7 +21379,7 @@ class AppAudioStream final :
 
   enum : int {
     kStreamFieldNumber = 1,
-    kPackageNameFieldNumber = 2,
+    kAppIdFieldNumber = 2,
     kAppLabelFieldNumber = 3,
     kVolumeFieldNumber = 4,
     kMutedFieldNumber = 5,
@@ -21398,18 +21398,18 @@ class AppAudioStream final :
   std::string* _internal_mutable_stream();
   public:
 
-  // string package_name = 2;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 2;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // string app_label = 3;
@@ -21453,7 +21453,7 @@ class AppAudioStream final :
   typedef void DestructorSkippable_;
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr stream_;
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_label_;
     float volume_;
     bool muted_;
@@ -21706,22 +21706,22 @@ class SetAppVolume final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kPackageNameFieldNumber = 1,
+    kAppIdFieldNumber = 1,
     kVolumeFieldNumber = 2,
     kMutedFieldNumber = 3,
   };
-  // string package_name = 1;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 1;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // float volume = 2;
@@ -21750,7 +21750,7 @@ class SetAppVolume final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     float volume_;
     bool muted_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
@@ -22004,23 +22004,23 @@ class PrintJob final :
   // accessors -------------------------------------------------------
 
   enum : int {
-    kPackageNameFieldNumber = 2,
+    kAppIdFieldNumber = 2,
     kAppLabelFieldNumber = 3,
     kDocumentNameFieldNumber = 4,
     kJobIdFieldNumber = 1,
   };
-  // string package_name = 2;
-  void clear_package_name();
-  const std::string& package_name() const;
+  // string app_id = 2;
+  void clear_app_id();
+  const std::string& app_id() const;
   template <typename ArgT0 = const std::string&, typename... ArgT>
-  void set_package_name(ArgT0&& arg0, ArgT... args);
-  std::string* mutable_package_name();
-  PROTOBUF_NODISCARD std::string* release_package_name();
-  void set_allocated_package_name(std::string* package_name);
+  void set_app_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_id();
+  PROTOBUF_NODISCARD std::string* release_app_id();
+  void set_allocated_app_id(std::string* app_id);
   private:
-  const std::string& _internal_package_name() const;
-  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package_name(const std::string& value);
-  std::string* _internal_mutable_package_name();
+  const std::string& _internal_app_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_id(const std::string& value);
+  std::string* _internal_mutable_app_id();
   public:
 
   // string app_label = 3;
@@ -22068,7 +22068,7 @@ class PrintJob final :
   typedef void InternalArenaConstructable_;
   typedef void DestructorSkippable_;
   struct Impl_ {
-    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_name_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_id_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_label_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr document_name_;
     uint32_t job_id_;
@@ -25917,24 +25917,24 @@ inline void Rect::set_bottom(int32_t value) {
 
 // GuestWindowUpdated
 
-// int32 task_id = 1;
-inline void GuestWindowUpdated::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void GuestWindowUpdated::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t GuestWindowUpdated::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t GuestWindowUpdated::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t GuestWindowUpdated::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowUpdated.task_id)
-  return _internal_task_id();
+inline int32_t GuestWindowUpdated::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowUpdated.window_id)
+  return _internal_window_id();
 }
-inline void GuestWindowUpdated::_internal_set_task_id(int32_t value) {
+inline void GuestWindowUpdated::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void GuestWindowUpdated::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowUpdated.task_id)
+inline void GuestWindowUpdated::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowUpdated.window_id)
 }
 
 // .dsx.control.v1.Rect bounds = 2;
@@ -26027,54 +26027,54 @@ inline void GuestWindowUpdated::set_allocated_bounds(::dsx::control::v1::Rect* b
   // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.GuestWindowUpdated.bounds)
 }
 
-// string package_name = 3;
-inline void GuestWindowUpdated::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 3;
+inline void GuestWindowUpdated::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& GuestWindowUpdated::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowUpdated.package_name)
-  return _internal_package_name();
+inline const std::string& GuestWindowUpdated::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowUpdated.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void GuestWindowUpdated::set_package_name(ArgT0&& arg0, ArgT... args) {
+void GuestWindowUpdated::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowUpdated.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowUpdated.app_id)
 }
-inline std::string* GuestWindowUpdated::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.GuestWindowUpdated.package_name)
+inline std::string* GuestWindowUpdated::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.GuestWindowUpdated.app_id)
   return _s;
 }
-inline const std::string& GuestWindowUpdated::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& GuestWindowUpdated::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void GuestWindowUpdated::_internal_set_package_name(const std::string& value) {
+inline void GuestWindowUpdated::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* GuestWindowUpdated::_internal_mutable_package_name() {
+inline std::string* GuestWindowUpdated::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* GuestWindowUpdated::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.GuestWindowUpdated.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* GuestWindowUpdated::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.GuestWindowUpdated.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void GuestWindowUpdated::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void GuestWindowUpdated::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.GuestWindowUpdated.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.GuestWindowUpdated.app_id)
 }
 
 // string label = 4;
@@ -26761,24 +26761,24 @@ inline void OverlayWindow::set_density_dpi(uint32_t value) {
   // @@protoc_insertion_point(field_set:dsx.control.v1.OverlayWindow.density_dpi)
 }
 
-// int32 owner_task_id = 5;
-inline void OverlayWindow::clear_owner_task_id() {
-  _impl_.owner_task_id_ = 0;
+// int32 owner_window_id = 5;
+inline void OverlayWindow::clear_owner_window_id() {
+  _impl_.owner_window_id_ = 0;
 }
-inline int32_t OverlayWindow::_internal_owner_task_id() const {
-  return _impl_.owner_task_id_;
+inline int32_t OverlayWindow::_internal_owner_window_id() const {
+  return _impl_.owner_window_id_;
 }
-inline int32_t OverlayWindow::owner_task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.OverlayWindow.owner_task_id)
-  return _internal_owner_task_id();
+inline int32_t OverlayWindow::owner_window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.OverlayWindow.owner_window_id)
+  return _internal_owner_window_id();
 }
-inline void OverlayWindow::_internal_set_owner_task_id(int32_t value) {
+inline void OverlayWindow::_internal_set_owner_window_id(int32_t value) {
   
-  _impl_.owner_task_id_ = value;
+  _impl_.owner_window_id_ = value;
 }
-inline void OverlayWindow::set_owner_task_id(int32_t value) {
-  _internal_set_owner_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.OverlayWindow.owner_task_id)
+inline void OverlayWindow::set_owner_window_id(int32_t value) {
+  _internal_set_owner_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.OverlayWindow.owner_window_id)
 }
 
 // bool system_dialog = 6;
@@ -26805,48 +26805,48 @@ inline void OverlayWindow::set_system_dialog(bool value) {
 
 // GuestWindowRemoved
 
-// int32 task_id = 1;
-inline void GuestWindowRemoved::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void GuestWindowRemoved::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t GuestWindowRemoved::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t GuestWindowRemoved::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t GuestWindowRemoved::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowRemoved.task_id)
-  return _internal_task_id();
+inline int32_t GuestWindowRemoved::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowRemoved.window_id)
+  return _internal_window_id();
 }
-inline void GuestWindowRemoved::_internal_set_task_id(int32_t value) {
+inline void GuestWindowRemoved::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void GuestWindowRemoved::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowRemoved.task_id)
+inline void GuestWindowRemoved::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowRemoved.window_id)
 }
 
 // -------------------------------------------------------------------
 
 // GuestWindowFrames
 
-// int32 task_id = 1;
-inline void GuestWindowFrames::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void GuestWindowFrames::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t GuestWindowFrames::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t GuestWindowFrames::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t GuestWindowFrames::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowFrames.task_id)
-  return _internal_task_id();
+inline int32_t GuestWindowFrames::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.GuestWindowFrames.window_id)
+  return _internal_window_id();
 }
-inline void GuestWindowFrames::_internal_set_task_id(int32_t value) {
+inline void GuestWindowFrames::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void GuestWindowFrames::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowFrames.task_id)
+inline void GuestWindowFrames::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.GuestWindowFrames.window_id)
 }
 
 // uint32 display_id = 2;
@@ -26873,72 +26873,72 @@ inline void GuestWindowFrames::set_display_id(uint32_t value) {
 
 // RequestGuestWindowFrame
 
-// int32 task_id = 1;
-inline void RequestGuestWindowFrame::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void RequestGuestWindowFrame::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t RequestGuestWindowFrame::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t RequestGuestWindowFrame::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t RequestGuestWindowFrame::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.RequestGuestWindowFrame.task_id)
-  return _internal_task_id();
+inline int32_t RequestGuestWindowFrame::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.RequestGuestWindowFrame.window_id)
+  return _internal_window_id();
 }
-inline void RequestGuestWindowFrame::_internal_set_task_id(int32_t value) {
+inline void RequestGuestWindowFrame::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void RequestGuestWindowFrame::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.RequestGuestWindowFrame.task_id)
+inline void RequestGuestWindowFrame::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.RequestGuestWindowFrame.window_id)
 }
 
 // -------------------------------------------------------------------
 
 // CloseGuestWindow
 
-// int32 task_id = 1;
-inline void CloseGuestWindow::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void CloseGuestWindow::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t CloseGuestWindow::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t CloseGuestWindow::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t CloseGuestWindow::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.CloseGuestWindow.task_id)
-  return _internal_task_id();
+inline int32_t CloseGuestWindow::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.CloseGuestWindow.window_id)
+  return _internal_window_id();
 }
-inline void CloseGuestWindow::_internal_set_task_id(int32_t value) {
+inline void CloseGuestWindow::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void CloseGuestWindow::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.CloseGuestWindow.task_id)
+inline void CloseGuestWindow::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.CloseGuestWindow.window_id)
 }
 
 // -------------------------------------------------------------------
 
 // PointerEvent
 
-// int32 task_id = 1;
-inline void PointerEvent::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void PointerEvent::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t PointerEvent::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t PointerEvent::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t PointerEvent::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.PointerEvent.task_id)
-  return _internal_task_id();
+inline int32_t PointerEvent::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.PointerEvent.window_id)
+  return _internal_window_id();
 }
-inline void PointerEvent::_internal_set_task_id(int32_t value) {
+inline void PointerEvent::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void PointerEvent::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.PointerEvent.task_id)
+inline void PointerEvent::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.PointerEvent.window_id)
 }
 
 // .dsx.control.v1.PointerAction action = 2;
@@ -27165,24 +27165,24 @@ inline void PointerEvent::set_tilt_y(float value) {
 
 // KeyEvent
 
-// int32 task_id = 1;
-inline void KeyEvent::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void KeyEvent::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t KeyEvent::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t KeyEvent::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t KeyEvent::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.KeyEvent.task_id)
-  return _internal_task_id();
+inline int32_t KeyEvent::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.KeyEvent.window_id)
+  return _internal_window_id();
 }
-inline void KeyEvent::_internal_set_task_id(int32_t value) {
+inline void KeyEvent::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void KeyEvent::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.KeyEvent.task_id)
+inline void KeyEvent::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.KeyEvent.window_id)
 }
 
 // .dsx.control.v1.KeyAction action = 2;
@@ -27309,24 +27309,24 @@ inline void KeyEvent::set_canceled(bool value) {
 
 // ImeComposition
 
-// int32 task_id = 1;
-inline void ImeComposition::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeComposition::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeComposition::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeComposition::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeComposition::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeComposition.task_id)
-  return _internal_task_id();
+inline int32_t ImeComposition::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeComposition.window_id)
+  return _internal_window_id();
 }
-inline void ImeComposition::_internal_set_task_id(int32_t value) {
+inline void ImeComposition::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeComposition::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeComposition.task_id)
+inline void ImeComposition::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeComposition.window_id)
 }
 
 // string text = 2;
@@ -27403,24 +27403,24 @@ inline void ImeComposition::set_cursor(uint32_t value) {
 
 // ImeCommit
 
-// int32 task_id = 1;
-inline void ImeCommit::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeCommit::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeCommit::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeCommit::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeCommit::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeCommit.task_id)
-  return _internal_task_id();
+inline int32_t ImeCommit::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeCommit.window_id)
+  return _internal_window_id();
 }
-inline void ImeCommit::_internal_set_task_id(int32_t value) {
+inline void ImeCommit::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeCommit::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeCommit.task_id)
+inline void ImeCommit::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeCommit.window_id)
 }
 
 // string text = 2;
@@ -27477,24 +27477,24 @@ inline void ImeCommit::set_allocated_text(std::string* text) {
 
 // ImeDeleteSurrounding
 
-// int32 task_id = 1;
-inline void ImeDeleteSurrounding::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeDeleteSurrounding::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeDeleteSurrounding::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeDeleteSurrounding::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeDeleteSurrounding::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeDeleteSurrounding.task_id)
-  return _internal_task_id();
+inline int32_t ImeDeleteSurrounding::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeDeleteSurrounding.window_id)
+  return _internal_window_id();
 }
-inline void ImeDeleteSurrounding::_internal_set_task_id(int32_t value) {
+inline void ImeDeleteSurrounding::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeDeleteSurrounding::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeDeleteSurrounding.task_id)
+inline void ImeDeleteSurrounding::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeDeleteSurrounding.window_id)
 }
 
 // uint32 before_length = 2;
@@ -27541,24 +27541,24 @@ inline void ImeDeleteSurrounding::set_after_length(uint32_t value) {
 
 // ImeCursor
 
-// int32 task_id = 1;
-inline void ImeCursor::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeCursor::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeCursor::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeCursor::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeCursor::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeCursor.task_id)
-  return _internal_task_id();
+inline int32_t ImeCursor::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeCursor.window_id)
+  return _internal_window_id();
 }
-inline void ImeCursor::_internal_set_task_id(int32_t value) {
+inline void ImeCursor::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeCursor::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeCursor.task_id)
+inline void ImeCursor::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeCursor.window_id)
 }
 
 // .dsx.control.v1.Rect cursor = 2;
@@ -27655,24 +27655,24 @@ inline void ImeCursor::set_allocated_cursor(::dsx::control::v1::Rect* cursor) {
 
 // ImeEditor
 
-// int32 task_id = 1;
-inline void ImeEditor::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeEditor::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeEditor::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeEditor::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeEditor::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeEditor.task_id)
-  return _internal_task_id();
+inline int32_t ImeEditor::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeEditor.window_id)
+  return _internal_window_id();
 }
-inline void ImeEditor::_internal_set_task_id(int32_t value) {
+inline void ImeEditor::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeEditor::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeEditor.task_id)
+inline void ImeEditor::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeEditor.window_id)
 }
 
 // .dsx.control.v1.ImeInputKind kind = 2;
@@ -27849,24 +27849,24 @@ inline void ImeEditor::set_composition_end(uint32_t value) {
 
 // ImeSetSelection
 
-// int32 task_id = 1;
-inline void ImeSetSelection::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeSetSelection::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeSetSelection::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeSetSelection::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeSetSelection::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeSetSelection.task_id)
-  return _internal_task_id();
+inline int32_t ImeSetSelection::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeSetSelection.window_id)
+  return _internal_window_id();
 }
-inline void ImeSetSelection::_internal_set_task_id(int32_t value) {
+inline void ImeSetSelection::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeSetSelection::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeSetSelection.task_id)
+inline void ImeSetSelection::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeSetSelection.window_id)
 }
 
 // uint32 start = 2;
@@ -27913,24 +27913,24 @@ inline void ImeSetSelection::set_end(uint32_t value) {
 
 // ImeSetComposingRegion
 
-// int32 task_id = 1;
-inline void ImeSetComposingRegion::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void ImeSetComposingRegion::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t ImeSetComposingRegion::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t ImeSetComposingRegion::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t ImeSetComposingRegion::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeSetComposingRegion.task_id)
-  return _internal_task_id();
+inline int32_t ImeSetComposingRegion::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.ImeSetComposingRegion.window_id)
+  return _internal_window_id();
 }
-inline void ImeSetComposingRegion::_internal_set_task_id(int32_t value) {
+inline void ImeSetComposingRegion::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void ImeSetComposingRegion::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeSetComposingRegion.task_id)
+inline void ImeSetComposingRegion::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.ImeSetComposingRegion.window_id)
 }
 
 // uint32 start = 2;
@@ -27977,24 +27977,24 @@ inline void ImeSetComposingRegion::set_end(uint32_t value) {
 
 // PointerCapture
 
-// int32 task_id = 1;
-inline void PointerCapture::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void PointerCapture::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t PointerCapture::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t PointerCapture::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t PointerCapture::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.PointerCapture.task_id)
-  return _internal_task_id();
+inline int32_t PointerCapture::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.PointerCapture.window_id)
+  return _internal_window_id();
 }
-inline void PointerCapture::_internal_set_task_id(int32_t value) {
+inline void PointerCapture::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void PointerCapture::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.PointerCapture.task_id)
+inline void PointerCapture::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.PointerCapture.window_id)
 }
 
 // bool captured = 2;
@@ -28021,24 +28021,24 @@ inline void PointerCapture::set_captured(bool value) {
 
 // CapturedPointer
 
-// int32 task_id = 1;
-inline void CapturedPointer::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void CapturedPointer::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t CapturedPointer::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t CapturedPointer::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t CapturedPointer::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.CapturedPointer.task_id)
-  return _internal_task_id();
+inline int32_t CapturedPointer::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.CapturedPointer.window_id)
+  return _internal_window_id();
 }
-inline void CapturedPointer::_internal_set_task_id(int32_t value) {
+inline void CapturedPointer::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void CapturedPointer::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.CapturedPointer.task_id)
+inline void CapturedPointer::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.CapturedPointer.window_id)
 }
 
 // float dx = 2;
@@ -35765,54 +35765,54 @@ inline void CellularSent::set_cause(uint32_t value) {
 
 // WidgetAppIcon
 
-// string package_name = 1;
-inline void WidgetAppIcon::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 1;
+inline void WidgetAppIcon::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& WidgetAppIcon::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.WidgetAppIcon.package_name)
-  return _internal_package_name();
+inline const std::string& WidgetAppIcon::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.WidgetAppIcon.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void WidgetAppIcon::set_package_name(ArgT0&& arg0, ArgT... args) {
+void WidgetAppIcon::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.WidgetAppIcon.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.WidgetAppIcon.app_id)
 }
-inline std::string* WidgetAppIcon::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.WidgetAppIcon.package_name)
+inline std::string* WidgetAppIcon::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.WidgetAppIcon.app_id)
   return _s;
 }
-inline const std::string& WidgetAppIcon::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& WidgetAppIcon::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void WidgetAppIcon::_internal_set_package_name(const std::string& value) {
+inline void WidgetAppIcon::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* WidgetAppIcon::_internal_mutable_package_name() {
+inline std::string* WidgetAppIcon::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* WidgetAppIcon::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.WidgetAppIcon.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* WidgetAppIcon::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.WidgetAppIcon.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void WidgetAppIcon::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void WidgetAppIcon::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.WidgetAppIcon.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.WidgetAppIcon.app_id)
 }
 
 // bytes icon_png = 2;
@@ -36043,54 +36043,54 @@ inline void WidgetProvider::set_allocated_provider(std::string* provider) {
   // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.WidgetProvider.provider)
 }
 
-// string package_name = 2;
-inline void WidgetProvider::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 2;
+inline void WidgetProvider::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& WidgetProvider::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.WidgetProvider.package_name)
-  return _internal_package_name();
+inline const std::string& WidgetProvider::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.WidgetProvider.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void WidgetProvider::set_package_name(ArgT0&& arg0, ArgT... args) {
+void WidgetProvider::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.WidgetProvider.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.WidgetProvider.app_id)
 }
-inline std::string* WidgetProvider::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.WidgetProvider.package_name)
+inline std::string* WidgetProvider::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.WidgetProvider.app_id)
   return _s;
 }
-inline const std::string& WidgetProvider::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& WidgetProvider::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void WidgetProvider::_internal_set_package_name(const std::string& value) {
+inline void WidgetProvider::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* WidgetProvider::_internal_mutable_package_name() {
+inline std::string* WidgetProvider::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* WidgetProvider::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.WidgetProvider.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* WidgetProvider::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.WidgetProvider.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void WidgetProvider::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void WidgetProvider::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.WidgetProvider.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.WidgetProvider.app_id)
 }
 
 // string label = 3;
@@ -36769,24 +36769,24 @@ inline void WidgetPointer::set_y(float value) {
 
 // AccessibilityWatch
 
-// int32 task_id = 1;
-inline void AccessibilityWatch::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void AccessibilityWatch::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t AccessibilityWatch::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t AccessibilityWatch::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t AccessibilityWatch::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityWatch.task_id)
-  return _internal_task_id();
+inline int32_t AccessibilityWatch::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityWatch.window_id)
+  return _internal_window_id();
 }
-inline void AccessibilityWatch::_internal_set_task_id(int32_t value) {
+inline void AccessibilityWatch::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void AccessibilityWatch::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityWatch.task_id)
+inline void AccessibilityWatch::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityWatch.window_id)
 }
 
 // bool on = 2;
@@ -38553,24 +38553,24 @@ inline void AccessibilityNode::set_allocated_stable_id(std::string* stable_id) {
 
 // AccessibilityAnnouncement
 
-// int32 task_id = 1;
-inline void AccessibilityAnnouncement::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void AccessibilityAnnouncement::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t AccessibilityAnnouncement::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t AccessibilityAnnouncement::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t AccessibilityAnnouncement::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityAnnouncement.task_id)
-  return _internal_task_id();
+inline int32_t AccessibilityAnnouncement::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityAnnouncement.window_id)
+  return _internal_window_id();
 }
-inline void AccessibilityAnnouncement::_internal_set_task_id(int32_t value) {
+inline void AccessibilityAnnouncement::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void AccessibilityAnnouncement::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityAnnouncement.task_id)
+inline void AccessibilityAnnouncement::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityAnnouncement.window_id)
 }
 
 // string text = 2;
@@ -38667,24 +38667,24 @@ inline void AccessibilityAnnouncement::set_toast(bool value) {
 
 // AccessibilityTree
 
-// int32 task_id = 1;
-inline void AccessibilityTree::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void AccessibilityTree::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t AccessibilityTree::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t AccessibilityTree::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t AccessibilityTree::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityTree.task_id)
-  return _internal_task_id();
+inline int32_t AccessibilityTree::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityTree.window_id)
+  return _internal_window_id();
 }
-inline void AccessibilityTree::_internal_set_task_id(int32_t value) {
+inline void AccessibilityTree::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void AccessibilityTree::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityTree.task_id)
+inline void AccessibilityTree::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityTree.window_id)
 }
 
 // uint32 epoch = 2;
@@ -38925,24 +38925,24 @@ inline void AccessibilityTree::set_widget_id(int32_t value) {
 
 // AccessibilityAction
 
-// int32 task_id = 1;
-inline void AccessibilityAction::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void AccessibilityAction::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t AccessibilityAction::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t AccessibilityAction::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t AccessibilityAction::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityAction.task_id)
-  return _internal_task_id();
+inline int32_t AccessibilityAction::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityAction.window_id)
+  return _internal_window_id();
 }
-inline void AccessibilityAction::_internal_set_task_id(int32_t value) {
+inline void AccessibilityAction::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void AccessibilityAction::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityAction.task_id)
+inline void AccessibilityAction::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityAction.window_id)
 }
 
 // uint32 epoch = 2;
@@ -39199,24 +39199,24 @@ inline void AccessibilityAction::set_widget_id(int32_t value) {
 
 // AccessibilityActionResult
 
-// int32 task_id = 1;
-inline void AccessibilityActionResult::clear_task_id() {
-  _impl_.task_id_ = 0;
+// int32 window_id = 1;
+inline void AccessibilityActionResult::clear_window_id() {
+  _impl_.window_id_ = 0;
 }
-inline int32_t AccessibilityActionResult::_internal_task_id() const {
-  return _impl_.task_id_;
+inline int32_t AccessibilityActionResult::_internal_window_id() const {
+  return _impl_.window_id_;
 }
-inline int32_t AccessibilityActionResult::task_id() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityActionResult.task_id)
-  return _internal_task_id();
+inline int32_t AccessibilityActionResult::window_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AccessibilityActionResult.window_id)
+  return _internal_window_id();
 }
-inline void AccessibilityActionResult::_internal_set_task_id(int32_t value) {
+inline void AccessibilityActionResult::_internal_set_window_id(int32_t value) {
   
-  _impl_.task_id_ = value;
+  _impl_.window_id_ = value;
 }
-inline void AccessibilityActionResult::set_task_id(int32_t value) {
-  _internal_set_task_id(value);
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityActionResult.task_id)
+inline void AccessibilityActionResult::set_window_id(int32_t value) {
+  _internal_set_window_id(value);
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AccessibilityActionResult.window_id)
 }
 
 // uint32 request_id = 2;
@@ -39915,54 +39915,54 @@ inline void AppAudioStream::set_allocated_stream(std::string* stream) {
   // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.AppAudioStream.stream)
 }
 
-// string package_name = 2;
-inline void AppAudioStream::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 2;
+inline void AppAudioStream::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& AppAudioStream::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.AppAudioStream.package_name)
-  return _internal_package_name();
+inline const std::string& AppAudioStream::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.AppAudioStream.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void AppAudioStream::set_package_name(ArgT0&& arg0, ArgT... args) {
+void AppAudioStream::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.AppAudioStream.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.AppAudioStream.app_id)
 }
-inline std::string* AppAudioStream::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.AppAudioStream.package_name)
+inline std::string* AppAudioStream::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.AppAudioStream.app_id)
   return _s;
 }
-inline const std::string& AppAudioStream::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& AppAudioStream::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void AppAudioStream::_internal_set_package_name(const std::string& value) {
+inline void AppAudioStream::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* AppAudioStream::_internal_mutable_package_name() {
+inline std::string* AppAudioStream::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* AppAudioStream::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.AppAudioStream.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* AppAudioStream::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.AppAudioStream.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void AppAudioStream::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void AppAudioStream::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.AppAudioStream.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.AppAudioStream.app_id)
 }
 
 // string app_label = 3;
@@ -40103,54 +40103,54 @@ AppAudio::streams() const {
 
 // SetAppVolume
 
-// string package_name = 1;
-inline void SetAppVolume::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 1;
+inline void SetAppVolume::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& SetAppVolume::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.SetAppVolume.package_name)
-  return _internal_package_name();
+inline const std::string& SetAppVolume::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.SetAppVolume.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void SetAppVolume::set_package_name(ArgT0&& arg0, ArgT... args) {
+void SetAppVolume::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.SetAppVolume.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.SetAppVolume.app_id)
 }
-inline std::string* SetAppVolume::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.SetAppVolume.package_name)
+inline std::string* SetAppVolume::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.SetAppVolume.app_id)
   return _s;
 }
-inline const std::string& SetAppVolume::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& SetAppVolume::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void SetAppVolume::_internal_set_package_name(const std::string& value) {
+inline void SetAppVolume::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* SetAppVolume::_internal_mutable_package_name() {
+inline std::string* SetAppVolume::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* SetAppVolume::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.SetAppVolume.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* SetAppVolume::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.SetAppVolume.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void SetAppVolume::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void SetAppVolume::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.SetAppVolume.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.SetAppVolume.app_id)
 }
 
 // float volume = 2;
@@ -40261,54 +40261,54 @@ inline void PrintJob::set_job_id(uint32_t value) {
   // @@protoc_insertion_point(field_set:dsx.control.v1.PrintJob.job_id)
 }
 
-// string package_name = 2;
-inline void PrintJob::clear_package_name() {
-  _impl_.package_name_.ClearToEmpty();
+// string app_id = 2;
+inline void PrintJob::clear_app_id() {
+  _impl_.app_id_.ClearToEmpty();
 }
-inline const std::string& PrintJob::package_name() const {
-  // @@protoc_insertion_point(field_get:dsx.control.v1.PrintJob.package_name)
-  return _internal_package_name();
+inline const std::string& PrintJob::app_id() const {
+  // @@protoc_insertion_point(field_get:dsx.control.v1.PrintJob.app_id)
+  return _internal_app_id();
 }
 template <typename ArgT0, typename... ArgT>
 inline PROTOBUF_ALWAYS_INLINE
-void PrintJob::set_package_name(ArgT0&& arg0, ArgT... args) {
+void PrintJob::set_app_id(ArgT0&& arg0, ArgT... args) {
  
- _impl_.package_name_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
-  // @@protoc_insertion_point(field_set:dsx.control.v1.PrintJob.package_name)
+ _impl_.app_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsx.control.v1.PrintJob.app_id)
 }
-inline std::string* PrintJob::mutable_package_name() {
-  std::string* _s = _internal_mutable_package_name();
-  // @@protoc_insertion_point(field_mutable:dsx.control.v1.PrintJob.package_name)
+inline std::string* PrintJob::mutable_app_id() {
+  std::string* _s = _internal_mutable_app_id();
+  // @@protoc_insertion_point(field_mutable:dsx.control.v1.PrintJob.app_id)
   return _s;
 }
-inline const std::string& PrintJob::_internal_package_name() const {
-  return _impl_.package_name_.Get();
+inline const std::string& PrintJob::_internal_app_id() const {
+  return _impl_.app_id_.Get();
 }
-inline void PrintJob::_internal_set_package_name(const std::string& value) {
+inline void PrintJob::_internal_set_app_id(const std::string& value) {
   
-  _impl_.package_name_.Set(value, GetArenaForAllocation());
+  _impl_.app_id_.Set(value, GetArenaForAllocation());
 }
-inline std::string* PrintJob::_internal_mutable_package_name() {
+inline std::string* PrintJob::_internal_mutable_app_id() {
   
-  return _impl_.package_name_.Mutable(GetArenaForAllocation());
+  return _impl_.app_id_.Mutable(GetArenaForAllocation());
 }
-inline std::string* PrintJob::release_package_name() {
-  // @@protoc_insertion_point(field_release:dsx.control.v1.PrintJob.package_name)
-  return _impl_.package_name_.Release();
+inline std::string* PrintJob::release_app_id() {
+  // @@protoc_insertion_point(field_release:dsx.control.v1.PrintJob.app_id)
+  return _impl_.app_id_.Release();
 }
-inline void PrintJob::set_allocated_package_name(std::string* package_name) {
-  if (package_name != nullptr) {
+inline void PrintJob::set_allocated_app_id(std::string* app_id) {
+  if (app_id != nullptr) {
     
   } else {
     
   }
-  _impl_.package_name_.SetAllocated(package_name, GetArenaForAllocation());
+  _impl_.app_id_.SetAllocated(app_id, GetArenaForAllocation());
 #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (_impl_.package_name_.IsDefault()) {
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+  if (_impl_.app_id_.IsDefault()) {
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.PrintJob.package_name)
+  // @@protoc_insertion_point(field_set_allocated:dsx.control.v1.PrintJob.app_id)
 }
 
 // string app_label = 3;

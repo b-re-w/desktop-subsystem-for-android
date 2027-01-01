@@ -1,0 +1,224 @@
+// Android's places in the local API (dsx/protocol/host_api_envelope.proto).
+
+syntax = "proto3";
+
+package dsx.hostapi.v1;
+
+import "android_api.proto";
+
+option java_package = "io.github.thisisthepy.dsx.hostapi.v1";
+option java_multiple_files = true;
+option optimize_for = LITE_RUNTIME;
+
+// A frame on a connection that one of the requests below turned into a stream.
+message SystemFrame {
+  oneof body {
+    dsa.hostapi.v1.FileChunk file_chunk = 13;
+    dsa.hostapi.v1.ClipboardText clipboard_text = 11;
+    dsa.hostapi.v1.ClipboardImage clipboard_image = 24;
+    dsa.hostapi.v1.Notification notification = 15;
+    dsa.hostapi.v1.NotificationRemoved notification_removed = 16;
+    dsa.hostapi.v1.ApkChunk apk_chunk = 14;
+    dsa.hostapi.v1.LogEntries log_entries = 50;
+    dsa.hostapi.v1.DiagnosticsData diagnostics_data = 51;
+    dsa.hostapi.v1.BackgroundAppEvent background_app_event = 21;
+    dsa.hostapi.v1.GamepadEvent gamepad_event = 300;
+    dsa.hostapi.v1.GamepadRumble gamepad_rumble = 301;
+    dsa.hostapi.v1.GamepadChoices gamepad_choices = 302;
+    dsa.hostapi.v1.ShareOffer share_offer = 471;
+    dsa.hostapi.v1.PasskeyCeremony passkey_ceremony = 640;
+    dsa.hostapi.v1.PasskeyCeremonyWithdrawn passkey_ceremony_withdrawn = 641;
+    dsa.hostapi.v1.MemoryChanged memory_changed = 833;
+  }
+}
+
+// What only Android is asked.
+message SystemRequest {
+  oneof body {
+    dsa.hostapi.v1.GetMemory get_memory = 14;
+    dsa.hostapi.v1.OpenFile open_file = 26;
+    dsa.hostapi.v1.WatchClipboard watch_clipboard = 22;
+    dsa.hostapi.v1.WatchNotifications watch_notifications = 23;
+    dsa.hostapi.v1.ActOnNotification act_on_notification = 24;
+    dsa.hostapi.v1.InstallApk install_apk = 27;
+    dsa.hostapi.v1.GetPackage get_package = 36;
+    dsa.hostapi.v1.UninstallApp uninstall_app = 38;
+    dsa.hostapi.v1.WatchLog watch_log = 70;
+    dsa.hostapi.v1.CollectDiagnostics collect_diagnostics = 71;
+    dsa.hostapi.v1.OpenLogReader open_log_reader = 75;
+    dsa.hostapi.v1.InstallArmTranslation install_arm_translation = 72;
+    dsa.hostapi.v1.GetArmTranslation get_arm_translation = 73;
+    dsa.hostapi.v1.RemoveArmTranslation remove_arm_translation = 74;
+    dsa.hostapi.v1.GetDeviceIdentity get_device_identity = 80;
+    dsa.hostapi.v1.SetDeviceIdentity set_device_identity = 81;
+    dsa.hostapi.v1.ListBackgroundApps list_background_apps = 41;
+    dsa.hostapi.v1.WatchBackgroundApps watch_background_apps = 42;
+    dsa.hostapi.v1.ActOnBackgroundApp act_on_background_app = 43;
+    dsa.hostapi.v1.ControlMedia control_media = 44;
+    dsa.hostapi.v1.SetSystemSettings set_system_settings = 300;
+    dsa.hostapi.v1.WatchGamepads watch_gamepads = 301;
+    dsa.hostapi.v1.GetGuestFiles get_guest_files = 90;
+    dsa.hostapi.v1.ResetData reset_data = 310;
+    dsa.hostapi.v1.GetGuestVersions get_guest_versions = 330;
+    dsa.hostapi.v1.UseGuestVersion use_guest_version = 331;
+    dsa.hostapi.v1.RestartForUpdate restart_for_update = 332;
+    dsa.hostapi.v1.InstallGapps install_gapps = 400;
+    dsa.hostapi.v1.GetGapps get_gapps = 401;
+    dsa.hostapi.v1.RemoveGapps remove_gapps = 402;
+    dsa.hostapi.v1.SetRunAsArm set_run_as_arm = 340;
+    dsa.hostapi.v1.SetAppRoot set_app_root = 341;
+    dsa.hostapi.v1.SetRootApproval set_root_approval = 342;
+    dsa.hostapi.v1.SetInstallPolicy set_install_policy = 343;
+    dsa.hostapi.v1.WatchShares watch_shares = 472;
+    dsa.hostapi.v1.ReportShare report_share = 473;
+    dsa.hostapi.v1.BackupNow backup_now = 640;
+    dsa.hostapi.v1.GetBackup get_backup = 641;
+    dsa.hostapi.v1.RestoreBackup restore_backup = 642;
+    dsa.hostapi.v1.GetBackupRecoveryKey get_backup_recovery_key = 643;
+    dsa.hostapi.v1.SetBackupRecoveryKey set_backup_recovery_key = 644;
+    dsa.hostapi.v1.WatchPasskeys watch_passkeys = 645;
+    dsa.hostapi.v1.ReportPasskeyCeremony report_passkey_ceremony = 646;
+    dsa.hostapi.v1.SetBackup set_backup = 647;
+    dsa.hostapi.v1.ExportKeys export_keys = 649;
+    dsa.hostapi.v1.ImportKeys import_keys = 650;
+    dsa.hostapi.v1.GetKeyProtection get_key_protection = 648;
+    dsa.hostapi.v1.InstallWidevine install_widevine = 700;
+    dsa.hostapi.v1.GetWidevine get_widevine = 701;
+    dsa.hostapi.v1.RemoveWidevine remove_widevine = 702;
+    dsa.hostapi.v1.ListGamepads list_gamepads = 760;
+    dsa.hostapi.v1.GiveGamepad give_gamepad = 761;
+    dsa.hostapi.v1.TestGamepadRumble test_gamepad_rumble = 762;
+    dsa.hostapi.v1.ListKeyMaps list_key_maps = 763;
+    dsa.hostapi.v1.SetKeyMap set_key_map = 764;
+    dsa.hostapi.v1.WatchKeyMaps watch_key_maps = 765;
+    dsa.hostapi.v1.WatchGamepadList watch_gamepad_list = 766;
+    dsa.hostapi.v1.PressKeys press_keys = 767;
+    dsa.hostapi.v1.SetKeyMapLook set_key_map_look = 769;
+    dsa.hostapi.v1.WatchMemory watch_memory = 821;
+    dsa.hostapi.v1.OpenAppProgram open_app_program = 890;
+    dsa.hostapi.v1.JoinApp join_app = 891;
+    dsa.hostapi.v1.AppShortcutsFollowed app_shortcuts_followed = 892;
+    dsa.hostapi.v1.GetFirstSetup get_first_setup = 898;
+    dsa.hostapi.v1.FinishFirstSetup finish_first_setup = 899;
+  }
+}
+
+// What only Android answers.
+message SystemResponse {
+  oneof body {
+    dsa.hostapi.v1.Memory memory = 8;
+    dsa.hostapi.v1.InstallResult install_result = 11;
+    dsa.hostapi.v1.PackageState package_state = 15;
+    dsa.hostapi.v1.ArmTranslation arm_translation = 16;
+    dsa.hostapi.v1.DeviceIdentityReport device_identity = 80;
+    dsa.hostapi.v1.UninstallResult uninstall_result = 17;
+    dsa.hostapi.v1.BackgroundApps background_apps = 18;
+    dsa.hostapi.v1.GuestFilesLocation guest_files = 90;
+    dsa.hostapi.v1.UpdateRestart update_restart = 332;
+    dsa.hostapi.v1.Gapps gapps = 400;
+    dsa.hostapi.v1.GappsProgress gapps_progress = 401;
+    dsa.hostapi.v1.RunAsArmResult run_as_arm_result = 340;
+    dsa.hostapi.v1.AppRootResult app_root_result = 341;
+    dsa.hostapi.v1.BackupReport backup_report = 620;
+    dsa.hostapi.v1.BackupRecoveryKey backup_recovery_key = 621;
+    dsa.hostapi.v1.KeyProtection key_protection = 622;
+    dsa.hostapi.v1.KeyBackup key_backup = 623;
+    dsa.hostapi.v1.Widevine widevine = 700;
+    dsa.hostapi.v1.Gamepads gamepads = 760;
+    dsa.hostapi.v1.KeyMaps key_maps = 763;
+    dsa.hostapi.v1.KeysPressed keys_pressed = 767;
+    dsa.hostapi.v1.OpenedAppProgram opened_app_program = 890;
+    dsa.hostapi.v1.JoinedApp joined_app = 891;
+    dsa.hostapi.v1.FirstSetup first_setup = 898;
+    dsa.hostapi.v1.LogReaderGiven log_reader_given = 75;
+  }
+}
+
+// Android's own settings, and what its part of the service says of them.
+message SystemSettingsPart {
+  // Whether the web links apps in the caller's Android open go to apps in it, as on a phone.
+  // Off by default: they open in the user's default browser on the host.
+  bool links_in_android = 10;
+  // Whether the caller's Android takes adb connections: the service then listens on
+  // 127.0.0.1:adb_port and bridges each connection to the guest's adbd. Off by default, and
+  // the caller's own. It applies at once, without restarting Android.
+  bool developer_mode = 14;
+  // The loopback port adb connects to while developer mode is on. 58526 unless the user
+  // chooses another; 0 in a request means the default.
+  uint32 adb_port = 15;
+  // Whether, while developer mode is on, the service attaches 127.0.0.1:adb_port to the
+  // caller's adb server by itself (as `adb connect` would), so adb and Android Studio list it
+  // with nothing typed. On unless the user turned it off; a client sends back the value it
+  // read. Off, the service sends the adb server nothing.
+  bool adb_auto_connect = 21;
+  // Where auto-connect stands: "off" (developer mode or auto-connect is off),
+  // "waiting-for-server" (no adb server runs), "waiting-for-android" (Android is not running
+  // or adb in Android has not answered yet), "attached" (the adb server lists it) or
+  // "detached" (the user ran adb disconnect; it is attached again when the adb server
+  // restarts). Empty from a service that does not report it. A client cannot change it.
+  string adb_auto_connect_state = 22;
+  // Whether the caller's Android uses an installed ARM translation package. On unless the
+  // user turned it off; a client sends back the value it read. It applies from the next start
+  // of Android, because the ABIs Android installs apps for are fixed at boot.
+  bool arm_translation = 17;
+  // Whether apps in the caller's Android may elevate to root through the host's administrator
+  // approval. Off by default. It applies to every user of the computer, so only
+  // an administrator may change it, and it takes effect from the next start of Android. With
+  // it off, su exists for no app and the per-app levels do nothing. A client sends back the
+  // value it read.
+  bool root_elevation = 37;
+  // How far `adb shell` may elevate to root while developer mode is on, like an app's level:
+  // "off", "ask" (the default) or "remember". Empty while developer mode is off, because adb
+  // is closed and the level does nothing; "unavailable" while root_elevation is off. A client
+  // cannot change it here: SetAppRoot with the package "com.android.shell" sets it.
+  string adb_shell_root = 38;
+  // How the caller's root requests are approved: "admin" (the default) or "owner". A client
+  // cannot change it here: SetRootApproval sets it.
+  string root_approval = 48;
+  // Whether the computer's authorization service, at its default settings, keeps no record
+  // of which administrator approved a root request, so a client says so and how to turn the
+  // record on. Only a Linux service sets it: polkit after version 126 logs the authenticated
+  // account at the INFO level, below its default threshold. The service reads polkit's
+  // version when it starts and again when polkit is upgraded. A client cannot change it.
+  bool root_approver_unrecorded = 49;
+  // Whether the caller's Android uses the SIM in this computer for text messages. On unless the
+  // user turned it off; a client sends back the value it read. Turned on, it applies from the next
+  // start of Android; turned off, Android sees the SIM go at once. It does nothing on a computer
+  // without a SIM.
+  bool cellular = 96;
+  // The computer's install policy: "open" (the default: every install goes through),
+  // "no-sideload" (installs a store app makes, and APKs signed by a certificate on the
+  // allowlist) or "allowlist" (only APKs signed by a certificate on the allowlist). The
+  // organization's policy, when it sets one, wins. A client changes it with SetInstallPolicy;
+  // SetSettings leaves it as it is.
+  string install_policy = 90;
+  // The allowlist: each entry a signing certificate's SHA-256 (64 hex digits), then
+  // optionally a space and the one package it allows. Changed with SetInstallPolicy.
+  repeated string install_allowlist = 91;
+  // Whether the alternative stores and microG may be installed: true unless the
+  // organization's policy does not allow them. A client cannot change it.
+  bool alternative_stores_allowed = 93;
+  // Whether Google Play may be installed and used: true unless the organization's policy does
+  // not allow it. A client cannot change it.
+  bool google_play_allowed = 94;
+}
+
+// What only Android says of an app.
+message SystemApp {
+  // The ABI the app's native code runs as, such as "x86_64" or "arm64-v8a". Empty for an app
+  // without native code.
+  string primary_abi = 12;
+  // The native libraries the app's APKs on the device hold, base and splits together, by
+  // ABI. Empty for an app without native code.
+  repeated dsa.hostapi.v1.NativeLibraries native_libraries = 13;
+  // How far the app may elevate to root: "off" (the default, su does not exist
+  // for it), "ask" (each su call waits for the host's administrator approval) or "remember"
+  // (approved without asking, within the grace). "unavailable" when root elevation is off for
+  // the whole computer, so the level cannot be set. Set it with SetAppRoot.
+  string root = 16;
+  // The user ID the app shares with other apps (its manifest's `android:sharedUserId`), in
+  // the list of installed apps. Apps with the same value run under one Android uid and are
+  // one group for root elevation: their level and grace apply to all of them, and a settings
+  // app shows them together. Empty for an app with a user ID of its own, and for a task's app.
+  string shared_user_id = 18;
+}

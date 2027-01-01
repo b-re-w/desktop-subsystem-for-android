@@ -19,7 +19,7 @@ class PointerQueueTest {
 
     private fun event(action: PointerAction, x: Float = 0f, pointer: Int = 0, task: Int = 1, buttons: Int = 0) =
         PointerEvent.newBuilder()
-            .setTaskId(task)
+            .setWindowId(task)
             .setPointerId(pointer)
             .setTool(PointerTool.POINTER_TOOL_TOUCH)
             .setAction(action)
@@ -82,7 +82,7 @@ class PointerQueueTest {
         queue.add(event(move, 2f, task = 2))
         scheduler.runDue()
 
-        assertEquals(listOf(1, 2), handled.map { it.taskId })
+        assertEquals(listOf(1, 2), handled.map { it.windowId })
     }
 
     @Test

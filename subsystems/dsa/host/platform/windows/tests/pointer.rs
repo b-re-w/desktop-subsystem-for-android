@@ -396,7 +396,7 @@ fn fr5_ten_fingers_and_a_pinch_reach_the_control_channel_finger_by_finger() {
     }
 
     assert_eq!(sent.len(), 50);
-    assert!(sent.iter().all(|event| event.task_id == 7
+    assert!(sent.iter().all(|event| event.window_id == 7
         && event.tool == control::PointerTool::Touch as i32
         && event.buttons == 0));
     let downs: Vec<u32> = sent[..10].iter().map(|event| event.pointer_id).collect();
@@ -514,7 +514,7 @@ fn fr5_a_windows_touch_is_a_touch_and_a_pen_a_pen_on_the_control_channel() {
     assert_eq!(sent[2].pressure, 0.5);
     assert!(sent
         .iter()
-        .all(|event| event.task_id == 4 && event.buttons == 0));
+        .all(|event| event.window_id == 4 && event.buttons == 0));
 }
 
 /// A raw mouse report as Windows gives it while a window locks the pointer for a pointer capture.

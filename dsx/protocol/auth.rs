@@ -2,8 +2,8 @@
 //! in the guest.
 //!
 //! A connection does not say which of the guest's processes opened it. The host
-//! therefore makes a new secret for each boot and hands it to the guest's kernel as a
-//! bootconfig entry, which apps cannot read. On each connection the host sends a fresh nonce,
+//! therefore makes a new secret for each boot and hands it to the guest in a way its apps cannot
+//! read, which is the subsystem's. On each connection the host sends a fresh nonce,
 //! and the guest answers with HMAC-SHA256 of it keyed with the secret. The secret itself never
 //! crosses the connection, and an answer seen once is of no use again.
 
@@ -13,10 +13,6 @@ use sha2::{Digest, Sha256};
 
 /// The length of a boot secret, of a nonce and of a proof, in bytes.
 pub const SECRET_LEN: usize = 32;
-
-/// The bootconfig key the host puts the secret under. It must not start with
-/// `androidboot.`: Android copies those into system properties, which every app can read.
-pub const BOOTCONFIG_KEY: &str = "dsa.control.secret";
 
 /// One boot's secret.
 #[derive(Clone, PartialEq, Eq)]
@@ -106,21 +102,4 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 /// Lower-case hexadecimal of `bytes`.
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The bootconfig line that carries `secret`, newline included.
-pub fn bootconfig_entry(secret: &BootSecret) -> String {
-    format!("{BOOTCONFIG_KEY} = \"{}\"\n", secret.to_hex())
-}
-
-/// Finds the secret in the text of the guest's `/proc/bootconfig`, which lists one
-/// `key = "value"` per line.
-pub fn secret_from_bootconfig(text: &str) -> Option<BootSecret> {
-    text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        if key.trim() != BOOTCONFIG_KEY {
-            return None;
-        }
-        BootSecret::from_hex(value.trim().trim_matches('"'))
-    })
 }

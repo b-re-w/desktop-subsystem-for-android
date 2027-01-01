@@ -261,7 +261,7 @@ mod tests {
 
     fn attach() -> Attach {
         Attach {
-            package_name: CLOCK.into(),
+            app_id: CLOCK.into(),
             process_id: 7,
             launch: false,
             shortcut_id: String::new(),
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(dials.load(Ordering::SeqCst), 4);
         // It says which app it shows, and that the user did not start it.
         let said = manager.join().unwrap();
-        assert_eq!(said.package_name, CLOCK);
+        assert_eq!(said.app_id, CLOCK);
         assert!(!said.launch);
     }
 

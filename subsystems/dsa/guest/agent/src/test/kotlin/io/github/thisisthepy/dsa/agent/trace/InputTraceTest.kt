@@ -17,7 +17,7 @@ class InputTraceTest {
         override fun warn(message: String, error: Throwable?) = Unit
     }
 
-    private fun event(action: PointerAction) = PointerEvent.newBuilder().setTaskId(7).setAction(action).build()
+    private fun event(action: PointerAction) = PointerEvent.newBuilder().setWindowId(7).setAction(action).build()
 
     private fun trace(enabled: Boolean) = InputTrace(log, enabled, { 1234.0 }, { 0L })
 

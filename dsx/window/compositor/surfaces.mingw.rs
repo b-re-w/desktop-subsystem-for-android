@@ -444,7 +444,7 @@ impl WindowSurfaces {
         self.follow_gpu();
         self.texture_size = texture.as_ref().map(|(texture, _)| texture.size());
         let mut answer = SurfaceAnswer {
-            task_id: call.task_id,
+            window_id: call.window_id,
             call_id: call.call_id,
             generation: self.generation,
             ..Default::default()
@@ -489,7 +489,7 @@ impl WindowSurfaces {
                     answer.clone()
                 } else {
                     SurfaceAnswer {
-                        task_id: answer.task_id,
+                        window_id: answer.window_id,
                         call_id: answer.call_id,
                         generation: answer.generation,
                         has_frame: answer.has_frame,

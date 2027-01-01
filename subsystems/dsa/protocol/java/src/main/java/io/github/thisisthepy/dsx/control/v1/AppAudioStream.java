@@ -17,7 +17,7 @@ public  final class AppAudioStream extends
     AppAudioStreamOrBuilder {
   private AppAudioStream() {
     stream_ = "";
-    packageName_ = "";
+    appId_ = "";
     appLabel_ = "";
   }
   public static final int STREAM_FIELD_NUMBER = 1;
@@ -87,70 +87,70 @@ public  final class AppAudioStream extends
     
   }
 
-  public static final int PACKAGE_NAME_FIELD_NUMBER = 2;
-  private java.lang.String packageName_;
+  public static final int APP_ID_FIELD_NUMBER = 2;
+  private java.lang.String appId_;
   /**
    * <pre>
    * The app that plays on it. Empty for the shared output.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @return The packageName.
+   * <code>string app_id = 2;</code>
+   * @return The appId.
    */
   @java.lang.Override
-  public java.lang.String getPackageName() {
-    return packageName_;
+  public java.lang.String getAppId() {
+    return appId_;
   }
   /**
    * <pre>
    * The app that plays on it. Empty for the shared output.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @return The bytes for packageName.
+   * <code>string app_id = 2;</code>
+   * @return The bytes for appId.
    */
   @java.lang.Override
   public com.google.protobuf.ByteString
-      getPackageNameBytes() {
-    return com.google.protobuf.ByteString.copyFromUtf8(packageName_);
+      getAppIdBytes() {
+    return com.google.protobuf.ByteString.copyFromUtf8(appId_);
   }
   /**
    * <pre>
    * The app that plays on it. Empty for the shared output.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @param value The packageName to set.
+   * <code>string app_id = 2;</code>
+   * @param value The appId to set.
    */
-  private void setPackageName(
+  private void setAppId(
       java.lang.String value) {
     java.lang.Class<?> valueClass = value.getClass();
   
-    packageName_ = value;
+    appId_ = value;
   }
   /**
    * <pre>
    * The app that plays on it. Empty for the shared output.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
+   * <code>string app_id = 2;</code>
    */
-  private void clearPackageName() {
+  private void clearAppId() {
     
-    packageName_ = getDefaultInstance().getPackageName();
+    appId_ = getDefaultInstance().getAppId();
   }
   /**
    * <pre>
    * The app that plays on it. Empty for the shared output.
    * </pre>
    *
-   * <code>string package_name = 2;</code>
-   * @param value The bytes for packageName to set.
+   * <code>string app_id = 2;</code>
+   * @param value The bytes for appId to set.
    */
-  private void setPackageNameBytes(
+  private void setAppIdBytes(
       com.google.protobuf.ByteString value) {
     checkByteStringIsUtf8(value);
-    packageName_ = value.toStringUtf8();
+    appId_ = value.toStringUtf8();
     
   }
 
@@ -461,39 +461,39 @@ public  final class AppAudioStream extends
      * The app that plays on it. Empty for the shared output.
      * </pre>
      *
-     * <code>string package_name = 2;</code>
-     * @return The packageName.
+     * <code>string app_id = 2;</code>
+     * @return The appId.
      */
     @java.lang.Override
-    public java.lang.String getPackageName() {
-      return instance.getPackageName();
+    public java.lang.String getAppId() {
+      return instance.getAppId();
     }
     /**
      * <pre>
      * The app that plays on it. Empty for the shared output.
      * </pre>
      *
-     * <code>string package_name = 2;</code>
-     * @return The bytes for packageName.
+     * <code>string app_id = 2;</code>
+     * @return The bytes for appId.
      */
     @java.lang.Override
     public com.google.protobuf.ByteString
-        getPackageNameBytes() {
-      return instance.getPackageNameBytes();
+        getAppIdBytes() {
+      return instance.getAppIdBytes();
     }
     /**
      * <pre>
      * The app that plays on it. Empty for the shared output.
      * </pre>
      *
-     * <code>string package_name = 2;</code>
-     * @param value The packageName to set.
+     * <code>string app_id = 2;</code>
+     * @param value The appId to set.
      * @return This builder for chaining.
      */
-    public Builder setPackageName(
+    public Builder setAppId(
         java.lang.String value) {
       copyOnWrite();
-      instance.setPackageName(value);
+      instance.setAppId(value);
       return this;
     }
     /**
@@ -501,12 +501,12 @@ public  final class AppAudioStream extends
      * The app that plays on it. Empty for the shared output.
      * </pre>
      *
-     * <code>string package_name = 2;</code>
+     * <code>string app_id = 2;</code>
      * @return This builder for chaining.
      */
-    public Builder clearPackageName() {
+    public Builder clearAppId() {
       copyOnWrite();
-      instance.clearPackageName();
+      instance.clearAppId();
       return this;
     }
     /**
@@ -514,14 +514,14 @@ public  final class AppAudioStream extends
      * The app that plays on it. Empty for the shared output.
      * </pre>
      *
-     * <code>string package_name = 2;</code>
-     * @param value The bytes for packageName to set.
+     * <code>string app_id = 2;</code>
+     * @param value The bytes for appId to set.
      * @return This builder for chaining.
      */
-    public Builder setPackageNameBytes(
+    public Builder setAppIdBytes(
         com.google.protobuf.ByteString value) {
       copyOnWrite();
-      instance.setPackageNameBytes(value);
+      instance.setAppIdBytes(value);
       return this;
     }
 
@@ -682,7 +682,7 @@ public  final class AppAudioStream extends
       case BUILD_MESSAGE_INFO: {
           java.lang.Object[] objects = new java.lang.Object[] {
             "stream_",
-            "packageName_",
+            "appId_",
             "appLabel_",
             "volume_",
             "muted_",

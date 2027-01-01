@@ -52,14 +52,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
+use dsa_protocol::android_response;
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
 use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, Connector, Passed, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
-use dsx_api::client::{Client, IntoClient, Subsystem};
+use dsx_api::client::{Client, IntoClient, LocalApi, Subsystem};
 pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
-pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
     unknown_request, GuestSettingsWire, HostConnectionKind, NetworkStatus, NoGuestSettings,
@@ -71,7 +73,7 @@ use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 pub(crate) use dsx_api::client_requests::{
     tasks_from_wire, DRAG_OUT_WAIT, DRAG_READ_WAIT, WIDGET_LIST_WAIT, WIDGET_PREVIEW_WAIT,
 };
-pub(crate) use dsx_api::dispatch::{not_a_package, on_off, widget_from_wire};
+pub(crate) use dsx_api::dispatch::{on_off, widget_from_wire};
 pub use dsx_api::dispatch::{
     resize_trace_env, running_of, stop_every, wait_for_status, ApiService, AppOf, GuestApi,
     GuestVersionSource, PerUser, PolicyFollower, UserGuest, UserGuests,
@@ -946,11 +948,37 @@ pub(crate) fn gamepad_to_wire(event: &GamepadEvent) -> types::GamepadEvent {
     types::GamepadEvent { event: Some(event) }
 }
 
+/// An error answer of kind `code`, with `detail` saying why.
+pub(crate) fn error(code: types::ErrorCode, detail: String) -> response::Body {
+    response::Body::Error(types::Error {
+        code: code as i32,
+        detail,
+    })
+}
+
+/// The answer to a request about something that is no name of an app.
+pub(crate) fn not_a_package(package: &str) -> response::Body {
+    of_the_core(dsx_api::dispatch::not_a_package(package))
+}
+
+/// An answer the core made, as this subsystem's own say it. The core makes none that only Android
+/// has, so nothing is lost.
+pub(crate) fn of_the_core(body: dsx_protocol::host_api::types::response::Body) -> response::Body {
+    body.try_into()
+        .unwrap_or_else(|why| error(types::ErrorCode::Unavailable, format!("{why}")))
+}
+
 /// How a guest app travels in the local API's messages.
 impl GuestApp for AppInfo {
     fn to_wire(self) -> types::AppInfo {
+        let own = types::SystemApp {
+            native_libraries: self.native_libraries.to_wire(),
+            primary_abi: self.primary_abi,
+            root: self.root,
+            shared_user_id: self.shared_user_id,
+        };
         types::AppInfo {
-            package_name: self.package_name,
+            app_id: self.package_name,
             label: self.label,
             icon_png: self.icon_png,
             version_name: self.version_name,
@@ -961,20 +989,24 @@ impl GuestApp for AppInfo {
             app_bytes: self.app_bytes,
             data_bytes: self.data_bytes,
             cache_bytes: self.cache_bytes,
-            native_libraries: self.native_libraries.to_wire(),
-            primary_abi: self.primary_abi,
             caption_icon_png: self.caption_icon_png,
             multiple_windows: self.multiple_windows,
-            root: self.root,
             shortcuts: self.shortcuts.into_iter().map(shortcut_to_wire).collect(),
-            shared_user_id: self.shared_user_id,
             game: self.game,
+            system: dsa_protocol::encode(&own).into(),
         }
     }
 
     fn from_wire(app: types::AppInfo) -> AppInfo {
+        let own: types::SystemApp = dsx_protocol::read(app.system).unwrap_or_else(|why| {
+            eprintln!(
+                "local API: what Android says of {} does not read: {why}",
+                app.app_id
+            );
+            types::SystemApp::default()
+        });
         AppInfo {
-            package_name: app.package_name,
+            package_name: app.app_id,
             label: app.label,
             icon_png: app.icon_png,
             version_name: app.version_name,
@@ -985,13 +1017,13 @@ impl GuestApp for AppInfo {
             app_bytes: app.app_bytes,
             data_bytes: app.data_bytes,
             cache_bytes: app.cache_bytes,
-            primary_abi: app.primary_abi,
-            native_libraries: app.native_libraries.as_slice().into(),
+            primary_abi: own.primary_abi,
+            native_libraries: own.native_libraries.as_slice().into(),
             caption_icon_png: app.caption_icon_png,
             multiple_windows: app.multiple_windows,
-            root: app.root,
+            root: own.root,
             shortcuts: app.shortcuts.into_iter().map(shortcut_from_wire).collect(),
-            shared_user_id: app.shared_user_id,
+            shared_user_id: own.shared_user_id,
             game: app.game,
         }
     }
@@ -1033,14 +1065,14 @@ impl StreamSender {
     /// [`ClipboardStream::send_image`] do.
     pub fn send_clip(&mut self, clip: &Clip) -> Result<(), ClientError> {
         match clip {
-            Clip::Text(text) => self.send(Body::ClipboardText(types::ClipboardText {
+            Clip::Text(text) => self.send(android_frame!(ClipboardText(types::ClipboardText {
                 text: text.clone(),
-            })),
+            }))),
             Clip::Image(png) => {
                 crate::clipboard::check_image(png).map_err(ClientError::Malformed)?;
-                self.send(Body::ClipboardImage(types::ClipboardImage {
+                self.send(android_frame!(ClipboardImage(types::ClipboardImage {
                     png: png.to_vec(),
-                }))
+                })))
             }
         }
     }
@@ -1134,7 +1166,7 @@ pub(crate) fn now_stamp() -> String {
 
 fn identity_report(body: response::Body) -> Result<IdentityReport, ClientError> {
     match body {
-        response::Body::DeviceIdentity(report) => {
+        android_response!(DeviceIdentity(report)) => {
             Ok(crate::device_identity::report_from_wire(report))
         }
         _ => Err(ClientError::Malformed(
@@ -1147,7 +1179,7 @@ fn versions_from_wire(wire: types::GuestVersions) -> crate::update::versions::Ve
     let text = |s: String| Some(s).filter(|s| !s.is_empty());
     crate::update::versions::VersionReport {
         version: wire.version,
-        android_major: wire.android_major,
+        android_major: wire.guest_major,
         build: wire.build,
         build_id: text(wire.build_id),
         security_patch: text(wire.security_patch),
@@ -1194,11 +1226,23 @@ pub fn ensure_android_for_app(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dsa {}
 
+impl LocalApi for Dsa {
+    const SCHEMA: [u8; 32] = dsa_protocol::host_api::SCHEMA_HASH;
+}
+
 impl Subsystem for Dsa {
     const IDENTITY: dsx_base::identity::Identity = crate::IDENTITY;
     const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel = crate::DISPLAY_MODEL;
     const GUEST_MODEL: dsx_window::guest_model::GuestModel = crate::GUEST_MODEL;
     type App = AppInfo;
+}
+
+/// An answer of the service, with what only Android says in it read.
+fn android_answer(
+    body: dsx_protocol::host_api::types::response::Body,
+) -> Result<response::Body, ClientError> {
+    body.try_into()
+        .map_err(|why: dsa_protocol::DecodeError| ClientError::Malformed(why.to_string()))
 }
 
 /// Why a local API call failed.
@@ -1287,7 +1331,12 @@ impl HostApiClient {
         body: request::Body,
         timeout: Duration,
     ) -> Result<response::Body, ClientError> {
-        self.0.exchange(body, timeout)
+        android_answer(self.0.exchange(body, timeout)?)
+    }
+
+    /// Waits at most `timeout` for the answer to request `id`, as the core's client does.
+    pub fn answer(&mut self, id: u64, timeout: Duration) -> Result<response::Body, ClientError> {
+        android_answer(self.0.answer(id, timeout)?)
     }
 
     /// As [`Client::watch_location`]: the client is used up.
@@ -1330,7 +1379,7 @@ impl HostApiClient {
     /// settings stay. Waits as long as stopping Android and making the disk take.
     pub fn reset_data(&mut self) -> Result<(), ClientError> {
         match self.exchange(
-            request::Body::ResetData(types::ResetData {}),
+            android_request!(ResetData(types::ResetData {})),
             crate::data_reset::RESET_ANSWER_WAIT,
         )? {
             response::Body::Done(_) => Ok(()),
@@ -1360,10 +1409,10 @@ impl HostApiClient {
         timeout: Duration,
     ) -> Result<MemorySnapshot, ClientError> {
         match self.exchange(
-            request::Body::GetMemory(types::GetMemory { last_report }),
+            android_request!(GetMemory(types::GetMemory { last_report })),
             timeout,
         )? {
-            response::Body::Memory(memory) => Ok(snapshot_from_wire(memory)),
+            android_response!(Memory(memory)) => Ok(snapshot_from_wire(memory)),
             _ => Err(ClientError::Malformed(
                 "expected the memory of the caller's Android".into(),
             )),
@@ -1376,7 +1425,7 @@ impl HostApiClient {
     /// here on, so the client is used up.
     pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
         match self.exchange(
-            request::Body::WatchMemory(types::WatchMemory {}),
+            android_request!(WatchMemory(types::WatchMemory {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(MemoryStream {
@@ -1393,7 +1442,7 @@ impl HostApiClient {
     pub fn android_versions(
         &mut self,
     ) -> Result<crate::update::versions::VersionReport, ClientError> {
-        let body = request::Body::GetGuestVersions(types::GetGuestVersions {});
+        let body = android_request!(GetGuestVersions(types::GetGuestVersions {}));
         match self.exchange(body, self.timeout())? {
             response::Body::GuestVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
@@ -1409,10 +1458,10 @@ impl HostApiClient {
         channel: crate::update::versions::Channel,
         erase_data: bool,
     ) -> Result<crate::update::versions::VersionReport, ClientError> {
-        let body = request::Body::UseGuestVersion(types::UseGuestVersion {
+        let body = android_request!(UseGuestVersion(types::UseGuestVersion {
             major: channel.to_wire(),
             erase_data,
-        });
+        }));
         match self.exchange(body, self.timeout())? {
             response::Body::GuestVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
@@ -1424,9 +1473,9 @@ impl HostApiClient {
     /// Restarts the caller's Android now into the Android image that waits for it. Returns the
     /// image it restarts into (`None` when none waits) and what happens next, in words.
     pub fn restart_for_update(&mut self) -> Result<(Option<String>, String), ClientError> {
-        let body = request::Body::RestartForUpdate(types::RestartForUpdate {});
+        let body = android_request!(RestartForUpdate(types::RestartForUpdate {}));
         match self.exchange(body, self.timeout())? {
-            response::Body::UpdateRestart(restart) => Ok((
+            android_response!(UpdateRestart(restart)) => Ok((
                 Some(restart.version).filter(|version| !version.is_empty()),
                 restart.detail,
             )),
@@ -1446,7 +1495,7 @@ impl HostApiClient {
     /// The caller's device identity in full: what they chose, what Android reports, the
     /// defaults and where each came from.
     pub fn device_identity_report(&mut self) -> Result<IdentityReport, ClientError> {
-        let body = request::Body::GetDeviceIdentity(types::GetDeviceIdentity {});
+        let body = android_request!(GetDeviceIdentity(types::GetDeviceIdentity {}));
         identity_report(self.exchange(body, self.timeout())?)
     }
 
@@ -1466,9 +1515,9 @@ impl HostApiClient {
         &mut self,
         identity: &DeviceIdentity,
     ) -> Result<IdentityReport, ClientError> {
-        let body = request::Body::SetDeviceIdentity(types::SetDeviceIdentity {
+        let body = android_request!(SetDeviceIdentity(types::SetDeviceIdentity {
             identity: Some(crate::device_identity::to_wire(identity)),
-        });
+        }));
         identity_report(self.exchange(body, self.timeout())?)
     }
 
@@ -1477,9 +1526,9 @@ impl HostApiClient {
     /// when the caller's Android sends its log through the service, to be read with
     /// [`HostApiClient::watch_log`]. The service ends this connection after it passed one.
     pub fn open_log_reader(&mut self) -> Result<Option<GivenLogReader>, ClientError> {
-        let body = request::Body::OpenLogReader(types::OpenLogReader {});
+        let body = android_request!(OpenLogReader(types::OpenLogReader {}));
         match self.exchange(body, self.timeout())? {
-            response::Body::LogReaderGiven(given) if given.passed => {
+            android_response!(LogReaderGiven(given)) if given.passed => {
                 match self.0.connection().take_passed() {
                     Some(passed) => Ok(Some(GivenLogReader::Passed(passed))),
                     None => Err(ClientError::Malformed(
@@ -1487,7 +1536,7 @@ impl HostApiClient {
                     )),
                 }
             }
-            response::Body::LogReaderGiven(given) => Ok(Some(given.handle)
+            android_response!(LogReaderGiven(given)) => Ok(Some(given.handle)
                 .filter(|&h| h != 0)
                 .map(GivenLogReader::Handle)),
             _ => Err(ClientError::Malformed(
@@ -1500,9 +1549,9 @@ impl HostApiClient {
     /// (`\\dsx\Android` on Windows). The service starts the caller's Android when it is
     /// stopped.
     pub fn android_files(&mut self) -> Result<String, ClientError> {
-        let body = request::Body::GetGuestFiles(types::GetGuestFiles {});
+        let body = android_request!(GetGuestFiles(types::GetGuestFiles {}));
         match self.exchange(body, self.timeout())? {
-            response::Body::GuestFiles(files) => Ok(files.location),
+            android_response!(GuestFiles(files)) => Ok(files.location),
             _ => Err(ClientError::Malformed(
                 "expected where Android's files are".into(),
             )),
@@ -1512,13 +1561,13 @@ impl HostApiClient {
     /// Uninstalls the user app `package` from the caller's Android and says how it went.
     pub fn uninstall_app(&mut self, package: &str) -> Result<UninstallOutcome, ClientError> {
         match self.exchange(
-            request::Body::UninstallApp(types::UninstallApp {
+            android_request!(UninstallApp(types::UninstallApp {
                 package_name: package.to_string(),
-            }),
+            })),
             self.timeout()
                 .max(apps::UNINSTALL_WAIT + Duration::from_secs(5)),
         )? {
-            response::Body::UninstallResult(result) => Ok(UninstallOutcome::from_wire(result)),
+            android_response!(UninstallResult(result)) => Ok(UninstallOutcome::from_wire(result)),
             _ => Err(ClientError::Malformed(
                 "expected how the uninstall went".into(),
             )),
@@ -1560,7 +1609,7 @@ impl HostApiClient {
         dump: bool,
     ) -> Result<crate::guest_log_api::LogReader, ClientError> {
         match self.exchange(
-            request::Body::WatchLog(filter.to_host_api(dump)),
+            android_request!(WatchLog(filter.to_host_api(dump))),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(crate::guest_log_api::LogReader::new(
@@ -1578,7 +1627,7 @@ impl HostApiClient {
         mut self,
     ) -> Result<crate::guest_log_api::DiagnosticsReader, ClientError> {
         match self.exchange(
-            request::Body::CollectDiagnostics(types::CollectDiagnostics {}),
+            android_request!(CollectDiagnostics(types::CollectDiagnostics {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(crate::guest_log_api::DiagnosticsReader::new(
@@ -1613,11 +1662,11 @@ impl HostApiClient {
         mut self,
         spec: &crate::terminal::ShellSpec,
     ) -> Result<Box<dyn Connection>, ClientError> {
-        match self.exchange(
+        match self.0.exchange(
             dsx_process::shell_client::open(spec),
             self.timeout() + Duration::from_secs(6 * 60),
         )? {
-            response::Body::Done(_) => Ok(self.0.into_connection()),
+            dsx_protocol::host_api::types::response::Body::Done(_) => Ok(self.0.into_connection()),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the shell is open".into(),
             )),
@@ -1628,7 +1677,7 @@ impl HostApiClient {
     /// nothing else from here on, so the client is used up.
     pub fn watch_clipboard(mut self) -> Result<ClipboardStream, ClientError> {
         match self.exchange(
-            request::Body::WatchClipboard(types::WatchClipboard {}),
+            android_request!(WatchClipboard(types::WatchClipboard {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(ClipboardStream {
@@ -1642,16 +1691,18 @@ impl HostApiClient {
 
     /// Gives the caller's Android the system settings of the caller's host session.
     pub fn set_system_settings(&mut self, settings: &SystemSettings) -> Result<(), ClientError> {
-        self.done(request::Body::SetSystemSettings(types::SetSystemSettings {
-            settings: Some(settings.to_wire()),
-        }))
+        self.done(android_request!(SetSystemSettings(
+            types::SetSystemSettings {
+                settings: Some(settings.to_wire()),
+            }
+        )))
     }
 
     /// Carries the caller's game controllers to its Android, and their rumble back. The
     /// connection carries nothing else from here on, so the client is used up.
     pub fn watch_gamepads(mut self) -> Result<GamepadStream, ClientError> {
         match self.exchange(
-            request::Body::WatchGamepads(types::WatchGamepads {}),
+            android_request!(WatchGamepads(types::WatchGamepads {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(GamepadStream {
@@ -1669,7 +1720,7 @@ impl HostApiClient {
     /// here on, so the client is used up.
     pub fn watch_accessibility(self, task_id: i32) -> Result<AccessibilityStream, ClientError> {
         self.watch_tree(types::WatchAccessibility {
-            task_id,
+            window_id: task_id,
             widget_id: 0,
         })
     }
@@ -1683,7 +1734,7 @@ impl HostApiClient {
         widget_id: i32,
     ) -> Result<AccessibilityStream, ClientError> {
         self.watch_tree(types::WatchAccessibility {
-            task_id: 0,
+            window_id: 0,
             widget_id,
         })
     }
@@ -1712,12 +1763,12 @@ impl HostApiClient {
         };
         let id = self.next_id();
         self.exchange(
-            request::Body::OpenFile(types::OpenFile {
+            android_request!(OpenFile(types::OpenFile {
                 name: file.name.clone(),
                 size: file.content.len() as u64,
                 action: action as i32,
                 package: file.package.clone(),
-            }),
+            })),
             self.timeout(),
         )
         .and_then(|body| match body {
@@ -1729,9 +1780,9 @@ impl HostApiClient {
         for piece in file.content.chunks(files::LOCAL_CHUNK_BYTES) {
             send(
                 self.connection(),
-                Body::FileChunk(types::FileChunk {
+                android_frame!(FileChunk(types::FileChunk {
                     data: piece.to_vec(),
-                }),
+                })),
             )
             .map_err(ClientError::Transport)?;
         }
@@ -1762,7 +1813,7 @@ impl HostApiClient {
     /// else from here on, so the client is used up.
     pub fn watch_notifications(mut self) -> Result<NotificationStream, ClientError> {
         match self.exchange(
-            request::Body::WatchNotifications(types::WatchNotifications {}),
+            android_request!(WatchNotifications(types::WatchNotifications {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(NotificationStream {
@@ -1800,7 +1851,7 @@ impl HostApiClient {
                 reply_text: reply.clone(),
             },
         };
-        self.done(request::Body::ActOnNotification(act))
+        self.done(android_request!(ActOnNotification(act)))
     }
 
     /// The apps that run in the background in the caller's Android, and its media sessions.
@@ -1808,10 +1859,10 @@ impl HostApiClient {
         &mut self,
     ) -> Result<(Vec<BackgroundApp>, Vec<MediaSession>), ClientError> {
         match self.exchange(
-            request::Body::ListBackgroundApps(types::ListBackgroundApps {}),
+            android_request!(ListBackgroundApps(types::ListBackgroundApps {})),
             self.timeout(),
         )? {
-            response::Body::BackgroundApps(list) => Ok(background_from_wire(list)),
+            android_response!(BackgroundApps(list)) => Ok(background_from_wire(list)),
             _ => Err(ClientError::Malformed(
                 "expected the apps that run in the background".into(),
             )),
@@ -1822,7 +1873,7 @@ impl HostApiClient {
     /// carries nothing else from here on, so the client is used up.
     pub fn watch_shares(mut self) -> Result<ShareStream, ClientError> {
         match self.exchange(
-            request::Body::WatchShares(types::WatchShares {}),
+            android_request!(WatchShares(types::WatchShares {})),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(ShareStream {
@@ -1840,7 +1891,7 @@ impl HostApiClient {
         share_id: u32,
         outcome: &ShareOutcome,
     ) -> Result<(), ClientError> {
-        self.done(request::Body::ReportShare(outcome.to_host_api(share_id)))
+        self.done(android_request!(ReportShare(outcome.to_host_api(share_id))))
     }
 
     /// Watches which app each output of the caller's Android's sound plays and its volume. The
@@ -1864,10 +1915,10 @@ impl HostApiClient {
     /// carries nothing else from here on, so the client is used up.
     pub fn watch_background(mut self) -> Result<BackgroundStream, ClientError> {
         match self.exchange(
-            request::Body::WatchBackgroundApps(types::WatchBackgroundApps {}),
+            android_request!(WatchBackgroundApps(types::WatchBackgroundApps {})),
             self.timeout(),
         )? {
-            response::Body::BackgroundApps(list) => {
+            android_response!(BackgroundApps(list)) => {
                 let (apps, media) = background_from_wire(list);
                 Ok(BackgroundStream {
                     apps,
@@ -1896,13 +1947,13 @@ impl HostApiClient {
             ),
             BackgroundCommand::Stop => (types::BackgroundAppCommand::Stop, 0),
         };
-        self.done(request::Body::ActOnBackgroundApp(
+        self.done(android_request!(ActOnBackgroundApp(
             types::ActOnBackgroundApp {
                 package_name: package.to_string(),
                 command: kind as i32,
                 action,
             },
-        ))
+        )))
     }
 
     /// Runs a media key's command on the package's media session.
@@ -1918,10 +1969,10 @@ impl HostApiClient {
             MediaCommand::Previous => types::MediaCommand::Previous,
             MediaCommand::Stop => types::MediaCommand::Stop,
         };
-        self.done(request::Body::ControlMedia(types::ControlMedia {
+        self.done(android_request!(ControlMedia(types::ControlMedia {
             package_name: package.to_string(),
             command: command as i32,
-        }))
+        })))
     }
 
     /// Watches the widgets of the caller's Android. The connection carries nothing else from
@@ -1998,9 +2049,9 @@ impl ClipboardStream {
     pub fn send(&mut self, text: &str) -> Result<(), ClientError> {
         send(
             &mut *self.connection,
-            Body::ClipboardText(types::ClipboardText {
+            android_frame!(ClipboardText(types::ClipboardText {
                 text: text.to_string(),
-            }),
+            })),
         )
         .map_err(ClientError::Transport)
     }
@@ -2013,7 +2064,7 @@ impl ClipboardStream {
         crate::clipboard::check_image(png).map_err(ClientError::Malformed)?;
         send(
             &mut *self.connection,
-            Body::ClipboardImage(types::ClipboardImage { png: png.to_vec() }),
+            android_frame!(ClipboardImage(types::ClipboardImage { png: png.to_vec() })),
         )
         .map_err(ClientError::Transport)
     }
@@ -2043,10 +2094,10 @@ impl ClipboardStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::ClipboardText(clip)),
+                body: Some(android_frame!(ClipboardText(clip))),
             }) => Ok(Some(Clip::Text(clip.text))),
             Ok(Envelope {
-                body: Some(Body::ClipboardImage(image)),
+                body: Some(android_frame!(ClipboardImage(image))),
             }) => Ok(Some(Clip::Image(image.png.into()))),
             Ok(_) => Err(ClientError::Malformed("expected a clip".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
@@ -2066,7 +2117,7 @@ impl GamepadStream {
     pub fn send(&mut self, event: &GamepadEvent) -> Result<(), ClientError> {
         send(
             &mut *self.connection,
-            Body::GamepadEvent(gamepad_to_wire(event)),
+            android_frame!(GamepadEvent(gamepad_to_wire(event))),
         )
         .map_err(ClientError::Transport)
     }
@@ -2105,7 +2156,7 @@ impl ShareStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::ShareOffer(offer)),
+                body: Some(android_frame!(ShareOffer(offer))),
             }) => ShareRequest::from_host_api(offer)
                 .map(Some)
                 .map_err(ClientError::Malformed),
@@ -2299,7 +2350,7 @@ impl BackgroundStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::BackgroundAppEvent(types::BackgroundAppEvent { body })),
+                body: Some(android_frame!(BackgroundAppEvent(types::BackgroundAppEvent { body }))),
             }) => match body {
                 Some(Event::App(app)) => {
                     Ok(Some(BackgroundEvent::App(background_app_from_wire(app))))
@@ -2342,7 +2393,7 @@ impl NotificationStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::Notification(n)),
+                body: Some(android_frame!(Notification(n))),
             }) => Ok(Some(NotificationEvent::posted(Notification {
                 key: n.key,
                 package_name: n.package_name,
@@ -2383,7 +2434,7 @@ impl NotificationStream {
                 category: n.category,
             }))),
             Ok(Envelope {
-                body: Some(Body::NotificationRemoved(removed)),
+                body: Some(android_frame!(NotificationRemoved(removed))),
             }) => Ok(Some(NotificationEvent::Removed { key: removed.key })),
             Ok(_) => Err(ClientError::Malformed("expected a notification".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
@@ -2413,7 +2464,7 @@ impl MemoryStream {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::MemoryChanged(_)),
+                body: Some(android_frame!(MemoryChanged(_))),
             }) => Ok(true),
             Ok(_) => Err(ClientError::Malformed(
                 "expected word that the memory changed".into(),

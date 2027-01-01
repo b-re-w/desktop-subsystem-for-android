@@ -41,7 +41,7 @@ fn let_go(gpu: &Gpu, bell: &Bell, seen: &mut u64) -> bool {
 fn call(surfaces: &mut WindowSurfaces, op: u32, size: (u32, u32)) {
     let place = |_handle: isize| -> Option<u64> { Some(0) };
     let call = SurfaceCall {
-        task_id: 1,
+        window_id: 1,
         call_id: 1,
         op,
         width: size.0,

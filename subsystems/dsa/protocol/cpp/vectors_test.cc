@@ -77,23 +77,23 @@ std::map<std::string, v1::Envelope> Cases() {
   cases["auth_proof"].mutable_auth_proof()->set_mac(Bytes(0x60, 32));
   {
     v1::GuestWindowUpdated* task = cases["guest_window_updated"].mutable_guest_window_updated();
-    task->set_task_id(42);
+    task->set_window_id(42);
     task->mutable_bounds()->set_left(100);
     task->mutable_bounds()->set_top(80);
     task->mutable_bounds()->set_right(1180);
     task->mutable_bounds()->set_bottom(800);
-    task->set_package_name("com.example.notes");
+    task->set_app_id("com.example.notes");
     task->set_label("메모 (Notes)");
     task->set_focused(true);
   }
   {
     v1::GuestWindowUpdated* task = cases["task_updated_density"].mutable_guest_window_updated();
-    task->set_task_id(42);
+    task->set_window_id(42);
     task->mutable_bounds()->set_left(0);
     task->mutable_bounds()->set_top(0);
     task->mutable_bounds()->set_right(1096);
     task->mutable_bounds()->set_bottom(1948);
-    task->set_package_name("com.example.notes");
+    task->set_app_id("com.example.notes");
     task->set_density_dpi(320);
     task->set_max_width(3840);
     task->set_max_height(2160);
@@ -123,18 +123,18 @@ std::map<std::string, v1::Envelope> Cases() {
   cases["set_overlay_density_back"].mutable_system()->mutable_set_overlay_density()->set_overlay_id(0x40000001);
   {
     v1::GuestWindowUpdated* task = cases["task_updated_overlay_density"].mutable_guest_window_updated();
-    task->set_task_id(0x40000001);
+    task->set_window_id(0x40000001);
     task->mutable_overlay()->set_window_type(2038);
     task->mutable_overlay()->set_density_dpi(262);
   }
   {
     v1::GuestWindowUpdated* task = cases["task_updated_forced_density"].mutable_guest_window_updated();
-    task->set_task_id(42);
+    task->set_window_id(42);
     task->set_forced_density_available(true);
   }
   {
     v1::GuestWindowUpdated* task = cases["task_updated_negative_origin"].mutable_guest_window_updated();
-    task->set_task_id(7);
+    task->set_window_id(7);
     task->mutable_bounds()->set_left(-40);
     task->mutable_bounds()->set_top(-10);
     task->mutable_bounds()->set_right(600);
@@ -142,12 +142,12 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::GuestWindowUpdated* task = cases["task_updated_overlay"].mutable_guest_window_updated();
-    task->set_task_id(0x40000001);
+    task->set_window_id(0x40000001);
     task->mutable_bounds()->set_left(158);
     task->mutable_bounds()->set_top(82);
     task->mutable_bounds()->set_right(666);
     task->mutable_bounds()->set_bottom(220);
-    task->set_package_name("skplanet.musicmate");
+    task->set_app_id("skplanet.musicmate");
     task->set_label("FLO");
     task->set_density_dpi(262);
     task->set_max_width(3840);
@@ -155,7 +155,7 @@ std::map<std::string, v1::Envelope> Cases() {
     task->mutable_overlay()->set_window_type(2038);
     task->mutable_overlay()->set_touchable(true);
   }
-  cases["guest_window_removed"].mutable_guest_window_removed()->set_task_id(42);
+  cases["guest_window_removed"].mutable_guest_window_removed()->set_window_id(42);
   {
     v1::VideoCodecSupport* support = cases["video_capabilities"].mutable_video_capabilities()->add_codecs();
     support->set_codec(v1::VIDEO_CODEC_H264);
@@ -252,11 +252,11 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::GuestWindowFrames* frames = cases["guest_window_frames"].mutable_guest_window_frames();
-    frames->set_task_id(42);
+    frames->set_window_id(42);
     frames->set_display_id(3);
   }
-  cases["close_guest_window"].mutable_close_guest_window()->set_task_id(42);
-  cases["request_guest_window_frame"].mutable_request_guest_window_frame()->set_task_id(42);
+  cases["close_guest_window"].mutable_close_guest_window()->set_window_id(42);
+  cases["request_guest_window_frame"].mutable_request_guest_window_frame()->set_window_id(42);
   {
     dsa_v1::DisplaySize* size = cases["display_size"].mutable_system()->mutable_display_size();
     size->set_width(4096);
@@ -276,7 +276,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::PointerEvent* event = cases["pointer_event_mouse_secondary_down"].mutable_pointer_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::POINTER_ACTION_DOWN);
     event->set_tool(v1::POINTER_TOOL_MOUSE);
     event->set_pointer_id(0);
@@ -287,7 +287,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::PointerEvent* event = cases["pointer_event_touch_move"].mutable_pointer_event();
-    event->set_task_id(7);
+    event->set_window_id(7);
     event->set_action(v1::POINTER_ACTION_MOVE);
     event->set_tool(v1::POINTER_TOOL_TOUCH);
     event->set_pointer_id(3);
@@ -297,7 +297,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::PointerEvent* event = cases["pointer_event_scroll"].mutable_pointer_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::POINTER_ACTION_SCROLL);
     event->set_tool(v1::POINTER_TOOL_MOUSE);
     event->set_x(300.0f);
@@ -307,7 +307,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::PointerEvent* event = cases["pointer_event_pen_hover"].mutable_pointer_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::POINTER_ACTION_HOVER_MOVE);
     event->set_tool(v1::POINTER_TOOL_PEN);
     event->set_pointer_id(1);
@@ -317,7 +317,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::PointerEvent* event = cases["pointer_event_pen_tilt"].mutable_pointer_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::POINTER_ACTION_DOWN);
     event->set_tool(v1::POINTER_TOOL_PEN);
     event->set_pointer_id(1);
@@ -329,7 +329,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::KeyEvent* event = cases["key_event_ctrl_a_down"].mutable_key_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::KEY_ACTION_DOWN);
     event->set_key_code(29);
     event->set_meta_state(0x3000);
@@ -337,7 +337,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::KeyEvent* event = cases["key_event_backspace_repeat"].mutable_key_event();
-    event->set_task_id(42);
+    event->set_window_id(42);
     event->set_action(v1::KEY_ACTION_DOWN);
     event->set_key_code(67);
     event->set_repeat_count(3);
@@ -345,7 +345,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::KeyEvent* event = cases["key_event_canceled_up"].mutable_key_event();
-    event->set_task_id(7);
+    event->set_window_id(7);
     event->set_action(v1::KEY_ACTION_UP);
     event->set_key_code(66);
     event->set_meta_state(0x100000);
@@ -354,19 +354,19 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::ImeComposition* composition = cases["ime_composition_korean"].mutable_ime_composition();
-    composition->set_task_id(42);
+    composition->set_window_id(42);
     composition->set_text("\xed\x95\x9c");
     composition->set_cursor(1);
   }
-  cases["ime_composition_removed"].mutable_ime_composition()->set_task_id(7);
+  cases["ime_composition_removed"].mutable_ime_composition()->set_window_id(7);
   {
     v1::ImeCommit* commit = cases["ime_commit_korean"].mutable_ime_commit();
-    commit->set_task_id(42);
+    commit->set_window_id(42);
     commit->set_text("\xed\x95\x9c\xea\xb8\x80");
   }
   {
     v1::ImeCursor* cursor = cases["ime_cursor"].mutable_ime_cursor();
-    cursor->set_task_id(42);
+    cursor->set_window_id(42);
     v1::Rect* rect = cursor->mutable_cursor();
     rect->set_left(100);
     rect->set_top(200);
@@ -375,7 +375,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::ImeEditor* editor = cases["ime_editor_email"].mutable_ime_editor();
-    editor->set_task_id(42);
+    editor->set_window_id(42);
     editor->set_kind(v1::IME_INPUT_KIND_EMAIL);
     editor->set_text("\xed\x95\x9c" "a");
     editor->set_text_start(10);
@@ -386,31 +386,31 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::ImeEditor* editor = cases["ime_editor_none"].mutable_ime_editor();
-    editor->set_task_id(7);
+    editor->set_window_id(7);
     editor->set_kind(v1::IME_INPUT_KIND_NONE);
   }
   {
     v1::ImeSetSelection* selection = cases["ime_set_selection"].mutable_ime_set_selection();
-    selection->set_task_id(42);
+    selection->set_window_id(42);
     selection->set_start(3);
     selection->set_end(7);
   }
   {
     v1::ImeSetComposingRegion* region =
         cases["ime_set_composing_region"].mutable_ime_set_composing_region();
-    region->set_task_id(42);
+    region->set_window_id(42);
     region->set_start(0);
     region->set_end(1);
   }
   {
     v1::PointerCapture* capture = cases["pointer_capture"].mutable_pointer_capture();
-    capture->set_task_id(42);
+    capture->set_window_id(42);
     capture->set_captured(true);
   }
-  cases["pointer_capture_released"].mutable_pointer_capture()->set_task_id(42);
+  cases["pointer_capture_released"].mutable_pointer_capture()->set_window_id(42);
   {
     v1::CapturedPointer* captured = cases["captured_pointer"].mutable_captured_pointer();
-    captured->set_task_id(42);
+    captured->set_window_id(42);
     captured->set_dx(1.5f);
     captured->set_dy(-2.0f);
     captured->set_buttons(1);
@@ -886,14 +886,14 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::AccessibilityWatch* watch = cases["accessibility_watch_on"].mutable_accessibility_watch();
-    watch->set_task_id(42);
+    watch->set_window_id(42);
     watch->set_on(true);
   }
-  cases["accessibility_watch_off"].mutable_accessibility_watch()->set_task_id(42);
+  cases["accessibility_watch_off"].mutable_accessibility_watch()->set_window_id(42);
   {
     v1::AccessibilityAnnouncement* announcement =
         cases["accessibility_announcement"].mutable_accessibility_announcement();
-    announcement->set_task_id(42);
+    announcement->set_window_id(42);
     announcement->set_text("Saved");
     announcement->set_toast(true);
   }
@@ -906,7 +906,7 @@ std::map<std::string, v1::Envelope> Cases() {
   {
     v1::AccessibilityAction* action =
         cases["accessibility_set_selection"].mutable_accessibility_action();
-    action->set_task_id(42);
+    action->set_window_id(42);
     action->set_epoch(1);
     action->set_node_id(2);
     action->set_action(v1::NODE_ACTION_SET_SELECTION);
@@ -916,7 +916,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::AccessibilityTree* tree = cases["accessibility_tree_text"].mutable_accessibility_tree();
-    tree->set_task_id(42);
+    tree->set_window_id(42);
     tree->set_epoch(1);
     tree->add_root_ids(1);
     v1::AccessibilityNode* field = tree->add_nodes();
@@ -933,7 +933,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::AccessibilityTree* tree = cases["accessibility_tree_full"].mutable_accessibility_tree();
-    tree->set_task_id(42);
+    tree->set_window_id(42);
     tree->set_epoch(1);
     tree->set_full(true);
     tree->add_root_ids(1);
@@ -979,7 +979,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::AccessibilityTree* tree = cases["accessibility_tree_delta"].mutable_accessibility_tree();
-    tree->set_task_id(42);
+    tree->set_window_id(42);
     tree->set_epoch(1);
     tree->add_root_ids(1);
     v1::AccessibilityNode* node = tree->add_nodes();
@@ -1013,7 +1013,7 @@ std::map<std::string, v1::Envelope> Cases() {
   }
   {
     v1::AccessibilityAction* action = cases["accessibility_action"].mutable_accessibility_action();
-    action->set_task_id(42);
+    action->set_window_id(42);
     action->set_epoch(1);
     action->set_node_id(2);
     action->set_action(v1::NODE_ACTION_SET_TEXT);
@@ -1023,7 +1023,7 @@ std::map<std::string, v1::Envelope> Cases() {
   {
     v1::AccessibilityActionResult* result =
         cases["accessibility_action_result"].mutable_accessibility_action_result();
-    result->set_task_id(42);
+    result->set_window_id(42);
     result->set_request_id(7);
     result->set_done(false);
     result->set_error("the node is gone");
@@ -1076,7 +1076,7 @@ std::map<std::string, v1::Envelope> Cases() {
   {
     v1::PrintJob* job = cases["print_job"].mutable_print_job();
     job->set_job_id(5);
-    job->set_package_name("com.example.docs");
+    job->set_app_id("com.example.docs");
     job->set_app_label("Docs");
     job->set_document_name("Report");
   }
@@ -1222,7 +1222,7 @@ std::map<std::string, v1::Envelope> Cases() {
     const std::string provider = "com.example.clock/.ClockWidget";
     auto clock = [&](v1::WidgetProvider* p) {
       p->set_provider(provider);
-      p->set_package_name("com.example.clock");
+      p->set_app_id("com.example.clock");
       p->set_label("Clock");
       p->set_preview_png(std::string("\x89PNG", 4));
       p->set_min_width_dp(110);

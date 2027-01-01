@@ -75,7 +75,7 @@ message HelloRejected {
 // shows.
 message Attach {
   // The Android package of the app.
-  string package_name = 1;
+  string app_id = 1;
   // The window host's process ID, which the window manager hands the frames' textures to.
   uint32 process_id = 2;
   // Whether the user started the window host (from the Start menu, say) rather than the
@@ -96,7 +96,7 @@ message Attached {
 
 // Window manager to window host: open a window for an Android task of the app.
 message ShowWindow {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The window's title.
   string title = 2;
   // The size of the window's client area in pixels.
@@ -108,7 +108,7 @@ message ShowWindow {
 
 // Window manager to window host: the title of a task's window changed.
 message SetTitle {
-  int32 task_id = 1;
+  int32 window_id = 1;
   string title = 2;
 }
 
@@ -116,7 +116,7 @@ message SetTitle {
 // With `turn`, the window turns instead to the orientation its task's top activity declares, or
 // back from it: it takes the size with its centre kept, within its monitor's work area.
 message SetSize {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 width = 2;
   uint32 height = 3;
   bool turn = 4;
@@ -124,7 +124,7 @@ message SetSize {
 
 // Window manager to window host: the task ended; close its window.
 message CloseWindow {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // Window manager to window host: from now on the task's frames arrive in this texture. The
@@ -132,7 +132,7 @@ message CloseWindow {
 // window manager has already placed in the window host's process. The window host opens
 // it, then closes the handle.
 message FrameTexture {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // Names the texture in later Frame messages.
   uint64 texture_id = 2;
   // The handle's value in the window host's process.
@@ -149,7 +149,7 @@ message FrameTexture {
 // Window manager to window host: a new frame of the task is in the texture. The window
 // manager does not write the texture again until the window host answers FramePresented.
 message Frame {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 texture_id = 2;
   // Goes up by one with each frame of the task.
   uint64 sequence = 3;
@@ -171,26 +171,26 @@ message Frame {
 // Window host to window manager: the frame has been copied out of the texture, so the
 // texture may be written again.
 message FramePresented {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 sequence = 2;
 }
 
 // Window host to window manager: the user closed the task's window.
 message WindowClosed {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // Window host to window manager: the user resized the task's window; the size of its client
 // area in pixels.
 message WindowResized {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 width = 2;
   uint32 height = 3;
 }
 
 // Window host to window manager: the task's window moved to a monitor of another scale.
 message WindowDpi {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The monitor's dots per inch; 96 is 100%.
   uint32 dpi = 2;
 }
@@ -198,14 +198,14 @@ message WindowDpi {
 // Window host to window manager: the task's window became the active window, or stopped
 // being it.
 message WindowFocus {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool focused = 2;
 }
 
 // Window host to window manager: the user started dragging the task's window, to move or
 // resize it, or let go. While a drag lasts the window manager never resizes the window.
 message WindowDragging {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool dragging = 2;
 }
 
@@ -215,7 +215,7 @@ message WindowDragging {
 // any of them changes, which a resize the window asked for does without the window itself
 // changing.
 message TaskSize {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 width = 2;
   uint32 height = 3;
   uint32 max_width = 4;
@@ -234,7 +234,7 @@ message TaskSize {
 // Window manager to window host: where the cursor of the editor focused in the task is, in the
 // window's client pixels, so the window puts the input method's windows beside it.
 message ImeCursor {
-  int32 task_id = 1;
+  int32 window_id = 1;
   int32 left = 2;
   int32 top = 3;
   int32 right = 4;
@@ -266,7 +266,7 @@ enum ImeInputKind {
 // predicts from the editor's own text. Offsets are in UTF-16 code units from the start of the
 // editor's whole text; there is no composition when its start equals its end.
 message ImeEditor {
-  int32 task_id = 1;
+  int32 window_id = 1;
   ImeInputKind kind = 2;
   string text = 3;
   uint32 text_start = 4;
@@ -284,7 +284,7 @@ message ImeEditor {
 // minimized or closes while the app holds capture, the window asks Android to end it, so the user
 // always gets the pointer back. Sent on each change; a window opens without it.
 message SetPointerCapture {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool captured = 2;
 }
 
@@ -295,7 +295,7 @@ message SetPointerCapture {
 // activated or focused. Released in the reverse order of `key_codes` (the guest's key codes).
 // The window host answers each press (`down`) with WindowKeysAnswered naming `press_id`.
 message PressWindowKeys {
-  int32 task_id = 1;
+  int32 window_id = 1;
   repeated uint32 key_codes = 2;
   bool down = 3;
   uint64 press_id = 4;
@@ -318,7 +318,7 @@ enum KeysOutcome {
 // timer; `connected` false says the controller went away, so whatever it held lets go. The
 // same state still reaches Android as a gamepad.
 message PadInput {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 pad_id = 2;
   bool connected = 3;
   // GamepadState.buttons: one bit for each button held.
@@ -337,7 +337,7 @@ message PadInput {
 // after this message, which the window manager has the guest draw. With `ended`, the picture is no
 // longer waited for: nothing is answered.
 message CaptureWindowFrame {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 capture_id = 2;
   bool next_frame = 3;
   bool ended = 4;
@@ -347,7 +347,7 @@ message CaptureWindowFrame {
 // no picture of it is asked for), and the window manager let go of every texture announced for it
 // before this message. The window host lets go of them too; the next frame comes in new ones.
 message FramesReleased {
-  int32 task_id = 1;
+  int32 window_id = 1;
 }
 
 // Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
@@ -356,7 +356,7 @@ message FramesReleased {
 // `error`). A frame that is not known to hold no secure layer comes as its size and scale alone,
 // without `png`.
 message WindowFrameCaptured {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 capture_id = 2;
   bytes png = 3;
   uint32 width = 4;
@@ -370,7 +370,7 @@ message WindowFrameCaptured {
 // Window host to window manager: how the task's window took the keys of PressWindowKeys
 // `press_id`.
 message WindowKeysAnswered {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 press_id = 2;
   KeysOutcome outcome = 3;
   uint32 mapped = 4;
@@ -380,7 +380,7 @@ message WindowKeysAnswered {
 // Window host to window manager: the task's window was minimized (`shown` false), or shown
 // again after it was. A window that opens is shown until it says otherwise.
 message WindowShown {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool shown = 2;
 }
 
@@ -393,13 +393,13 @@ message WindowShown {
 // host sends it, the display last refreshed (a vertical blank), and `period_ns` the time
 // between two refreshes (0: not known). Sent only when that phase or period changed.
 message WindowPresented {
-  int32 task_id = 1;
+  int32 window_id = 1;
   int64 since_vblank_ns = 2;
   int64 period_ns = 3;
 }
 
 message WindowCovered {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool covered = 2;
 }
 
@@ -410,7 +410,7 @@ message WindowCovered {
 // rather than fall back to the size the task kept. A window that opens does not keep its
 // size until it says so.
 message WindowHeld {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool held = 2;
 }
 
@@ -421,7 +421,7 @@ message WindowHeld {
 // this, so the size Android is told in advance for such a turn is the size the window takes. A
 // window host that cannot know its monitor's work area does not send it.
 message WindowRoom {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 width = 2;
   uint32 height = 3;
 }
@@ -443,7 +443,7 @@ message WindowRoom {
 // Android can give a task that does the right band before the window hears of it. 0 means the
 // same as `height`.
 message WindowCaption {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 height = 2;
   uint32 start_width = 3;
   uint32 end_width = 4;
@@ -474,7 +474,7 @@ message ClientRect {
 // is the app's controls or the drag area like the rest of the band, and the window's
 // WindowCaption says `start_width` 0.
 message SetCaptionMode {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool app_drawn = 2;
   repeated ClientRect interactive = 3;
   bool below = 4;
@@ -486,7 +486,7 @@ message SetCaptionMode {
 // icon, in the same cell, and a click on it sends the task Back; otherwise the cell shows the
 // icon and opens the system menu. Sent when it changes; a window opens with the icon.
 message SetCaptionBack {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool back = 2;
 }
 
@@ -494,7 +494,7 @@ message SetCaptionBack {
 // (0 when it has none). The title bar's key map buttons take their accent from it, and the
 // system's accent while it is 0. Sent when the window opens and whenever the colour changes.
 message SetAppColor {
-  int32 task_id = 1;
+  int32 window_id = 1;
   fixed32 color = 2;
 }
 
@@ -547,7 +547,7 @@ enum MediaButton {
 // Window host to window manager: the user clicked a media button in the taskbar preview of the
 // task's window. The window manager sends the action to the app's media session.
 message MediaButtonPressed {
-  int32 task_id = 1;
+  int32 window_id = 1;
   MediaButton button = 2;
 }
 
@@ -569,7 +569,7 @@ enum MenuAction {
 
 // Window host to window manager: the user chose an item of the task window's system menu.
 message MenuChosen {
-  int32 task_id = 1;
+  int32 window_id = 1;
   MenuAction action = 2;
 }
 
@@ -585,7 +585,7 @@ enum CaptionTone {
 // Window manager to window host: the caption buttons of the task's window take this tone.
 // Sent when the window opens and whenever the app's status bar changes tone.
 message SetCaptionTone {
-  int32 task_id = 1;
+  int32 window_id = 1;
   CaptionTone tone = 2;
 }
 
@@ -605,7 +605,7 @@ enum WindowMode {
   WINDOW_MODE_OVERLAY = 3;
 }
 
-// Window manager to window host: where the app has the overlay the window shows (`task_id`
+// Window manager to window host: where the app has the overlay the window shows (`window_id`
 // is the overlay's ID), and what the overlay takes. Sent with a window that opens in
 // WINDOW_MODE_OVERLAY, right after its SetWindowMode, and whenever any of it changes, as when
 // the app moves the overlay.
@@ -617,7 +617,7 @@ enum WindowMode {
 // same distance at that scale, and a move the user makes with the window's handle moves the
 // translation, which the window host remembers for the app.
 message SetOverlay {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The top left corner of the overlay's surface on Android's display, in its pixels.
   int32 left = 2;
   int32 top = 3;
@@ -634,7 +634,7 @@ message SetOverlay {
   // task. Its window owns the overlay's window, which is not on top of every window but over
   // its owner, opens centred on it, and is modal to it: the owner takes no input while the
   // dialog is open. 0 for any other overlay.
-  int32 owner_task_id = 8;
+  int32 owner_window_id = 8;
   // Whether the overlay is a dialog of the system rather than an app's overlay. Its window
   // appears in front without taking the focus, and is then an ordinary window that others may
   // cover; the window of an app's overlay stays above every other.
@@ -646,7 +646,7 @@ message SetOverlay {
 // ordinary resizable one, and on each change. The user's F11 turns full screen on or off
 // over what the app asked for, until the app asks again.
 message SetWindowMode {
-  int32 task_id = 1;
+  int32 window_id = 1;
   WindowMode mode = 2;
   // Whether the user may resize the window: off when the user's settings for the app say so.
   bool resizable = 3;
@@ -664,20 +664,20 @@ message SetWindowMode {
 // otherwise. Sent whenever the shape changes: the app's top activity can or cannot be resized
 // from now on, or the window turned.
 message SetWindowAspect {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint32 width = 2;
   uint32 height = 3;
 }
 
-// Window manager to window host: the window opened for task `task_id` shows task
+// Window manager to window host: the window opened for task `window_id` shows task
 // `shown_task_id` from now on. After a GPU reset an app's task can end and the app start
 // again; its new task then takes the window over, so the window keeps its place and its size.
-// Every message on this connection still names the window by `task_id`. What the window sends
+// Every message on this connection still names the window by `window_id`. What the window sends
 // Android itself, past the window manager (its pointer, key and text input, its accessibility
 // watch and actions, a drag out of it), goes to `shown_task_id`, since the task the window
 // opened for has ended. Sent again with each later takeover.
 message SetShownTask {
-  int32 task_id = 1;
+  int32 window_id = 1;
   int32 shown_task_id = 2;
 }
 
@@ -708,7 +708,7 @@ message SetShownTask {
 //     from a GPU reset.
 //   10 release splash: let the splash swapchain go (the first frame is shown).
 message SurfaceCall {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // Names the answer.
   uint64 call_id = 2;
   uint32 op = 3;
@@ -748,7 +748,7 @@ message SurfaceCall {
 // SurfaceAnswers of the same call_id, each with the next rows, the last one with `more`
 // false.
 message SurfaceAnswer {
-  int32 task_id = 1;
+  int32 window_id = 1;
   uint64 call_id = 2;
   // Empty when it went.
   string error = 3;
@@ -811,7 +811,7 @@ message SurfaceAnswer {
 // is on the host's desktop and how it is shown. Sent when the window opens and whenever that
 // changes, before the size that comes with it, and at the end of a move rather than during it.
 message WindowPlaced {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The client area's top left corner on the desktop, and its size, in pixels.
   int32 left = 2;
   int32 top = 3;
@@ -844,7 +844,7 @@ enum WindowCall {
 // Window manager to window host: the app asks this of the task's window now. Only a guest whose
 // apps know windows as a desktop has them sends it.
 message CallWindow {
-  int32 task_id = 1;
+  int32 window_id = 1;
   WindowCall call = 2;
   // For WINDOW_CALL_RESIZE: the edges, one or two that meet in a corner.
   bool left = 3;
@@ -860,7 +860,7 @@ message CallWindow {
 // and buttons (`own`). The window host then draws no title bar over it and keeps the edges the
 // window is sized by. Sent when it changes, and after ShowWindow for a window that has it.
 message SetOwnFrame {
-  int32 task_id = 1;
+  int32 window_id = 1;
   bool own = 2;
   // Where the app has its maximise button in the client area, in its pixels, when it said so:
   // the desktop offers its window layouts there, as over any window's maximise button.
@@ -875,7 +875,7 @@ message SetOwnFrame {
 // One of the three: a shape, none at all, or a picture. Sent when it changes, and after
 // ShowWindow for a window whose pointer is not the arrow.
 message SetPointerLook {
-  int32 task_id = 1;
+  int32 window_id = 1;
   // The desktop's own pointer of this meaning, numbered from 1 as cursor-shape-v1 does: 1 is
   // the arrow, 4 the hand, 9 the text bar. 0 when it is not a shape.
   uint32 shape = 2;
@@ -889,20 +889,20 @@ message SetPointerLook {
   bytes rgba = 8;
 }
 
-// Window manager to window host: the window of the overlay `task_id` is a popup of the window
+// Window manager to window host: the window of the overlay `window_id` is a popup of the window
 // `owner_id` (a task's or another popup's), such as a menu. SetOverlay then places it from the
 // top left corner of that window's client area, and it moves with it. Sent before the overlay's
 // first SetOverlay.
 message SetPopup {
-  int32 task_id = 1;
+  int32 window_id = 1;
   int32 owner_id = 2;
 }
 
-// Window manager to window host: the window of the task `task_id` is a dialog of the window of the
+// Window manager to window host: the window of the task `window_id` is a dialog of the window of the
 // task `owner_id`, or (0) of no window. It stays above that window while both are open, and is out
 // of the taskbar.
 message SetOwner {
-  int32 task_id = 1;
+  int32 window_id = 1;
   int32 owner_id = 2;
 }
 

@@ -20,10 +20,8 @@ use std::thread;
 use dsx_files::held_folders::{states_from_wire, FolderStates};
 use dsx_hal::graphics_state::GraphicsState;
 use dsx_hal::host_certificates::ImportedCertificate;
-use dsx_protocol::host_api::types::{
-    self, envelope::Body, response, Envelope, ErrorCode, Response,
-};
-use dsx_protocol::host_api::{decode, encode};
+use dsx_protocol::host_api::types::{self, response, ErrorCode, Response};
+use dsx_protocol::host_api::{decode, Said};
 use dsx_protocol::queue::{Bell, Receiver};
 use dsx_transport::local::Peer;
 use dsx_transport::{Connection, FrameSender, TransportError};
@@ -47,8 +45,8 @@ pub struct Outbox(Arc<Mutex<Box<dyn FrameSender>>>);
 
 impl Outbox {
     /// Sends `body`. False once the client cannot be reached.
-    pub fn send(&self, body: Body) -> bool {
-        self.frame(&encode(&Envelope { body: Some(body) }))
+    pub fn send(&self, body: impl Said) -> bool {
+        self.frame(&body.frame())
     }
 
     fn frame(&self, frame: &[u8]) -> bool {
@@ -258,7 +256,7 @@ impl ServiceSettings {
                 program_updates_available: settings.program_updates_available,
                 update_channel_available: settings.update_channel_available,
                 image_updates_available: settings.image_updates_available,
-                guest_version: Some(settings.android_version).filter(|v| !v.is_empty()),
+                guest_version: Some(settings.guest_version).filter(|v| !v.is_empty()),
             },
             network: settings.network.map(NetworkStatus::from_wire),
             touch_gestures: TouchGesturesState::from_wire(
@@ -389,14 +387,16 @@ impl GuestSettingsWire for NoGuestSettings {
 
 /// The answer to request `id` of a kind the service does not know.
 pub fn unknown_request(id: u64) -> Response {
-    Response {
-        id,
-        body: Some(error(
-            ErrorCode::UnknownRequest,
-            "the request is empty or of a kind this service does not know; update the service"
-                .into(),
-        )),
-    }
+    let body = Some(unknown());
+    Response { id, body }
+}
+
+/// What the answer to a request of a kind the service does not know says.
+pub fn unknown() -> response::Body {
+    error(
+        ErrorCode::UnknownRequest,
+        "the request is empty or of a kind this service does not know; update the service".into(),
+    )
 }
 
 /// The full screen choices for every app a local API message carries; a part left to the
@@ -448,18 +448,14 @@ pub fn settings_to_wire(
         vulkan_driver: settings.vulkan_driver.clone(),
         graphics_state: String::new(),
         graphics_detail: String::new(),
-        install_policy: String::new(),
-        install_allowlist: Vec::new(),
         managed: Vec::new(),
-        alternative_stores_allowed: true,
-        google_play_allowed: true,
         network: None,
         program_updates_available: facts.program_updates_available,
         update_channel_available: facts.update_channel_available,
         image_updates_available: facts.image_updates_available,
         version: facts.version.clone(),
         log_dir: facts.log_dir.clone().unwrap_or_default(),
-        android_version: facts.guest_version.clone().unwrap_or_default(),
+        guest_version: facts.guest_version.clone().unwrap_or_default(),
         // The guest's own settings, which its part writes.
         ..Default::default()
     };

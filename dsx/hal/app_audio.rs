@@ -126,7 +126,7 @@ impl AppStream {
     pub fn to_host_api(&self) -> types::AppAudioStream {
         types::AppAudioStream {
             stream: self.stream.clone(),
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             app_label: self.app_label.clone(),
             volume: self.volume,
             muted: self.muted,
@@ -228,7 +228,7 @@ pub fn checked_streams(message: control::AppAudio, valid_app: fn(&str) -> bool) 
         checked_one(
             valid_app,
             s.stream,
-            s.package_name,
+            s.app_id,
             s.app_label,
             s.volume,
             s.muted,
@@ -246,7 +246,7 @@ pub fn streams_from_host_api(
         let mut stream = checked_one(
             valid_app,
             s.stream,
-            s.package_name,
+            s.app_id,
             s.app_label,
             s.volume,
             s.muted,
@@ -298,7 +298,7 @@ impl VolumeChange {
     /// The change as the local API carries it.
     pub fn to_host_api(&self) -> types::SetAppVolume {
         types::SetAppVolume {
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             volume: self.volume,
             muted: self.muted,
         }
@@ -309,11 +309,11 @@ impl VolumeChange {
         message: types::SetAppVolume,
         valid_app: fn(&str) -> bool,
     ) -> Result<VolumeChange, String> {
-        if !message.package_name.is_empty() && !valid_app(&message.package_name) {
+        if !message.app_id.is_empty() && !valid_app(&message.app_id) {
             return Err("an app volume for a package name that is not one".into());
         }
         Ok(VolumeChange {
-            package_name: message.package_name,
+            package_name: message.app_id,
             volume: clamp_volume(message.volume),
             muted: message.muted,
         })
@@ -322,7 +322,7 @@ impl VolumeChange {
     /// The change as the agent takes it.
     pub fn to_control(&self) -> control::SetAppVolume {
         control::SetAppVolume {
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             volume: self.volume,
             muted: self.muted,
         }
@@ -910,7 +910,7 @@ mod tests {
     fn entry(stream: &str, package: &str, volume: f32) -> control::AppAudioStream {
         control::AppAudioStream {
             stream: stream.into(),
-            package_name: package.into(),
+            app_id: package.into(),
             app_label: if package.is_empty() {
                 String::new()
             } else {
@@ -1088,7 +1088,7 @@ mod tests {
     fn fr26_a_change_from_the_local_api_is_checked() {
         assert!(VolumeChange::from_host_api(
             types::SetAppVolume {
-                package_name: "bad name".into(),
+                app_id: "bad name".into(),
                 volume: 0.5,
                 muted: false,
             },
@@ -1097,7 +1097,7 @@ mod tests {
         .is_err());
         let change = VolumeChange::from_host_api(
             types::SetAppVolume {
-                package_name: String::new(),
+                app_id: String::new(),
                 volume: 7.0,
                 muted: true,
             },
@@ -1105,6 +1105,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(change.volume, 1.0);
-        assert_eq!(change.to_control().package_name, "");
+        assert_eq!(change.to_control().app_id, "");
     }
 }

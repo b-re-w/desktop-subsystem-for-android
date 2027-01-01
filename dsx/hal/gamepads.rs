@@ -217,7 +217,7 @@ impl GamepadReport {
                 .battery_percent
                 .map_or(-1, |percent| i32::from(percent.min(100))),
             rumble: self.info.rumble,
-            android: self.guest,
+            guest: self.guest,
             pad_id: self.info.pad_id,
             state: Some(types::GamepadState {
                 pad_id: self.info.pad_id,
@@ -252,7 +252,7 @@ impl GamepadReport {
                     .ok()
                     .map(|percent| percent.min(100)),
             },
-            guest: report.android,
+            guest: report.guest,
             state: GamepadState {
                 pad_id: report.pad_id,
                 buttons: state.buttons & buttons::ALL,

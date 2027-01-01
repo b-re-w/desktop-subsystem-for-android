@@ -1,5 +1,6 @@
 //! The local API over the in-memory transport, where the test chooses each caller's user.
 
+use dsa_protocol::android_request;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1878,9 +1879,12 @@ impl dsa_host_core::host_api::GuestApi<dyn UserAndroid> for DesktopPart {
         service: &dsa_host_core::host_api::HostApiService,
         connection: Box<dyn Connection>,
         peer: &Peer,
-        request: dsa_protocol::host_api::types::Request,
-    ) -> Option<(Box<dyn Connection>, dsa_protocol::host_api::types::Response)> {
-        use dsa_protocol::host_api::types::{self, response, Response};
+        request: dsx_protocol::host_api::types::Request,
+    ) -> Option<(
+        Box<dyn Connection>,
+        Option<dsx_protocol::host_api::types::Response>,
+    )> {
+        use dsx_protocol::host_api::types::{self, response, Response};
         let guest = service.guests().guest(&peer.user).unwrap();
         let fake = guest
             .guest_part()
@@ -1889,10 +1893,10 @@ impl dsa_host_core::host_api::GuestApi<dyn UserAndroid> for DesktopPart {
         fake.asked.lock().unwrap().push(peer.user.clone());
         Some((
             connection,
-            Response {
+            Some(Response {
                 id: request.id,
                 body: Some(response::Body::Done(types::Done {})),
-            },
+            }),
         ))
     }
 }
@@ -1901,7 +1905,7 @@ impl dsa_host_core::host_api::GuestApi<dyn UserAndroid> for DesktopPart {
 fn nfr12_the_service_hands_what_it_does_not_answer_to_any_guests_own_part() {
     use dsa_host_core::host_api::HostApiService;
     use dsa_host_core::host_api_conformance::FakeGuests;
-    use dsa_protocol::host_api::types::{self, request, response};
+    use dsa_protocol::host_api::types::{self, response};
     let (listener, connector) = local::pair();
     let guests = Arc::new(FakeGuests::<DesktopFake>::default());
     let service = HostApiService::new(guests.clone(), "test service").with_guest(DesktopPart);
@@ -1912,7 +1916,7 @@ fn nfr12_the_service_hands_what_it_does_not_answer_to_any_guests_own_part() {
     // caller, and its answer comes back on the same connection. The part reaches the caller's
     // guest, and the fake guest carries that kind of guest's own fields.
     let answer = client
-        .exchange(request::Body::GetGapps(types::GetGapps {}), WAIT)
+        .exchange(android_request!(GetGapps(types::GetGapps {})), WAIT)
         .unwrap();
     assert!(matches!(answer, response::Body::Done(_)));
     assert_eq!(*guests.of("dave").unwrap().asked.lock().unwrap(), ["dave"]);
@@ -1923,13 +1927,13 @@ fn nfr12_the_service_hands_what_it_does_not_answer_to_any_guests_own_part() {
 #[test]
 fn nfr12_a_service_without_a_guests_own_part_answers_those_requests_as_unknown() {
     use dsa_host_core::host_api::{ClientError, HostApiService};
-    use dsa_protocol::host_api::types::{self, request, ErrorCode};
+    use dsa_protocol::host_api::types::{self, ErrorCode};
     let (listener, connector) = local::pair();
     let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service");
     let _service = RunningService::start_service(Box::new(listener), service);
     let mut client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
     let refused = client
-        .exchange(request::Body::GetGapps(types::GetGapps {}), WAIT)
+        .exchange(android_request!(GetGapps(types::GetGapps {})), WAIT)
         .unwrap_err();
     assert!(matches!(
         refused,

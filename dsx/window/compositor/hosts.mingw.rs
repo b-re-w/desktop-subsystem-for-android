@@ -376,7 +376,7 @@ impl HostLink {
     ) -> Vec<SurfaceAnswer> {
         let Some(gpu) = gpu else {
             return vec![SurfaceAnswer {
-                task_id: call.task_id,
+                window_id: call.window_id,
                 call_id: call.call_id,
                 error: "the window manager has no GPU to show frames with".into(),
                 ..Default::default()
@@ -387,7 +387,7 @@ impl HostLink {
             .textures
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&call.task_id)
+            .get(&call.window_id)
             .and_then(|list| {
                 list.iter()
                     .find(|(_, id)| *id == call.texture_id)
@@ -395,15 +395,15 @@ impl HostLink {
                     .cloned()
             });
         let mut surfaces = self.surfaces.lock().unwrap_or_else(|e| e.into_inner());
-        let window = match surfaces.entry(call.task_id) {
+        let window = match surfaces.entry(call.window_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                match WindowSurfaces::new(call.task_id, Arc::clone(gpu), logger.clone(), self.model)
+                match WindowSurfaces::new(call.window_id, Arc::clone(gpu), logger.clone(), self.model)
                 {
                     Ok(window) => entry.insert(window),
                     Err(why) => {
                         return vec![SurfaceAnswer {
-                            task_id: call.task_id,
+                            window_id: call.window_id,
                             call_id: call.call_id,
                             error: format!("the window manager has no GPU device now: {why}"),
                             ..Default::default()
@@ -414,7 +414,7 @@ impl HostLink {
         };
         let answers = window.call(call, texture, &|handle| self.place(handle));
         if call.op == crate::compositor::surface_calls::SURFACE_OP_RELEASE_ALL {
-            surfaces.remove(&call.task_id);
+            surfaces.remove(&call.window_id);
         }
         answers
     }
@@ -643,7 +643,7 @@ impl RemoteWindow {
             // Not waited for: the renderer waits for the window host only before it writes
             // the texture again, and its next frame does.
             let sent = link.send(Body::Frame(Frame {
-                task_id: self.task_id,
+                window_id: self.task_id,
                 texture_id: texture.id,
                 sequence,
                 width,
@@ -975,7 +975,7 @@ impl FrameTarget for RemoteWindow {
             .frame_drawn(self.drawing.load(Ordering::Relaxed), (width, height));
         let started = Instant::now();
         let sent = link.send(Body::Frame(Frame {
-            task_id: self.task_id,
+            window_id: self.task_id,
             texture_id: texture.id,
             sequence,
             width,
@@ -1243,14 +1243,14 @@ fn serve_host<A: HostedApp + Send + 'static>(
         attach.process_id,
         looks.model,
     ));
-    let package = attach.package_name.clone();
+    let package = attach.app_id.clone();
     // Held from now, so the exit code read when the connection ends is this program's.
     let process = ProgramProcess::open(attach.process_id);
     let mut exit = None;
     let attached = ManagerEventOf::Attached {
         host: id,
         link: Arc::clone(&link),
-        package: attach.package_name,
+        package: attach.app_id,
         launch: attach.launch,
         shortcut: attach.shortcut_id,
     };
@@ -1293,7 +1293,7 @@ fn serve_host<A: HostedApp + Send + 'static>(
             continue;
         };
         if let Body::FramePresented(presented) = &body {
-            link.presented(presented.task_id, presented.sequence);
+            link.presented(presented.window_id, presented.sequence);
         } else if let Body::SurfaceCall(call) = &body {
             // Carried out on this thread, which reads nothing else meanwhile: the window host
             // waits for the answer, and the renderer waits for that window host.

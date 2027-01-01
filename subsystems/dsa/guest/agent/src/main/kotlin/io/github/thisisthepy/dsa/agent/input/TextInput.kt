@@ -315,7 +315,7 @@ class TextInput(
      * it ends, not each key of it.
      */
     fun handle(composition: ImeComposition) {
-        val taskId = composition.taskId
+        val taskId = composition.windowId
         if (!reach(taskId)) return
         val text = composition.text
         val cursor = composition.cursor.coerceIn(0, text.length)
@@ -367,7 +367,7 @@ class TextInput(
 
     /** Acts on committed text from the host. */
     fun handle(commit: ImeCommit) {
-        val taskId = commit.taskId
+        val taskId = commit.windowId
         if (!reach(taskId)) return
         val text = commit.text
         waiting = null
@@ -383,7 +383,7 @@ class TextInput(
 
     /** Deletes text around the editor's cursor, as the host's input method asks. */
     fun handle(delete: ImeDeleteSurrounding) {
-        val taskId = delete.taskId
+        val taskId = delete.windowId
         if (!reach(taskId)) return
         val before = delete.beforeLength.coerceAtLeast(0)
         val after = delete.afterLength.coerceAtLeast(0)
@@ -395,7 +395,7 @@ class TextInput(
 
     /** Selects text in the editor, as the host's input method asks. */
     fun handle(selection: ImeSetSelection) {
-        val taskId = selection.taskId
+        val taskId = selection.windowId
         if (!reach(taskId)) return
         if (selection.start < 0 || selection.end < 0) return
         if (!editor().setSelection(selection.start, selection.end)) {
@@ -405,7 +405,7 @@ class TextInput(
 
     /** Makes text in the editor the composition again, as the host's input method asks. */
     fun handle(region: ImeSetComposingRegion) {
-        val taskId = region.taskId
+        val taskId = region.windowId
         if (!reach(taskId)) return
         if (region.start < 0 || region.end < region.start) return
         if (!editor().setComposingRegion(region.start, region.end)) {
@@ -443,7 +443,7 @@ class TextInput(
             Envelope.newBuilder()
                 .setImeEditor(
                     ImeEditor.newBuilder()
-                        .setTaskId(taskId)
+                        .setWindowId(taskId)
                         .setKind(state.kind)
                         .setText(state.text)
                         .setTextStart(state.textStart)
@@ -507,7 +507,7 @@ class TextInput(
         lastCursor = taskId to rect
         send(
             Envelope.newBuilder()
-                .setImeCursor(ImeCursor.newBuilder().setTaskId(taskId).setCursor(rect))
+                .setImeCursor(ImeCursor.newBuilder().setWindowId(taskId).setCursor(rect))
                 .build()
                 .toByteArray(),
         )

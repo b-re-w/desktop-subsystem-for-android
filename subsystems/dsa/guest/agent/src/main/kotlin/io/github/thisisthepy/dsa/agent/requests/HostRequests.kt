@@ -395,7 +395,7 @@ class HostRequests(
                 launchShortcut(envelope.system.launchShortcut.packageName, envelope.system.launchShortcut.shortcutId)
             SystemMessage.BodyCase.OPEN_APP_SETTINGS ->
                 settings(envelope.system.openAppSettings.packageName, pageOf(envelope.system.openAppSettings.page))
-            Envelope.BodyCase.CLOSE_GUEST_WINDOW -> close(envelope.closeGuestWindow.taskId)
+            Envelope.BodyCase.CLOSE_GUEST_WINDOW -> close(envelope.closeGuestWindow.windowId)
             SystemMessage.BodyCase.RESIZE_TASK -> envelope.system.resizeTask.let {
                 resize(it.taskId, it.width, it.height, it.live)
             }

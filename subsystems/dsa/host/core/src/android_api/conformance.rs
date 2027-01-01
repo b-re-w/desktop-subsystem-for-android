@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
 use dsa_protocol::host_api::types::{self, envelope, ErrorCode, Role};
 use dsa_protocol::host_api::{client_connect, decode, local_hello, send};
 use dsa_transport::local::LocalListener;
@@ -880,12 +882,12 @@ pub fn wrong_parts_are_refused_before_they_are_sent(make: MakeLocal<'_>) {
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let request = types::Request {
         id: 8,
-        body: Some(types::request::Body::InstallApk(types::InstallApk {
+        body: Some(android_request!(InstallApk(types::InstallApk {
             name: "notes.xapk".into(),
             size: 10,
             native_libraries: Vec::new(),
             parts: vec![part("base.apk", 3, false).to_wire()],
-        })),
+        }))),
     };
     send(&mut *connection, envelope::Body::Request(request)).unwrap();
     let response = match decode(&connection.recv(Some(WAIT)).expect("an answer")) {
@@ -1027,12 +1029,12 @@ pub fn malformed_install_is_refused(make: MakeLocal<'_>) {
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let request = types::Request {
         id: 7,
-        body: Some(types::request::Body::InstallApk(types::InstallApk {
+        body: Some(android_request!(InstallApk(types::InstallApk {
             name: "notes.apk".into(),
             size: 1000,
             native_libraries: Vec::new(),
             parts: Vec::new(),
-        })),
+        }))),
     };
     send(&mut *connection, envelope::Body::Request(request)).unwrap();
     let answer = |connection: &mut dyn dsa_transport::Connection| match decode(
@@ -1050,14 +1052,14 @@ pub fn malformed_install_is_refused(make: MakeLocal<'_>) {
     // Half the APK, then something that is not a piece of it.
     send(
         &mut *connection,
-        envelope::Body::ApkChunk(types::ApkChunk { data: vec![1; 500] }),
+        android_frame!(ApkChunk(types::ApkChunk { data: vec![1; 500] })),
     )
     .unwrap();
     send(
         &mut *connection,
-        envelope::Body::ClipboardText(types::ClipboardText {
+        android_frame!(ClipboardText(types::ClipboardText {
             text: "not an APK".into(),
-        }),
+        })),
     )
     .unwrap();
     let response = answer(&mut *connection);
@@ -1206,6 +1208,23 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
     let mut client = connect(&mut *connector);
     // The message as the service answered before Android's settings moved to Android's side,
     // field by field.
+    let own = types::SystemSettingsPart {
+        links_in_android: true,
+        developer_mode: true,
+        adb_port: 5037,
+        adb_auto_connect: false,
+        adb_auto_connect_state: "off".into(),
+        arm_translation: false,
+        cellular: false,
+        root_elevation: true,
+        adb_shell_root: "ask".into(),
+        root_approval: "admin".into(),
+        root_approver_unrecorded: false,
+        install_policy: "open".into(),
+        install_allowlist: Vec::new(),
+        alternative_stores_allowed: true,
+        google_play_allowed: true,
+    };
     let expected = types::Settings {
         render_gpu: "integrated".into(),
         freeze: true,
@@ -1215,18 +1234,11 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         image_updates_available: false,
         version: "0.0.9".into(),
         log_dir: "C:\\ProgramData\\DSA\\logs".into(),
-        links_in_android: true,
         clipboard: false,
-        android_version: "16.0.0-15581820-7".into(),
+        guest_version: "16.0.0-15581820-7".into(),
         input_trace: true,
         resize_trace: true,
         memory_limit_mb: 6144,
-        developer_mode: true,
-        adb_port: 5037,
-        adb_auto_connect: false,
-        adb_auto_connect_state: "off".into(),
-        arm_translation: false,
-        cellular: false,
         stop_without_asking: true,
         file_sharing: false,
         shared_folders: vec!["Pictures".into()],
@@ -1236,10 +1248,6 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         touch_gestures_off: false,
         touch_gestures_state: String::new(),
         touch_gestures_problem: String::new(),
-        root_elevation: true,
-        adb_shell_root: "ask".into(),
-        root_approval: "admin".into(),
-        root_approver_unrecorded: false,
         image_auto_restart: false,
         start_at_sign_in: false,
         host_certificates: false,
@@ -1251,11 +1259,8 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         graphics_state: String::new(),
         graphics_detail: String::new(),
         app_top_edge_reveal: true,
-        install_policy: "open".into(),
-        install_allowlist: Vec::new(),
         managed: Vec::new(),
-        alternative_stores_allowed: true,
-        google_play_allowed: true,
+        system: dsa_protocol::encode(&own).into(),
     };
     assert_eq!(client.settings_wire().unwrap(), expected);
     // A client that changes a setting every guest has sends Android's back as it read them,

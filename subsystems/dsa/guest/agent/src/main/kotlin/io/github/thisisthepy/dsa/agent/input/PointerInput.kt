@@ -248,14 +248,14 @@ class PointerInput(
 
     /** Acts on one pointer event from the host. */
     fun handle(event: PointerEvent) {
-        val bounds = boundsOf(event.taskId)
+        val bounds = boundsOf(event.windowId)
         if (bounds == null) {
-            if (unknownTasks.add(event.taskId)) {
-                log.warn("dropped pointer input for task ${event.taskId}, which the host was never told about")
+            if (unknownTasks.add(event.windowId)) {
+                log.warn("dropped pointer input for task ${event.windowId}, which the host was never told about")
             }
             return
         }
-        unknownTasks.remove(event.taskId)
+        unknownTasks.remove(event.windowId)
         val x = bounds.left + event.x
         val y = bounds.top + event.y
         if (!x.isFinite() || !y.isFinite()) return
@@ -327,7 +327,7 @@ class PointerInput(
         when (event.action) {
             PointerAction.POINTER_ACTION_DOWN -> {
                 if (!sendKeyMap(pointerId, KeyMapTouchscreen.DOWN, x, y)) return false
-                keyMapContacts[pointerId] = KeyMapContact(event.taskId, x, y)
+                keyMapContacts[pointerId] = KeyMapContact(event.windowId, x, y)
             }
             PointerAction.POINTER_ACTION_MOVE -> {
                 if (contact == null) return false
@@ -367,7 +367,7 @@ class PointerInput(
     }
 
     private fun mouse(event: PointerEvent, x: Float, y: Float) {
-        val taskId = event.taskId
+        val taskId = event.windowId
         val wanted = event.buttons and MOUSE_BUTTONS
         val held = navigationHeld[taskId] ?: 0
         val navigation = when (event.action) {
@@ -447,7 +447,7 @@ class PointerInput(
     }
 
     private fun contact(event: PointerEvent, x: Float, y: Float, source: Int, deviceId: Int, toolType: Int) {
-        val taskId = event.taskId
+        val taskId = event.windowId
         val pressure = event.pressure.coerceIn(0f, 1f)
         val buttons = event.buttons and STYLUS_BUTTONS
         val gesture = touch

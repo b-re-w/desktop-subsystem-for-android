@@ -253,7 +253,7 @@ class WidgetManagerTest {
         assertEquals(3, providers.size)
         assertTrue("no widget carries a preview", providers.all { it.previewPng.isEmpty })
         val icons = parts.flatMap { it.appIconsList }
-        assertEquals(listOf("com.example.clock", "com.appslab.widgets"), icons.map { it.packageName })
+        assertEquals(listOf("com.example.clock", "com.appslab.widgets"), icons.map { it.appId })
         assertEquals(16, icons[0].iconPng.size())
         // Read without drawing any widget's preview, and each icon drawn once.
         assertEquals(1, platform.galleryRead)

@@ -589,7 +589,7 @@ impl AppWindowSettings {
     /// The settings a local API message carries; a start size of 0 by 0 is none.
     pub fn from_wire(guest: &GuestModel, app: &types::AppWindowSettings) -> AppWindowSettings {
         AppWindowSettings {
-            package_name: app.package_name.clone(),
+            package_name: app.app_id.clone(),
             fixed_size: app.fixed_size,
             start_size_dp: (app.start_width_dp > 0 || app.start_height_dp > 0)
                 .then_some((app.start_width_dp, app.start_height_dp)),
@@ -602,7 +602,7 @@ impl AppWindowSettings {
                 != guest
                     .apps
                     .below_title_bar_by_default
-                    .contains(&app.package_name.as_str()))
+                    .contains(&app.app_id.as_str()))
             .then_some(app.below_title_bar),
             keep_focus: app.keep_focus,
             // As for the switch above: a choice only where it differs from the guest's own.
@@ -610,7 +610,7 @@ impl AppWindowSettings {
                 != guest
                     .apps
                     .title_bar_contract_by_default
-                    .contains(&app.package_name.as_str()))
+                    .contains(&app.app_id.as_str()))
             .then_some(app.title_bar_contract),
             top_edge_reveal: top_edge_reveal_from_wire(app.top_edge_reveal),
             in_games_list: app.in_games_list,
@@ -621,7 +621,7 @@ impl AppWindowSettings {
     pub fn to_wire(&self, guest: &GuestModel) -> types::AppWindowSettings {
         let (start_width_dp, start_height_dp) = self.start_size_dp.unwrap_or((0, 0));
         types::AppWindowSettings {
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             fixed_size: self.fixed_size,
             start_width_dp,
             start_height_dp,

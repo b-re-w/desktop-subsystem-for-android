@@ -291,9 +291,9 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
             match body {
                 Body::SurfaceAnswer(answer) => surfaces.answered(answer),
                 Body::Frame(frame) => {
-                    let opening = opening.remove(&frame.task_id);
+                    let opening = opening.remove(&frame.window_id);
                     let show = FrameToShow {
-                        pictures: next_frames.take_ids(frame.task_id),
+                        pictures: next_frames.take_ids(frame.window_id),
                         frame,
                         opening,
                         from: epoch.load(Ordering::SeqCst),
@@ -442,15 +442,15 @@ fn show_frames(
             continue;
         }
         let presenter = if opening {
-            presenters.wait_for(frame.task_id, WINDOW_OPENING)
+            presenters.wait_for(frame.window_id, WINDOW_OPENING)
         } else {
-            presenters.get(frame.task_id)
+            presenters.get(frame.window_id)
         };
         if let Some(presenter) = presenter {
             if !pictures.is_empty() {
                 super::screenshot::capture_next(
                     &presenter,
-                    frame.task_id,
+                    frame.window_id,
                     pictures,
                     (frame.texture_id, (frame.width, frame.height)),
                     Arc::clone(&report),
@@ -472,7 +472,7 @@ fn show_frames(
             if input_trace_on() {
                 input_trace(
                     "app.present",
-                    frame.task_id,
+                    frame.window_id,
                     &format!(
                         "sequence={} took={}",
                         frame.sequence,
@@ -486,7 +486,7 @@ fn show_frames(
         }
         // Answered even when nothing was shown, so the renderer never waits on it.
         let presented = encode_body(Body::FramePresented(FramePresented {
-            task_id: frame.task_id,
+            window_id: frame.window_id,
             sequence: frame.sequence,
         }));
         let sent = sender

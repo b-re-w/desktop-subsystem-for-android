@@ -8,10 +8,10 @@ public interface AccessibilityActionOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 
   /**
    * <pre>
@@ -115,7 +115,7 @@ public interface AccessibilityActionOrBuilder extends
 
   /**
    * <pre>
-   * Set (never 0) for a node of a watched desktop widget, whose `task_id` is 0.
+   * Set (never 0) for a node of a watched desktop widget, whose `window_id` is 0.
    * </pre>
    *
    * <code>int32 widget_id = 12;</code>

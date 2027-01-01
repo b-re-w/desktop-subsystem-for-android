@@ -51,14 +51,14 @@ fn frame(body: Body) -> Vec<u8> {
 
 fn task_updated(task_id: i32) -> Vec<u8> {
     frame(Body::GuestWindowUpdated(GuestWindowUpdated {
-        task_id,
+        window_id: task_id,
         bounds: Some(Rect {
             left: 0,
             top: 0,
             right: 640,
             bottom: 480,
         }),
-        package_name: "org.example.notes".into(),
+        app_id: "org.example.notes".into(),
         label: "Notes".into(),
         focused: true,
         ..GuestWindowUpdated::default()
@@ -88,7 +88,7 @@ fn fr3_frames_from_the_host_reach_every_listener() {
     router.subscribe(AGENT, agent.clone());
     router.subscribe(COMPOSER, composer.clone());
 
-    let close = frame(Body::CloseGuestWindow(CloseGuestWindow { task_id: 7 }));
+    let close = frame(Body::CloseGuestWindow(CloseGuestWindow { window_id: 7 }));
     let launch = frame(android!(LaunchApp(LaunchApp {
         package_name: "org.example.notes".into(),
         new_window: false,
@@ -238,7 +238,7 @@ fn fr3_task_bounds_go_to_the_host_and_to_the_other_processes() {
     router.subscribe(COMPOSER, composer.clone());
 
     let updated = task_updated(7);
-    let removed = frame(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 7 }));
+    let removed = frame(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: 7 }));
     router.from_guest(AGENT, updated.clone()).unwrap();
     router.from_guest(AGENT, removed.clone()).unwrap();
 
@@ -260,7 +260,7 @@ fn fr3_other_guest_messages_go_to_the_host_alone() {
     router.subscribe(COMPOSER, composer.clone());
 
     let frames = frame(Body::GuestWindowFrames(GuestWindowFrames {
-        task_id: 7,
+        window_id: 7,
         display_id: 3,
     }));
     router.from_guest(COMPOSER, frames.clone()).unwrap();
@@ -279,7 +279,7 @@ fn fr3_a_dead_listener_is_dropped() {
     router.subscribe(COMPOSER, composer.clone());
 
     agent.die();
-    let close = frame(Body::CloseGuestWindow(CloseGuestWindow { task_id: 7 }));
+    let close = frame(Body::CloseGuestWindow(CloseGuestWindow { window_id: 7 }));
     router.from_host(&close);
 
     assert_eq!(router.listener_count(), 1);
@@ -295,7 +295,7 @@ fn fr3_a_listener_whose_process_died_is_removed() {
     assert!(router.remove(id));
     assert!(!router.remove(id), "already gone");
     router.from_host(&frame(Body::CloseGuestWindow(CloseGuestWindow {
-        task_id: 7,
+        window_id: 7,
     })));
     assert!(agent.frames().is_empty());
     assert_eq!(router.listener_count(), 0);
@@ -312,7 +312,7 @@ fn fr3_a_listener_that_missed_a_frame_keeps_its_subscription() {
     let (router, _host) = router();
     router.subscribe(AGENT, Arc::new(Busy));
     router.from_host(&frame(Body::CloseGuestWindow(CloseGuestWindow {
-        task_id: 7,
+        window_id: 7,
     })));
     assert_eq!(router.listener_count(), 1);
 }
@@ -385,7 +385,7 @@ fn fr3_a_late_listener_learns_the_tasks_already_there() {
     router
         .from_guest(
             AGENT,
-            frame(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 8 })),
+            frame(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: 8 })),
         )
         .unwrap();
     let newer = task_updated(7);
@@ -405,7 +405,7 @@ fn fr3_a_host_that_connects_again_learns_the_live_tasks() {
     let (router, host) = router();
     let updated = task_updated(7);
     let frames = frame(Body::GuestWindowFrames(GuestWindowFrames {
-        task_id: 7,
+        window_id: 7,
         display_id: 3,
     }));
     router.from_guest(AGENT, updated.clone()).unwrap();
@@ -414,7 +414,7 @@ fn fr3_a_host_that_connects_again_learns_the_live_tasks() {
     router
         .from_guest(
             AGENT,
-            frame(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 9 })),
+            frame(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: 9 })),
         )
         .unwrap();
     let sent_before: Vec<_> = host.try_iter().collect();
@@ -516,7 +516,7 @@ fn router_across_a_framework_restart() -> (
 }
 
 fn task_removed(task_id: i32) -> Vec<u8> {
-    frame(Body::GuestWindowRemoved(GuestWindowRemoved { task_id }))
+    frame(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: task_id }))
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn fr3_the_tasks_of_an_agent_that_is_gone_end_for_the_hwcomposer_and_the_host() 
         .from_guest(
             COMPOSER,
             frame(Body::GuestWindowFrames(GuestWindowFrames {
-                task_id: 4,
+                window_id: 4,
                 display_id: 1,
             })),
         )
@@ -673,7 +673,7 @@ fn fr3_a_host_that_connects_again_learns_the_apps_before_their_tasks() {
     router
         .from_guest(
             AGENT,
-            frame(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 7 })),
+            frame(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: 7 })),
         )
         .unwrap();
     host.try_iter().count();
@@ -853,7 +853,7 @@ fn fr2_the_host_hears_when_the_agent_dies() {
     host.try_iter().count();
     agent.die();
     router.from_host(&frame(Body::CloseGuestWindow(CloseGuestWindow {
-        task_id: 1,
+        window_id: 1,
     })));
     assert_eq!(reports(&host), vec![(false, false)]);
 }

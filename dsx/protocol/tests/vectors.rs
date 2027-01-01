@@ -100,14 +100,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "guest_window_updated",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 42,
+                window_id: 42,
                 bounds: Some(Rect {
                     left: 100,
                     top: 80,
                     right: 1180,
                     bottom: 800,
                 }),
-                package_name: "com.example.notes".into(),
+                app_id: "com.example.notes".into(),
                 label: "메모 (Notes)".into(),
                 focused: true,
                 ..GuestWindowUpdated::default()
@@ -116,14 +116,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "task_updated_density",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 42,
+                window_id: 42,
                 bounds: Some(Rect {
                     left: 0,
                     top: 0,
                     right: 1096,
                     bottom: 1948,
                 }),
-                package_name: "com.example.notes".into(),
+                app_id: "com.example.notes".into(),
                 density_dpi: 320,
                 max_width: 3840,
                 max_height: 2160,
@@ -133,7 +133,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "task_updated_forced_density",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 42,
+                window_id: 42,
                 forced_density_available: true,
                 ..GuestWindowUpdated::default()
             })),
@@ -141,7 +141,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "task_updated_overlay_density",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 0x4000_0001,
+                window_id: 0x4000_0001,
                 overlay: Some(dsx_protocol::control::OverlayWindow {
                     window_type: 2038,
                     density_dpi: 262,
@@ -153,7 +153,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "task_updated_negative_origin",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 7,
+                window_id: 7,
                 bounds: Some(Rect {
                     left: -40,
                     top: -10,
@@ -166,14 +166,14 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "task_updated_overlay",
             wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
-                task_id: 0x4000_0001,
+                window_id: 0x4000_0001,
                 bounds: Some(Rect {
                     left: 158,
                     top: 82,
                     right: 666,
                     bottom: 220,
                 }),
-                package_name: "skplanet.musicmate".into(),
+                app_id: "skplanet.musicmate".into(),
                 label: "FLO".into(),
                 density_dpi: 262,
                 max_width: 3840,
@@ -183,7 +183,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     focusable: false,
                     touchable: true,
                     density_dpi: 0,
-                    owner_task_id: 0,
+                    owner_window_id: 0,
                     system_dialog: false,
                 }),
                 ..GuestWindowUpdated::default()
@@ -191,7 +191,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         ),
         (
             "guest_window_removed",
-            wrap(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 42 })),
+            wrap(Body::GuestWindowRemoved(GuestWindowRemoved { window_id: 42 })),
         ),
         (
             "video_capabilities",
@@ -313,18 +313,18 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "guest_window_frames",
             wrap(Body::GuestWindowFrames(GuestWindowFrames {
-                task_id: 42,
+                window_id: 42,
                 display_id: 3,
             })),
         ),
         (
             "close_guest_window",
-            wrap(Body::CloseGuestWindow(CloseGuestWindow { task_id: 42 })),
+            wrap(Body::CloseGuestWindow(CloseGuestWindow { window_id: 42 })),
         ),
         (
             "request_guest_window_frame",
             wrap(Body::RequestGuestWindowFrame(RequestGuestWindowFrame {
-                task_id: 42,
+                window_id: 42,
             })),
         ),
         (
@@ -337,7 +337,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_event_mouse_secondary_down",
             wrap(Body::PointerEvent(PointerEvent {
-                task_id: 42,
+                window_id: 42,
                 action: PointerAction::Down as i32,
                 tool: PointerTool::Mouse as i32,
                 pointer_id: 0,
@@ -351,7 +351,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_event_touch_move",
             wrap(Body::PointerEvent(PointerEvent {
-                task_id: 7,
+                window_id: 7,
                 action: PointerAction::Move as i32,
                 tool: PointerTool::Touch as i32,
                 pointer_id: 3,
@@ -364,7 +364,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_event_scroll",
             wrap(Body::PointerEvent(PointerEvent {
-                task_id: 42,
+                window_id: 42,
                 action: PointerAction::Scroll as i32,
                 tool: PointerTool::Mouse as i32,
                 x: 300.0,
@@ -377,21 +377,21 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_capture",
             wrap(Body::PointerCapture(PointerCapture {
-                task_id: 42,
+                window_id: 42,
                 captured: true,
             })),
         ),
         (
             "pointer_capture_released",
             wrap(Body::PointerCapture(PointerCapture {
-                task_id: 42,
+                window_id: 42,
                 captured: false,
             })),
         ),
         (
             "captured_pointer",
             wrap(Body::CapturedPointer(CapturedPointer {
-                task_id: 42,
+                window_id: 42,
                 dx: 1.5,
                 dy: -2.0,
                 buttons: 1,
@@ -402,7 +402,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_event_pen_hover",
             wrap(Body::PointerEvent(PointerEvent {
-                task_id: 42,
+                window_id: 42,
                 action: PointerAction::HoverMove as i32,
                 tool: PointerTool::Pen as i32,
                 pointer_id: 1,
@@ -415,7 +415,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "pointer_event_pen_tilt",
             wrap(Body::PointerEvent(PointerEvent {
-                task_id: 42,
+                window_id: 42,
                 action: PointerAction::Down as i32,
                 tool: PointerTool::Pen as i32,
                 pointer_id: 1,
@@ -430,7 +430,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "key_event_ctrl_a_down",
             wrap(Body::KeyEvent(KeyEvent {
-                task_id: 42,
+                window_id: 42,
                 action: KeyAction::Down as i32,
                 key_code: 29,
                 meta_state: 0x3000,
@@ -441,7 +441,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "key_event_backspace_repeat",
             wrap(Body::KeyEvent(KeyEvent {
-                task_id: 42,
+                window_id: 42,
                 action: KeyAction::Down as i32,
                 key_code: 67,
                 repeat_count: 3,
@@ -452,7 +452,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "key_event_canceled_up",
             wrap(Body::KeyEvent(KeyEvent {
-                task_id: 7,
+                window_id: 7,
                 action: KeyAction::Up as i32,
                 key_code: 66,
                 meta_state: 0x10_0000,
@@ -464,7 +464,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_composition_korean",
             wrap(Body::ImeComposition(ImeComposition {
-                task_id: 42,
+                window_id: 42,
                 text: "\u{d55c}".into(),
                 cursor: 1,
             })),
@@ -472,21 +472,21 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_composition_removed",
             wrap(Body::ImeComposition(ImeComposition {
-                task_id: 7,
+                window_id: 7,
                 ..ImeComposition::default()
             })),
         ),
         (
             "ime_commit_korean",
             wrap(Body::ImeCommit(ImeCommit {
-                task_id: 42,
+                window_id: 42,
                 text: "\u{d55c}\u{ae00}".into(),
             })),
         ),
         (
             "ime_cursor",
             wrap(Body::ImeCursor(ImeCursor {
-                task_id: 42,
+                window_id: 42,
                 cursor: Some(Rect {
                     left: 100,
                     top: 200,
@@ -498,7 +498,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_editor_email",
             wrap(Body::ImeEditor(ImeEditor {
-                task_id: 42,
+                window_id: 42,
                 kind: ImeInputKind::Email as i32,
                 text: "\u{d55c}a".into(),
                 text_start: 10,
@@ -511,7 +511,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_editor_none",
             wrap(Body::ImeEditor(ImeEditor {
-                task_id: 7,
+                window_id: 7,
                 kind: ImeInputKind::None as i32,
                 ..ImeEditor::default()
             })),
@@ -519,7 +519,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_set_selection",
             wrap(Body::ImeSetSelection(ImeSetSelection {
-                task_id: 42,
+                window_id: 42,
                 start: 3,
                 end: 7,
             })),
@@ -527,7 +527,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "ime_set_composing_region",
             wrap(Body::ImeSetComposingRegion(ImeSetComposingRegion {
-                task_id: 42,
+                window_id: 42,
                 start: 0,
                 end: 1,
             })),
@@ -916,7 +916,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_watch_on",
             wrap(Body::AccessibilityWatch(AccessibilityWatch {
-                task_id: 42,
+                window_id: 42,
                 on: true,
                 widget_id: 0,
             })),
@@ -924,7 +924,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_watch_off",
             wrap(Body::AccessibilityWatch(AccessibilityWatch {
-                task_id: 42,
+                window_id: 42,
                 on: false,
                 widget_id: 0,
             })),
@@ -932,7 +932,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_tree_full",
             wrap(Body::AccessibilityTree(AccessibilityTree {
-                task_id: 42,
+                window_id: 42,
                 epoch: 1,
                 full: true,
                 root_ids: vec![1],
@@ -1002,7 +1002,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_tree_delta",
             wrap(Body::AccessibilityTree(AccessibilityTree {
-                task_id: 42,
+                window_id: 42,
                 epoch: 1,
                 full: false,
                 root_ids: vec![1],
@@ -1052,7 +1052,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_tree_text",
             wrap(Body::AccessibilityTree(AccessibilityTree {
-                task_id: 42,
+                window_id: 42,
                 epoch: 1,
                 root_ids: vec![1],
                 nodes: vec![AccessibilityNode {
@@ -1074,7 +1074,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_announcement",
             wrap(Body::AccessibilityAnnouncement(AccessibilityAnnouncement {
-                task_id: 42,
+                window_id: 42,
                 text: "Saved".into(),
                 assertive: false,
                 toast: true,
@@ -1083,7 +1083,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_set_selection",
             wrap(Body::AccessibilityAction(AccessibilityAction {
-                task_id: 42,
+                window_id: 42,
                 epoch: 1,
                 node_id: 2,
                 action: NodeAction::SetSelection as i32,
@@ -1096,7 +1096,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_action",
             wrap(Body::AccessibilityAction(AccessibilityAction {
-                task_id: 42,
+                window_id: 42,
                 epoch: 1,
                 node_id: 2,
                 action: NodeAction::SetText as i32,
@@ -1108,7 +1108,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "accessibility_action_result",
             wrap(Body::AccessibilityActionResult(AccessibilityActionResult {
-                task_id: 42,
+                window_id: 42,
                 request_id: 7,
                 done: false,
                 error: "the node is gone".into(),
@@ -1141,7 +1141,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             "print_job",
             wrap(Body::PrintJob(PrintJob {
                 job_id: 5,
-                package_name: "com.example.docs".into(),
+                app_id: "com.example.docs".into(),
                 app_label: "Docs".into(),
                 document_name: "Report".into(),
             })),

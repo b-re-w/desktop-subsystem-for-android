@@ -1090,7 +1090,7 @@ impl KeyMap {
                 .collect::<Vec<_>>()
         };
         KeyMap {
-            package_name: map.package_name.clone(),
+            package_name: map.app_id.clone(),
             on: map.on,
             controls: controls(&map.controls),
             profile: map.profile.clone(),
@@ -1108,7 +1108,7 @@ impl KeyMap {
 
     pub fn to_wire(&self) -> types::KeyMap {
         types::KeyMap {
-            package_name: self.package_name.clone(),
+            app_id: self.package_name.clone(),
             on: self.on,
             controls: self.controls.iter().map(KeyControl::to_wire).collect(),
             profile: self.profile.clone(),

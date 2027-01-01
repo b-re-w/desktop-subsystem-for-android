@@ -63,14 +63,14 @@ pub fn task_to_wire(task: Task) -> types::Task {
         FullScreenRequest::BarsHidden => types::FullScreenRequest::BarsHidden,
     } as i32;
     types::Task {
-        task_id: task.task_id,
+        window_id: task.task_id,
         bounds: Some(types::Rect {
             left: task.bounds.left,
             top: task.bounds.top,
             right: task.bounds.right,
             bottom: task.bounds.bottom,
         }),
-        package_name: task.package_name,
+        app_id: task.package_name,
         label: task.label,
         focused: task.focused,
         density_dpi: task.density_dpi,
@@ -112,7 +112,7 @@ pub fn task_to_wire(task: Task) -> types::Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
-            owner_task_id: overlay.owner_task_id,
+            owner_window_id: overlay.owner_task_id,
             system_dialog: overlay.system_dialog,
         }),
         below_title_bar: task.below_title_bar,
@@ -140,14 +140,14 @@ pub fn task_from_wire(task: types::Task) -> Task {
         types::FullScreenRequest::None => FullScreenRequest::None,
     };
     Task {
-        task_id: task.task_id,
+        task_id: task.window_id,
         bounds: Bounds {
             left: bounds.left,
             top: bounds.top,
             right: bounds.right,
             bottom: bounds.bottom,
         },
-        package_name: task.package_name,
+        package_name: task.app_id,
         label: task.label,
         focused: task.focused,
         density_dpi: task.density_dpi,
@@ -180,7 +180,7 @@ pub fn task_from_wire(task: types::Task) -> Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
-            owner_task_id: overlay.owner_task_id,
+            owner_task_id: overlay.owner_window_id,
             system_dialog: overlay.system_dialog,
         }),
         below_title_bar: task.below_title_bar,
@@ -193,7 +193,7 @@ pub fn task_from_wire(task: types::Task) -> Task {
 pub fn pin_request_to_wire(request: PinShortcutRequest) -> types::PinShortcutRequest {
     types::PinShortcutRequest {
         request_id: request.request_id,
-        package_name: request.package_name,
+        app_id: request.package_name,
         app_label: request.app_label,
         shortcut: Some(shortcut_to_wire(request.shortcut)),
     }
@@ -202,7 +202,7 @@ pub fn pin_request_to_wire(request: PinShortcutRequest) -> types::PinShortcutReq
 pub fn pin_request_from_wire(request: types::PinShortcutRequest) -> Option<PinShortcutRequest> {
     Some(PinShortcutRequest {
         request_id: request.request_id,
-        package_name: request.package_name,
+        package_name: request.app_id,
         app_label: request.app_label,
         shortcut: shortcut_from_wire(request.shortcut?),
     })
@@ -213,19 +213,19 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
     let body = match event {
         GuestTaskEvent::Updated(task) => Event::Updated(task_to_wire(task)),
         GuestTaskEvent::Removed { task_id } => {
-            Event::Removed(types::GuestWindowRemoved { task_id })
+            Event::Removed(types::GuestWindowRemoved { window_id: task_id })
         }
         GuestTaskEvent::Frames {
             task_id,
             display_id,
         } => Event::Frames(types::GuestWindowFrames {
-            task_id,
+            window_id: task_id,
             display_id,
         }),
         GuestTaskEvent::App(app) => Event::App(app.to_wire()),
         GuestTaskEvent::Installed(apps) => Event::Installed(installed_to_wire(Some(apps))),
         GuestTaskEvent::ImeCursor { task_id, cursor } => Event::ImeCursor(types::ImeCursor {
-            task_id,
+            window_id: task_id,
             cursor: Some(types::Rect {
                 left: cursor.left,
                 top: cursor.top,
@@ -236,23 +236,23 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
         GuestTaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
         GuestTaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
         GuestTaskEvent::PointerCapture { task_id, captured } => {
-            Event::PointerCapture(types::PointerCapture { task_id, captured })
+            Event::PointerCapture(types::PointerCapture { window_id: task_id, captured })
         }
         GuestTaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
-            task_id: keys.task_id,
+            window_id: keys.task_id,
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
         }),
         GuestTaskEvent::Launched { package_name } => {
-            Event::AppLaunched(types::AppLaunched { package_name })
+            Event::AppLaunched(types::AppLaunched { app_id: package_name })
         }
         GuestTaskEvent::CaptureFrame {
             task_id,
             capture_id,
             ask,
         } => Event::CaptureFrame(types::CaptureFrame {
-            task_id,
+            window_id: task_id,
             capture_id,
             scale_only: ask == CaptureAsk::Scale,
             ended: ask == CaptureAsk::Ended,
@@ -266,10 +266,10 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
     Some(match event.body? {
         Event::Updated(task) => GuestTaskEvent::Updated(task_from_wire(task)),
         Event::Removed(removed) => GuestTaskEvent::Removed {
-            task_id: removed.task_id,
+            task_id: removed.window_id,
         },
         Event::Frames(frames) => GuestTaskEvent::Frames {
-            task_id: frames.task_id,
+            task_id: frames.window_id,
             display_id: frames.display_id,
         },
         Event::App(app) => GuestTaskEvent::App(A::from_wire(app)),
@@ -277,7 +277,7 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
         Event::ImeCursor(cursor) => {
             let rect = cursor.cursor.unwrap_or_default();
             GuestTaskEvent::ImeCursor {
-                task_id: cursor.task_id,
+                task_id: cursor.window_id,
                 cursor: ImeCursor {
                     left: rect.left,
                     top: rect.top,
@@ -293,20 +293,20 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
         }
         Event::PinShortcut(request) => GuestTaskEvent::PinShortcut(pin_request_from_wire(request)?),
         Event::PointerCapture(capture) => GuestTaskEvent::PointerCapture {
-            task_id: capture.task_id,
+            task_id: capture.window_id,
             captured: capture.captured,
         },
         Event::WindowKeys(keys) => GuestTaskEvent::WindowKeys(WindowKeys {
-            task_id: keys.task_id,
+            task_id: keys.window_id,
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
         }),
         Event::AppLaunched(launched) => GuestTaskEvent::Launched {
-            package_name: launched.package_name,
+            package_name: launched.app_id,
         },
         Event::CaptureFrame(capture) => GuestTaskEvent::CaptureFrame {
-            task_id: capture.task_id,
+            task_id: capture.window_id,
             capture_id: capture.capture_id,
             ask: match (capture.ended, capture.scale_only) {
                 (true, _) => CaptureAsk::Ended,
@@ -328,7 +328,7 @@ pub fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
                 task_id,
                 display_id,
             } => tasks.frames.push(types::GuestWindowFrames {
-                task_id,
+                window_id: task_id,
                 display_id,
             }),
             GuestTaskEvent::App(app) => tasks.apps.push(app.to_wire()),

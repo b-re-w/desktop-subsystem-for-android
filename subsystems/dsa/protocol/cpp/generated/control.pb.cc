@@ -109,11 +109,11 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR GuestWindowUpdated::GuestWindowUpdated(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.caption_interactive_)*/{}
-  , /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.bounds_)*/nullptr
   , /*decltype(_impl_.overlay_)*/nullptr
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.density_dpi_)*/0u
   , /*decltype(_impl_.max_width_)*/0u
   , /*decltype(_impl_.max_height_)*/0u
@@ -152,7 +152,7 @@ PROTOBUF_CONSTEXPR OverlayWindow::OverlayWindow(
   , /*decltype(_impl_.touchable_)*/false
   , /*decltype(_impl_.system_dialog_)*/false
   , /*decltype(_impl_.density_dpi_)*/0u
-  , /*decltype(_impl_.owner_task_id_)*/0
+  , /*decltype(_impl_.owner_window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct OverlayWindowDefaultTypeInternal {
   PROTOBUF_CONSTEXPR OverlayWindowDefaultTypeInternal()
@@ -165,7 +165,7 @@ struct OverlayWindowDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 OverlayWindowDefaultTypeInternal _OverlayWindow_default_instance_;
 PROTOBUF_CONSTEXPR GuestWindowRemoved::GuestWindowRemoved(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct GuestWindowRemovedDefaultTypeInternal {
   PROTOBUF_CONSTEXPR GuestWindowRemovedDefaultTypeInternal()
@@ -178,7 +178,7 @@ struct GuestWindowRemovedDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 GuestWindowRemovedDefaultTypeInternal _GuestWindowRemoved_default_instance_;
 PROTOBUF_CONSTEXPR GuestWindowFrames::GuestWindowFrames(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.display_id_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct GuestWindowFramesDefaultTypeInternal {
@@ -192,7 +192,7 @@ struct GuestWindowFramesDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 GuestWindowFramesDefaultTypeInternal _GuestWindowFrames_default_instance_;
 PROTOBUF_CONSTEXPR RequestGuestWindowFrame::RequestGuestWindowFrame(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct RequestGuestWindowFrameDefaultTypeInternal {
   PROTOBUF_CONSTEXPR RequestGuestWindowFrameDefaultTypeInternal()
@@ -205,7 +205,7 @@ struct RequestGuestWindowFrameDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 RequestGuestWindowFrameDefaultTypeInternal _RequestGuestWindowFrame_default_instance_;
 PROTOBUF_CONSTEXPR CloseGuestWindow::CloseGuestWindow(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct CloseGuestWindowDefaultTypeInternal {
   PROTOBUF_CONSTEXPR CloseGuestWindowDefaultTypeInternal()
@@ -218,7 +218,7 @@ struct CloseGuestWindowDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 CloseGuestWindowDefaultTypeInternal _CloseGuestWindow_default_instance_;
 PROTOBUF_CONSTEXPR PointerEvent::PointerEvent(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.action_)*/0
   , /*decltype(_impl_.tool_)*/0
   , /*decltype(_impl_.pointer_id_)*/0u
@@ -242,7 +242,7 @@ struct PointerEventDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PointerEventDefaultTypeInternal _PointerEvent_default_instance_;
 PROTOBUF_CONSTEXPR KeyEvent::KeyEvent(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.action_)*/0
   , /*decltype(_impl_.key_code_)*/0u
   , /*decltype(_impl_.repeat_count_)*/0u
@@ -262,7 +262,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR ImeComposition::ImeComposition(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.cursor_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct ImeCompositionDefaultTypeInternal {
@@ -277,7 +277,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR ImeCommit::ImeCommit(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct ImeCommitDefaultTypeInternal {
   PROTOBUF_CONSTEXPR ImeCommitDefaultTypeInternal()
@@ -290,7 +290,7 @@ struct ImeCommitDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ImeCommitDefaultTypeInternal _ImeCommit_default_instance_;
 PROTOBUF_CONSTEXPR ImeDeleteSurrounding::ImeDeleteSurrounding(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.before_length_)*/0u
   , /*decltype(_impl_.after_length_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -306,7 +306,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR ImeCursor::ImeCursor(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.cursor_)*/nullptr
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct ImeCursorDefaultTypeInternal {
   PROTOBUF_CONSTEXPR ImeCursorDefaultTypeInternal()
@@ -320,7 +320,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR ImeEditor::ImeEditor(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.kind_)*/0
   , /*decltype(_impl_.text_start_)*/0u
   , /*decltype(_impl_.selection_start_)*/0u
@@ -339,7 +339,7 @@ struct ImeEditorDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ImeEditorDefaultTypeInternal _ImeEditor_default_instance_;
 PROTOBUF_CONSTEXPR ImeSetSelection::ImeSetSelection(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.start_)*/0u
   , /*decltype(_impl_.end_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -354,7 +354,7 @@ struct ImeSetSelectionDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ImeSetSelectionDefaultTypeInternal _ImeSetSelection_default_instance_;
 PROTOBUF_CONSTEXPR ImeSetComposingRegion::ImeSetComposingRegion(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.start_)*/0u
   , /*decltype(_impl_.end_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -369,7 +369,7 @@ struct ImeSetComposingRegionDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ImeSetComposingRegionDefaultTypeInternal _ImeSetComposingRegion_default_instance_;
 PROTOBUF_CONSTEXPR PointerCapture::PointerCapture(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.captured_)*/false
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct PointerCaptureDefaultTypeInternal {
@@ -383,7 +383,7 @@ struct PointerCaptureDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PointerCaptureDefaultTypeInternal _PointerCapture_default_instance_;
 PROTOBUF_CONSTEXPR CapturedPointer::CapturedPointer(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.dx_)*/0
   , /*decltype(_impl_.dy_)*/0
   , /*decltype(_impl_.buttons_)*/0u
@@ -1469,7 +1469,7 @@ struct CellularSentDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 CellularSentDefaultTypeInternal _CellularSent_default_instance_;
 PROTOBUF_CONSTEXPR WidgetAppIcon::WidgetAppIcon(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+    /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.icon_png_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct WidgetAppIconDefaultTypeInternal {
@@ -1499,7 +1499,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR WidgetProvider::WidgetProvider(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.provider_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.preview_png_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.app_label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
@@ -1575,7 +1575,7 @@ struct WidgetPointerDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 WidgetPointerDefaultTypeInternal _WidgetPointer_default_instance_;
 PROTOBUF_CONSTEXPR AccessibilityWatch::AccessibilityWatch(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.task_id_)*/0
+    /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.on_)*/false
   , /*decltype(_impl_.widget_id_)*/0
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -1703,7 +1703,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR AccessibilityAnnouncement::AccessibilityAnnouncement(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.assertive_)*/false
   , /*decltype(_impl_.toast_)*/false
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -1723,7 +1723,7 @@ PROTOBUF_CONSTEXPR AccessibilityTree::AccessibilityTree(
   , /*decltype(_impl_.nodes_)*/{}
   , /*decltype(_impl_.removed_ids_)*/{}
   , /*decltype(_impl_._removed_ids_cached_byte_size_)*/{0}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.epoch_)*/0u
   , /*decltype(_impl_.full_)*/false
   , /*decltype(_impl_.focused_id_)*/0u
@@ -1742,7 +1742,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR AccessibilityAction::AccessibilityAction(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.text_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.epoch_)*/0u
   , /*decltype(_impl_.node_id_)*/0u
   , /*decltype(_impl_.action_)*/0
@@ -1766,7 +1766,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR AccessibilityActionResult::AccessibilityActionResult(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.error_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.task_id_)*/0
+  , /*decltype(_impl_.window_id_)*/0
   , /*decltype(_impl_.request_id_)*/0u
   , /*decltype(_impl_.done_)*/false
   , /*decltype(_impl_.widget_id_)*/0
@@ -1898,7 +1898,7 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORIT
 PROTOBUF_CONSTEXPR AppAudioStream::AppAudioStream(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.stream_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.app_label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.volume_)*/0
   , /*decltype(_impl_.muted_)*/false
@@ -1927,7 +1927,7 @@ struct AppAudioDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AppAudioDefaultTypeInternal _AppAudio_default_instance_;
 PROTOBUF_CONSTEXPR SetAppVolume::SetAppVolume(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+    /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.volume_)*/0
   , /*decltype(_impl_.muted_)*/false
   , /*decltype(_impl_._cached_size_)*/{}} {}
@@ -1956,7 +1956,7 @@ struct PrintPageRangeDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PrintPageRangeDefaultTypeInternal _PrintPageRange_default_instance_;
 PROTOBUF_CONSTEXPR PrintJob::PrintJob(
     ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+    /*decltype(_impl_.app_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.app_label_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.document_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.job_id_)*/0u
@@ -5936,11 +5936,11 @@ GuestWindowUpdated::GuestWindowUpdated(const GuestWindowUpdated& from)
   GuestWindowUpdated* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.caption_interactive_){from._impl_.caption_interactive_}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.label_){}
     , decltype(_impl_.bounds_){nullptr}
     , decltype(_impl_.overlay_){nullptr}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.density_dpi_){}
     , decltype(_impl_.max_width_){}
     , decltype(_impl_.max_height_){}
@@ -5965,12 +5965,12 @@ GuestWindowUpdated::GuestWindowUpdated(const GuestWindowUpdated& from)
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   _impl_.label_.InitDefault();
@@ -5987,9 +5987,9 @@ GuestWindowUpdated::GuestWindowUpdated(const GuestWindowUpdated& from)
   if (from._internal_has_overlay()) {
     _this->_impl_.overlay_ = new ::dsx::control::v1::OverlayWindow(*from._impl_.overlay_);
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.uid_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.uid_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.uid_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.GuestWindowUpdated)
 }
 
@@ -5999,11 +5999,11 @@ inline void GuestWindowUpdated::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.caption_interactive_){arena}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.label_){}
     , decltype(_impl_.bounds_){nullptr}
     , decltype(_impl_.overlay_){nullptr}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.density_dpi_){0u}
     , decltype(_impl_.max_width_){0u}
     , decltype(_impl_.max_height_){0u}
@@ -6027,9 +6027,9 @@ inline void GuestWindowUpdated::SharedCtor(
     , decltype(_impl_.uid_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   _impl_.label_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -6049,7 +6049,7 @@ GuestWindowUpdated::~GuestWindowUpdated() {
 inline void GuestWindowUpdated::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
   _impl_.caption_interactive_.~RepeatedPtrField();
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
   _impl_.label_.Destroy();
   if (this != internal_default_instance()) delete _impl_.bounds_;
   if (this != internal_default_instance()) delete _impl_.overlay_;
@@ -6066,7 +6066,7 @@ void GuestWindowUpdated::Clear() {
   (void) cached_has_bits;
 
   _impl_.caption_interactive_.Clear();
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   _impl_.label_.ClearToEmpty();
   if (GetArenaForAllocation() == nullptr && _impl_.bounds_ != nullptr) {
     delete _impl_.bounds_;
@@ -6076,9 +6076,9 @@ void GuestWindowUpdated::Clear() {
     delete _impl_.overlay_;
   }
   _impl_.overlay_ = nullptr;
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.uid_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.uid_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.uid_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -6088,10 +6088,10 @@ const char* GuestWindowUpdated::_InternalParse(const char* ptr, ::_pbi::ParseCon
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -6104,10 +6104,10 @@ const char* GuestWindowUpdated::_InternalParse(const char* ptr, ::_pbi::ParseCon
         } else
           goto handle_unusual;
         continue;
-      // string package_name = 3;
+      // string app_id = 3;
       case 3:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -6345,10 +6345,10 @@ uint8_t* GuestWindowUpdated::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // .dsx.control.v1.Rect bounds = 2;
@@ -6358,14 +6358,14 @@ uint8_t* GuestWindowUpdated::_InternalSerialize(
         _Internal::bounds(this).GetCachedSize(), target, stream);
   }
 
-  // string package_name = 3;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 3;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.GuestWindowUpdated.package_name");
+      "dsx.control.v1.GuestWindowUpdated.app_id");
     target = stream->WriteStringMaybeAliased(
-        3, this->_internal_package_name(), target);
+        3, this->_internal_app_id(), target);
   }
 
   // string label = 4;
@@ -6545,11 +6545,11 @@ size_t GuestWindowUpdated::ByteSizeLong() const {
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(msg);
   }
 
-  // string package_name = 3;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 3;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // string label = 4;
@@ -6573,9 +6573,9 @@ size_t GuestWindowUpdated::ByteSizeLong() const {
         *_impl_.overlay_);
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 density_dpi = 6;
@@ -6710,8 +6710,8 @@ void GuestWindowUpdated::MergeFrom(const GuestWindowUpdated& from) {
   (void) cached_has_bits;
 
   _this->_impl_.caption_interactive_.MergeFrom(from._impl_.caption_interactive_);
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   if (!from._internal_label().empty()) {
     _this->_internal_set_label(from._internal_label());
@@ -6724,8 +6724,8 @@ void GuestWindowUpdated::MergeFrom(const GuestWindowUpdated& from) {
     _this->_internal_mutable_overlay()->::dsx::control::v1::OverlayWindow::MergeFrom(
         from._internal_overlay());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_density_dpi() != 0) {
     _this->_internal_set_density_dpi(from._internal_density_dpi());
@@ -6811,8 +6811,8 @@ void GuestWindowUpdated::InternalSwap(GuestWindowUpdated* other) {
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   _impl_.caption_interactive_.InternalSwap(&other->_impl_.caption_interactive_);
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.label_, lhs_arena,
@@ -6852,13 +6852,13 @@ OverlayWindow::OverlayWindow(const OverlayWindow& from)
     , decltype(_impl_.touchable_){}
     , decltype(_impl_.system_dialog_){}
     , decltype(_impl_.density_dpi_){}
-    , decltype(_impl_.owner_task_id_){}
+    , decltype(_impl_.owner_window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
   ::memcpy(&_impl_.window_type_, &from._impl_.window_type_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.owner_task_id_) -
-    reinterpret_cast<char*>(&_impl_.window_type_)) + sizeof(_impl_.owner_task_id_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.owner_window_id_) -
+    reinterpret_cast<char*>(&_impl_.window_type_)) + sizeof(_impl_.owner_window_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.OverlayWindow)
 }
 
@@ -6872,7 +6872,7 @@ inline void OverlayWindow::SharedCtor(
     , decltype(_impl_.touchable_){false}
     , decltype(_impl_.system_dialog_){false}
     , decltype(_impl_.density_dpi_){0u}
-    , decltype(_impl_.owner_task_id_){0}
+    , decltype(_impl_.owner_window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -6901,8 +6901,8 @@ void OverlayWindow::Clear() {
   (void) cached_has_bits;
 
   ::memset(&_impl_.window_type_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.owner_task_id_) -
-      reinterpret_cast<char*>(&_impl_.window_type_)) + sizeof(_impl_.owner_task_id_));
+      reinterpret_cast<char*>(&_impl_.owner_window_id_) -
+      reinterpret_cast<char*>(&_impl_.window_type_)) + sizeof(_impl_.owner_window_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -6944,10 +6944,10 @@ const char* OverlayWindow::_InternalParse(const char* ptr, ::_pbi::ParseContext*
         } else
           goto handle_unusual;
         continue;
-      // int32 owner_task_id = 5;
+      // int32 owner_window_id = 5;
       case 5:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
-          _impl_.owner_task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.owner_window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -7013,10 +7013,10 @@ uint8_t* OverlayWindow::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(4, this->_internal_density_dpi(), target);
   }
 
-  // int32 owner_task_id = 5;
-  if (this->_internal_owner_task_id() != 0) {
+  // int32 owner_window_id = 5;
+  if (this->_internal_owner_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(5, this->_internal_owner_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(5, this->_internal_owner_window_id(), target);
   }
 
   // bool system_dialog = 6;
@@ -7066,9 +7066,9 @@ size_t OverlayWindow::ByteSizeLong() const {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_density_dpi());
   }
 
-  // int32 owner_task_id = 5;
-  if (this->_internal_owner_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_owner_task_id());
+  // int32 owner_window_id = 5;
+  if (this->_internal_owner_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_owner_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7107,8 +7107,8 @@ void OverlayWindow::MergeFrom(const OverlayWindow& from) {
   if (from._internal_density_dpi() != 0) {
     _this->_internal_set_density_dpi(from._internal_density_dpi());
   }
-  if (from._internal_owner_task_id() != 0) {
-    _this->_internal_set_owner_task_id(from._internal_owner_task_id());
+  if (from._internal_owner_window_id() != 0) {
+    _this->_internal_set_owner_window_id(from._internal_owner_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -7128,8 +7128,8 @@ void OverlayWindow::InternalSwap(OverlayWindow* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(OverlayWindow, _impl_.owner_task_id_)
-      + sizeof(OverlayWindow::_impl_.owner_task_id_)
+      PROTOBUF_FIELD_OFFSET(OverlayWindow, _impl_.owner_window_id_)
+      + sizeof(OverlayWindow::_impl_.owner_window_id_)
       - PROTOBUF_FIELD_OFFSET(OverlayWindow, _impl_.window_type_)>(
           reinterpret_cast<char*>(&_impl_.window_type_),
           reinterpret_cast<char*>(&other->_impl_.window_type_));
@@ -7156,11 +7156,11 @@ GuestWindowRemoved::GuestWindowRemoved(const GuestWindowRemoved& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   GuestWindowRemoved* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _this->_impl_.task_id_ = from._impl_.task_id_;
+  _this->_impl_.window_id_ = from._impl_.window_id_;
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.GuestWindowRemoved)
 }
 
@@ -7169,7 +7169,7 @@ inline void GuestWindowRemoved::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -7197,7 +7197,7 @@ void GuestWindowRemoved::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.task_id_ = 0;
+  _impl_.window_id_ = 0;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -7207,10 +7207,10 @@ const char* GuestWindowRemoved::_InternalParse(const char* ptr, ::_pbi::ParseCon
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -7244,10 +7244,10 @@ uint8_t* GuestWindowRemoved::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7266,9 +7266,9 @@ size_t GuestWindowRemoved::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7292,8 +7292,8 @@ void GuestWindowRemoved::MergeFrom(const GuestWindowRemoved& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -7312,7 +7312,7 @@ bool GuestWindowRemoved::IsInitialized() const {
 void GuestWindowRemoved::InternalSwap(GuestWindowRemoved* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
-  swap(_impl_.task_id_, other->_impl_.task_id_);
+  swap(_impl_.window_id_, other->_impl_.window_id_);
 }
 
 std::string GuestWindowRemoved::GetTypeName() const {
@@ -7336,14 +7336,14 @@ GuestWindowFrames::GuestWindowFrames(const GuestWindowFrames& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   GuestWindowFrames* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.display_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.display_id_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.display_id_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.display_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.GuestWindowFrames)
 }
 
@@ -7352,7 +7352,7 @@ inline void GuestWindowFrames::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.display_id_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
@@ -7381,9 +7381,9 @@ void GuestWindowFrames::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.display_id_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.display_id_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.display_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -7393,10 +7393,10 @@ const char* GuestWindowFrames::_InternalParse(const char* ptr, ::_pbi::ParseCont
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -7438,10 +7438,10 @@ uint8_t* GuestWindowFrames::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 display_id = 2;
@@ -7466,9 +7466,9 @@ size_t GuestWindowFrames::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 display_id = 2;
@@ -7497,8 +7497,8 @@ void GuestWindowFrames::MergeFrom(const GuestWindowFrames& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_display_id() != 0) {
     _this->_internal_set_display_id(from._internal_display_id());
@@ -7523,9 +7523,9 @@ void GuestWindowFrames::InternalSwap(GuestWindowFrames* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(GuestWindowFrames, _impl_.display_id_)
       + sizeof(GuestWindowFrames::_impl_.display_id_)
-      - PROTOBUF_FIELD_OFFSET(GuestWindowFrames, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(GuestWindowFrames, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string GuestWindowFrames::GetTypeName() const {
@@ -7549,11 +7549,11 @@ RequestGuestWindowFrame::RequestGuestWindowFrame(const RequestGuestWindowFrame& 
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   RequestGuestWindowFrame* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _this->_impl_.task_id_ = from._impl_.task_id_;
+  _this->_impl_.window_id_ = from._impl_.window_id_;
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.RequestGuestWindowFrame)
 }
 
@@ -7562,7 +7562,7 @@ inline void RequestGuestWindowFrame::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -7590,7 +7590,7 @@ void RequestGuestWindowFrame::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.task_id_ = 0;
+  _impl_.window_id_ = 0;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -7600,10 +7600,10 @@ const char* RequestGuestWindowFrame::_InternalParse(const char* ptr, ::_pbi::Par
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -7637,10 +7637,10 @@ uint8_t* RequestGuestWindowFrame::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7659,9 +7659,9 @@ size_t RequestGuestWindowFrame::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7685,8 +7685,8 @@ void RequestGuestWindowFrame::MergeFrom(const RequestGuestWindowFrame& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -7705,7 +7705,7 @@ bool RequestGuestWindowFrame::IsInitialized() const {
 void RequestGuestWindowFrame::InternalSwap(RequestGuestWindowFrame* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
-  swap(_impl_.task_id_, other->_impl_.task_id_);
+  swap(_impl_.window_id_, other->_impl_.window_id_);
 }
 
 std::string RequestGuestWindowFrame::GetTypeName() const {
@@ -7729,11 +7729,11 @@ CloseGuestWindow::CloseGuestWindow(const CloseGuestWindow& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   CloseGuestWindow* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _this->_impl_.task_id_ = from._impl_.task_id_;
+  _this->_impl_.window_id_ = from._impl_.window_id_;
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.CloseGuestWindow)
 }
 
@@ -7742,7 +7742,7 @@ inline void CloseGuestWindow::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -7770,7 +7770,7 @@ void CloseGuestWindow::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.task_id_ = 0;
+  _impl_.window_id_ = 0;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -7780,10 +7780,10 @@ const char* CloseGuestWindow::_InternalParse(const char* ptr, ::_pbi::ParseConte
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -7817,10 +7817,10 @@ uint8_t* CloseGuestWindow::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7839,9 +7839,9 @@ size_t CloseGuestWindow::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -7865,8 +7865,8 @@ void CloseGuestWindow::MergeFrom(const CloseGuestWindow& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -7885,7 +7885,7 @@ bool CloseGuestWindow::IsInitialized() const {
 void CloseGuestWindow::InternalSwap(CloseGuestWindow* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
-  swap(_impl_.task_id_, other->_impl_.task_id_);
+  swap(_impl_.window_id_, other->_impl_.window_id_);
 }
 
 std::string CloseGuestWindow::GetTypeName() const {
@@ -7909,7 +7909,7 @@ PointerEvent::PointerEvent(const PointerEvent& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   PointerEvent* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.action_){}
     , decltype(_impl_.tool_){}
     , decltype(_impl_.pointer_id_){}
@@ -7924,9 +7924,9 @@ PointerEvent::PointerEvent(const PointerEvent& from)
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.tilt_y_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.tilt_y_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.tilt_y_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.PointerEvent)
 }
 
@@ -7935,7 +7935,7 @@ inline void PointerEvent::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.action_){0}
     , decltype(_impl_.tool_){0}
     , decltype(_impl_.pointer_id_){0u}
@@ -7974,9 +7974,9 @@ void PointerEvent::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.tilt_y_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.tilt_y_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.tilt_y_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -7986,10 +7986,10 @@ const char* PointerEvent::_InternalParse(const char* ptr, ::_pbi::ParseContext* 
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -8113,10 +8113,10 @@ uint8_t* PointerEvent::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // .dsx.control.v1.PointerAction action = 2;
@@ -8231,9 +8231,9 @@ size_t PointerEvent::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // .dsx.control.v1.PointerAction action = 2;
@@ -8342,8 +8342,8 @@ void PointerEvent::MergeFrom(const PointerEvent& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_action() != 0) {
     _this->_internal_set_action(from._internal_action());
@@ -8426,9 +8426,9 @@ void PointerEvent::InternalSwap(PointerEvent* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(PointerEvent, _impl_.tilt_y_)
       + sizeof(PointerEvent::_impl_.tilt_y_)
-      - PROTOBUF_FIELD_OFFSET(PointerEvent, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(PointerEvent, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string PointerEvent::GetTypeName() const {
@@ -8452,7 +8452,7 @@ KeyEvent::KeyEvent(const KeyEvent& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   KeyEvent* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.action_){}
     , decltype(_impl_.key_code_){}
     , decltype(_impl_.repeat_count_){}
@@ -8462,9 +8462,9 @@ KeyEvent::KeyEvent(const KeyEvent& from)
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.canceled_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.canceled_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.canceled_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.KeyEvent)
 }
 
@@ -8473,7 +8473,7 @@ inline void KeyEvent::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.action_){0}
     , decltype(_impl_.key_code_){0u}
     , decltype(_impl_.repeat_count_){0u}
@@ -8507,9 +8507,9 @@ void KeyEvent::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.canceled_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.canceled_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.canceled_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -8519,10 +8519,10 @@ const char* KeyEvent::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -8605,10 +8605,10 @@ uint8_t* KeyEvent::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // .dsx.control.v1.KeyAction action = 2;
@@ -8664,9 +8664,9 @@ size_t KeyEvent::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // .dsx.control.v1.KeyAction action = 2;
@@ -8721,8 +8721,8 @@ void KeyEvent::MergeFrom(const KeyEvent& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_action() != 0) {
     _this->_internal_set_action(from._internal_action());
@@ -8762,9 +8762,9 @@ void KeyEvent::InternalSwap(KeyEvent* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(KeyEvent, _impl_.canceled_)
       + sizeof(KeyEvent::_impl_.canceled_)
-      - PROTOBUF_FIELD_OFFSET(KeyEvent, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(KeyEvent, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string KeyEvent::GetTypeName() const {
@@ -8789,7 +8789,7 @@ ImeComposition::ImeComposition(const ImeComposition& from)
   ImeComposition* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.cursor_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
@@ -8802,9 +8802,9 @@ ImeComposition::ImeComposition(const ImeComposition& from)
     _this->_impl_.text_.Set(from._internal_text(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.cursor_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.cursor_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.cursor_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeComposition)
 }
 
@@ -8814,7 +8814,7 @@ inline void ImeComposition::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.cursor_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
@@ -8849,9 +8849,9 @@ void ImeComposition::Clear() {
   (void) cached_has_bits;
 
   _impl_.text_.ClearToEmpty();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.cursor_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.cursor_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.cursor_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -8861,10 +8861,10 @@ const char* ImeComposition::_InternalParse(const char* ptr, ::_pbi::ParseContext
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -8916,10 +8916,10 @@ uint8_t* ImeComposition::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // string text = 2;
@@ -8961,9 +8961,9 @@ size_t ImeComposition::ByteSizeLong() const {
         this->_internal_text());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 cursor = 3;
@@ -8995,8 +8995,8 @@ void ImeComposition::MergeFrom(const ImeComposition& from) {
   if (!from._internal_text().empty()) {
     _this->_internal_set_text(from._internal_text());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_cursor() != 0) {
     _this->_internal_set_cursor(from._internal_cursor());
@@ -9027,9 +9027,9 @@ void ImeComposition::InternalSwap(ImeComposition* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(ImeComposition, _impl_.cursor_)
       + sizeof(ImeComposition::_impl_.cursor_)
-      - PROTOBUF_FIELD_OFFSET(ImeComposition, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(ImeComposition, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string ImeComposition::GetTypeName() const {
@@ -9054,7 +9054,7 @@ ImeCommit::ImeCommit(const ImeCommit& from)
   ImeCommit* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -9066,7 +9066,7 @@ ImeCommit::ImeCommit(const ImeCommit& from)
     _this->_impl_.text_.Set(from._internal_text(), 
       _this->GetArenaForAllocation());
   }
-  _this->_impl_.task_id_ = from._impl_.task_id_;
+  _this->_impl_.window_id_ = from._impl_.window_id_;
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeCommit)
 }
 
@@ -9076,7 +9076,7 @@ inline void ImeCommit::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.text_.InitDefault();
@@ -9110,7 +9110,7 @@ void ImeCommit::Clear() {
   (void) cached_has_bits;
 
   _impl_.text_.ClearToEmpty();
-  _impl_.task_id_ = 0;
+  _impl_.window_id_ = 0;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -9120,10 +9120,10 @@ const char* ImeCommit::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -9167,10 +9167,10 @@ uint8_t* ImeCommit::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // string text = 2;
@@ -9206,9 +9206,9 @@ size_t ImeCommit::ByteSizeLong() const {
         this->_internal_text());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -9235,8 +9235,8 @@ void ImeCommit::MergeFrom(const ImeCommit& from) {
   if (!from._internal_text().empty()) {
     _this->_internal_set_text(from._internal_text());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -9261,7 +9261,7 @@ void ImeCommit::InternalSwap(ImeCommit* other) {
       &_impl_.text_, lhs_arena,
       &other->_impl_.text_, rhs_arena
   );
-  swap(_impl_.task_id_, other->_impl_.task_id_);
+  swap(_impl_.window_id_, other->_impl_.window_id_);
 }
 
 std::string ImeCommit::GetTypeName() const {
@@ -9285,15 +9285,15 @@ ImeDeleteSurrounding::ImeDeleteSurrounding(const ImeDeleteSurrounding& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   ImeDeleteSurrounding* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.before_length_){}
     , decltype(_impl_.after_length_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.after_length_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.after_length_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.after_length_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeDeleteSurrounding)
 }
 
@@ -9302,7 +9302,7 @@ inline void ImeDeleteSurrounding::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.before_length_){0u}
     , decltype(_impl_.after_length_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
@@ -9332,9 +9332,9 @@ void ImeDeleteSurrounding::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.after_length_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.after_length_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.after_length_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -9344,10 +9344,10 @@ const char* ImeDeleteSurrounding::_InternalParse(const char* ptr, ::_pbi::ParseC
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -9397,10 +9397,10 @@ uint8_t* ImeDeleteSurrounding::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 before_length = 2;
@@ -9431,9 +9431,9 @@ size_t ImeDeleteSurrounding::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 before_length = 2;
@@ -9467,8 +9467,8 @@ void ImeDeleteSurrounding::MergeFrom(const ImeDeleteSurrounding& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_before_length() != 0) {
     _this->_internal_set_before_length(from._internal_before_length());
@@ -9496,9 +9496,9 @@ void ImeDeleteSurrounding::InternalSwap(ImeDeleteSurrounding* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(ImeDeleteSurrounding, _impl_.after_length_)
       + sizeof(ImeDeleteSurrounding::_impl_.after_length_)
-      - PROTOBUF_FIELD_OFFSET(ImeDeleteSurrounding, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(ImeDeleteSurrounding, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string ImeDeleteSurrounding::GetTypeName() const {
@@ -9528,14 +9528,14 @@ ImeCursor::ImeCursor(const ImeCursor& from)
   ImeCursor* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.cursor_){nullptr}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
   if (from._internal_has_cursor()) {
     _this->_impl_.cursor_ = new ::dsx::control::v1::Rect(*from._impl_.cursor_);
   }
-  _this->_impl_.task_id_ = from._impl_.task_id_;
+  _this->_impl_.window_id_ = from._impl_.window_id_;
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeCursor)
 }
 
@@ -9545,7 +9545,7 @@ inline void ImeCursor::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.cursor_){nullptr}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
   };
 }
@@ -9578,7 +9578,7 @@ void ImeCursor::Clear() {
     delete _impl_.cursor_;
   }
   _impl_.cursor_ = nullptr;
-  _impl_.task_id_ = 0;
+  _impl_.window_id_ = 0;
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -9588,10 +9588,10 @@ const char* ImeCursor::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -9633,10 +9633,10 @@ uint8_t* ImeCursor::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // .dsx.control.v1.Rect cursor = 2;
@@ -9669,9 +9669,9 @@ size_t ImeCursor::ByteSizeLong() const {
         *_impl_.cursor_);
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
@@ -9699,8 +9699,8 @@ void ImeCursor::MergeFrom(const ImeCursor& from) {
     _this->_internal_mutable_cursor()->::dsx::control::v1::Rect::MergeFrom(
         from._internal_cursor());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
@@ -9720,8 +9720,8 @@ void ImeCursor::InternalSwap(ImeCursor* other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(ImeCursor, _impl_.task_id_)
-      + sizeof(ImeCursor::_impl_.task_id_)
+      PROTOBUF_FIELD_OFFSET(ImeCursor, _impl_.window_id_)
+      + sizeof(ImeCursor::_impl_.window_id_)
       - PROTOBUF_FIELD_OFFSET(ImeCursor, _impl_.cursor_)>(
           reinterpret_cast<char*>(&_impl_.cursor_),
           reinterpret_cast<char*>(&other->_impl_.cursor_));
@@ -9749,7 +9749,7 @@ ImeEditor::ImeEditor(const ImeEditor& from)
   ImeEditor* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.kind_){}
     , decltype(_impl_.text_start_){}
     , decltype(_impl_.selection_start_){}
@@ -9767,9 +9767,9 @@ ImeEditor::ImeEditor(const ImeEditor& from)
     _this->_impl_.text_.Set(from._internal_text(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.composition_end_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.composition_end_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.composition_end_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeEditor)
 }
 
@@ -9779,7 +9779,7 @@ inline void ImeEditor::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.kind_){0}
     , decltype(_impl_.text_start_){0u}
     , decltype(_impl_.selection_start_){0u}
@@ -9819,9 +9819,9 @@ void ImeEditor::Clear() {
   (void) cached_has_bits;
 
   _impl_.text_.ClearToEmpty();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.composition_end_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.composition_end_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.composition_end_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -9831,10 +9831,10 @@ const char* ImeEditor::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -9927,10 +9927,10 @@ uint8_t* ImeEditor::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // .dsx.control.v1.ImeInputKind kind = 2;
@@ -10003,9 +10003,9 @@ size_t ImeEditor::ByteSizeLong() const {
         this->_internal_text());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // .dsx.control.v1.ImeInputKind kind = 2;
@@ -10063,8 +10063,8 @@ void ImeEditor::MergeFrom(const ImeEditor& from) {
   if (!from._internal_text().empty()) {
     _this->_internal_set_text(from._internal_text());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_kind() != 0) {
     _this->_internal_set_kind(from._internal_kind());
@@ -10110,9 +10110,9 @@ void ImeEditor::InternalSwap(ImeEditor* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(ImeEditor, _impl_.composition_end_)
       + sizeof(ImeEditor::_impl_.composition_end_)
-      - PROTOBUF_FIELD_OFFSET(ImeEditor, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(ImeEditor, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string ImeEditor::GetTypeName() const {
@@ -10136,15 +10136,15 @@ ImeSetSelection::ImeSetSelection(const ImeSetSelection& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   ImeSetSelection* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.start_){}
     , decltype(_impl_.end_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.end_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.end_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeSetSelection)
 }
 
@@ -10153,7 +10153,7 @@ inline void ImeSetSelection::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.start_){0u}
     , decltype(_impl_.end_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
@@ -10183,9 +10183,9 @@ void ImeSetSelection::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.end_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.end_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10195,10 +10195,10 @@ const char* ImeSetSelection::_InternalParse(const char* ptr, ::_pbi::ParseContex
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -10248,10 +10248,10 @@ uint8_t* ImeSetSelection::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 start = 2;
@@ -10282,9 +10282,9 @@ size_t ImeSetSelection::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 start = 2;
@@ -10318,8 +10318,8 @@ void ImeSetSelection::MergeFrom(const ImeSetSelection& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_start() != 0) {
     _this->_internal_set_start(from._internal_start());
@@ -10347,9 +10347,9 @@ void ImeSetSelection::InternalSwap(ImeSetSelection* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(ImeSetSelection, _impl_.end_)
       + sizeof(ImeSetSelection::_impl_.end_)
-      - PROTOBUF_FIELD_OFFSET(ImeSetSelection, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(ImeSetSelection, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string ImeSetSelection::GetTypeName() const {
@@ -10373,15 +10373,15 @@ ImeSetComposingRegion::ImeSetComposingRegion(const ImeSetComposingRegion& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   ImeSetComposingRegion* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.start_){}
     , decltype(_impl_.end_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.end_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.end_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.ImeSetComposingRegion)
 }
 
@@ -10390,7 +10390,7 @@ inline void ImeSetComposingRegion::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.start_){0u}
     , decltype(_impl_.end_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
@@ -10420,9 +10420,9 @@ void ImeSetComposingRegion::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.end_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.end_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.end_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10432,10 +10432,10 @@ const char* ImeSetComposingRegion::_InternalParse(const char* ptr, ::_pbi::Parse
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -10485,10 +10485,10 @@ uint8_t* ImeSetComposingRegion::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 start = 2;
@@ -10519,9 +10519,9 @@ size_t ImeSetComposingRegion::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 start = 2;
@@ -10555,8 +10555,8 @@ void ImeSetComposingRegion::MergeFrom(const ImeSetComposingRegion& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_start() != 0) {
     _this->_internal_set_start(from._internal_start());
@@ -10584,9 +10584,9 @@ void ImeSetComposingRegion::InternalSwap(ImeSetComposingRegion* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(ImeSetComposingRegion, _impl_.end_)
       + sizeof(ImeSetComposingRegion::_impl_.end_)
-      - PROTOBUF_FIELD_OFFSET(ImeSetComposingRegion, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(ImeSetComposingRegion, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string ImeSetComposingRegion::GetTypeName() const {
@@ -10610,14 +10610,14 @@ PointerCapture::PointerCapture(const PointerCapture& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   PointerCapture* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.captured_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.captured_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.captured_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.captured_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.PointerCapture)
 }
 
@@ -10626,7 +10626,7 @@ inline void PointerCapture::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.captured_){false}
     , /*decltype(_impl_._cached_size_)*/{}
   };
@@ -10655,9 +10655,9 @@ void PointerCapture::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.captured_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.captured_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.captured_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10667,10 +10667,10 @@ const char* PointerCapture::_InternalParse(const char* ptr, ::_pbi::ParseContext
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -10712,10 +10712,10 @@ uint8_t* PointerCapture::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // bool captured = 2;
@@ -10740,9 +10740,9 @@ size_t PointerCapture::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // bool captured = 2;
@@ -10771,8 +10771,8 @@ void PointerCapture::MergeFrom(const PointerCapture& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_captured() != 0) {
     _this->_internal_set_captured(from._internal_captured());
@@ -10797,9 +10797,9 @@ void PointerCapture::InternalSwap(PointerCapture* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(PointerCapture, _impl_.captured_)
       + sizeof(PointerCapture::_impl_.captured_)
-      - PROTOBUF_FIELD_OFFSET(PointerCapture, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(PointerCapture, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string PointerCapture::GetTypeName() const {
@@ -10823,7 +10823,7 @@ CapturedPointer::CapturedPointer(const CapturedPointer& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   CapturedPointer* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.dx_){}
     , decltype(_impl_.dy_){}
     , decltype(_impl_.buttons_){}
@@ -10832,9 +10832,9 @@ CapturedPointer::CapturedPointer(const CapturedPointer& from)
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.scroll_y_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.scroll_y_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.scroll_y_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.CapturedPointer)
 }
 
@@ -10843,7 +10843,7 @@ inline void CapturedPointer::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.dx_){0}
     , decltype(_impl_.dy_){0}
     , decltype(_impl_.buttons_){0u}
@@ -10876,9 +10876,9 @@ void CapturedPointer::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.scroll_y_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.scroll_y_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.scroll_y_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10888,10 +10888,10 @@ const char* CapturedPointer::_InternalParse(const char* ptr, ::_pbi::ParseContex
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -10965,10 +10965,10 @@ uint8_t* CapturedPointer::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // float dx = 2;
@@ -11033,9 +11033,9 @@ size_t CapturedPointer::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // float dx = 2;
@@ -11100,8 +11100,8 @@ void CapturedPointer::MergeFrom(const CapturedPointer& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
   float tmp_dx = from._internal_dx();
@@ -11154,9 +11154,9 @@ void CapturedPointer::InternalSwap(CapturedPointer* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(CapturedPointer, _impl_.scroll_y_)
       + sizeof(CapturedPointer::_impl_.scroll_y_)
-      - PROTOBUF_FIELD_OFFSET(CapturedPointer, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(CapturedPointer, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string CapturedPointer::GetTypeName() const {
@@ -30236,17 +30236,17 @@ WidgetAppIcon::WidgetAppIcon(const WidgetAppIcon& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   WidgetAppIcon* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.icon_png_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   _impl_.icon_png_.InitDefault();
@@ -30265,13 +30265,13 @@ inline void WidgetAppIcon::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.icon_png_){}
     , /*decltype(_impl_._cached_size_)*/{}
   };
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   _impl_.icon_png_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -30290,7 +30290,7 @@ WidgetAppIcon::~WidgetAppIcon() {
 
 inline void WidgetAppIcon::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
   _impl_.icon_png_.Destroy();
 }
 
@@ -30304,7 +30304,7 @@ void WidgetAppIcon::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   _impl_.icon_png_.ClearToEmpty();
   _internal_metadata_.Clear<std::string>();
 }
@@ -30315,10 +30315,10 @@ const char* WidgetAppIcon::_InternalParse(const char* ptr, ::_pbi::ParseContext*
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // string package_name = 1;
+      // string app_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -30363,14 +30363,14 @@ uint8_t* WidgetAppIcon::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // string package_name = 1;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 1;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.WidgetAppIcon.package_name");
+      "dsx.control.v1.WidgetAppIcon.app_id");
     target = stream->WriteStringMaybeAliased(
-        1, this->_internal_package_name(), target);
+        1, this->_internal_app_id(), target);
   }
 
   // bytes icon_png = 2;
@@ -30395,11 +30395,11 @@ size_t WidgetAppIcon::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // string package_name = 1;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 1;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // bytes icon_png = 2;
@@ -30430,8 +30430,8 @@ void WidgetAppIcon::MergeFrom(const WidgetAppIcon& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   if (!from._internal_icon_png().empty()) {
     _this->_internal_set_icon_png(from._internal_icon_png());
@@ -30456,8 +30456,8 @@ void WidgetAppIcon::InternalSwap(WidgetAppIcon* other) {
   auto* rhs_arena = other->GetArenaForAllocation();
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.icon_png_, lhs_arena,
@@ -30767,7 +30767,7 @@ WidgetProvider::WidgetProvider(const WidgetProvider& from)
   WidgetProvider* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.provider_){}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.label_){}
     , decltype(_impl_.preview_png_){}
     , decltype(_impl_.app_label_){}
@@ -30791,12 +30791,12 @@ WidgetProvider::WidgetProvider(const WidgetProvider& from)
     _this->_impl_.provider_.Set(from._internal_provider(), 
       _this->GetArenaForAllocation());
   }
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   _impl_.label_.InitDefault();
@@ -30835,7 +30835,7 @@ inline void WidgetProvider::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.provider_){}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.label_){}
     , decltype(_impl_.preview_png_){}
     , decltype(_impl_.app_label_){}
@@ -30854,9 +30854,9 @@ inline void WidgetProvider::SharedCtor(
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
     _impl_.provider_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   _impl_.label_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -30884,7 +30884,7 @@ WidgetProvider::~WidgetProvider() {
 inline void WidgetProvider::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
   _impl_.provider_.Destroy();
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
   _impl_.label_.Destroy();
   _impl_.preview_png_.Destroy();
   _impl_.app_label_.Destroy();
@@ -30901,7 +30901,7 @@ void WidgetProvider::Clear() {
   (void) cached_has_bits;
 
   _impl_.provider_.ClearToEmpty();
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   _impl_.label_.ClearToEmpty();
   _impl_.preview_png_.ClearToEmpty();
   _impl_.app_label_.ClearToEmpty();
@@ -30927,10 +30927,10 @@ const char* WidgetProvider::_InternalParse(const char* ptr, ::_pbi::ParseContext
         } else
           goto handle_unusual;
         continue;
-      // string package_name = 2;
+      // string app_id = 2;
       case 2:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -31077,14 +31077,14 @@ uint8_t* WidgetProvider::_InternalSerialize(
         1, this->_internal_provider(), target);
   }
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.WidgetProvider.package_name");
+      "dsx.control.v1.WidgetProvider.app_id");
     target = stream->WriteStringMaybeAliased(
-        2, this->_internal_package_name(), target);
+        2, this->_internal_app_id(), target);
   }
 
   // string label = 3;
@@ -31190,11 +31190,11 @@ size_t WidgetProvider::ByteSizeLong() const {
         this->_internal_provider());
   }
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // string label = 3;
@@ -31287,8 +31287,8 @@ void WidgetProvider::MergeFrom(const WidgetProvider& from) {
   if (!from._internal_provider().empty()) {
     _this->_internal_set_provider(from._internal_provider());
   }
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   if (!from._internal_label().empty()) {
     _this->_internal_set_label(from._internal_label());
@@ -31350,8 +31350,8 @@ void WidgetProvider::InternalSwap(WidgetProvider* other) {
       &other->_impl_.provider_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.label_, lhs_arena,
@@ -32299,15 +32299,15 @@ AccessibilityWatch::AccessibilityWatch(const AccessibilityWatch& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   AccessibilityWatch* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){}
+      decltype(_impl_.window_id_){}
     , decltype(_impl_.on_){}
     , decltype(_impl_.widget_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.widget_id_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.AccessibilityWatch)
 }
 
@@ -32316,7 +32316,7 @@ inline void AccessibilityWatch::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.task_id_){0}
+      decltype(_impl_.window_id_){0}
     , decltype(_impl_.on_){false}
     , decltype(_impl_.widget_id_){0}
     , /*decltype(_impl_._cached_size_)*/{}
@@ -32346,9 +32346,9 @@ void AccessibilityWatch::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.widget_id_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -32358,10 +32358,10 @@ const char* AccessibilityWatch::_InternalParse(const char* ptr, ::_pbi::ParseCon
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -32411,10 +32411,10 @@ uint8_t* AccessibilityWatch::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // bool on = 2;
@@ -32445,9 +32445,9 @@ size_t AccessibilityWatch::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // bool on = 2;
@@ -32481,8 +32481,8 @@ void AccessibilityWatch::MergeFrom(const AccessibilityWatch& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_on() != 0) {
     _this->_internal_set_on(from._internal_on());
@@ -32510,9 +32510,9 @@ void AccessibilityWatch::InternalSwap(AccessibilityWatch* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityWatch, _impl_.widget_id_)
       + sizeof(AccessibilityWatch::_impl_.widget_id_)
-      - PROTOBUF_FIELD_OFFSET(AccessibilityWatch, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(AccessibilityWatch, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string AccessibilityWatch::GetTypeName() const {
@@ -34995,7 +34995,7 @@ AccessibilityAnnouncement::AccessibilityAnnouncement(const AccessibilityAnnounce
   AccessibilityAnnouncement* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.assertive_){}
     , decltype(_impl_.toast_){}
     , /*decltype(_impl_._cached_size_)*/{}};
@@ -35009,9 +35009,9 @@ AccessibilityAnnouncement::AccessibilityAnnouncement(const AccessibilityAnnounce
     _this->_impl_.text_.Set(from._internal_text(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.toast_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.toast_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.toast_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.AccessibilityAnnouncement)
 }
 
@@ -35021,7 +35021,7 @@ inline void AccessibilityAnnouncement::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.assertive_){false}
     , decltype(_impl_.toast_){false}
     , /*decltype(_impl_._cached_size_)*/{}
@@ -35057,9 +35057,9 @@ void AccessibilityAnnouncement::Clear() {
   (void) cached_has_bits;
 
   _impl_.text_.ClearToEmpty();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.toast_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.toast_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.toast_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -35069,10 +35069,10 @@ const char* AccessibilityAnnouncement::_InternalParse(const char* ptr, ::_pbi::P
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -35132,10 +35132,10 @@ uint8_t* AccessibilityAnnouncement::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // string text = 2;
@@ -35183,9 +35183,9 @@ size_t AccessibilityAnnouncement::ByteSizeLong() const {
         this->_internal_text());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // bool assertive = 3;
@@ -35222,8 +35222,8 @@ void AccessibilityAnnouncement::MergeFrom(const AccessibilityAnnouncement& from)
   if (!from._internal_text().empty()) {
     _this->_internal_set_text(from._internal_text());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_assertive() != 0) {
     _this->_internal_set_assertive(from._internal_assertive());
@@ -35257,9 +35257,9 @@ void AccessibilityAnnouncement::InternalSwap(AccessibilityAnnouncement* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityAnnouncement, _impl_.toast_)
       + sizeof(AccessibilityAnnouncement::_impl_.toast_)
-      - PROTOBUF_FIELD_OFFSET(AccessibilityAnnouncement, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(AccessibilityAnnouncement, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string AccessibilityAnnouncement::GetTypeName() const {
@@ -35288,7 +35288,7 @@ AccessibilityTree::AccessibilityTree(const AccessibilityTree& from)
     , decltype(_impl_.nodes_){from._impl_.nodes_}
     , decltype(_impl_.removed_ids_){from._impl_.removed_ids_}
     , /*decltype(_impl_._removed_ids_cached_byte_size_)*/{0}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.epoch_){}
     , decltype(_impl_.full_){}
     , decltype(_impl_.focused_id_){}
@@ -35297,9 +35297,9 @@ AccessibilityTree::AccessibilityTree(const AccessibilityTree& from)
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.widget_id_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.AccessibilityTree)
 }
 
@@ -35313,7 +35313,7 @@ inline void AccessibilityTree::SharedCtor(
     , decltype(_impl_.nodes_){arena}
     , decltype(_impl_.removed_ids_){arena}
     , /*decltype(_impl_._removed_ids_cached_byte_size_)*/{0}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.epoch_){0u}
     , decltype(_impl_.full_){false}
     , decltype(_impl_.focused_id_){0u}
@@ -35352,9 +35352,9 @@ void AccessibilityTree::Clear() {
   _impl_.root_ids_.Clear();
   _impl_.nodes_.Clear();
   _impl_.removed_ids_.Clear();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.widget_id_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -35364,10 +35364,10 @@ const char* AccessibilityTree::_InternalParse(const char* ptr, ::_pbi::ParseCont
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -35476,10 +35476,10 @@ uint8_t* AccessibilityTree::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 epoch = 2;
@@ -35589,9 +35589,9 @@ size_t AccessibilityTree::ByteSizeLong() const {
     total_size += data_size;
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 epoch = 2;
@@ -35643,8 +35643,8 @@ void AccessibilityTree::MergeFrom(const AccessibilityTree& from) {
   _this->_impl_.root_ids_.MergeFrom(from._impl_.root_ids_);
   _this->_impl_.nodes_.MergeFrom(from._impl_.nodes_);
   _this->_impl_.removed_ids_.MergeFrom(from._impl_.removed_ids_);
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_epoch() != 0) {
     _this->_internal_set_epoch(from._internal_epoch());
@@ -35684,9 +35684,9 @@ void AccessibilityTree::InternalSwap(AccessibilityTree* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityTree, _impl_.widget_id_)
       + sizeof(AccessibilityTree::_impl_.widget_id_)
-      - PROTOBUF_FIELD_OFFSET(AccessibilityTree, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(AccessibilityTree, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string AccessibilityTree::GetTypeName() const {
@@ -35711,7 +35711,7 @@ AccessibilityAction::AccessibilityAction(const AccessibilityAction& from)
   AccessibilityAction* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.epoch_){}
     , decltype(_impl_.node_id_){}
     , decltype(_impl_.action_){}
@@ -35733,9 +35733,9 @@ AccessibilityAction::AccessibilityAction(const AccessibilityAction& from)
     _this->_impl_.text_.Set(from._internal_text(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.widget_id_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.AccessibilityAction)
 }
 
@@ -35745,7 +35745,7 @@ inline void AccessibilityAction::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.text_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.epoch_){0u}
     , decltype(_impl_.node_id_){0u}
     , decltype(_impl_.action_){0}
@@ -35789,9 +35789,9 @@ void AccessibilityAction::Clear() {
   (void) cached_has_bits;
 
   _impl_.text_.ClearToEmpty();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.widget_id_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -35801,10 +35801,10 @@ const char* AccessibilityAction::_InternalParse(const char* ptr, ::_pbi::ParseCo
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -35929,10 +35929,10 @@ uint8_t* AccessibilityAction::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 epoch = 2;
@@ -36033,9 +36033,9 @@ size_t AccessibilityAction::ByteSizeLong() const {
         this->_internal_text());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 epoch = 2;
@@ -36117,8 +36117,8 @@ void AccessibilityAction::MergeFrom(const AccessibilityAction& from) {
   if (!from._internal_text().empty()) {
     _this->_internal_set_text(from._internal_text());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_epoch() != 0) {
     _this->_internal_set_epoch(from._internal_epoch());
@@ -36180,9 +36180,9 @@ void AccessibilityAction::InternalSwap(AccessibilityAction* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityAction, _impl_.widget_id_)
       + sizeof(AccessibilityAction::_impl_.widget_id_)
-      - PROTOBUF_FIELD_OFFSET(AccessibilityAction, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(AccessibilityAction, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string AccessibilityAction::GetTypeName() const {
@@ -36207,7 +36207,7 @@ AccessibilityActionResult::AccessibilityActionResult(const AccessibilityActionRe
   AccessibilityActionResult* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.error_){}
-    , decltype(_impl_.task_id_){}
+    , decltype(_impl_.window_id_){}
     , decltype(_impl_.request_id_){}
     , decltype(_impl_.done_){}
     , decltype(_impl_.widget_id_){}
@@ -36222,9 +36222,9 @@ AccessibilityActionResult::AccessibilityActionResult(const AccessibilityActionRe
     _this->_impl_.error_.Set(from._internal_error(), 
       _this->GetArenaForAllocation());
   }
-  ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
+  ::memcpy(&_impl_.window_id_, &from._impl_.window_id_,
     static_cast<size_t>(reinterpret_cast<char*>(&_impl_.widget_id_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+    reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   // @@protoc_insertion_point(copy_constructor:dsx.control.v1.AccessibilityActionResult)
 }
 
@@ -36234,7 +36234,7 @@ inline void AccessibilityActionResult::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.error_){}
-    , decltype(_impl_.task_id_){0}
+    , decltype(_impl_.window_id_){0}
     , decltype(_impl_.request_id_){0u}
     , decltype(_impl_.done_){false}
     , decltype(_impl_.widget_id_){0}
@@ -36271,9 +36271,9 @@ void AccessibilityActionResult::Clear() {
   (void) cached_has_bits;
 
   _impl_.error_.ClearToEmpty();
-  ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
+  ::memset(&_impl_.window_id_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.widget_id_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.widget_id_));
+      reinterpret_cast<char*>(&_impl_.window_id_)) + sizeof(_impl_.widget_id_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -36283,10 +36283,10 @@ const char* AccessibilityActionResult::_InternalParse(const char* ptr, ::_pbi::P
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // int32 task_id = 1;
+      // int32 window_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.task_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          _impl_.window_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -36354,10 +36354,10 @@ uint8_t* AccessibilityActionResult::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
     target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_task_id(), target);
+    target = ::_pbi::WireFormatLite::WriteInt32ToArray(1, this->_internal_window_id(), target);
   }
 
   // uint32 request_id = 2;
@@ -36411,9 +36411,9 @@ size_t AccessibilityActionResult::ByteSizeLong() const {
         this->_internal_error());
   }
 
-  // int32 task_id = 1;
-  if (this->_internal_task_id() != 0) {
-    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_task_id());
+  // int32 window_id = 1;
+  if (this->_internal_window_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::Int32SizePlusOne(this->_internal_window_id());
   }
 
   // uint32 request_id = 2;
@@ -36455,8 +36455,8 @@ void AccessibilityActionResult::MergeFrom(const AccessibilityActionResult& from)
   if (!from._internal_error().empty()) {
     _this->_internal_set_error(from._internal_error());
   }
-  if (from._internal_task_id() != 0) {
-    _this->_internal_set_task_id(from._internal_task_id());
+  if (from._internal_window_id() != 0) {
+    _this->_internal_set_window_id(from._internal_window_id());
   }
   if (from._internal_request_id() != 0) {
     _this->_internal_set_request_id(from._internal_request_id());
@@ -36493,9 +36493,9 @@ void AccessibilityActionResult::InternalSwap(AccessibilityActionResult* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityActionResult, _impl_.widget_id_)
       + sizeof(AccessibilityActionResult::_impl_.widget_id_)
-      - PROTOBUF_FIELD_OFFSET(AccessibilityActionResult, _impl_.task_id_)>(
-          reinterpret_cast<char*>(&_impl_.task_id_),
-          reinterpret_cast<char*>(&other->_impl_.task_id_));
+      - PROTOBUF_FIELD_OFFSET(AccessibilityActionResult, _impl_.window_id_)>(
+          reinterpret_cast<char*>(&_impl_.window_id_),
+          reinterpret_cast<char*>(&other->_impl_.window_id_));
 }
 
 std::string AccessibilityActionResult::GetTypeName() const {
@@ -38359,7 +38359,7 @@ AppAudioStream::AppAudioStream(const AppAudioStream& from)
   AppAudioStream* const _this = this; (void)_this;
   new (&_impl_) Impl_{
       decltype(_impl_.stream_){}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.volume_){}
     , decltype(_impl_.muted_){}
@@ -38374,12 +38374,12 @@ AppAudioStream::AppAudioStream(const AppAudioStream& from)
     _this->_impl_.stream_.Set(from._internal_stream(), 
       _this->GetArenaForAllocation());
   }
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   _impl_.app_label_.InitDefault();
@@ -38402,7 +38402,7 @@ inline void AppAudioStream::SharedCtor(
   (void)is_message_owned;
   new (&_impl_) Impl_{
       decltype(_impl_.stream_){}
-    , decltype(_impl_.package_name_){}
+    , decltype(_impl_.app_id_){}
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.volume_){0}
     , decltype(_impl_.muted_){false}
@@ -38412,9 +38412,9 @@ inline void AppAudioStream::SharedCtor(
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
     _impl_.stream_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   _impl_.app_label_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -38434,7 +38434,7 @@ AppAudioStream::~AppAudioStream() {
 inline void AppAudioStream::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
   _impl_.stream_.Destroy();
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
   _impl_.app_label_.Destroy();
 }
 
@@ -38449,7 +38449,7 @@ void AppAudioStream::Clear() {
   (void) cached_has_bits;
 
   _impl_.stream_.ClearToEmpty();
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   _impl_.app_label_.ClearToEmpty();
   ::memset(&_impl_.volume_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.muted_) -
@@ -38473,10 +38473,10 @@ const char* AppAudioStream::_InternalParse(const char* ptr, ::_pbi::ParseContext
         } else
           goto handle_unusual;
         continue;
-      // string package_name = 2;
+      // string app_id = 2;
       case 2:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -38548,14 +38548,14 @@ uint8_t* AppAudioStream::_InternalSerialize(
         1, this->_internal_stream(), target);
   }
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.AppAudioStream.package_name");
+      "dsx.control.v1.AppAudioStream.app_id");
     target = stream->WriteStringMaybeAliased(
-        2, this->_internal_package_name(), target);
+        2, this->_internal_app_id(), target);
   }
 
   // string app_label = 3;
@@ -38607,11 +38607,11 @@ size_t AppAudioStream::ByteSizeLong() const {
         this->_internal_stream());
   }
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // string app_label = 3;
@@ -38659,8 +38659,8 @@ void AppAudioStream::MergeFrom(const AppAudioStream& from) {
   if (!from._internal_stream().empty()) {
     _this->_internal_set_stream(from._internal_stream());
   }
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   if (!from._internal_app_label().empty()) {
     _this->_internal_set_app_label(from._internal_app_label());
@@ -38699,8 +38699,8 @@ void AppAudioStream::InternalSwap(AppAudioStream* other) {
       &other->_impl_.stream_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.app_label_, lhs_arena,
@@ -38922,18 +38922,18 @@ SetAppVolume::SetAppVolume(const SetAppVolume& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   SetAppVolume* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.volume_){}
     , decltype(_impl_.muted_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   ::memcpy(&_impl_.volume_, &from._impl_.volume_,
@@ -38947,14 +38947,14 @@ inline void SetAppVolume::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.volume_){0}
     , decltype(_impl_.muted_){false}
     , /*decltype(_impl_._cached_size_)*/{}
   };
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
 }
 
@@ -38969,7 +38969,7 @@ SetAppVolume::~SetAppVolume() {
 
 inline void SetAppVolume::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
 }
 
 void SetAppVolume::SetCachedSize(int size) const {
@@ -38982,7 +38982,7 @@ void SetAppVolume::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   ::memset(&_impl_.volume_, 0, static_cast<size_t>(
       reinterpret_cast<char*>(&_impl_.muted_) -
       reinterpret_cast<char*>(&_impl_.volume_)) + sizeof(_impl_.muted_));
@@ -38995,10 +38995,10 @@ const char* SetAppVolume::_InternalParse(const char* ptr, ::_pbi::ParseContext* 
     uint32_t tag;
     ptr = ::_pbi::ReadTag(ptr, &tag);
     switch (tag >> 3) {
-      // string package_name = 1;
+      // string app_id = 1;
       case 1:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -39050,14 +39050,14 @@ uint8_t* SetAppVolume::_InternalSerialize(
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  // string package_name = 1;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 1;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.SetAppVolume.package_name");
+      "dsx.control.v1.SetAppVolume.app_id");
     target = stream->WriteStringMaybeAliased(
-        1, this->_internal_package_name(), target);
+        1, this->_internal_app_id(), target);
   }
 
   // float volume = 2;
@@ -39092,11 +39092,11 @@ size_t SetAppVolume::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // string package_name = 1;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 1;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // float volume = 2;
@@ -39134,8 +39134,8 @@ void SetAppVolume::MergeFrom(const SetAppVolume& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   static_assert(sizeof(uint32_t) == sizeof(float), "Code assumes uint32_t and float are the same size.");
   float tmp_volume = from._internal_volume();
@@ -39167,8 +39167,8 @@ void SetAppVolume::InternalSwap(SetAppVolume* other) {
   auto* rhs_arena = other->GetArenaForAllocation();
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(SetAppVolume, _impl_.muted_)
@@ -39412,19 +39412,19 @@ PrintJob::PrintJob(const PrintJob& from)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
   PrintJob* const _this = this; (void)_this;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.document_name_){}
     , decltype(_impl_.job_id_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_package_name().empty()) {
-    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+  if (!from._internal_app_id().empty()) {
+    _this->_impl_.app_id_.Set(from._internal_app_id(), 
       _this->GetArenaForAllocation());
   }
   _impl_.app_label_.InitDefault();
@@ -39452,15 +39452,15 @@ inline void PrintJob::SharedCtor(
   (void)arena;
   (void)is_message_owned;
   new (&_impl_) Impl_{
-      decltype(_impl_.package_name_){}
+      decltype(_impl_.app_id_){}
     , decltype(_impl_.app_label_){}
     , decltype(_impl_.document_name_){}
     , decltype(_impl_.job_id_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
-  _impl_.package_name_.InitDefault();
+  _impl_.app_id_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.package_name_.Set("", GetArenaForAllocation());
+    _impl_.app_id_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   _impl_.app_label_.InitDefault();
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
@@ -39483,7 +39483,7 @@ PrintJob::~PrintJob() {
 
 inline void PrintJob::SharedDtor() {
   GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
-  _impl_.package_name_.Destroy();
+  _impl_.app_id_.Destroy();
   _impl_.app_label_.Destroy();
   _impl_.document_name_.Destroy();
 }
@@ -39498,7 +39498,7 @@ void PrintJob::Clear() {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  _impl_.package_name_.ClearToEmpty();
+  _impl_.app_id_.ClearToEmpty();
   _impl_.app_label_.ClearToEmpty();
   _impl_.document_name_.ClearToEmpty();
   _impl_.job_id_ = 0u;
@@ -39519,10 +39519,10 @@ const char* PrintJob::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
-      // string package_name = 2;
+      // string app_id = 2;
       case 2:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
-          auto str = _internal_mutable_package_name();
+          auto str = _internal_mutable_app_id();
           ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
           CHK_(ptr);
           CHK_(::_pbi::VerifyUTF8(str, nullptr));
@@ -39584,14 +39584,14 @@ uint8_t* PrintJob::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_job_id(), target);
   }
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      this->_internal_app_id().data(), static_cast<int>(this->_internal_app_id().length()),
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsx.control.v1.PrintJob.package_name");
+      "dsx.control.v1.PrintJob.app_id");
     target = stream->WriteStringMaybeAliased(
-        2, this->_internal_package_name(), target);
+        2, this->_internal_app_id(), target);
   }
 
   // string app_label = 3;
@@ -39630,11 +39630,11 @@ size_t PrintJob::ByteSizeLong() const {
   // Prevent compiler warnings about cached_has_bits being unused
   (void) cached_has_bits;
 
-  // string package_name = 2;
-  if (!this->_internal_package_name().empty()) {
+  // string app_id = 2;
+  if (!this->_internal_app_id().empty()) {
     total_size += 1 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_package_name());
+        this->_internal_app_id());
   }
 
   // string app_label = 3;
@@ -39677,8 +39677,8 @@ void PrintJob::MergeFrom(const PrintJob& from) {
   uint32_t cached_has_bits = 0;
   (void) cached_has_bits;
 
-  if (!from._internal_package_name().empty()) {
-    _this->_internal_set_package_name(from._internal_package_name());
+  if (!from._internal_app_id().empty()) {
+    _this->_internal_set_app_id(from._internal_app_id());
   }
   if (!from._internal_app_label().empty()) {
     _this->_internal_set_app_label(from._internal_app_label());
@@ -39709,8 +39709,8 @@ void PrintJob::InternalSwap(PrintJob* other) {
   auto* rhs_arena = other->GetArenaForAllocation();
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.package_name_, lhs_arena,
-      &other->_impl_.package_name_, rhs_arena
+      &_impl_.app_id_, lhs_arena,
+      &other->_impl_.app_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.app_label_, lhs_arena,

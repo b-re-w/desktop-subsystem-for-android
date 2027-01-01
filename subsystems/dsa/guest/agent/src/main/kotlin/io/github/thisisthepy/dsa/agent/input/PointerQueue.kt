@@ -44,7 +44,7 @@ class PointerQueue(
             val queued = queue[index].event
             // A move is not carried past anything else its pointer's gesture depends on.
             if (!queued.isMove()) return false
-            if (queued.taskId == event.taskId && queued.pointerId == event.pointerId && queued.tool == event.tool) {
+            if (queued.windowId == event.windowId && queued.pointerId == event.pointerId && queued.tool == event.tool) {
                 if (queued.action != event.action || queued.buttons != event.buttons) return false
                 queue[index] = waiting
                 return true

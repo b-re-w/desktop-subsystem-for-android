@@ -60,7 +60,7 @@ fn serve_surface_calls(mut conn: Box<dyn Connection>) {
             if let Ok(env) = decode(&frame) {
                 if let Some(Body::SurfaceCall(call)) = env.body {
                     let answer = SurfaceAnswer {
-                        task_id: call.task_id,
+                        window_id: call.window_id,
                         call_id: call.call_id,
                         error: "no gpu in test".into(),
                         ..Default::default()
@@ -242,7 +242,7 @@ fn fr3_a_window_opened_after_a_click_in_another_app_window_takes_the_foreground(
     let _first = spawn_host(&pipe, "com.example.first");
     let (mut first_conn, _) = listener.accept(Some(WAIT)).expect("accept first host");
     let attach1 = accept_window_host(&mut *first_conn, "test-wm", WAIT).expect("attach first");
-    assert_eq!(attach1.package_name, "com.example.first");
+    assert_eq!(attach1.app_id, "com.example.first");
     answer_attached(&mut *first_conn, None).expect("answer attached first");
     first_conn
         .send(&encode_body(to_wire(&ToHost::Show {
@@ -275,7 +275,7 @@ fn fr3_a_window_opened_after_a_click_in_another_app_window_takes_the_foreground(
     let _second = spawn_host(&pipe, "com.example.second");
     let (mut second_conn, _) = listener.accept(Some(WAIT)).expect("accept second host");
     let attach2 = accept_window_host(&mut *second_conn, "test-wm", WAIT).expect("attach second");
-    assert_eq!(attach2.package_name, "com.example.second");
+    assert_eq!(attach2.app_id, "com.example.second");
     answer_attached(&mut *second_conn, None).expect("answer attached second");
 
     // As the window manager does before it opens a focused window: the window in front, of

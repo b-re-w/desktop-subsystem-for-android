@@ -8,10 +8,10 @@ public interface ImeCursorOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 
   /**
    * <code>.dsx.control.v1.Rect cursor = 2;</code>

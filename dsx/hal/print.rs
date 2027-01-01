@@ -487,7 +487,7 @@ impl Assembler {
         );
         Step::Open(PrintRequest {
             job_id,
-            package_name: cut(&job.package_name, MAX_NAME_CHARS),
+            package_name: cut(&job.app_id, MAX_NAME_CHARS),
             app_label: cut(&job.app_label, MAX_NAME_CHARS),
             document_name: cut(&job.document_name, MAX_NAME_CHARS),
         })
@@ -756,7 +756,7 @@ mod tests {
     fn job(guest_id: u32) -> control::PrintJob {
         control::PrintJob {
             job_id: guest_id,
-            package_name: "com.example.docs".into(),
+            app_id: "com.example.docs".into(),
             app_label: "Docs".into(),
             document_name: "Report".into(),
         }

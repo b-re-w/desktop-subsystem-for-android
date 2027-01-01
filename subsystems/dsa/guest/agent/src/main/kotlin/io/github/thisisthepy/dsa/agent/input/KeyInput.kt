@@ -93,7 +93,7 @@ class KeyInput(
 
     /** Acts on one key event from the host. */
     fun handle(event: KeyEvent) {
-        val taskId = event.taskId
+        val taskId = event.windowId
         if (!isReported(taskId)) {
             if (unknownTasks.add(taskId)) {
                 log.warn("dropped key input for task $taskId, which the host was never told about")
@@ -188,7 +188,7 @@ class KeyInput(
     fun navigationButton(taskId: Int, keyCode: Int, down: Boolean) {
         handle(
             KeyEvent.newBuilder()
-                .setTaskId(taskId)
+                .setWindowId(taskId)
                 .setAction(if (down) KeyAction.KEY_ACTION_DOWN else KeyAction.KEY_ACTION_UP)
                 .setKeyCode(keyCode)
                 .setEventTimeMs(injector.now().toInt())

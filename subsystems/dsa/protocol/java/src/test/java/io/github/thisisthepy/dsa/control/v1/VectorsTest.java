@@ -82,17 +82,17 @@ public final class VectorsTest {
                 .build());
         cases.put("guest_window_updated", Envelope.newBuilder()
                 .setGuestWindowUpdated(GuestWindowUpdated.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setBounds(Rect.newBuilder().setLeft(100).setTop(80).setRight(1180).setBottom(800))
-                        .setPackageName("com.example.notes")
+                        .setAppId("com.example.notes")
                         .setLabel("메모 (Notes)")
                         .setFocused(true))
                 .build());
         cases.put("task_updated_density", Envelope.newBuilder()
                 .setGuestWindowUpdated(GuestWindowUpdated.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setBounds(Rect.newBuilder().setLeft(0).setTop(0).setRight(1096).setBottom(1948))
-                        .setPackageName("com.example.notes")
+                        .setAppId("com.example.notes")
                         .setDensityDpi(320)
                         .setMaxWidth(3840)
                         .setMaxHeight(2160))
@@ -114,22 +114,22 @@ public final class VectorsTest {
                 .build());
         cases.put("task_updated_overlay_density", Envelope.newBuilder()
                 .setGuestWindowUpdated(GuestWindowUpdated.newBuilder()
-                        .setTaskId(0x40000001)
+                        .setWindowId(0x40000001)
                         .setOverlay(OverlayWindow.newBuilder().setWindowType(2038).setDensityDpi(262)))
                 .build());
         cases.put("task_updated_forced_density", Envelope.newBuilder()
-                .setGuestWindowUpdated(GuestWindowUpdated.newBuilder().setTaskId(42).setForcedDensityAvailable(true))
+                .setGuestWindowUpdated(GuestWindowUpdated.newBuilder().setWindowId(42).setForcedDensityAvailable(true))
                 .build());
         cases.put("task_updated_negative_origin", Envelope.newBuilder()
                 .setGuestWindowUpdated(GuestWindowUpdated.newBuilder()
-                        .setTaskId(7)
+                        .setWindowId(7)
                         .setBounds(Rect.newBuilder().setLeft(-40).setTop(-10).setRight(600).setBottom(400)))
                 .build());
         cases.put("task_updated_overlay", Envelope.newBuilder()
                 .setGuestWindowUpdated(GuestWindowUpdated.newBuilder()
-                        .setTaskId(0x40000001)
+                        .setWindowId(0x40000001)
                         .setBounds(Rect.newBuilder().setLeft(158).setTop(82).setRight(666).setBottom(220))
-                        .setPackageName("skplanet.musicmate")
+                        .setAppId("skplanet.musicmate")
                         .setLabel("FLO")
                         .setDensityDpi(262)
                         .setMaxWidth(3840)
@@ -137,7 +137,7 @@ public final class VectorsTest {
                         .setOverlay(OverlayWindow.newBuilder().setWindowType(2038).setTouchable(true)))
                 .build());
         cases.put("guest_window_removed", Envelope.newBuilder()
-                .setGuestWindowRemoved(GuestWindowRemoved.newBuilder().setTaskId(42))
+                .setGuestWindowRemoved(GuestWindowRemoved.newBuilder().setWindowId(42))
                 .build());
         cases.put("video_capabilities", Envelope.newBuilder()
                 .setVideoCapabilities(VideoCapabilities.newBuilder()
@@ -239,13 +239,13 @@ public final class VectorsTest {
                         .setData(ByteString.copyFrom(new byte[] {0, 0, 0, 1, 0x65})))
                 .build());
         cases.put("guest_window_frames", Envelope.newBuilder()
-                .setGuestWindowFrames(GuestWindowFrames.newBuilder().setTaskId(42).setDisplayId(3))
+                .setGuestWindowFrames(GuestWindowFrames.newBuilder().setWindowId(42).setDisplayId(3))
                 .build());
         cases.put("close_guest_window", Envelope.newBuilder()
-                .setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(42))
+                .setCloseGuestWindow(CloseGuestWindow.newBuilder().setWindowId(42))
                 .build());
         cases.put("request_guest_window_frame", Envelope.newBuilder()
-                .setRequestGuestWindowFrame(RequestGuestWindowFrame.newBuilder().setTaskId(42))
+                .setRequestGuestWindowFrame(RequestGuestWindowFrame.newBuilder().setWindowId(42))
                 .build());
         cases.put("display_size", Envelope.newBuilder()
                 .setSystem(SystemMessage.newBuilder().setDisplaySize(DisplaySize.newBuilder().setWidth(4096).setHeight(4096)))
@@ -265,7 +265,7 @@ public final class VectorsTest {
                 .build());
         cases.put("pointer_event_mouse_secondary_down", Envelope.newBuilder()
                 .setPointerEvent(PointerEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(PointerAction.POINTER_ACTION_DOWN)
                         .setTool(PointerTool.POINTER_TOOL_MOUSE)
                         .setPointerId(0)
@@ -276,7 +276,7 @@ public final class VectorsTest {
                 .build());
         cases.put("pointer_event_touch_move", Envelope.newBuilder()
                 .setPointerEvent(PointerEvent.newBuilder()
-                        .setTaskId(7)
+                        .setWindowId(7)
                         .setAction(PointerAction.POINTER_ACTION_MOVE)
                         .setTool(PointerTool.POINTER_TOOL_TOUCH)
                         .setPointerId(3)
@@ -286,7 +286,7 @@ public final class VectorsTest {
                 .build());
         cases.put("pointer_event_scroll", Envelope.newBuilder()
                 .setPointerEvent(PointerEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(PointerAction.POINTER_ACTION_SCROLL)
                         .setTool(PointerTool.POINTER_TOOL_MOUSE)
                         .setX(300.0f)
@@ -296,7 +296,7 @@ public final class VectorsTest {
                 .build());
         cases.put("pointer_event_pen_hover", Envelope.newBuilder()
                 .setPointerEvent(PointerEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(PointerAction.POINTER_ACTION_HOVER_MOVE)
                         .setTool(PointerTool.POINTER_TOOL_PEN)
                         .setPointerId(1)
@@ -306,7 +306,7 @@ public final class VectorsTest {
                 .build());
         cases.put("pointer_event_pen_tilt", Envelope.newBuilder()
                 .setPointerEvent(PointerEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(PointerAction.POINTER_ACTION_DOWN)
                         .setTool(PointerTool.POINTER_TOOL_PEN)
                         .setPointerId(1)
@@ -318,7 +318,7 @@ public final class VectorsTest {
                 .build());
         cases.put("key_event_ctrl_a_down", Envelope.newBuilder()
                 .setKeyEvent(KeyEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(KeyAction.KEY_ACTION_DOWN)
                         .setKeyCode(29)
                         .setMetaState(0x3000)
@@ -326,7 +326,7 @@ public final class VectorsTest {
                 .build());
         cases.put("key_event_backspace_repeat", Envelope.newBuilder()
                 .setKeyEvent(KeyEvent.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setAction(KeyAction.KEY_ACTION_DOWN)
                         .setKeyCode(67)
                         .setRepeatCount(3)
@@ -334,7 +334,7 @@ public final class VectorsTest {
                 .build());
         cases.put("key_event_canceled_up", Envelope.newBuilder()
                 .setKeyEvent(KeyEvent.newBuilder()
-                        .setTaskId(7)
+                        .setWindowId(7)
                         .setAction(KeyAction.KEY_ACTION_UP)
                         .setKeyCode(66)
                         .setMetaState(0x100000)
@@ -343,22 +343,22 @@ public final class VectorsTest {
                 .build());
         cases.put("ime_composition_korean", Envelope.newBuilder()
                 .setImeComposition(ImeComposition.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setText("\ud55c")
                         .setCursor(1))
                 .build());
         cases.put("ime_composition_removed", Envelope.newBuilder()
                 .setImeComposition(ImeComposition.newBuilder()
-                        .setTaskId(7))
+                        .setWindowId(7))
                 .build());
         cases.put("ime_commit_korean", Envelope.newBuilder()
                 .setImeCommit(ImeCommit.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setText("\ud55c\uae00"))
                 .build());
         cases.put("ime_cursor", Envelope.newBuilder()
                 .setImeCursor(ImeCursor.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setCursor(Rect.newBuilder()
                                 .setLeft(100)
                                 .setTop(200)
@@ -367,7 +367,7 @@ public final class VectorsTest {
                 .build());
         cases.put("ime_editor_email", Envelope.newBuilder()
                 .setImeEditor(ImeEditor.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setKind(ImeInputKind.IME_INPUT_KIND_EMAIL)
                         .setText("한a")
                         .setTextStart(10)
@@ -378,32 +378,32 @@ public final class VectorsTest {
                 .build());
         cases.put("ime_editor_none", Envelope.newBuilder()
                 .setImeEditor(ImeEditor.newBuilder()
-                        .setTaskId(7)
+                        .setWindowId(7)
                         .setKind(ImeInputKind.IME_INPUT_KIND_NONE))
                 .build());
         cases.put("ime_set_selection", Envelope.newBuilder()
                 .setImeSetSelection(ImeSetSelection.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setStart(3)
                         .setEnd(7))
                 .build());
         cases.put("ime_set_composing_region", Envelope.newBuilder()
                 .setImeSetComposingRegion(ImeSetComposingRegion.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setStart(0)
                         .setEnd(1))
                 .build());
         cases.put("pointer_capture", Envelope.newBuilder()
                 .setPointerCapture(PointerCapture.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setCaptured(true))
                 .build());
         cases.put("pointer_capture_released", Envelope.newBuilder()
-                .setPointerCapture(PointerCapture.newBuilder().setTaskId(42))
+                .setPointerCapture(PointerCapture.newBuilder().setWindowId(42))
                 .build());
         cases.put("captured_pointer", Envelope.newBuilder()
                 .setCapturedPointer(CapturedPointer.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setDx(1.5f)
                         .setDy(-2.0f)
                         .setButtons(1)
@@ -896,21 +896,21 @@ public final class VectorsTest {
                         .setError("storage is full")))
                 .build());
         cases.put("accessibility_watch_on", Envelope.newBuilder()
-                .setAccessibilityWatch(AccessibilityWatch.newBuilder().setTaskId(42).setOn(true))
+                .setAccessibilityWatch(AccessibilityWatch.newBuilder().setWindowId(42).setOn(true))
                 .build());
         cases.put("accessibility_watch_off", Envelope.newBuilder()
-                .setAccessibilityWatch(AccessibilityWatch.newBuilder().setTaskId(42))
+                .setAccessibilityWatch(AccessibilityWatch.newBuilder().setWindowId(42))
                 .build());
         cases.put("accessibility_announcement", Envelope.newBuilder()
                 .setAccessibilityAnnouncement(AccessibilityAnnouncement.newBuilder()
-                        .setTaskId(42).setText("Saved").setToast(true))
+                        .setWindowId(42).setText("Saved").setToast(true))
                 .build());
         cases.put("accessibility_listening", Envelope.newBuilder()
                 .setSystem(SystemMessage.newBuilder().setAccessibilityListening(AccessibilityListening.newBuilder().setTaskId(42).setListening(true)))
                 .build());
         cases.put("accessibility_set_selection", Envelope.newBuilder()
                 .setAccessibilityAction(AccessibilityAction.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setEpoch(1)
                         .setNodeId(2)
                         .setAction(NodeAction.NODE_ACTION_SET_SELECTION)
@@ -920,7 +920,7 @@ public final class VectorsTest {
                 .build());
         cases.put("accessibility_tree_text", Envelope.newBuilder()
                 .setAccessibilityTree(AccessibilityTree.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setEpoch(1)
                         .addRootIds(1)
                         .addNodes(AccessibilityNode.newBuilder()
@@ -937,7 +937,7 @@ public final class VectorsTest {
                 .build());
         cases.put("accessibility_tree_full", Envelope.newBuilder()
                 .setAccessibilityTree(AccessibilityTree.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setEpoch(1)
                         .setFull(true)
                         .addRootIds(1)
@@ -972,7 +972,7 @@ public final class VectorsTest {
                 .build());
         cases.put("accessibility_tree_delta", Envelope.newBuilder()
                 .setAccessibilityTree(AccessibilityTree.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setEpoch(1)
                         .addRootIds(1)
                         .addNodes(AccessibilityNode.newBuilder()
@@ -1003,7 +1003,7 @@ public final class VectorsTest {
                 .build());
         cases.put("accessibility_action", Envelope.newBuilder()
                 .setAccessibilityAction(AccessibilityAction.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setEpoch(1)
                         .setNodeId(2)
                         .setAction(NodeAction.NODE_ACTION_SET_TEXT)
@@ -1012,7 +1012,7 @@ public final class VectorsTest {
                 .build());
         cases.put("accessibility_action_result", Envelope.newBuilder()
                 .setAccessibilityActionResult(AccessibilityActionResult.newBuilder()
-                        .setTaskId(42)
+                        .setWindowId(42)
                         .setRequestId(7)
                         .setDone(false)
                         .setError("the node is gone"))
@@ -1069,7 +1069,7 @@ public final class VectorsTest {
         cases.put("print_job", Envelope.newBuilder()
                 .setPrintJob(PrintJob.newBuilder()
                         .setJobId(5)
-                        .setPackageName("com.example.docs")
+                        .setAppId("com.example.docs")
                         .setAppLabel("Docs")
                         .setDocumentName("Report"))
                 .build());
@@ -1237,7 +1237,7 @@ public final class VectorsTest {
                 .build());
         WidgetProvider clock = WidgetProvider.newBuilder()
                 .setProvider("com.example.clock/.ClockWidget")
-                .setPackageName("com.example.clock")
+                .setAppId("com.example.clock")
                 .setLabel("Clock")
                 .setPreviewPng(ByteString.copyFrom(new byte[] {(byte) 0x89, 'P', 'N', 'G'}))
                 .setMinWidthDp(110)

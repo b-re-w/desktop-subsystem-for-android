@@ -8,10 +8,10 @@ public interface KeyEventOrBuilder extends
     com.google.protobuf.MessageLiteOrBuilder {
 
   /**
-   * <code>int32 task_id = 1;</code>
-   * @return The taskId.
+   * <code>int32 window_id = 1;</code>
+   * @return The windowId.
    */
-  int getTaskId();
+  int getWindowId();
 
   /**
    * <code>.dsx.control.v1.KeyAction action = 2;</code>

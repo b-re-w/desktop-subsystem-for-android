@@ -67,13 +67,13 @@ pub struct Rect {
 pub struct GuestWindowUpdated {
     /// The guest's task ID, unique while the task lives.
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// Where the task's window is on the guest's freeform display.
     #[prost(message, optional, tag = "2")]
     pub bounds: ::core::option::Option<Rect>,
     /// The package of the task's root activity, for the window's icon and grouping.
     #[prost(string, tag = "3")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// The title the window shows.
     #[prost(string, tag = "4")]
     pub label: ::prost::alloc::string::String,
@@ -165,8 +165,8 @@ pub struct GuestWindowUpdated {
     #[prost(enumeration = "FullScreenRequest", tag = "27")]
     pub fullscreen_request: i32,
     /// Set when this is not an app task but an app overlay window (see OverlayWindow). The
-    /// other fields then describe the overlay: `task_id` is the overlay's ID, `bounds` the frame
-    /// of its surface on the guest's display, `package_name` the app that added it, `label` its
+    /// other fields then describe the overlay: `window_id` is the overlay's ID, `bounds` the frame
+    /// of its surface on the guest's display, `app_id` the app that added it, `label` its
     /// window title, `density_dpi` the display's density, which the overlay is drawn at, and
     /// `max_width` by `max_height` the display's size. The rest are left at their defaults.
     #[prost(message, optional, tag = "28")]
@@ -219,7 +219,7 @@ pub struct GuestWindowUpdated {
 /// keeps its ID while it lives.
 ///
 /// The host sends an overlay's window PointerEvent, KeyEvent and the text input messages with
-/// the overlay's ID as `task_id`, the positions relative to the top left corner of `bounds`.
+/// the overlay's ID as `window_id`, the positions relative to the top left corner of `bounds`.
 /// It never sends CloseGuestWindow, ResizeTask, SetTaskDensity, SetTaskCaption or SetTaskFullScreen
 /// for one, and the agent ignores them: how an overlay moves, changes size and closes is its
 /// app's. The one thing it asks of an overlay is a density (SetOverlayDensity), and only for an
@@ -254,9 +254,9 @@ pub struct OverlayWindow {
     /// For a dialog of the system (an app not responding, an app that keeps stopping): the task
     /// of the app it is about. The host shows it in a window that task's window owns, modal to
     /// that window only. 0 for an app's overlay, and for a system dialog about no app or about an
-    /// app with no task, which the host shows on its own. `package_name` is then that app's.
+    /// app with no task, which the host shows on its own. `app_id` is then that app's.
     #[prost(int32, tag = "5")]
-    pub owner_task_id: i32,
+    pub owner_window_id: i32,
     /// Whether the window is a dialog of the system rather than an app's overlay, about an app or
     /// about none. The type does not say it: an app built for Android 7.1 or older adds its
     /// overlays with the same types. The host's window of a dialog of the system is an ordinary
@@ -268,14 +268,14 @@ pub struct OverlayWindow {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestWindowRemoved {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Guest to host, from the hwcomposer: the frames of the task now arrive on the graphics
 /// stream as posts to `display_id`. Sent when the pairing begins or changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestWindowFrames {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub display_id: u32,
 }
@@ -287,20 +287,20 @@ pub struct GuestWindowFrames {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestGuestWindowFrame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Host to guest: the user closed the task's window; the agent ends the task.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CloseGuestWindow {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Host to guest: pointer input in a task's window. One message per event, sent as it
 /// happens; the agent injects it into the task at once.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct PointerEvent {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "PointerAction", tag = "2")]
     pub action: i32,
     #[prost(enumeration = "PointerTool", tag = "3")]
@@ -340,7 +340,7 @@ pub struct PointerEvent {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct KeyEvent {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "KeyAction", tag = "2")]
     pub action: i32,
     /// The guest's key code (android.view.KeyEvent.KEYCODE_*), which the host maps its own keys
@@ -372,7 +372,7 @@ pub struct KeyEvent {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeComposition {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub text: ::prost::alloc::string::String,
     /// Where the cursor is in `text`, in UTF-16 code units from its start: 0 before the first
@@ -386,7 +386,7 @@ pub struct ImeComposition {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeCommit {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub text: ::prost::alloc::string::String,
 }
@@ -397,7 +397,7 @@ pub struct ImeCommit {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeDeleteSurrounding {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub before_length: u32,
     #[prost(uint32, tag = "3")]
@@ -410,7 +410,7 @@ pub struct ImeDeleteSurrounding {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeCursor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(message, optional, tag = "2")]
     pub cursor: ::core::option::Option<Rect>,
 }
@@ -423,7 +423,7 @@ pub struct ImeCursor {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeEditor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "ImeInputKind", tag = "2")]
     pub kind: i32,
     /// The editor's text around the selection, at most 4096 UTF-16 code units: what the agent
@@ -452,7 +452,7 @@ pub struct ImeEditor {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeSetSelection {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub start: u32,
     #[prost(uint32, tag = "3")]
@@ -465,7 +465,7 @@ pub struct ImeSetSelection {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeSetComposingRegion {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub start: u32,
     #[prost(uint32, tag = "3")]
@@ -488,7 +488,7 @@ pub struct ImeSetComposingRegion {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PointerCapture {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub captured: bool,
 }
@@ -501,7 +501,7 @@ pub struct PointerCapture {
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct CapturedPointer {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// How far the mouse moved since the previous message, in the mouse's own counts, without the
     /// host's pointer acceleration: positive `dx` is to the right, positive `dy` toward the user.
     #[prost(float, tag = "2")]
@@ -1517,7 +1517,7 @@ pub struct CellularSent {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WidgetAppIcon {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// A PNG image of at most 160 pixels on a side and 48 KiB.
     #[prost(bytes = "vec", tag = "2")]
     pub icon_png: ::prost::alloc::vec::Vec<u8>,
@@ -1541,7 +1541,7 @@ pub struct WidgetProvider {
     #[prost(string, tag = "1")]
     pub provider: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// The widget's name, as the app labels it.
     #[prost(string, tag = "3")]
     pub label: ::prost::alloc::string::String,
@@ -1636,13 +1636,13 @@ pub struct WidgetPointer {
 /// connects, and a repeated `on` makes the agent send a full tree again.
 ///
 /// A watch with a `widget_id` (never 0) is for the window of that desktop widget instead, and
-/// its `task_id` is 0: the agent reads the nodes of the widget's own views, which live in the
+/// its `window_id` is 0: the agent reads the nodes of the widget's own views, which live in the
 /// agent, and sends them as the widget's tree, in the pixels of the widget's image. Reading a
 /// widget needs no accessibility service, and the agent reads it only while it is watched.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AccessibilityWatch {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub on: bool,
     #[prost(int32, tag = "3")]
@@ -1800,7 +1800,7 @@ pub struct AccessibilityNode {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AccessibilityAnnouncement {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub text: ::prost::alloc::string::String,
     /// Said at once, cutting what is being said, rather than after it.
@@ -1819,7 +1819,7 @@ pub struct AccessibilityAnnouncement {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AccessibilityTree {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub epoch: u32,
     #[prost(bool, tag = "3")]
@@ -1837,7 +1837,7 @@ pub struct AccessibilityTree {
     /// The node with the accessibility focus, or 0 for none.
     #[prost(uint32, tag = "8")]
     pub accessibility_focused_id: u32,
-    /// Set (never 0) for the tree of a watched desktop widget, whose `task_id` is 0. Its bounds
+    /// Set (never 0) for the tree of a watched desktop widget, whose `window_id` is 0. Its bounds
     /// are in pixels of the widget's image: (0, 0) is its top left.
     #[prost(int32, tag = "9")]
     pub widget_id: i32,
@@ -1848,7 +1848,7 @@ pub struct AccessibilityTree {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AccessibilityAction {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The epoch the node's ID belongs to. An action for an earlier epoch is refused, because
     /// its ID may now name another node.
     #[prost(uint32, tag = "2")]
@@ -1876,7 +1876,7 @@ pub struct AccessibilityAction {
     pub row: i32,
     #[prost(int32, tag = "11")]
     pub column: i32,
-    /// Set (never 0) for a node of a watched desktop widget, whose `task_id` is 0.
+    /// Set (never 0) for a node of a watched desktop widget, whose `window_id` is 0.
     #[prost(int32, tag = "12")]
     pub widget_id: i32,
 }
@@ -1884,7 +1884,7 @@ pub struct AccessibilityAction {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AccessibilityActionResult {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub request_id: u32,
     /// True when the node did it.
@@ -2007,7 +2007,7 @@ pub struct AppAudioStream {
     pub stream: ::prost::alloc::string::String,
     /// The app that plays on it. Empty for the shared output.
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// The app's name as a launcher shows it. Empty for the shared output.
     #[prost(string, tag = "3")]
     pub app_label: ::prost::alloc::string::String,
@@ -2025,13 +2025,13 @@ pub struct AppAudio {
     #[prost(message, repeated, tag = "1")]
     pub streams: ::prost::alloc::vec::Vec<AppAudioStream>,
 }
-/// Host to guest: the user set an app's volume or mute on the host. Empty `package_name` is the
+/// Host to guest: the user set an app's volume or mute on the host. Empty `app_id` is the
 /// shared output. The agent keeps it as the app's volume, and makes it Android's media volume
 /// while that app is the one it stands for.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SetAppVolume {
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(float, tag = "2")]
     pub volume: f32,
     #[prost(bool, tag = "3")]
@@ -2058,7 +2058,7 @@ pub struct PrintJob {
     pub job_id: u32,
     /// The app that printed, and its name as the guest shows it; empty when unknown.
     #[prost(string, tag = "2")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub app_label: ::prost::alloc::string::String,
     /// The document's name, as the app gave it.

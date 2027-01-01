@@ -5,7 +5,10 @@
 use std::io::Read;
 use std::time::Duration;
 
-use dsa_protocol::host_api::types::{self, envelope::Body, request, response, ErrorCode};
+use dsa_protocol::android_frame;
+use dsa_protocol::android_request;
+use dsa_protocol::android_response;
+use dsa_protocol::host_api::types::{self, request, response, ErrorCode};
 use dsa_transport::TransportError;
 
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
@@ -233,9 +236,11 @@ impl AndroidClient for HostApiClient {
     }
 
     fn arm_translation(&mut self) -> Result<ArmTranslationStatus, ClientError> {
-        let body = request::Body::GetArmTranslation(types::GetArmTranslation {});
+        let body = android_request!(GetArmTranslation(types::GetArmTranslation {}));
         match self.exchange(body, self.timeout())? {
-            response::Body::ArmTranslation(status) => Ok(ArmTranslationStatus::from_wire(status)),
+            android_response!(ArmTranslation(status)) => {
+                Ok(ArmTranslationStatus::from_wire(status))
+            }
             _ => Err(ClientError::Malformed(
                 "expected where ARM translation stands".into(),
             )),
@@ -243,9 +248,11 @@ impl AndroidClient for HostApiClient {
     }
 
     fn remove_arm_translation(&mut self) -> Result<ArmTranslationStatus, ClientError> {
-        let body = request::Body::RemoveArmTranslation(types::RemoveArmTranslation {});
+        let body = android_request!(RemoveArmTranslation(types::RemoveArmTranslation {}));
         match self.exchange(body, INSTALL_ANSWER_WAIT)? {
-            response::Body::ArmTranslation(status) => Ok(ArmTranslationStatus::from_wire(status)),
+            android_response!(ArmTranslation(status)) => {
+                Ok(ArmTranslationStatus::from_wire(status))
+            }
             _ => Err(ClientError::Malformed(
                 "expected where ARM translation stands".into(),
             )),
@@ -260,11 +267,11 @@ impl AndroidClient for HostApiClient {
         content: &mut dyn Read,
     ) -> Result<ArmTranslationStatus, ClientError> {
         let id = self.next_id();
-        let body = request::Body::InstallArmTranslation(types::InstallArmTranslation {
+        let body = android_request!(InstallArmTranslation(types::InstallArmTranslation {
             package: Some(package_to_wire(package)),
             size,
             sha256: sha256.to_vec(),
-        });
+        }));
         match self.exchange(body, self.timeout())? {
             response::Body::Done(_) => {}
             _ => {
@@ -286,16 +293,18 @@ impl AndroidClient for HostApiClient {
             }
             // A service that has answered already closes the connection; its answer is still
             // there to read.
-            let chunk = Body::ApkChunk(types::ApkChunk {
+            let chunk = android_frame!(ApkChunk(types::ApkChunk {
                 data: piece[..length].to_vec(),
-            });
+            }));
             if self.send_frame(chunk).is_err() {
                 break;
             }
             left -= length as u64;
         }
         match self.answer(id, INSTALL_ANSWER_WAIT)? {
-            response::Body::ArmTranslation(status) => Ok(ArmTranslationStatus::from_wire(status)),
+            android_response!(ArmTranslation(status)) => {
+                Ok(ArmTranslationStatus::from_wire(status))
+            }
             _ => Err(ClientError::Malformed(
                 "expected where ARM translation stands".into(),
             )),
@@ -303,9 +312,9 @@ impl AndroidClient for HostApiClient {
     }
 
     fn gapps(&mut self) -> Result<GappsStatus, ClientError> {
-        let body = request::Body::GetGapps(types::GetGapps {});
+        let body = android_request!(GetGapps(types::GetGapps {}));
         match self.exchange(body, GAPPS_ANSWER_WAIT)? {
-            response::Body::Gapps(status) => Ok(GappsStatus::from_wire(status)),
+            android_response!(Gapps(status)) => Ok(GappsStatus::from_wire(status)),
             _ => Err(ClientError::Malformed(
                 "expected where Google Play stands".into(),
             )),
@@ -313,9 +322,9 @@ impl AndroidClient for HostApiClient {
     }
 
     fn widevine(&mut self) -> Result<WidevineStatus, ClientError> {
-        let body = request::Body::GetWidevine(types::GetWidevine {});
+        let body = android_request!(GetWidevine(types::GetWidevine {}));
         match self.exchange(body, self.timeout())? {
-            response::Body::Widevine(status) => Ok(widevine_from_wire(status)),
+            android_response!(Widevine(status)) => Ok(widevine_from_wire(status)),
             _ => Err(ClientError::Malformed(
                 "expected where Widevine stands".into(),
             )),
@@ -323,9 +332,9 @@ impl AndroidClient for HostApiClient {
     }
 
     fn remove_widevine(&mut self) -> Result<WidevineStatus, ClientError> {
-        let body = request::Body::RemoveWidevine(types::RemoveWidevine {});
+        let body = android_request!(RemoveWidevine(types::RemoveWidevine {}));
         match self.exchange(body, INSTALL_ANSWER_WAIT)? {
-            response::Body::Widevine(status) => Ok(widevine_from_wire(status)),
+            android_response!(Widevine(status)) => Ok(widevine_from_wire(status)),
             _ => Err(ClientError::Malformed(
                 "expected where Widevine stands".into(),
             )),
@@ -338,9 +347,9 @@ impl AndroidClient for HostApiClient {
         content: &mut dyn Read,
     ) -> Result<WidevineStatus, ClientError> {
         let id = self.next_id();
-        let body = request::Body::InstallWidevine(types::InstallWidevine {
+        let body = android_request!(InstallWidevine(types::InstallWidevine {
             package: Some(widevine_package_to_wire(package)),
-        });
+        }));
         match self.exchange(body, self.timeout())? {
             response::Body::Done(_) => {}
             _ => {
@@ -360,16 +369,16 @@ impl AndroidClient for HostApiClient {
                     detail: format!("the module could not be read: {error}"),
                 });
             }
-            let chunk = Body::ApkChunk(types::ApkChunk {
+            let chunk = android_frame!(ApkChunk(types::ApkChunk {
                 data: piece[..length].to_vec(),
-            });
+            }));
             if self.send_frame(chunk).is_err() {
                 break;
             }
             left -= length as u64;
         }
         match self.answer(id, INSTALL_ANSWER_WAIT)? {
-            response::Body::Widevine(status) => Ok(widevine_from_wire(status)),
+            android_response!(Widevine(status)) => Ok(widevine_from_wire(status)),
             _ => Err(ClientError::Malformed(
                 "expected where Widevine stands".into(),
             )),
@@ -377,11 +386,11 @@ impl AndroidClient for HostApiClient {
     }
 
     fn remove_gapps_kind(&mut self, kind: gapps::Kind) -> Result<GappsStatus, ClientError> {
-        let body = request::Body::RemoveGapps(types::RemoveGapps {
+        let body = android_request!(RemoveGapps(types::RemoveGapps {
             kind: kind_to_wire(kind) as i32,
-        });
+        }));
         match self.exchange(body, INSTALL_ANSWER_WAIT)? {
-            response::Body::Gapps(status) => Ok(GappsStatus::from_wire(status)),
+            android_response!(Gapps(status)) => Ok(GappsStatus::from_wire(status)),
             _ => Err(ClientError::Malformed(
                 "expected where Google Play stands".into(),
             )),
@@ -390,8 +399,11 @@ impl AndroidClient for HostApiClient {
 
     fn first_setup_due(&mut self) -> Result<bool, ClientError> {
         let wait = self.timeout();
-        match self.exchange(request::Body::GetFirstSetup(types::GetFirstSetup {}), wait)? {
-            response::Body::FirstSetup(first) => Ok(first.due),
+        match self.exchange(
+            android_request!(GetFirstSetup(types::GetFirstSetup {})),
+            wait,
+        )? {
+            android_response!(FirstSetup(first)) => Ok(first.due),
             _ => Err(ClientError::Malformed(
                 "expected whether the first setup is due".into(),
             )),
@@ -400,7 +412,7 @@ impl AndroidClient for HostApiClient {
 
     fn finish_first_setup(&mut self) -> Result<(), ClientError> {
         let wait = self.timeout();
-        let body = request::Body::FinishFirstSetup(types::FinishFirstSetup {});
+        let body = android_request!(FinishFirstSetup(types::FinishFirstSetup {}));
         match self.exchange(body, wait)? {
             response::Body::Done(_) => Ok(()),
             _ => Err(ClientError::Malformed(
@@ -414,12 +426,12 @@ impl AndroidClient for HostApiClient {
         kind: gapps::Kind,
         progress: &mut dyn FnMut(gapps::Progress) -> bool,
     ) -> Result<GappsStatus, ClientError> {
-        let id = self.send_request(request::Body::InstallGapps(types::InstallGapps {
+        let id = self.send_request(android_request!(InstallGapps(types::InstallGapps {
             kind: kind_to_wire(kind) as i32,
-        }))?;
+        })))?;
         loop {
             match self.answer(id, INSTALL_ANSWER_WAIT)? {
-                response::Body::GappsProgress(news) => {
+                android_response!(GappsProgress(news)) => {
                     if let Some(news) = gapps_progress_from_wire(&news) {
                         if !progress(news) {
                             self.close();
@@ -427,7 +439,7 @@ impl AndroidClient for HostApiClient {
                         }
                     }
                 }
-                response::Body::Gapps(status) => return Ok(GappsStatus::from_wire(status)),
+                android_response!(Gapps(status)) => return Ok(GappsStatus::from_wire(status)),
                 _ => {
                     return Err(ClientError::Malformed(
                         "expected news of the install or where Google Play stands".into(),
@@ -444,15 +456,15 @@ impl AndroidClient for HostApiClient {
         erase_data: bool,
     ) -> Result<RunAsArmOutcome, ClientError> {
         match self.exchange(
-            request::Body::SetRunAsArm(types::SetRunAsArm {
+            android_request!(SetRunAsArm(types::SetRunAsArm {
                 package_name: package.to_string(),
                 on,
                 erase_data,
-            }),
+            })),
             self.timeout()
                 .max(native_abi::REINSTALL_WAIT + Duration::from_secs(5)),
         )? {
-            response::Body::RunAsArmResult(result) => Ok(RunAsArmOutcome::from_wire(result)),
+            android_response!(RunAsArmResult(result)) => Ok(RunAsArmOutcome::from_wire(result)),
             _ => Err(ClientError::Malformed(
                 "expected how installing the app again went".into(),
             )),
@@ -465,13 +477,13 @@ impl AndroidClient for HostApiClient {
         level: &str,
     ) -> Result<types::AppRootResult, ClientError> {
         match self.exchange(
-            request::Body::SetAppRoot(types::SetAppRoot {
+            android_request!(SetAppRoot(types::SetAppRoot {
                 package_name: package.to_string(),
                 level: level.to_string(),
-            }),
+            })),
             self.timeout().max(crate::root_elevation::ANSWER_TIMEOUT),
         )? {
-            response::Body::AppRootResult(result) => Ok(result),
+            android_response!(AppRootResult(result)) => Ok(result),
             _ => Err(ClientError::Malformed(
                 "expected how setting the app's root level went".into(),
             )),
@@ -491,8 +503,8 @@ impl AndroidClient for HostApiClient {
             package_name: package.to_owned(),
             process_id: process,
         };
-        match self.exchange(request::Body::JoinApp(join), self.timeout())? {
-            response::Body::JoinedApp(joined) => Ok(joined.together),
+        match self.exchange(android_request!(JoinApp(join)), self.timeout())? {
+            android_response!(JoinedApp(joined)) => Ok(joined.together),
             _ => Err(ClientError::Malformed(
                 "expected whether the app's processes are shown with it".into(),
             )),
@@ -504,7 +516,7 @@ impl AndroidClient for HostApiClient {
             package_name: package.to_owned(),
         };
         match self.exchange(
-            request::Body::AppShortcutsFollowed(followed),
+            android_request!(AppShortcutsFollowed(followed)),
             self.timeout(),
         )? {
             response::Body::Done(_) => Ok(()),
@@ -528,10 +540,10 @@ impl AndroidClient for HostApiClient {
         policy: &crate::install_policy::InstallPolicy,
     ) -> Result<(), ClientError> {
         match self.exchange(
-            request::Body::SetInstallPolicy(types::SetInstallPolicy {
+            android_request!(SetInstallPolicy(types::SetInstallPolicy {
                 mode: policy.mode.code().to_string(),
                 allowlist: policy.allowlist_text(),
-            }),
+            })),
             self.timeout().max(crate::root_elevation::ANSWER_TIMEOUT),
         )? {
             response::Body::Done(_) => Ok(()),
@@ -543,10 +555,10 @@ impl AndroidClient for HostApiClient {
 
     fn set_root_approval(&mut self, mode: &str, account: &str) -> Result<(), ClientError> {
         match self.exchange(
-            request::Body::SetRootApproval(types::SetRootApproval {
+            android_request!(SetRootApproval(types::SetRootApproval {
                 mode: mode.to_string(),
                 account: account.to_string(),
-            }),
+            })),
             self.timeout().max(crate::root_elevation::ANSWER_TIMEOUT),
         )? {
             response::Body::Done(_) => Ok(()),
@@ -588,13 +600,13 @@ impl AndroidClient for HostApiClient {
 
     fn package_state(&mut self, package: &str) -> Result<Option<InstalledPackage>, ClientError> {
         match self.exchange(
-            request::Body::GetPackage(types::GetPackage {
+            android_request!(GetPackage(types::GetPackage {
                 package_name: package.to_string(),
-            }),
+            })),
             self.timeout()
                 .max(PACKAGE_QUERY_WAIT + Duration::from_secs(5)),
         )? {
-            response::Body::PackageState(state) => Ok(InstalledPackage::from_wire(state)),
+            android_response!(PackageState(state)) => Ok(InstalledPackage::from_wire(state)),
             _ => Err(ClientError::Malformed(
                 "expected what Android has of the package".into(),
             )),
@@ -612,8 +624,8 @@ fn open_app_program(
         for_window,
     };
     let timeout = client.timeout();
-    match client.exchange(request::Body::OpenAppProgram(open), timeout)? {
-        response::Body::OpenedAppProgram(opened) => Ok(opened),
+    match client.exchange(android_request!(OpenAppProgram(open)), timeout)? {
+        android_response!(OpenedAppProgram(opened)) => Ok(opened),
         _ => Err(ClientError::Malformed("expected the app's program".into())),
     }
 }
@@ -628,12 +640,12 @@ fn install(
 ) -> Result<InstallOutcome, ClientError> {
     let id = client.next_id();
     match client.exchange(
-        request::Body::InstallApk(types::InstallApk {
+        android_request!(InstallApk(types::InstallApk {
             name: name.to_string(),
             size,
             native_libraries: libraries.to_wire(),
             parts: parts.iter().map(InstallPart::to_wire).collect(),
-        }),
+        })),
         client.timeout(),
     )? {
         response::Body::Done(_) => {}
@@ -655,9 +667,9 @@ fn install(
         // A service that has answered already (Android refused the APK before the end)
         // closes the connection; its answer is still there to read.
         if client
-            .send_frame(Body::ApkChunk(types::ApkChunk {
+            .send_frame(android_frame!(ApkChunk(types::ApkChunk {
                 data: piece[..length].to_vec(),
-            }))
+            })))
             .is_err()
         {
             break;
@@ -672,7 +684,7 @@ fn install(
         });
     }
     match client.answer(id, INSTALL_ANSWER_WAIT)? {
-        response::Body::InstallResult(result) => Ok(InstallOutcome::from_wire(result)),
+        android_response!(InstallResult(result)) => Ok(InstallOutcome::from_wire(result)),
         _ => Err(ClientError::Malformed(
             "expected how the install ended".into(),
         )),

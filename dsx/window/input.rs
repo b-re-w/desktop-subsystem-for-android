@@ -140,7 +140,7 @@ impl PointerEvent {
     /// The event as the control channel carries it to the guest.
     pub fn to_control(&self) -> control::PointerEvent {
         control::PointerEvent {
-            task_id: self.task_id,
+            window_id: self.task_id,
             action: match self.action {
                 PointerAction::Down => control::PointerAction::Down,
                 PointerAction::Move => control::PointerAction::Move,
@@ -171,7 +171,7 @@ impl PointerEvent {
     /// The event as the local API carries it to the service.
     pub fn to_wire(&self) -> wire::PointerEvent {
         wire::PointerEvent {
-            task_id: self.task_id,
+            window_id: self.task_id,
             action: match self.action {
                 PointerAction::Down => wire::PointerAction::Down,
                 PointerAction::Move => wire::PointerAction::Move,
@@ -236,7 +236,7 @@ impl PointerEvent {
             return Err("a pointer position, pressure, scroll or tilt is not a number".into());
         }
         Ok(PointerEvent {
-            task_id: event.task_id,
+            task_id: event.window_id,
             action,
             tool,
             pointer_id: event.pointer_id,
@@ -293,7 +293,7 @@ impl CaptureInput {
         match self {
             CaptureInput::Pointer(pointer) => {
                 control::envelope::Body::CapturedPointer(control::CapturedPointer {
-                    task_id: pointer.task_id,
+                    window_id: pointer.task_id,
                     dx: pointer.dx,
                     dy: pointer.dy,
                     buttons: pointer.buttons,
@@ -303,7 +303,7 @@ impl CaptureInput {
             }
             CaptureInput::Release { task_id } => {
                 control::envelope::Body::PointerCapture(control::PointerCapture {
-                    task_id: *task_id,
+                    window_id: *task_id,
                     captured: false,
                 })
             }
@@ -315,7 +315,7 @@ impl CaptureInput {
         match self {
             CaptureInput::Pointer(pointer) => {
                 wire::envelope::Body::CapturedPointer(wire::CapturedPointer {
-                    task_id: pointer.task_id,
+                    window_id: pointer.task_id,
                     dx: pointer.dx,
                     dy: pointer.dy,
                     buttons: pointer.buttons,
@@ -325,7 +325,7 @@ impl CaptureInput {
             }
             CaptureInput::Release { task_id } => {
                 wire::envelope::Body::PointerCapture(wire::PointerCapture {
-                    task_id: *task_id,
+                    window_id: *task_id,
                     captured: false,
                 })
             }
@@ -340,7 +340,7 @@ impl CaptureInput {
             return Err("a captured motion or wheel is not a number".into());
         }
         Ok(CaptureInput::Pointer(CapturedPointer {
-            task_id: pointer.task_id,
+            task_id: pointer.window_id,
             dx: pointer.dx,
             dy: pointer.dy,
             buttons: pointer.buttons,
@@ -355,11 +355,11 @@ impl CaptureInput {
         if capture.captured {
             return Err(format!(
                 "a window asked for pointer capture of task {}, which only the app in it takes",
-                capture.task_id
+                capture.window_id
             ));
         }
         Ok(CaptureInput::Release {
-            task_id: capture.task_id,
+            task_id: capture.window_id,
         })
     }
 

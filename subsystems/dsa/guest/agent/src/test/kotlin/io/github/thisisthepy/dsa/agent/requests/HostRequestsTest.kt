@@ -27,7 +27,7 @@ class HostRequestsTest {
         Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(packageName))).build().toByteArray()
 
     private fun close(taskId: Int) =
-        Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(taskId)).build().toByteArray()
+        Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setWindowId(taskId)).build().toByteArray()
 
     private fun resize(taskId: Int, width: Int, height: Int, live: Boolean = false) = Envelope.newBuilder()
         .setSystem(SystemMessage.newBuilder().setResizeTask(ResizeTask.newBuilder().setTaskId(taskId).setWidth(width).setHeight(height).setLive(live)))

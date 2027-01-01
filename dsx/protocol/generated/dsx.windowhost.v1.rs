@@ -38,7 +38,7 @@ pub struct HelloRejected {
 pub struct Attach {
     /// The Android package of the app.
     #[prost(string, tag = "1")]
-    pub package_name: ::prost::alloc::string::String,
+    pub app_id: ::prost::alloc::string::String,
     /// The window host's process ID, which the window manager hands the frames' textures to.
     #[prost(uint32, tag = "2")]
     pub process_id: u32,
@@ -64,7 +64,7 @@ pub struct Attached {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ShowWindow {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The window's title.
     #[prost(string, tag = "2")]
     pub title: ::prost::alloc::string::String,
@@ -81,7 +81,7 @@ pub struct ShowWindow {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetTitle {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(string, tag = "2")]
     pub title: ::prost::alloc::string::String,
 }
@@ -91,7 +91,7 @@ pub struct SetTitle {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetSize {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -103,7 +103,7 @@ pub struct SetSize {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CloseWindow {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Window manager to window host: from now on the task's frames arrive in this texture. The
 /// texture is a Direct3D 11 texture on the GPU Attached named, shared by an NT handle that the
@@ -112,7 +112,7 @@ pub struct CloseWindow {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FrameTexture {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// Names the texture in later Frame messages.
     #[prost(uint64, tag = "2")]
     pub texture_id: u64,
@@ -135,7 +135,7 @@ pub struct FrameTexture {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Frame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub texture_id: u64,
     /// Goes up by one with each frame of the task.
@@ -167,7 +167,7 @@ pub struct Frame {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FramePresented {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub sequence: u64,
 }
@@ -175,14 +175,14 @@ pub struct FramePresented {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowClosed {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Window host to window manager: the user resized the task's window; the size of its client
 /// area in pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowResized {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -192,7 +192,7 @@ pub struct WindowResized {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowDpi {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The monitor's dots per inch; 96 is 100%.
     #[prost(uint32, tag = "2")]
     pub dpi: u32,
@@ -202,7 +202,7 @@ pub struct WindowDpi {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowFocus {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub focused: bool,
 }
@@ -211,7 +211,7 @@ pub struct WindowFocus {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowDragging {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub dragging: bool,
 }
@@ -223,7 +223,7 @@ pub struct WindowDragging {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TaskSize {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -251,7 +251,7 @@ pub struct TaskSize {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeCursor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int32, tag = "2")]
     pub left: i32,
     #[prost(int32, tag = "3")]
@@ -268,7 +268,7 @@ pub struct ImeCursor {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ImeEditor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "ImeInputKind", tag = "2")]
     pub kind: i32,
     #[prost(string, tag = "3")]
@@ -294,7 +294,7 @@ pub struct ImeEditor {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetPointerCapture {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub captured: bool,
 }
@@ -307,7 +307,7 @@ pub struct SetPointerCapture {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PressWindowKeys {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, repeated, tag = "2")]
     pub key_codes: ::prost::alloc::vec::Vec<u32>,
     #[prost(bool, tag = "3")]
@@ -323,7 +323,7 @@ pub struct PressWindowKeys {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PadInput {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub pad_id: u32,
     #[prost(bool, tag = "3")]
@@ -350,7 +350,7 @@ pub struct PadInput {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CaptureWindowFrame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub capture_id: u64,
     #[prost(bool, tag = "3")]
@@ -364,7 +364,7 @@ pub struct CaptureWindowFrame {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FramesReleased {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
 }
 /// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
 /// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
@@ -374,7 +374,7 @@ pub struct FramesReleased {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowFrameCaptured {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub capture_id: u64,
     #[prost(bytes = "vec", tag = "3")]
@@ -397,7 +397,7 @@ pub struct WindowFrameCaptured {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowKeysAnswered {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub press_id: u64,
     #[prost(enumeration = "KeysOutcome", tag = "3")]
@@ -412,7 +412,7 @@ pub struct WindowKeysAnswered {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowShown {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub shown: bool,
 }
@@ -427,7 +427,7 @@ pub struct WindowShown {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowPresented {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int64, tag = "2")]
     pub since_vblank_ns: i64,
     #[prost(int64, tag = "3")]
@@ -436,7 +436,7 @@ pub struct WindowPresented {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowCovered {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub covered: bool,
 }
@@ -449,7 +449,7 @@ pub struct WindowCovered {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowHeld {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub held: bool,
 }
@@ -462,7 +462,7 @@ pub struct WindowHeld {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowRoom {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
@@ -487,7 +487,7 @@ pub struct WindowRoom {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowCaption {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub height: u32,
     #[prost(uint32, tag = "3")]
@@ -527,7 +527,7 @@ pub struct ClientRect {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SetCaptionMode {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub app_drawn: bool,
     #[prost(message, repeated, tag = "3")]
@@ -544,7 +544,7 @@ pub struct SetCaptionMode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCaptionBack {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub back: bool,
 }
@@ -554,7 +554,7 @@ pub struct SetCaptionBack {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetAppColor {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(fixed32, tag = "2")]
     pub color: u32,
 }
@@ -609,7 +609,7 @@ pub struct AppMedia {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MediaButtonPressed {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "MediaButton", tag = "2")]
     pub button: i32,
 }
@@ -617,7 +617,7 @@ pub struct MediaButtonPressed {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MenuChosen {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "MenuAction", tag = "2")]
     pub action: i32,
 }
@@ -626,11 +626,11 @@ pub struct MenuChosen {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCaptionTone {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "CaptionTone", tag = "2")]
     pub tone: i32,
 }
-/// Window manager to window host: where the app has the overlay the window shows (`task_id`
+/// Window manager to window host: where the app has the overlay the window shows (`window_id`
 /// is the overlay's ID), and what the overlay takes. Sent with a window that opens in
 /// WINDOW_MODE_OVERLAY, right after its SetWindowMode, and whenever any of it changes, as when
 /// the app moves the overlay.
@@ -644,7 +644,7 @@ pub struct SetCaptionTone {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetOverlay {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The top left corner of the overlay's surface on Android's display, in its pixels.
     #[prost(int32, tag = "2")]
     pub left: i32,
@@ -668,7 +668,7 @@ pub struct SetOverlay {
     /// its owner, opens centred on it, and is modal to it: the owner takes no input while the
     /// dialog is open. 0 for any other overlay.
     #[prost(int32, tag = "8")]
-    pub owner_task_id: i32,
+    pub owner_window_id: i32,
     /// Whether the overlay is a dialog of the system rather than an app's overlay. Its window
     /// appears in front without taking the focus, and is then an ordinary window that others may
     /// cover; the window of an app's overlay stays above every other.
@@ -682,7 +682,7 @@ pub struct SetOverlay {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetWindowMode {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "WindowMode", tag = "2")]
     pub mode: i32,
     /// Whether the user may resize the window: off when the user's settings for the app say so.
@@ -704,23 +704,23 @@ pub struct SetWindowMode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetWindowAspect {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint32, tag = "2")]
     pub width: u32,
     #[prost(uint32, tag = "3")]
     pub height: u32,
 }
-/// Window manager to window host: the window opened for task `task_id` shows task
+/// Window manager to window host: the window opened for task `window_id` shows task
 /// `shown_task_id` from now on. After a GPU reset an app's task can end and the app start
 /// again; its new task then takes the window over, so the window keeps its place and its size.
-/// Every message on this connection still names the window by `task_id`. What the window sends
+/// Every message on this connection still names the window by `window_id`. What the window sends
 /// Android itself, past the window manager (its pointer, key and text input, its accessibility
 /// watch and actions, a drag out of it), goes to `shown_task_id`, since the task the window
 /// opened for has ended. Sent again with each later takeover.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetShownTask {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int32, tag = "2")]
     pub shown_task_id: i32,
 }
@@ -753,7 +753,7 @@ pub struct SetShownTask {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SurfaceCall {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// Names the answer.
     #[prost(uint64, tag = "2")]
     pub call_id: u64,
@@ -820,7 +820,7 @@ pub struct SurfaceCall {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SurfaceAnswer {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(uint64, tag = "2")]
     pub call_id: u64,
     /// Empty when it went.
@@ -921,7 +921,7 @@ pub struct SurfaceAnswer {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WindowPlaced {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The client area's top left corner on the desktop, and its size, in pixels.
     #[prost(int32, tag = "2")]
     pub left: i32,
@@ -947,7 +947,7 @@ pub struct WindowPlaced {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CallWindow {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(enumeration = "WindowCall", tag = "2")]
     pub call: i32,
     /// For WINDOW_CALL_RESIZE: the edges, one or two that meet in a corner.
@@ -971,7 +971,7 @@ pub struct CallWindow {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetOwnFrame {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(bool, tag = "2")]
     pub own: bool,
     /// Where the app has its maximise button in the client area, in its pixels, when it said so:
@@ -993,7 +993,7 @@ pub struct SetOwnFrame {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetPointerLook {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     /// The desktop's own pointer of this meaning, numbered from 1 as cursor-shape-v1 does: 1 is
     /// the arrow, 4 the hand, 9 the text bar. 0 when it is not a shape.
     #[prost(uint32, tag = "2")]
@@ -1013,24 +1013,24 @@ pub struct SetPointerLook {
     #[prost(bytes = "vec", tag = "8")]
     pub rgba: ::prost::alloc::vec::Vec<u8>,
 }
-/// Window manager to window host: the window of the overlay `task_id` is a popup of the window
+/// Window manager to window host: the window of the overlay `window_id` is a popup of the window
 /// `owner_id` (a task's or another popup's), such as a menu. SetOverlay then places it from the
 /// top left corner of that window's client area, and it moves with it. Sent before the overlay's
 /// first SetOverlay.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetPopup {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int32, tag = "2")]
     pub owner_id: i32,
 }
-/// Window manager to window host: the window of the task `task_id` is a dialog of the window of the
+/// Window manager to window host: the window of the task `window_id` is a dialog of the window of the
 /// task `owner_id`, or (0) of no window. It stays above that window while both are open, and is out
 /// of the taskbar.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetOwner {
     #[prost(int32, tag = "1")]
-    pub task_id: i32,
+    pub window_id: i32,
     #[prost(int32, tag = "2")]
     pub owner_id: i32,
 }

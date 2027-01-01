@@ -12,6 +12,7 @@ use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use dsa_protocol::android_frame;
 use dsa_protocol::host_api::types::{
     self, envelope::Body, response, Envelope, ErrorCode, Response,
 };
@@ -84,11 +85,11 @@ fn send_entries_with(
 ) -> bool {
     let count = entries.len().div_ceil(ENTRIES_PER_FRAME);
     if count == 0 {
-        return send_body(Body::LogEntries(types::LogEntries {
+        return send_body(android_frame!(LogEntries(types::LogEntries {
             entries: Vec::new(),
             end,
             error: problem.unwrap_or_default().to_string(),
-        }));
+        })));
     }
     for (i, chunk) in entries.chunks(ENTRIES_PER_FRAME).enumerate() {
         let last = i + 1 == count;
@@ -101,7 +102,7 @@ fn send_entries_with(
                 String::new()
             },
         };
-        if !send_body(Body::LogEntries(frame)) {
+        if !send_body(android_frame!(LogEntries(frame))) {
             return false;
         }
     }
@@ -247,11 +248,11 @@ impl ArchiveSink<'_> {
         let data = std::mem::take(&mut self.buffer);
         send(
             &mut *self.connection,
-            Body::DiagnosticsData(types::DiagnosticsData {
+            android_frame!(DiagnosticsData(types::DiagnosticsData {
                 data,
                 end,
                 error: String::new(),
-            }),
+            })),
         )
         .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e.to_string()))
     }
@@ -364,11 +365,11 @@ pub fn serve_collect_diagnostics(
         Err(why) => {
             let _ = send(
                 &mut *connection,
-                Body::DiagnosticsData(types::DiagnosticsData {
+                android_frame!(DiagnosticsData(types::DiagnosticsData {
                     data: Vec::new(),
                     end: true,
                     error: format!("the archive could not be made: {why}"),
-                }),
+                })),
             );
         }
     }
@@ -405,7 +406,7 @@ impl LogReader {
         };
         match decode(&frame) {
             Ok(Envelope {
-                body: Some(Body::LogEntries(entries)),
+                body: Some(android_frame!(LogEntries(entries))),
             }) => {
                 let records = entries
                     .entries
@@ -447,7 +448,7 @@ impl DiagnosticsReader {
                 .map_err(ClientError::Transport)?;
             match decode(&frame) {
                 Ok(Envelope {
-                    body: Some(Body::DiagnosticsData(piece)),
+                    body: Some(android_frame!(DiagnosticsData(piece))),
                 }) => {
                     if !piece.error.is_empty() {
                         return Err(ClientError::Service {

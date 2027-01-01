@@ -21,7 +21,7 @@ fn frame(colour: [u8; 4]) -> Vec<u8> {
 
 fn call(op: u32, texture_id: u64) -> SurfaceCall {
     SurfaceCall {
-        task_id: 1,
+        window_id: 1,
         call_id: 1,
         op,
         texture_id,

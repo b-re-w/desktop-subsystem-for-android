@@ -70,7 +70,7 @@ impl<S: Subsystem> Client<S> {
             ScreenshotSize::Window => types::ScreenshotSize::Window,
         };
         let take = types::TakeScreenshot {
-            task_id,
+            window_id: task_id,
             size: size as i32,
             scale_only,
         };
@@ -236,7 +236,7 @@ impl<S: Subsystem> Client<S> {
             AppSettingsPage::Notifications => types::AppSettingsPage::Notifications,
         };
         self.done(request::Body::OpenAppSettings(types::OpenAppSettings {
-            package_name: package.unwrap_or_default().to_string(),
+            app_id: package.unwrap_or_default().to_string(),
             page: page as i32,
         }))
     }
@@ -398,7 +398,7 @@ impl<S: Subsystem> Client<S> {
     pub fn drag_out(&mut self, out: DragOut) -> Result<Option<DragOffer>, ClientError<S>> {
         match self.exchange(
             request::Body::DragOut(types::DragOut {
-                task_id: out.task_id,
+                window_id: out.task_id,
                 x: out.x,
                 y: out.y,
                 tool: out.tool,
@@ -617,7 +617,7 @@ pub fn tasks_from_wire<A: GuestApp>(tasks: types::Tasks) -> TaskList<A> {
         frames: tasks
             .frames
             .into_iter()
-            .map(|frames| (frames.task_id, frames.display_id))
+            .map(|frames| (frames.window_id, frames.display_id))
             .collect(),
         apps: tasks.apps.into_iter().map(A::from_wire).collect(),
     }

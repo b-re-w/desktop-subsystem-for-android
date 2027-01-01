@@ -50,7 +50,7 @@ class PointerCaptureTest {
         send = { frame ->
             val envelope = Envelope.parseFrom(frame)
             assertEquals(Envelope.BodyCase.POINTER_CAPTURE, envelope.bodyCase)
-            sent += envelope.pointerCapture.taskId to envelope.pointerCapture.captured
+            sent += envelope.pointerCapture.windowId to envelope.pointerCapture.captured
         },
         log = log,
     ) { taskId, keyCode, down -> navigation += Triple(taskId, keyCode, down) }
@@ -66,7 +66,7 @@ class PointerCaptureTest {
         scrollY: Float = 0f,
         taskId: Int = 7,
     ): CapturedPointer = CapturedPointer.newBuilder()
-        .setTaskId(taskId)
+        .setWindowId(taskId)
         .setDx(dx)
         .setDy(dy)
         .setButtons(buttons)

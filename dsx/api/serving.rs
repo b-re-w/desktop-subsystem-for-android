@@ -11,7 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
 use dsx_protocol::host_api::types::{self, envelope::Body, Envelope, Request, Response};
-use dsx_protocol::host_api::{decode, send, service_accept};
+use dsx_protocol::host_api::{decode_owned, send, service_accept};
 use dsx_transport::accept_wait::{serve_each, Hold};
 use dsx_transport::{Connection, Listener, Stop, TransportError};
 
@@ -74,7 +74,7 @@ pub fn answer_requests(
         Err(why) => return eprintln!("local API: refused {who}: {why}"),
     };
     while let Ok(frame) = connection.recv(None) {
-        let request = match decode(&frame) {
+        let request = match decode_owned(frame) {
             Ok(Envelope {
                 body: Some(Body::Request(request)),
             }) => request,

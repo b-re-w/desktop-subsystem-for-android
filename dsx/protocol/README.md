@@ -12,9 +12,12 @@ Only what means the same for every guest. A message that one system alone has is
 definition, `subsystems/<name>/protocol/`, and travels in the envelope's place for a system
 ([One envelope, a place for a system](#one-envelope-a-place-for-a-system)).
 
-- Nothing here is named after a system, and no message of the control channel is here that no code of
-  the core uses. `scripts/tests/core-names.test.sh` fails otherwise. What is still left is in
-  `scripts/tests/core-names.txt` with its reasons, and that list only gets shorter.
+- Nothing here is named after a system, and no message of the control channel or of the local API is
+  here that no code of the core uses. `scripts/tests/core-names.test.sh` fails otherwise, and it has no
+  list of exceptions.
+- A window of the guest is `window_id`, and an app is `app_id`: the number and the name that the guest's
+  system gives them (a task's ID and a package's name on Android, a toplevel and a desktop file's name on
+  a Linux desktop).
 - A new message starts in its system's definition. It moves here when a layer of the core or a second
   system needs it, under a name that fits every guest.
 
@@ -27,8 +30,10 @@ message of Android's was added to it, because nothing said where it belonged.
 | `envelope.proto` | The one frame of the control channel, which carries them and a system's own |
 | `codegen/system.proto` | A system's place in the envelope when there is no system: empty |
 | `schema.sha256` | The schema hash of `control.proto` and `envelope.proto`, written by the generator |
-| `host_api.proto` | The only definition of the local API's messages (proto3) |
-| `host_api.sha256` | The schema hash of `host_api.proto`, written by the generator |
+| `host_api.proto` | The messages of the local API that every system has (proto3) |
+| `host_api_envelope.proto` | The one frame of the local API, and the messages in it that a system adds to |
+| `codegen/system_api.proto` | A system's places in the local API when there is no system: empty |
+| `host_api.sha256` | The schema hash of the two, written by the generator |
 | `window_host.proto` | The only definition of the messages between the window manager and the app window hosts (proto3) |
 | `window_host.sha256` | The schema hash of `window_host.proto`, written by the generator |
 | `renderer.proto` | The only definition of the messages between the window manager and the graphics renderer process (proto3) |
@@ -59,12 +64,27 @@ import path. So:
 - The two ends of a control channel compare a hash of all four definitions. The port of a device,
   which carries only the core's messages, compares the hash of the core's two.
 
+## The local API is divided the same way
+
+`host_api_envelope.proto` has a place for a system in the envelope, in a request and in an answer, and in
+two messages of the core that a system adds to: the settings and an app. Each system gives the five
+messages in a `system_api.proto` of its own.
+
+One thing differs. The service and the client of the local API are the core's code (`dsx/api/`), built
+once for every system, so the core keeps what stands in such a place as the bytes it came in
+(`Body::System`), and the system's part reads it there, out of the frame and without a copy. What a
+system sends is not turned into those bytes first: its own envelope encodes the whole frame at once
+(`host_api::Said`, `host_api::Asked`).
+
+A service and its clients compare the hash of all the definitions (`dsx_api::client::LocalApi`). A system
+that adds nothing compares the core's.
+
 A system's folder has:
 
 | Path | What it is |
 |---|---|
-| `system.proto` | `SystemMessage`, in the package `dsx.control.v1`. It imports one definition |
-| `<name>.proto` | The system's own messages, in a package of its own (`dsa.control.v1`) |
+| `system.proto`, `system_api.proto` | The system's places in the two envelopes, in the packages `dsx.control.v1` and `dsx.hostapi.v1`. Each imports one definition |
+| `<name>.proto`, `<name>_api.proto` | The system's own messages, in packages of its own |
 | `generated/` | The Rust code: the messages, the envelope, and the conversions from and to the core's envelope |
 | `java/`, `cpp/` | When they exist, the generator fills `java/src/main/java` and `cpp/generated` |
 
@@ -85,7 +105,7 @@ A system's folder has:
 - The local API follows the same handshake (the client sends the `Hello`, the service
   answers). Its messages never name a user: the service takes the caller's user from the
   operating system, so every request acts on the caller's own Android.
-- Only Rust code is generated from `host_api.proto`, because the service and every client
+- Only Rust code is generated for the local API, because the service and every client
   are Rust. Another language is added to the generator, never written by hand.
 - The app window hosts follow the same handshake with the window manager (the window host
   sends the `Hello`), then say which app they show (`Attach`). Only Rust code is generated

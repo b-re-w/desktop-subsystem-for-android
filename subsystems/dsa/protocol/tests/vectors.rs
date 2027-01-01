@@ -37,7 +37,7 @@ fn vectors_path() -> PathBuf {
 fn clock_provider() -> WidgetProvider {
     WidgetProvider {
         provider: "com.example.clock/.ClockWidget".into(),
-        package_name: "com.example.clock".into(),
+        app_id: "com.example.clock".into(),
         label: "Clock".into(),
         preview_png: vec![0x89, b'P', b'N', b'G'],
         min_width_dp: 110,
@@ -853,7 +853,7 @@ fn pr2_a_message_of_the_core_is_the_same_bytes_in_both_envelopes() {
     use dsx_protocol::control::{self as core, envelope::Body as Core};
     let bodies = [
         Core::PointerEvent(core::PointerEvent {
-            task_id: 42,
+            window_id: 42,
             x: 1.5,
             ..Default::default()
         }),
@@ -862,7 +862,7 @@ fn pr2_a_message_of_the_core_is_the_same_bytes_in_both_envelopes() {
             data: vec![1, 2, 3, 4].into(),
         }),
         Core::GuestWindowFrames(core::GuestWindowFrames {
-            task_id: 42,
+            window_id: 42,
             display_id: 3,
         }),
     ];

@@ -299,27 +299,8 @@ fn pr6_the_proof_is_hmac_sha256_of_the_nonce() {
 }
 
 #[test]
-fn pr6_the_secret_round_trips_through_the_guest_bootconfig() {
+fn pr6_each_secret_is_new_and_does_not_show_in_a_log() {
     let original = BootSecret::generate().unwrap();
-    assert_ne!(
-        original,
-        BootSecret::generate().unwrap(),
-        "each session gets a new secret"
-    );
-    let bootconfig = format!(
-        "androidboot.hardware = \"cutf_cvm\"\n{}androidboot.slot_suffix = \"_a\"\n",
-        dsx_protocol::auth::bootconfig_entry(&original)
-    );
-    assert_eq!(
-        dsx_protocol::auth::secret_from_bootconfig(&bootconfig),
-        Some(original.clone())
-    );
-    assert_eq!(
-        dsx_protocol::auth::secret_from_bootconfig("androidboot.x = \"1\"\n"),
-        None
-    );
-    // Android turns androidboot.* into properties every app can read.
-    assert!(!dsx_protocol::auth::bootconfig_entry(&original).starts_with("androidboot."));
-    // Nor does it show up in a log by accident.
+    assert_ne!(original, BootSecret::generate().unwrap());
     assert!(!format!("{original:?}").contains(&original.to_hex()));
 }

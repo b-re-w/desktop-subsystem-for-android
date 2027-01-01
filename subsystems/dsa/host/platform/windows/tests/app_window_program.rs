@@ -260,7 +260,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
         .accept(Some(WAIT))
         .expect("the window host connects");
     let attach = accept_window_host(&mut *connection, "test", WAIT).unwrap();
-    assert_eq!(attach.package_name, "com.example.clock");
+    assert_eq!(attach.app_id, "com.example.clock");
     assert_eq!(attach.process_id, child.id());
     assert!(!attach.launch);
     answer_attached(&mut *connection, None).unwrap();
@@ -270,7 +270,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     send(
         &mut *connection,
         Body::ShowWindow(ShowWindow {
-            task_id: 1,
+            window_id: 1,
             title: "Alarm".into(),
             width: 400,
             height: 300,
@@ -343,7 +343,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
             send(
                 &mut *connection,
                 Body::Frame(Frame {
-                    task_id: 1,
+                    window_id: 1,
                     texture_id: 1,
                     sequence: 1,
                     width: 400,
@@ -353,14 +353,14 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
             )
             .unwrap();
             let presented = until_presented(&mut connection);
-            assert_eq!((presented.task_id, presented.sequence), (1, 1));
+            assert_eq!((presented.window_id, presented.sequence), (1, 1));
             // Frames that fill only part of the texture, as a resizing task's do, and one
             // that says no size, are each shown from the same texture.
             for (sequence, (width, height)) in [(2, (320, 240)), (3, (360, 280)), (4, (0, 0))] {
                 send(
                     &mut *connection,
                     Body::Frame(Frame {
-                        task_id: 1,
+                        window_id: 1,
                         texture_id: 1,
                         sequence,
                         width,
@@ -370,7 +370,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
                 )
                 .unwrap();
                 let presented = until_presented(&mut connection);
-                assert_eq!((presented.task_id, presented.sequence), (1, sequence));
+                assert_eq!((presented.window_id, presented.sequence), (1, sequence));
             }
             // SAFETY: the handle opened above, closed once.
             unsafe { CloseHandle(process) };
@@ -379,7 +379,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
 
     send(
         &mut *connection,
-        Body::CloseWindow(CloseWindow { task_id: 1 }),
+        Body::CloseWindow(CloseWindow { window_id: 1 }),
     )
     .unwrap();
     connection.close();
