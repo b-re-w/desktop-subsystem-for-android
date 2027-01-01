@@ -831,8 +831,9 @@ jobs:
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
       # 10 GB with the other caches, so only the one the boot checks wait for is kept.
       CACHE_IMAGE: "false"
-      # Whether the image is handed to the boot checks.
-      BOOT_IMAGE: "false"
+      # Whether the image is handed to the boot checks: the x86_64 one of the older Android here.
+      BOOT_IMAGE: ${{ matrix.arch == 'x86_64' }}
+      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}
     steps: &image-steps
       - uses: actions/checkout@v4
 
@@ -1021,7 +1022,7 @@ jobs:
       # this commit's. make-image.py refuses a package of another version.
       - name: Download the default ARM translator
         id: translator
-        if: matrix.android == '17' && matrix.arch == 'x86_64'
+        if: matrix.arch == 'x86_64'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1279,7 +1280,6 @@ jobs:
   boot-kernel:
     name: Build the guest kernel for the boot checks (x86_64)
     needs: approval
-    if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1373,6 +1373,8 @@ jobs:
   # takes most of the step.
   boot-check:
     name: ${{ matrix.check }} (ubuntu-latest, Android 17, x86_64)
+    env:
+      BOOT_IMAGE_NAME: boot-image
     needs: [boot-image, boot-checks, graphics-test-apps, boot-kernel]
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -1380,7 +1382,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - check: Place a widget on the booted image
+          - &use-widgets
+            check: Place a widget on the booted image
             test: widgets
             timeout: 15
             keep: Keep the widget boot check's logs
@@ -1392,7 +1395,8 @@ jobs:
               /tmp/widget-test-*/guest.log
               /tmp/widget-test-*/first.png
               ~/.local/share/dsa/**/*.log
-          - check: Check Android's system screens on the booted image
+          - &use-screens
+            check: Check Android's system screens on the booted image
             test: system_screens
             timeout: 14
             keep: Keep the system screens' captures
@@ -1401,7 +1405,8 @@ jobs:
               /tmp/screens-test-*/*.png
               /tmp/screens-test-*/*.xml
               /tmp/screens-test-*/*.log
-          - check: Play sound and run codecs in an app on the booted image
+          - &use-media
+            check: Play sound and run codecs in an app on the booted image
             test: media
             timeout: 18
             keep: Keep the media check's logs
@@ -1412,7 +1417,8 @@ jobs:
             logs: |
               .scratch/media-*/*.log
               .scratch/media-*/*.txt
-          - check: Approve and refuse root for an app on the booted image
+          - &use-root
+            check: Approve and refuse root for an app on the booted image
             test: media
             timeout: 23
             keep: Keep the root check's logs
@@ -1422,7 +1428,8 @@ jobs:
               .scratch/root-*/*.log
               .scratch/root-*/*.txt
               ~/.local/share/dsa/logs/android-console.log*
-          - check: Trust a root certificate the host added in an app on the booted image
+          - &use-certificate
+            check: Trust a root certificate the host added in an app on the booted image
             test: media
             timeout: 18
             keep: Keep the root certificate check's logs
@@ -1432,7 +1439,8 @@ jobs:
               .scratch/certs-*/*.log
               .scratch/certs-*/*.txt
               ~/.local/share/dsa/logs/android-console.log*
-          - check: Offer Widevine to an app only while it is installed on the booted image
+          - &use-widevine
+            check: Offer Widevine to an app only while it is installed on the booted image
             test: media
             timeout: 27
             keep: Keep the Widevine check's logs
@@ -1442,7 +1450,8 @@ jobs:
               .scratch/drm-*/*.log
               .scratch/drm-*/*.txt
               ~/.local/share/dsa/logs/android-console.log*
-          - check: Resolve a name only the host knows on the booted image
+          - &use-names
+            check: Resolve a name only the host knows on the booted image
             test: dns
             timeout: 14
             keep: Keep the DNS check's logs
@@ -1455,7 +1464,8 @@ jobs:
           # an allocation outgrows it, keeps its reserved blocks, and stops every write at the
           # room without a kernel error; a second boot without the numbers shows Android's own
           # /data.
-          - check: Grow /data within the host's room on the booted image
+          - &use-data
+            check: Grow /data within the host's room on the booted image
             test: disk
             timeout: 35
             keep: Keep the /data check's logs
@@ -1463,7 +1473,8 @@ jobs:
             logs: |
               /tmp/disk-test-*/*.log
               ~/.local/share/dsa/logs/android-console.log*
-          - check: Run the Vulkan CTS subset and the graphics test apps on the booted image
+          - &use-graphics
+            check: Run the Vulkan CTS subset and the graphics test apps on the booted image
             test: graphics
             timeout: 28
             keep: Keep the graphics check's results
@@ -1476,7 +1487,8 @@ jobs:
           # Settings resized at sizes across Android's size classes while a host accessibility
           # client watches it, as on a desktop: each new size must reach the agent at once and
           # its frame must come within the runner's budget.
-          - check: Resize a real app's window on the booted image
+          - &use-resize
+            check: Resize a real app's window on the booted image
             test: resize
             timeout: 18
             keep: Keep the resize check's measurement
@@ -1485,7 +1497,8 @@ jobs:
             logs: |
               /tmp/resize-test-*/*.log
               /tmp/resize-test-*/resize.md
-          - check: Lay the ARM translator and Google Play over the booted system
+          - &use-overlays
+            check: Lay the ARM translator and Google Play over the booted system
             test: overlays
             timeout: 18
             keep: Keep the overlay check's logs
@@ -1536,7 +1549,7 @@ jobs:
               /tmp/overlays-test-*/direct-mapped*
               /tmp/overlays-test-*/cached*
               /tmp/overlays-test-*/google-play-mounts.txt
-    steps:
+    steps: &boot-check-steps
       - uses: actions/checkout@v4
 
       - name: Download the VM programs
@@ -1565,7 +1578,7 @@ jobs:
       - name: Download the image
         uses: actions/download-artifact@v4
         with:
-          name: boot-image
+          name: ${{ env.BOOT_IMAGE_NAME }}
           path: .scratch/boot-image
 
       - name: Download the kernel built from this commit
@@ -1736,7 +1749,49 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.artifact }}${{ env.BOOT_IMAGE_NAME != 'boot-image' && '-older-android' || '' }}
           path: ${{ matrix.logs }}
           include-hidden-files: true
           if-no-files-found: ignore
+
+  # The older supported Android is used as the newest one is, with the same checks: what works on one
+  # release has been missing on another (Android 16 mounts no securityfs, so no app ever got root there).
+  # Only what measures and does not check is left to the newest one: the idle reclaim, the memory
+  # and the direct-mapped disks.
+  boot-check-older:
+    name: ${{ matrix.check }} (ubuntu-latest, Android ${{ matrix.android }}, x86_64)
+    needs: [image, boot-checks, graphics-test-apps, boot-kernel]
+    if: github.event_name != 'workflow_dispatch' || inputs.android == '16' || inputs.android == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      BOOT_IMAGE_NAME: boot-image-android-${{ matrix.android }}
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ["16"]
+        check:
+          - "Place a widget on the booted image"
+          - "Check Android's system screens on the booted image"
+          - "Play sound and run codecs in an app on the booted image"
+          - "Approve and refuse root for an app on the booted image"
+          - "Trust a root certificate the host added in an app on the booted image"
+          - "Offer Widevine to an app only while it is installed on the booted image"
+          - "Resolve a name only the host knows on the booted image"
+          - "Grow /data within the host's room on the booted image"
+          - "Run the Vulkan CTS subset and the graphics test apps on the booted image"
+          - "Resize a real app's window on the booted image"
+          - "Lay the ARM translator and Google Play over the booted system"
+        include:
+          - *use-widgets
+          - *use-screens
+          - *use-media
+          - *use-root
+          - *use-certificate
+          - *use-widevine
+          - *use-names
+          - *use-data
+          - *use-graphics
+          - *use-resize
+          - *use-overlays
+    steps: *boot-check-steps

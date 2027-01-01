@@ -13,7 +13,7 @@ test -n "$boot" || { echo "there is no boot-check job"; exit 1; }
 # Every check, with the time limit and the logs it had in the image's job.
 check() { # test, timeout, artifact, check name
   local block
-  block="$(grep -F -A4 -- "- check: $4" <<<"$boot")"
+  block="$(grep -F -A4 -- " check: $4" <<<"$boot")"
   grep -Fq "test: $1" <<<"$block" || { echo "$4 does not run the $1 check"; exit 1; }
   grep -Fq "timeout: $2" <<<"$block" || { echo "$4 lost its $2 minute limit"; exit 1; }
   grep -Fq "artifact: $3" <<<"$block" || { echo "$4 no longer keeps $3"; exit 1; }
@@ -49,13 +49,27 @@ grep -Eq 'needs: \[([a-z-]+, )*boot-kernel(, [a-z-]+)*\]' <<<"$boot"
 grep -Fq 'uses: ./.github/actions/guest-kernel' <<<"$(job boot-kernel)"
 grep -Fq 'exclude:' <<<"$(job image)"
 
+# The older supported Android is used as the newest one is: every check but the three that only measure.
+# A check that is added to one is added to the other.
+older="$(sed -n '/^  boot-check-older:$/,$p' "$workflow")"
+grep -Fq 'needs: [image, boot-checks, graphics-test-apps, boot-kernel]' <<<"$older"
+grep -Fq 'steps: *boot-check-steps' <<<"$older"
+grep -Fq 'BOOT_IMAGE_NAME: boot-image-android-${{ matrix.android }}' <<<"$older"
+grep -Fq "BOOT_IMAGE: \${{ matrix.arch == 'x86_64' }}" <<<"$(job image)"
+oldest="$(grep -oE '[0-9]+' "$(dirname "$workflow")/../../dsa/android-versions.json" | sort -n | head -1)"
+grep -Fq "android: [\"$oldest\"]" <<<"$older" || { echo "the older Android that is used is not $oldest"; exit 1; }
+diff <(sed -nE 's/^ +check: (.+)$/\1/p' <<<"$boot" | grep . | sort) \
+     <(sed -nE 's/^ +- "(.+)"$/\1/p' <<<"$older" | sort) || { echo "the two Androids are not used alike"; exit 1; }
+[[ "$(grep -Ec '^ +- check: Measure ' <<<"$boot")" -eq 3 ]] || { echo "a check is left to the newest Android alone"; exit 1; }
+[[ "$(grep -Ec '^ +- check: ' <<<"$boot")" -eq 3 ]] || { echo "a check is left to the newest Android alone"; exit 1; }
+
 # Each boot runner gets what the image job's runner had: KVM and vhost-vsock, the VM programs
 # where the package puts them, the headless compositor, the session bus, Mesa's software
 # Vulkan driver and adb.
 for needed in 'sudo modprobe vhost_vsock' 'name: boot-check-vm-programs' '/etc/apparmor.d/dsa-vm' \
     'weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-daemon' 'dbus-daemon --session' \
     'weston --backend=headless' 'DSA_ADB="$GITHUB_WORKSPACE/.scratch/platform-tools/adb"' \
-    'name: boot-check-programs' 'name: boot-image' 'name: boot-kernel'; do
+    'name: boot-check-programs' 'name: ${{ env.BOOT_IMAGE_NAME }}' 'BOOT_IMAGE_NAME: boot-image' 'name: boot-kernel'; do
   grep -Fq -- "$needed" <<<"$boot" || { echo "the boot checks lack: $needed"; exit 1; }
 done
 # The programs go back to the paths the checks were built to start them from.
