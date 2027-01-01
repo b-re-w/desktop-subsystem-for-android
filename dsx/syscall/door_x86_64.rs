@@ -1493,9 +1493,32 @@ mod tests {
             assert!(!way.is_leaving(at), "{at:#x}");
         }
         assert!(way.is_faulting(way.fault) && !way.is_faulting(way.fault - 1));
-        // From behind the one `hlt` up to the other, which is a way of the kernel's code.
-        assert!(way.is_told(way.told) && way.is_told(way.failed - 2));
-        assert!(!way.is_told(way.told - 1) && !way.is_told(way.failed - 1));
+        // Behind the one `hlt` are two instructions that leave nothing but the thread's own code to go on, and each is
+        // where that begins again from what the slot says. The `iretq` is the last of them.
+        let (_, bytes) = written();
+        let iretq = (way.told_end - 2 - BASE) as usize;
+        assert_eq!(bytes[iretq..iretq + 2], [0x48, 0xCF]);
+        for at in way.fault..way.end {
+            let told = (way.told..way.told_end).contains(&at);
+            assert_eq!(way.is_told(at), told, "{at:#x}");
+        }
+        // What begins there is a fault of the kernel's own code, up to the other `hlt` and behind it. To take that for
+        // the thread's own would lose what the kernel's code was at.
+        assert!(way.told_end < way.failed && way.is_faulting(way.told_end));
+        // The same for a thread that leaves by its page: not before the host answered it, and then it is behind
+        // the one it stands for. One that was not answered goes on to read the page.
+        let [_, _, (tells, _), (fails, _)] = way.pages;
+        assert!(!way.is_told(way.stands(tells, false)) && way.is_told(way.stands(tells, true)));
+        for answered in [false, true] {
+            let stands = way.stands(fails, answered);
+            assert!(!way.is_told(stands) && way.is_faulting(stands));
+        }
+        for at in [tells, fails] {
+            assert!(way.is_faulting(at) && !way.is_told(at) && !way.is_leaving(at));
+        }
+        // That page holds where `iretq` takes the rest from, so that is the next instruction.
+        let next = (tells + way.reads_page(tells).unwrap() - BASE) as usize;
+        assert_eq!(bytes[next..next + 2], [0x48, 0xCF]);
     }
 
     /// A thread that leaves by its page is where one that leaves by a `hlt` is, before the host answered it and after.
