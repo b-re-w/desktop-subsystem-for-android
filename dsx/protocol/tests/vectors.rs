@@ -30,7 +30,7 @@ use dsx_protocol::control::{
     PrintOutcome, PrintPageRange, Rect, RejectReason, RequestGuestWindowFrame, ResizeWidget, Role,
     ScreenState, SensorActivate, SensorDescription, SensorKind, SensorList, SensorReading,
     SensorReadings, VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush,
-    VideoFrame, VideoPacket, VideoSlotReturned, WidgetFrame, WidgetPointer, WidgetProvider,
+    VideoFrame, VideoPacket, VideoSlotReturned, WidgetFrame, WidgetPointer,
 };
 use dsx_protocol::{decode, encode};
 

@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_protocol::android;
-use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, RootElevationConfig};
 
 use crate::su_packet::{peer_uid, Packet};
@@ -372,6 +371,7 @@ fn call_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_protocol::control::envelope::Body;
 
     #[test]
     fn fr35_too_many_su_calls_do_not_spawn_unbounded_workers() {
