@@ -652,11 +652,7 @@ pub unsafe fn refresh_owners(tasks: &HashMap<i32, HWND>) {
 }
 
 fn close(setup: &UiSetup, task_id: i32) {
-    let presenter = setup
-        .presenters
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&task_id);
+    let presenter = setup.presenters.remove(task_id);
     let hwnd = APP.with(|app| app.borrow_mut().windows.remove(&task_id));
     if let Some(presenter) = &presenter {
         presenter.close();
@@ -790,11 +786,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             Ok(presenter) => {
                 presenter.set_held(true);
                 *data.presenter.borrow_mut() = Some(Arc::clone(&presenter));
-                setup
-                    .presenters
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(task_id, presenter);
+                setup.presenters.insert(task_id, presenter);
             }
             Err(why) => note(
                 setup.logger.as_deref(),
