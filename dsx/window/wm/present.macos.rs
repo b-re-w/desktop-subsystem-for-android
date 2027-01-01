@@ -125,7 +125,7 @@ impl Shown {
     fn release(&mut self) {
         if let (true, Some(link)) = (self.surfaces.iter().any(Option::is_some), &self.link) {
             link.send(Body::FramesReleased(FramesReleased {
-                task_id: self.window,
+                window_id: self.window,
             }));
         }
         self.surfaces = std::array::from_fn(|_| None);
@@ -595,7 +595,7 @@ impl Presenter {
             }
         };
         let announced = link.send(Body::FrameTexture(FrameTexture {
-            task_id: window,
+            window_id: window,
             texture_id,
             handle,
             width,
@@ -639,7 +639,7 @@ impl Presenter {
         }
         let (width, height) = have.surface.size();
         let announced = link.send(Body::FrameTexture(FrameTexture {
-            task_id: window,
+            window_id: window,
             texture_id: have.texture_id,
             handle: have.handle,
             width,
@@ -751,7 +751,7 @@ fn announce_frame(shown: &Shown, announce: Announce) {
         return;
     };
     link.send(Body::Frame(Frame {
-        task_id: shown.window,
+        window_id: shown.window,
         texture_id: surface.texture_id,
         sequence: announce.sequence,
         width: announce.content.0,

@@ -132,14 +132,14 @@ fn serve<A, P>(
             return;
         }
     };
-    let package = attach.package_name.clone();
+    let package = attach.app_id.clone();
     let process_id = attach.process_id;
     // Followed from now, so the end read when the connection breaks is this program's.
     let watch = ProgramWatch::follow(process_id);
     let attached = ManagerEvent::Attached {
         host: id,
         link: Arc::clone(&link),
-        package: attach.package_name,
+        package: attach.app_id,
         launch: attach.launch,
         shortcut: attach.shortcut_id,
     };

@@ -168,7 +168,7 @@ impl WindowEvents for Events {
         self.covered = covered;
         if let Ok(mut sender) = self.reports.lock() {
             let _ = sender.send(&encode_body(Body::WindowCovered(WindowCovered {
-                task_id: self.task_id,
+                window_id: self.task_id,
                 covered,
             })));
         }
@@ -1363,7 +1363,7 @@ fn frame(task_id: i32, texture_id: u64, sequence: u64, content: (u32, u32)) {
         if let Some(reports) = reports {
             if let Ok(mut sender) = reports.lock() {
                 let _ = sender.send(&encode_body(Body::FramePresented(FramePresented {
-                    task_id,
+                    window_id: task_id,
                     sequence,
                 })));
             }
@@ -1454,7 +1454,7 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
     if GUEST.set(host.guest).is_err() {
         return Err("the window host runs already".into());
     }
-    let package = host.attach.package_name.clone();
+    let package = host.attach.app_id.clone();
     // The frame surfaces come as Mach ports where the window manager has its Mach service;
     // otherwise by their global IDs, and nothing more is needed here. The hello goes before
     // the `Attach`, so the window manager has this program's port before it knows the program
@@ -1558,14 +1558,14 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
             let Some(body) = envelope.body else { continue };
             match body {
                 Body::FrameTexture(t) => {
-                    on_main(move || texture(t.task_id, t.texture_id, t.handle, t.no_secure_layer))
+                    on_main(move || texture(t.window_id, t.texture_id, t.handle, t.no_secure_layer))
                 }
                 Body::FramesReleased(released) => on_main(move || {
-                    STATE.with(|state| frames_released(&mut state.borrow_mut(), released.task_id))
+                    STATE.with(|state| frames_released(&mut state.borrow_mut(), released.window_id))
                 }),
-                Body::Frame(f) => {
-                    on_main(move || frame(f.task_id, f.texture_id, f.sequence, (f.width, f.height)))
-                }
+                Body::Frame(f) => on_main(move || {
+                    frame(f.window_id, f.texture_id, f.sequence, (f.width, f.height))
+                }),
                 body => {
                     if let Some(message) = to_host_from_wire(&body) {
                         // Before the windows act on it, so what they send next goes where it

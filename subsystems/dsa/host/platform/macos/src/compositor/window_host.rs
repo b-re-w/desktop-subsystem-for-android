@@ -353,7 +353,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             path: setup.window_manager.clone(),
         }),
         attach: Attach {
-            package_name: setup.package.clone(),
+            app_id: setup.package.clone(),
             process_id: std::process::id(),
             launch: setup.launch,
             shortcut_id: setup.shortcut.clone().unwrap_or_default(),
