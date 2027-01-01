@@ -81,6 +81,8 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import image_needs  # noqa: E402
 REPO = HERE.parents[2]
 
 # The host is the shell: no launcher, no SystemUI, no keyboard app in the guest.
@@ -10367,6 +10369,12 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
             run(otatools / "bin/deapexer", "--debugfs_path", otatools / "bin/debugfs_static",
                 "--fsckerofs_path", otatools / "bin/fsck.erofs", "extract", packed, root / "apex" / apex,
                 env=env)
+        # The agent is built against one release's SDK, so what another lacks shows only here.
+        if AGENT_APK in names:
+            jars = [(root / jar.lstrip("/")).read_bytes() for jar in bootclasspath.split(":")]
+            lacking = image_needs.missing_calls(z.read(AGENT_APK), jars)
+            if lacking:
+                raise ValueError(f"the agent calls what this Android does not have: {', '.join(lacking)}")
         for image in boot_images:
             if not (root / image.lstrip("/")).parent.joinpath(COMPILED_ISA, Path(image).name).exists():
                 raise ValueError(f"the image has no {COMPILED_ISA} boot image at {image}")
@@ -10905,6 +10913,12 @@ def main():
            framework=framework_payloads, overlays=design_overlays, su_client=args.su_client,
            arch=args.arch, uncompressed_erofs=args.uncompressed_erofs,
            dxg_drivers=args.dxg_drivers, default_apps_payloads=default_apps_payloads)
+
+    # Before anything slow: what one release of Android has and another lacks.
+    with zipfile.ZipFile(modified) as z:
+        problems = image_needs.problems(z.namelist(), z.read)
+    if problems:
+        raise ValueError("; ".join(problems))
 
     signed = work / "signed.zip"
     # It runs where AOSP's certificates sit at the paths apkcerts.txt names, so every path

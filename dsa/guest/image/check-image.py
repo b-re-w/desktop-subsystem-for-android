@@ -291,6 +291,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # from the Framework build among them), and every odex against those boot images, or ART
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
+    problems += make_image.image_needs.problems(z.namelist(), z.read)
     if "VENDOR/etc/fstab.dsa" not in names:
         problems.append("the Hyper-V mount table is missing")
     elif b"zram_backingdev_size=" in z.read("VENDOR/etc/fstab.dsa"):
