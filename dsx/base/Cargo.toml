@@ -35,11 +35,14 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Asking the C library for the free memory its heap keeps.
 libc = "0.2"
-# Pango and cairo, which draw text where a desktop has them.
-libloading = "0.8"
 # The session bus and the system bus, for the desktop portals and the device services.
 # Pure Rust, so the host links no D-Bus C library.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
+# Pango and cairo, which draw text where a desktop has them. The guest's own static programs load no
+# library, and there is no libdl to link them with.
+libloading = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Asking the C library for the free memory its heap keeps.
