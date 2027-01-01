@@ -326,6 +326,9 @@ struct thread_struct {
 	 */
 	u64 step_at, step_from;
 	bool step_program, step_begins, ran_once;
+	/* When the task was woken last and has not been back in its program since, and how (kernel/times_test.c). */
+	u64 woken_at;
+	unsigned int woken_how;
 #endif
 };
 

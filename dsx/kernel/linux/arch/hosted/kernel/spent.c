@@ -535,6 +535,7 @@ void hosted_spent_returns(void)
 	if (!hosted_is_inside())
 		return;
 	hosted_moment(HOSTED_MOMENT_RETURN, 0, 0, 0, 0);
+	hosted_woken_back();
 	times->returned = hosted_spent_counter();
 	if (row)
 		add_did(&row->inside, times->entered, times->returned);
@@ -944,6 +945,7 @@ void hosted_spent_say(void)
 		pr_info("hosted_spent: told of %s: %llu times, %llu calls, %llu pages, %llu known\n",
 			why_names[why], all.times, all.runs, all.pages, all.known);
 	}
+	hosted_wakes_say();
 	say_ciphers();
 	say_compared();
 	say_bytes();

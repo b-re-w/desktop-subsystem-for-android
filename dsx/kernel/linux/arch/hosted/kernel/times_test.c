@@ -23,7 +23,9 @@
 #include <linux/gfp.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/mutex.h>
+#include <linux/percpu.h>
 #include <linux/printk.h>
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
@@ -35,6 +37,7 @@
 
 #include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/spent.h>
 #include <asm/syscall.h>
 
@@ -113,8 +116,102 @@ void hosted_moment_call(enum hosted_moment what, long number, unsigned long sinc
 	hosted_moment(what, number, arguments[0], arguments[1], since);
 }
 
+/*
+ * From a wake until the program is let go on, by who woke and by whether the task's thread carried its processor:
+ *
+ *   hosted_wakes: from a compartment, carried: 12000 times, 31 us each; <8us x40, <16us x9000, ...
+ */
+#define HOWS	4
+#define LENGTHS	16
+struct wakes {
+	u64 times, took, lengths[LENGTHS];
+};
+static DEFINE_PER_CPU(struct wakes, wakes[HOWS]);
+static DEFINE_PER_CPU(u64, carried_counts[HOSTED_CARRIES_COUNTED]);
+
+void hosted_carried_count(enum hosted_carry what)
+{
+	raw_cpu_inc(carried_counts[what]);
+}
+
+void hosted_carried_taken(unsigned long waiting)
+{
+	hosted_carried_count(waiting & HOSTED_IRQ_TIMER ? HOSTED_CARRY_TIMER :
+			     waiting & HOSTED_IRQ_RESCHEDULE ? HOSTED_CARRY_TASK : HOSTED_CARRY_REST);
+}
+
+void hosted_woken_back(void)
+{
+	struct thread_struct *thread = &current->thread;
+	u64 since = thread->woken_at, now;
+	struct wakes *sums;
+	unsigned int two;
+
+	if (likely(!since))
+		return;
+	thread->woken_at = 0;
+	now = hosted_spent_counter();
+	/* The counters of two processors differ a little. */
+	if (now <= since || !hosted_host->counter_frequency)
+		return;
+	now = mul_u64_u64_div_u64(now - since, NSEC_PER_SEC, hosted_host->counter_frequency);
+	two = min_t(unsigned int, fls64(now >> 10), LENGTHS - 1);
+	preempt_disable();
+	sums = this_cpu_ptr(&wakes[thread->woken_how]);
+	sums->times++;
+	sums->took += now;
+	sums->lengths[two]++;
+	preempt_enable();
+}
+
+void hosted_wakes_say(void)
+{
+	static const char *const hows[HOWS] = {
+		"from the kernel's process", "from a compartment",
+		"from the kernel's process, carried", "from a compartment, carried",
+	};
+	u64 counts[HOSTED_CARRIES_COUNTED] = {};
+	unsigned int cpu, how, two;
+	char line[320];
+
+	for (how = 0; how < HOWS; how++) {
+		struct wakes all = {};
+		int length = 0;
+
+		for_each_possible_cpu(cpu) {
+			const struct wakes *here = per_cpu_ptr(&wakes[how], cpu);
+
+			all.times += READ_ONCE(here->times);
+			all.took += READ_ONCE(here->took);
+			for (two = 0; two < LENGTHS; two++)
+				all.lengths[two] += READ_ONCE(here->lengths[two]);
+		}
+		if (!all.times)
+			continue;
+		line[0] = 0;
+		for (two = 0; two < LENGTHS; two++)
+			if (all.lengths[two])
+				length += scnprintf(line + length, sizeof(line) - length, " %s%uus x%llu",
+						    two == LENGTHS - 1 ? ">" : "<",
+						    1U << min_t(unsigned int, two, LENGTHS - 2), all.lengths[two]);
+		pr_info("hosted_wakes: %s: %llu times, %llu us each;%s\n", hows[how], all.times,
+			div64_u64(all.took, all.times * NSEC_PER_USEC), line);
+	}
+	for_each_possible_cpu(cpu)
+		for (two = 0; two < HOSTED_CARRIES_COUNTED; two++)
+			counts[two] += READ_ONCE(per_cpu(carried_counts[two], cpu));
+	pr_info("hosted_carries: begun %llu, the last at work %llu, woken %llu, rung by the kernel's process %llu, gone on with for a timer %llu, for a task %llu, for anything else %llu\n",
+		counts[HOSTED_CARRY_BEGUN], counts[HOSTED_CARRY_LAST], counts[HOSTED_CARRY_WOKEN],
+		counts[HOSTED_CARRY_RUNG_OUTSIDE], counts[HOSTED_CARRY_TIMER], counts[HOSTED_CARRY_TASK],
+		counts[HOSTED_CARRY_REST]);
+}
+
 static void waking(void *data, struct task_struct *task)
 {
+	if (task->mm && !task->thread.woken_at) {
+		task->thread.woken_how = (hosted_is_inside() ? 1 : 0) | (READ_ONCE(task->thread.carried) ? 2 : 0);
+		WRITE_ONCE(task->thread.woken_at, hosted_spent_counter());
+	}
 	hosted_moment(HOSTED_MOMENT_WAKING, task->pid, 0, 0, 0);
 }
 

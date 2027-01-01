@@ -85,6 +85,7 @@ void hosted_step(enum hosted_step step)
 
 void hosted_step_runs(void)
 {
+	hosted_woken_back();
 	/* It is asked for each return of the kernel's process to a program, which one of these is for a thread. */
 	if (!current->thread.ran_once) {
 		current->thread.ran_once = true;

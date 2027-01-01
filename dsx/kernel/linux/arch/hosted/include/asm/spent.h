@@ -79,6 +79,36 @@ enum hosted_step {
 	HOSTED_STEPS,
 };
 
+/* What became of a thread that carried its processor (kernel/carries.c, counted in kernel/times_test.c). */
+enum hosted_carry {
+	/* It began to, and then slept with nobody else in the guest at work, for which it leaves. */
+	HOSTED_CARRY_BEGUN,
+	HOSTED_CARRY_LAST,
+	/* It was woken and went on in its compartment. Of those, by the kernel's process. */
+	HOSTED_CARRY_WOKEN,
+	HOSTED_CARRY_RUNG_OUTSIDE,
+	/* The processor's own thread went on with it: for its timer, for a task, and for anything else. */
+	HOSTED_CARRY_TIMER,
+	HOSTED_CARRY_TASK,
+	HOSTED_CARRY_REST,
+	HOSTED_CARRIES_COUNTED,
+};
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+void hosted_carried_count(enum hosted_carry what);
+/* The processor's own thread goes on with it, as these interrupts wait. */
+void hosted_carried_taken(unsigned long waiting);
+/*
+ * The current task goes back to its program: how long it is since it was woken, if it was since the last time. In the
+ * kernel's log with hosted_spent_say().
+ */
+void hosted_woken_back(void);
+void hosted_wakes_say(void);
+#else
+static inline void hosted_carried_count(enum hosted_carry what) { }
+static inline void hosted_carried_taken(unsigned long waiting) { }
+#endif
+
 /* What happens to a task, for the moments of a run (kernel/times_test.c). */
 enum hosted_moment {
 	/* In its compartment: it comes into the kernel's code, goes back to its program, and leaves in the middle. */
