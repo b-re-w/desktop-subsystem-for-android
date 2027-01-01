@@ -172,6 +172,28 @@ u64 hosted_clock_reads(void)
 }
 #endif
 
+#ifndef CONFIG_HOSTED_ARM64
+/*
+ * In a compartment whose processor says only about how far its counter is from the host's: whether the program is in
+ * the very call that it makes once in many readings to have that found out. The kernel's process hears of it then.
+ */
+static bool hosted_program_asks(void)
+{
+	u32 low, high, beside;
+
+	switch (current_pt_regs()->orig_ax) {
+	case __NR_clock_gettime:
+	case __NR_gettimeofday:
+	case __NR_time:
+		break;
+	default:
+		return false;
+	}
+	asm volatile("rdtscp" : "=a" (low), "=d" (high), "=c" (beside));
+	return beside & HOSTED_COUNTER_NEAR;
+}
+#endif
+
 /* The counter as a guest's program reads it (asm/vdso/gettimeofday.h). */
 static u64 hosted_counter_read(struct clocksource *clock)
 {
@@ -189,7 +211,8 @@ static u64 hosted_counter_read(struct clocksource *clock)
 	 * not say how that one stands to the host's, the kernel's process reads the host's.
 	 */
 	if (hosted_is_inside()) {
-		u64 cycles = hosted_vdso_counter(vdso_k_time_data);
+		u64 cycles = hosted_program_asks() ? HOSTED_NO_CYCLES :
+						     hosted_vdso_counter(vdso_k_time_data);
 
 		if (likely(cycles != HOSTED_NO_CYCLES))
 			return cycles;

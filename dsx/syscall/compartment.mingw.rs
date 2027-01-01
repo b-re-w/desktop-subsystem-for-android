@@ -248,6 +248,9 @@ pub struct Partition {
     /// sleeps, since the processors of a partition have one offset. No word: that one's counter
     /// was written since, and each is looked at by itself.
     first: Mutex<Option<(u32, Option<u32>)>>,
+    /// The [`counter::epoch`] as the first processor's counter was set, and what that says of it
+    /// ([`counter::near`]). Nothing where it says nothing.
+    near: OnceLock<(u32, u32)>,
     /// Whether a thread may be in the page tables of the guest's kernel, and not in the process's.
     inside: bool,
     /// Which of the [`PAIRS`] each processor has now. None where a processor has no numbers.
@@ -319,7 +322,11 @@ impl Partition {
     /// It is set on the first processor, and the partition's time starts before there is a
     /// second: the hypervisor has each one that is made from then on count with the first. Set
     /// on each of them, they would differ by what the calls take.
+    ///
+    /// Between the reading and the end of the calls the counter begins, so it is behind the host's by no more than
+    /// those took. The processors say that until it is found out better.
     fn set_time_stamp(&self) -> Result<(), Error> {
+        let epoch = counter::epoch();
         // SAFETY: the instruction reads a counter and nothing else.
         let now = unsafe { core::arch::x86_64::_rdtsc() };
         let value = Aligned(WHV_REGISTER_VALUE { Reg64: now });
@@ -333,7 +340,22 @@ impl Partition {
         // SAFETY: the call takes the partition's handle.
         check("WHvResumePartitionTime", unsafe {
             WHvResumePartitionTime(self.handle)
-        })
+        })?;
+        // SAFETY: as above, and it is read after the call.
+        let after = unsafe { core::arch::x86_64::__rdtscp(&mut 0) };
+        let within = counter::known().filter(|_| counter::epoch() == epoch);
+        let near = within.and_then(|within| counter::near(within.counter.frequency, now, after));
+        if let Some(near) = near {
+            let _ = self.near.set((epoch, near));
+        }
+        Ok(())
+    }
+
+    /// What its processors say beside their counter as long as nobody found out more, and 0 for nothing, as
+    /// after the computer slept.
+    fn says_near(&self, clock: u32) -> u32 {
+        let near = self.near.get().filter(|(then, _)| *then == clock);
+        near.map_or(0, |(epoch, near)| epoch | near)
     }
 
     /// What waits on processor `index` for its next run, as [`trace::Step::Taken`] has it. All ones for
@@ -988,6 +1010,7 @@ unsafe impl partition::Hypervisor for Partition {
             let made = Partition {
                 handle,
                 first: Mutex::new(None),
+                near: OnceLock::new(),
                 inside,
                 pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
                 programs: AtomicU32::new(0),
@@ -1190,6 +1213,11 @@ unsafe impl partition::Hypervisor for Partition {
                 let page = (crate::inside::x86_64::PROCESSORS + at, 0x1000);
                 let _ = self.populate(&[page], true);
             }
+        }
+        let near = self.says_near(counter::epoch());
+        if near != 0 {
+            // A platform that has no such register leaves it as it is.
+            let _ = self.set_word(index, WHvX64RegisterTscAux, near.into());
         }
         self.set_tables(index)
     }
@@ -1541,8 +1569,13 @@ unsafe impl partition::Hypervisor for Partition {
             }
         };
         // A platform that has no such register leaves it as it is.
-        let _ = self.set_word(index, WHvX64RegisterTscAux, said.unwrap_or(0).into());
+        let word = said.unwrap_or_else(|| self.says_near(clock));
+        let _ = self.set_word(index, WHvX64RegisterTscAux, word.into());
         Ok(said.is_some())
+    }
+
+    fn clock_is_near(&self) -> bool {
+        self.says_near(counter::epoch()) != 0
     }
 
     fn get(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error> {

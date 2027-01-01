@@ -25,6 +25,11 @@
 /// `HOSTED_COUNTER_LAG_GRAIN`.
 pub const LAG_BITS: u32 = 18;
 pub const LAG_GRAIN: u32 = 5;
+/// The highest of those bits: the processor's counter is behind the host's by something between nothing and the rest
+/// of them, and nobody found out by how much ([`Counter::slack`] has no room for that). Whoever reads it adds all
+/// of it, so that the time is never before one that was read earlier anywhere, and waits for as long before it goes
+/// on with that, so that it is not after one that is read later. The kernel's vDSO has the same, `HOSTED_COUNTER_NEAR`.
+pub const LAG_NEAR: u32 = 1 << (LAG_BITS - 1);
 
 /// The counter of this host.
 #[derive(Debug, Clone, Copy)]

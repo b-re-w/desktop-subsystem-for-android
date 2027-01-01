@@ -27,6 +27,15 @@
  */
 #define HOSTED_COUNTER_LAG		((1U << 18) - 1)
 #define HOSTED_COUNTER_LAG_GRAIN	5
+/*
+ * The highest of those bits, LAG_NEAR there: the counter is behind by something between nothing and what the
+ * others say, and nobody found out by how much. The reading is given all of it, so that it is never before one that
+ * somebody made earlier, and is given only once the kernel's counter is there. That takes a few us, and to
+ * leave for the kernel's takes ten times as long. But to find it out takes less than some hundred such waits, so one
+ * reading in HOSTED_COUNTER_ASKS is the kernel's process's, which has it found out.
+ */
+#define HOSTED_COUNTER_NEAR		(1U << 17)
+#define HOSTED_COUNTER_ASKS_SHIFT	6
 
 /* What a counter that cannot be used now reads as. No counter gets there. */
 #define HOSTED_NO_CYCLES	(~0ULL)
@@ -104,10 +113,18 @@ static __always_inline u64 hosted_vdso_counter(const struct vdso_time_data *vd)
 	if (unlikely((beside & ~HOSTED_COUNTER_LAG) != READ_ONCE(vd->arch_data.epoch)))
 		return HOSTED_NO_CYCLES;
 	cycles = (u64)high << 32 | low;
+	beside &= HOSTED_COUNTER_LAG;
+	if (unlikely(beside & HOSTED_COUNTER_NEAR)) {
+		/* Any bits of a counter that goes by more than one each time, mixed: nothing counts the readings. */
+		if (!(low * 0x9e3779b1U >> (32 - HOSTED_COUNTER_ASKS_SHIFT)))
+			return HOSTED_NO_CYCLES;
+		beside &= ~HOSTED_COUNTER_NEAR;
+		slack += beside << HOSTED_COUNTER_LAG_GRAIN;
+	}
 	do {
 		asm volatile("rdtsc\n\tlfence" : "=a" (low), "=d" (high) : : "memory");
 	} while (((u64)high << 32 | low) - cycles < slack);
-	return cycles + ((u64)(beside & HOSTED_COUNTER_LAG) << HOSTED_COUNTER_LAG_GRAIN);
+	return cycles + ((u64)beside << HOSTED_COUNTER_LAG_GRAIN);
 #endif
 }
 
