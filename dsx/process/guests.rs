@@ -3804,7 +3804,8 @@ impl<H: Host> Guests<H> {
     fn lets_go_of(&self, guest: &Arc<H::Process>, file: u32) {
         loop {
             let Some((number, space)) = self.space_of(guest) else {
-                let closed = (self.held().ending.iter())
+                // The last one: it may have been the process of a child before this one, and been in here.
+                let closed = (self.held().ending.iter().rev())
                     .find(|it| it.of.as_ptr() == Arc::as_ptr(guest))
                     .map(|it| (it.end.clone(), it.process));
                 // Without one it is through with that already.
@@ -3833,8 +3834,9 @@ impl<H: Host> Guests<H> {
                 return;
             }
             // It did not apply it where it still is, so it ends: the host ended it, or this side had it ended.
-            let same = (locked(&space).guest.as_ref()).is_some_and(|its| Arc::ptr_eq(its, guest));
-            if same {
+            // The space itself does not tell: one that is being closed has its process for a moment after nobody
+            // finds it any more, and that one may live on.
+            if (self.space_of(guest)).is_some_and(|(now, _)| now == number) {
                 End::of(&**guest).wait();
                 return;
             }
@@ -7991,6 +7993,13 @@ mod tests {
     /// lives, and it has let go of the file once it is empty.
     #[test]
     fn x_fr23_a_file_is_not_waited_for_until_the_end_of_a_process_that_is_kept() {
+        // As closing the space comes to its end, and in the middle of it.
+        for is_through in [true, false] {
+            a_file_goes_as_its_process_is_kept(is_through);
+        }
+    }
+
+    fn a_file_goes_as_its_process_is_kept(is_through: bool) {
         let (guests, guest, number) = one_with_a_file();
         let (say, said) = mpsc::channel();
         let its = guest.clone();
@@ -8009,8 +8018,10 @@ mod tests {
                 held.spaces.remove(&number);
             }
             let mut space = locked(&space);
-            space.guest = None;
-            assert_eq!(std::mem::take(&mut space.going), [(1, 70), (1, 71)]);
+            if is_through {
+                space.guest = None;
+                assert_eq!(std::mem::take(&mut space.going), [(1, 70), (1, 71)]);
+            }
             say.send(UntilTheEnd(end)).unwrap();
             false
         }));
