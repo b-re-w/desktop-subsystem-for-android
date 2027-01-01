@@ -45,6 +45,8 @@ dsx-memory.workspace = true
 # arrivals, read through hid.dll's parser) on a message-only window. The power status and
 # the memory resource notifications. The notifications of the Wi-Fi's signal.
 windows-sys = { version = "0.61", features = [
+    # Which devices there are, and when one comes.
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

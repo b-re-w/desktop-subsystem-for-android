@@ -540,21 +540,44 @@ impl Compositor {
 
         // 0. The app window hosts, the watch of the guest's tasks, and the requests to end
         // them.
+        let steps = self.logger.clone().and_then(|logger| {
+            crate::memory_steps::MemorySteps::wanted(move |line| logger.log(line))
+        });
+        let after = |step: &str| {
+            if let Some(steps) = &steps {
+                steps.after(step);
+            }
+        };
         let task_windows = self.start_task_windows(&stop);
+        after("the task windows and the Start menu");
         let links_thread = self.start_links(&stop);
+        after("web links");
         let clipboard_thread = self.start_clipboard(&stop);
+        after("the clipboard");
         let location_thread = self.start_location(&stop);
+        after("the location");
         let language_thread = self.start_language(&stop);
+        after("speech and spelling");
         let bluetooth_thread = self.start_bluetooth(&stop);
+        after("Bluetooth");
         let notifications_thread = self.start_notifications(&stop);
+        after("the notifications");
         let widgets_thread = self.start_widgets(&stop);
+        after("the widgets");
         let background_thread = self.start_background(&stop);
+        after("the apps in the background");
         let print_thread = self.start_print(&stop);
+        after("printing");
         let passkeys_thread = self.start_passkeys(&stop);
+        after("passkeys");
         let geocode_thread = self.start_geocoding(&stop);
+        after("the addresses");
         let share_thread = self.start_shares(&stop);
+        after("sharing");
         let system_settings_thread = self.start_system_settings(&stop);
+        after("the system settings");
         let gamepads_thread = self.start_gamepads(&stop);
+        after("the gamepads");
 
         // 1. The thread that follows the service's watch of the status: whether Android runs,
         // the kernel the graphics ports bind to, and the settings the window manager follows (the

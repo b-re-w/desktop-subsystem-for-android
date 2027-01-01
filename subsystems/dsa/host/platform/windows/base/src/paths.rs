@@ -342,6 +342,10 @@ impl UserRoot {
     pub fn jump_lists_note(&self) -> PathBuf {
         join(&self.0, &["jump-lists.json"])
     }
+    /// The note of what the user's shortcut files said when the window manager last read them.
+    pub fn shortcut_files_note(&self) -> PathBuf {
+        join(&self.0, &["shortcut-files.json"])
+    }
     pub fn tmp(&self) -> PathBuf {
         join(&self.0, &["tmp"])
     }

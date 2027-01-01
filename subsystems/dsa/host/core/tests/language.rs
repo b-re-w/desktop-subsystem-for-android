@@ -281,8 +281,6 @@ impl UserAndroid for Guest {
 
 /// A host session serving `guest` with `host`'s services, until the returned stop is set.
 struct Serving {
-    /// What the client told the guest of the host's voices as it started.
-    announced: Vec<Body>,
     stop: dsa_transport::Stop,
     client: Option<thread::JoinHandle<()>>,
     _service: RunningService,
@@ -334,9 +332,7 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
         );
         guest.told.wait_until(&mut seen, Some(deadline));
     }
-    let announced = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
     Serving {
-        announced,
         stop,
         client: Some(client),
         _service: service,
@@ -358,10 +354,13 @@ fn speak(id: u32, text: &str, voice: &str) -> Body {
 fn fr36_tts_speaks_through_the_host() {
     let guest = Arc::new(Guest::default());
     let host = Host::default();
-    let serving = serve(&guest, host.clone());
-
-    // The client lists the host's voices as it starts, and again when asked.
-    let announced = serving.announced.clone();
+    // Asked before there is a client, the guest hears that there are no voices, and of the client's
+    // as soon as there is one.
+    guest.ask(Body::ListSpeechVoices(control::ListSpeechVoices {}));
+    let none = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
+    assert!(matches!(&none[..], [Body::SpeechVoices(voices)] if !voices.available));
+    let _serving = serve(&guest, host.clone());
+    let announced = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
     guest.ask(Body::ListSpeechVoices(control::ListSpeechVoices {}));
     let listed = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
     for received in [announced, listed] {

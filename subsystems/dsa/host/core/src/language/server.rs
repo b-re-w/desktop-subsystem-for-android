@@ -301,13 +301,6 @@ impl LanguageServer {
         answers
     }
 
-    /// Lists the host's voices for the guest, as if it had asked.
-    pub fn announce_voices(&self) {
-        self.handle(control::Envelope {
-            body: Some(Body::ListSpeechVoices(control::ListSpeechVoices {})),
-        });
-    }
-
     /// Acts on one request of the guest's. One that is no request is dropped.
     pub fn handle(&self, envelope: control::Envelope) {
         match envelope.body {
@@ -665,8 +658,6 @@ pub fn serve(
         };
         warned = false;
         log("speech and spelling: serving Android's voices, speech recognition and spell checker");
-        // An Android that asked before this client was there was told there are no voices.
-        server.announce_voices();
         let bell = Bell::new();
         server.outbox().ring(&bell);
         let outbox = server.outbox();

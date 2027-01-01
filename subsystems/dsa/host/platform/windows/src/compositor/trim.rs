@@ -96,7 +96,7 @@ use super::log::{note, CompositorLogger};
 use super::present::Gpu;
 
 /// This process's working set and private commit, in KiB.
-fn process_kb() -> Option<(u64, u64)> {
+pub(crate) fn process_kb() -> Option<(u64, u64)> {
     // SAFETY: plain counters, zero until filled.
     let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;

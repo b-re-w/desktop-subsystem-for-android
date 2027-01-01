@@ -15,7 +15,9 @@
 //! and GameInput when one sends new input ([`game_input`]). Where Windows has no GameInput
 //! (Windows 10 before the May 2019 update, or a later one without it), raw input says when one
 //! sends a report that changes ([`raw_input`]); raw input also says when one arrives or leaves.
-//! With none connected, or one connected and left alone, nothing is read. Only if Windows gives
+//! With none connected, or one connected and left alone, nothing is read. Windows.Gaming.Input,
+//! GameInput and the watch of the batteries bring a dozen of Windows' libraries and their threads,
+//! so they are there only while Windows has a device that may be a controller ([`devices`]). Only if Windows gives
 //! neither (raw input cannot be registered) is a connected controller read every few
 //! milliseconds, and nothing is read while none is.
 //!
@@ -26,6 +28,9 @@
 //! of its battery strength through raw input), when a controller arrives, when the Games page
 //! opens, and with input at most every [`BATTERY_ON_INPUT`].
 
+// Which devices may be controllers, and when one comes or goes.
+#[path = "gamepads/devices.mingw.rs"]
+pub mod devices;
 // GameInput, which says when a controller sends new input.
 #[path = "gamepads/game_input.mingw.rs"]
 pub mod game_input;
@@ -310,58 +315,55 @@ pub fn read(
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         )
     };
-    let arrivals = match Arrivals::watch(&ear) {
-        Ok(arrivals) => Some(arrivals),
+    // Raw input always runs: it says when a controller comes or goes and when its own report of its
+    // battery changes, and where there is no GameInput, when its input does.
+    let (raw_input, raw_refused) = match raw_input::RawInput::start(ear.clone()) {
+        Ok(raw_input) => (Some(raw_input), None),
+        Err(why) => (None, Some(why)),
+    };
+    let news = match devices::News::start(ear.clone()) {
+        Ok(news) => Some(news),
         Err(why) => {
-            log(&format!(
-                "gamepads: Windows cannot say when a controller arrives: {why}"
-            ));
+            log(&format!("gamepads: {why}"));
             None
         }
     };
-    let readings = match game_input::Readings::start(ear.clone()) {
-        Ok(readings) => Some(readings),
-        Err(why) => {
-            log(&format!(
-                "gamepads: {why}; raw input tells of the controllers' input"
-            ));
-            None
-        }
+    let mut pads = HostPads {
+        ear: ear.clone(),
+        news,
+        log,
+        raw_input,
+        watch: None,
+        said: false,
+        xinput: XInputPads::default(),
+        raw: RawPads::default(),
     };
-    // Raw input runs either way: it says when a controller's own report of its battery
-    // changes, and where there is no GameInput, when its input does.
-    let raw_input = match raw_input::RawInput::start(ear.clone(), readings.is_none()) {
-        Ok(raw_input) => Some(raw_input),
-        Err(why) => {
-            log(&if readings.is_some() {
-                format!("gamepads: {why}; no controller's own battery report is heard")
-            } else {
-                format!(
-                    "gamepads: {why}; a connected controller is read every {} ms",
-                    gamepads::POLL.as_millis()
-                )
-            });
-            None
-        }
-    };
-    let battery_reports = match BatteryReports::watch(&ear) {
-        Ok(reports) => Some(reports),
-        Err(why) => {
-            log(&format!(
-                "gamepads: Windows cannot say when a battery changes: {why}"
-            ));
-            None
-        }
-    };
+    if pads.news.is_none() || raw_refused.is_some() {
+        // Without the one nothing says when the first controller comes, and without the other nothing says
+        // when it sends input, so what else does is there from now on.
+        pads.watch();
+    }
+    if let Some(why) = raw_refused {
+        log(&if pads.has_readings() {
+            format!("gamepads: {why}; no controller's own battery report is heard")
+        } else {
+            format!(
+                "gamepads: {why}; a connected controller is read every {} ms",
+                gamepads::POLL.as_millis()
+            )
+        });
+    }
     // The controllers connected before Windows was asked to tell of them are read once now.
     ear.arrived();
-    let mut pads = HostPads::default();
-    let input_heard = readings.is_some() || raw_input.is_some();
+    let input_heard = pads.has_readings() || pads.raw_input.is_some();
     gamepads::hear(&mut pads, heard, input_heard, signals, stop);
-    drop(battery_reports);
-    drop(raw_input);
-    drop(readings);
-    drop(arrivals);
+}
+
+/// What tells of the controllers beside raw input, while there is one.
+struct Watch {
+    _arrivals: Option<Arrivals>,
+    readings: Option<game_input::Readings>,
+    _batteries: Option<BatteryReports>,
 }
 
 /// The first pad ID of the controllers read through Windows.Gaming.Input, past XInput's.
@@ -851,14 +853,65 @@ impl Drop for BatteryReports {
 
 /// Every controller the user has: the Xbox ones through XInput, the rest through
 /// Windows.Gaming.Input.
-#[derive(Default)]
-pub struct HostPads {
+///
+/// While Windows has no device that may be a controller ([`devices::any_controller`]), nothing else is asked
+/// or loaded. It says when one comes ([`devices::News`]).
+struct HostPads<'a> {
+    ear: PadEar,
+    log: &'a dyn Fn(&str),
+    news: Option<devices::News>,
+    raw_input: Option<raw_input::RawInput>,
+    watch: Option<Watch>,
+    /// Whether the log says what Windows cannot tell of already.
+    said: bool,
     xinput: XInputPads,
     raw: RawPads,
 }
 
-impl GamepadSource for HostPads {
+impl HostPads<'_> {
+    fn has_readings(&self) -> bool {
+        (self.watch.as_ref()).is_some_and(|watch| watch.readings.is_some())
+    }
+
+    /// Has Windows tell of the controllers in every way it has.
+    fn watch(&mut self) {
+        let log = |line: &str| {
+            if !self.said {
+                (self.log)(line);
+            }
+        };
+        let arrivals = Arrivals::watch(&self.ear).map_err(|why| {
+            log(&format!(
+                "gamepads: Windows cannot say when a controller arrives: {why}"
+            ))
+        });
+        let readings = game_input::Readings::start(self.ear.clone()).map_err(|why| {
+            log(&format!(
+                "gamepads: {why}; raw input tells of the controllers' input"
+            ))
+        });
+        let batteries = BatteryReports::watch(&self.ear).map_err(|why| {
+            log(&format!(
+                "gamepads: Windows cannot say when a battery changes: {why}"
+            ))
+        });
+        self.said = true;
+        if let Some(raw_input) = &self.raw_input {
+            raw_input.tell_input(readings.is_err());
+        }
+        self.watch = Some(Watch {
+            _arrivals: arrivals.ok(),
+            readings: readings.ok(),
+            _batteries: batteries.ok(),
+        });
+    }
+}
+
+impl GamepadSource for HostPads<'_> {
     fn read(&mut self) -> Vec<(GamepadInfo, GamepadState)> {
+        if self.watch.is_none() {
+            return Vec::new();
+        }
         let mut pads = self.xinput.read();
         pads.extend(self.raw.read());
         pads
@@ -869,6 +922,16 @@ impl GamepadSource for HostPads {
     }
 
     fn arrived(&mut self) {
+        if self.news.is_some() && self.raw_input.is_some() {
+            match devices::any_controller() {
+                true if self.watch.is_none() => self.watch(),
+                true => {}
+                false => {
+                    self.watch = None;
+                    self.raw = RawPads::default();
+                }
+            }
+        }
         self.xinput.arrived();
     }
 
@@ -881,6 +944,9 @@ impl GamepadSource for HostPads {
     /// given it a slot.
     fn connected(&mut self) -> Option<bool> {
         use windows::Gaming::Input::RawGameController;
+        if self.watch.is_none() {
+            return Some(false);
+        }
         RawGameController::RawGameControllers()
             .and_then(|controllers| controllers.Size())
             .ok()

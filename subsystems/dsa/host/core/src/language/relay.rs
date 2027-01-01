@@ -45,6 +45,9 @@ pub struct Relay {
     servers: Vec<(u64, crate::queue::Sender<control::Envelope>)>,
     next_id: u64,
     pending: HashMap<(Kind, u32), u64>,
+    /// Whether the guest that is connected has asked for the voices: it keeps the answer, so it is told
+    /// of another client's.
+    voices_asked: bool,
 }
 
 /// The kind and number of a request that waits for an answer, if `body` is one.
@@ -125,9 +128,18 @@ impl Relay {
 
     /// A new client's watch of the guest's requests. Requests go to the first client still
     /// watching, so this one gets them once those before it have gone.
+    ///
+    /// A guest that asked for the voices before, and heard that there are none or those of a client
+    /// that is gone, has this one asked for them. No other has: listing them makes the host load its
+    /// whole speech synthesis, which few guests ever use.
     pub fn serve(&mut self) -> Served {
         let (tx, rx) = crate::queue::channel();
         self.next_id += 1;
+        if self.voices_asked && self.servers.is_empty() {
+            let _ = tx.send(control::Envelope {
+                body: Some(Body::ListSpeechVoices(control::ListSpeechVoices {})),
+            });
+        }
         self.servers.push((self.next_id, tx));
         Served {
             id: self.next_id,
@@ -190,6 +202,7 @@ impl Relay {
             }
             return Vec::new();
         }
+        self.voices_asked |= matches!(body, Body::ListSpeechVoices(_));
         let key = waits(&body);
         let failure_now = unavailable(&body);
         match self.hand_first(control::Envelope { body: Some(body) }) {
@@ -308,6 +321,7 @@ impl Relay {
     /// The guest's connection ended: the clients stop what they did for it, and nothing it
     /// asked is answered any more.
     pub fn guest_gone(&mut self) {
+        self.voices_asked = false;
         let pending: Vec<((Kind, u32), u64)> = self.pending.drain().collect();
         for ((kind, id), server) in pending {
             let stop = match kind {
@@ -376,6 +390,34 @@ mod tests {
             [Body::SpellingResult(result)] => assert!(!result.supported),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn nfr1_a_client_is_asked_for_the_voices_only_for_a_guest_that_asked_before() {
+        let voices = || Body::ListSpeechVoices(control::ListSpeechVoices {});
+        let asked = |served: &Served| {
+            let request = served.requests.try_recv().ok()?;
+            Some(matches!(request.body, Some(Body::ListSpeechVoices(_))))
+        };
+        let mut relay = Relay::new();
+        let first = relay.serve();
+        assert_eq!(asked(&first), None, "no guest has asked");
+        relay.server_gone(first.id);
+
+        // The guest asks while nobody is there, hears of none, and keeps that.
+        assert_eq!(relay.from_guest(voices()).len(), 1);
+        let second = relay.serve();
+        assert_eq!(asked(&second), Some(true));
+        // One beside it is not asked, one in its place is: the voices may be others.
+        assert_eq!(asked(&relay.serve()), None);
+        relay.server_gone(second.id);
+        relay.servers.clear();
+        assert_eq!(asked(&relay.serve()), Some(true));
+
+        // A guest that starts anew knows of none.
+        relay.guest_gone();
+        relay.servers.clear();
+        assert_eq!(asked(&relay.serve()), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use crate::gamepads::PadEar;
@@ -51,6 +51,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const GENERIC_DESKTOP: u16 = 0x01;
 const JOYSTICK: u16 = 0x04;
 const GAME_PAD: u16 = 0x05;
+/// The usage page of numbered buttons.
+const BUTTON: u16 = 0x09;
 
 /// Where a HID device reports its battery: the Generic Device Controls page's Battery
 /// Strength.
@@ -292,11 +294,24 @@ fn device_path(handle: HANDLE) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..end]))
 }
 
+/// Whether a HID device reports what a controller does: buttons, or axes, a hat, a wheel or pedals.
+pub(super) fn has_controls(handle: HANDLE) -> bool {
+    Device::open(handle).is_none_or(|device| {
+        let buttons = device.buttons.iter().any(|cap| cap.UsagePage == BUTTON);
+        buttons || (device.values.iter()).any(|cap| controls_page(cap.UsagePage))
+    })
+}
+
+/// Whether the values of a usage page are a controller's: Generic Desktop, simulation or game controls.
+fn controls_page(page: u16) -> bool {
+    matches!(page, GENERIC_DESKTOP | 0x02 | 0x05)
+}
+
 /// What the window's thread keeps between messages.
 struct Listener {
     ear: PadEar,
     /// Whether raw input is the word for input (there is no GameInput).
-    input: bool,
+    input: Arc<AtomicBool>,
     devices: HashMap<isize, Option<Device>>,
     /// A buffer for `GetRawInputData`, aligned for a `RAWINPUT`.
     buffer: Vec<u64>,
@@ -363,7 +378,8 @@ impl Listener {
             return;
         };
         // Where GameInput tells of the input, only a battery strength is looked for.
-        if !self.input && !device.battery {
+        let input = self.input.load(Ordering::Relaxed);
+        if !input && !device.battery {
             return;
         }
         let mut changed = Changed::default();
@@ -374,7 +390,7 @@ impl Listener {
             changed.input |= now.input;
             changed.battery |= now.battery;
         }
-        if changed.input && self.input {
+        if changed.input && input {
             self.ear.input();
         }
         if changed.battery {
@@ -407,18 +423,19 @@ unsafe extern "system" fn window_proc(
 /// Raw input from the user's controllers, told to an ear for as long as this lives.
 pub struct RawInput {
     hwnd: Arc<AtomicIsize>,
+    input: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RawInput {
-    /// Starts listening on a thread of its own. `input` says whether a changed report is told
-    /// as input (where there is no GameInput); arrivals, removals and battery strengths are
-    /// told either way.
-    pub fn start(ear: PadEar, input: bool) -> Result<RawInput, String> {
+    /// Starts listening on a thread of its own. Arrivals, removals and battery strengths are told,
+    /// and a changed report as input until [`tell_input`](Self::tell_input) says otherwise.
+    pub fn start(ear: PadEar) -> Result<RawInput, String> {
         let hwnd = Arc::new(AtomicIsize::new(0));
+        let input = Arc::new(AtomicBool::new(true));
         let (ready, started) = std::sync::mpsc::channel();
         let thread = {
-            let hwnd = Arc::clone(&hwnd);
+            let (hwnd, input) = (Arc::clone(&hwnd), Arc::clone(&input));
             std::thread::Builder::new()
                 .name("raw-input".into())
                 .spawn(move || run(ear, input, hwnd, ready))
@@ -427,6 +444,7 @@ impl RawInput {
         match started.recv() {
             Ok(Ok(())) => Ok(RawInput {
                 hwnd,
+                input,
                 thread: Some(thread),
             }),
             Ok(Err(why)) => {
@@ -438,6 +456,11 @@ impl RawInput {
                 Err("the raw input thread ended at once".into())
             }
         }
+    }
+
+    /// Whether a changed report is told as input: where there is no GameInput, which tells it itself.
+    pub fn tell_input(&self, input: bool) {
+        self.input.store(input, Ordering::Relaxed);
     }
 }
 
@@ -458,7 +481,7 @@ impl Drop for RawInput {
 /// and runs its messages until it is closed.
 fn run(
     ear: PadEar,
-    input: bool,
+    input: Arc<AtomicBool>,
     slot: Arc<AtomicIsize>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
