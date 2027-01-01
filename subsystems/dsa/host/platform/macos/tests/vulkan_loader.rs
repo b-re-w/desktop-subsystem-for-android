@@ -46,7 +46,8 @@ fn fake_loader(dir: &Path) -> PathBuf {
 }
 
 fn script() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/bundle-vulkan-loader.sh")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../../dsx/hal/graphics/renderer/bundle-vulkan-loader.sh")
 }
 
 #[test]

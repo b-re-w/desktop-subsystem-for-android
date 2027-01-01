@@ -1,4 +1,4 @@
-//! Starting the graphics renderer process (`dsa-gfx`) from the window manager, on Linux and
+//! Starting the graphics renderer process from the window manager, on Linux and
 //! macOS.
 //!
 //! The window manager makes a socket pair, starts the renderer with one end at descriptor 3
@@ -14,12 +14,13 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::renderer::{
-    describe_signal, Launched, RendererChild, RendererLauncher, ADDRESS_VARIABLE, RENDERER_PROGRAM,
+use dsx_transport::fd_frames::{FdConnection, FdQueue};
+
+use crate::names::names;
+use crate::supervise::{
+    describe_signal, Launched, RendererChild, RendererLauncher, ADDRESS_VARIABLE,
     WINDOW_MANAGER_ARGUMENT,
 };
-
-use crate::fd_frames::{FdConnection, FdQueue};
 
 /// The descriptor the renderer finds its end of the connection at.
 pub const RENDERER_FD: i32 = 3;
@@ -89,10 +90,11 @@ impl UnixLauncher {
 
     /// The renderer installed beside this program.
     pub fn installed(fds: CurrentFds) -> UnixLauncher {
+        let name = names().program;
         let program = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(RENDERER_PROGRAM)))
-            .unwrap_or_else(|| PathBuf::from(RENDERER_PROGRAM));
+            .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+            .unwrap_or_else(|| PathBuf::from(name));
         UnixLauncher::new(program, fds)
     }
 }

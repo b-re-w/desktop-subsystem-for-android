@@ -6,7 +6,6 @@
 //! on 5567. A stream that breaks ends its own thread and nothing else; Android started again
 //! simply connects again.
 
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -47,7 +46,11 @@ pub fn serve(
                     };
                     let _ = thread::Builder::new()
                         .name(format!("dsa-wm-stream-{}", kind.port()))
-                        .spawn(move || serve_one(stream, kind, &renderer));
+                        .spawn(move || {
+                            if let Err(why) = renderer.serve(kind.into(), stream) {
+                                log(&format!("graphics: {why}"));
+                            }
+                        });
                 },
             );
             if let Err(error) = taken {
@@ -59,21 +62,4 @@ pub fn serve(
         })
         .map_err(|e| format!("the graphics streams cannot be served: {e}"))?;
     Ok(())
-}
-
-fn serve_one(mut stream: UnixStream, kind: GraphicsStreamKind, renderer: &Renderer) {
-    if stream.set_nonblocking(false).is_err() {
-        return;
-    }
-    // A panic in a stream's thread must not reach the renderer's other streams.
-    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
-        GraphicsStreamKind::Command => renderer.serve_stream(&mut stream),
-        GraphicsStreamKind::ProcessPipe => renderer.serve_process(&mut stream),
-    }));
-    match served {
-        Ok(Ok(())) => {}
-        Ok(Err(why)) => log(&format!("graphics: {why}")),
-        Err(_) => log("graphics: a stream's thread failed; the other streams go on"),
-    }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
 }

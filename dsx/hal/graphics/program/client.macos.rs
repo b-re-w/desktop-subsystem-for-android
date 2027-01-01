@@ -1,4 +1,4 @@
-//! The window manager's side of the renderer process on macOS: what it starts `dsa-gfx` with,
+//! The window manager's side of the renderer process on macOS: what it starts it with,
 //! and handing it each display's surface.
 //!
 //! A frame's request is answered with the surface the [`Presenter`] gives for the display (the
@@ -10,23 +10,28 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use dsa_host_core::renderer::{
-    DeviceChanges, Given, Pending, RendererHandler, RendererLink, RendererProcessMemory,
-    TextureBook, QUESTION_TIMEOUT,
-};
-use dsa_protocol::renderer::types::{
+use dsx_protocol::renderer::types::{
     envelope::Body, ForgetDisplay, FramePath, MemoryReport, MemoryRequest, Start, Started, Target,
     TargetRequest,
 };
 use dsx_window::compositor::frame_display::task_display;
+use dsx_window::compositor::surface::Surface;
+use dsx_window::wm::frame_sink::FrameSink;
+use dsx_window::wm::present::Presenter;
 
-use crate::compositor::renderer::FrameSink;
-use crate::compositor::surface::Surface;
-use crate::wm::log;
-use crate::wm::present::Presenter;
+use crate::names::names;
+use crate::supervise::{
+    DeviceChanges, Given, Pending, RendererHandler, RendererLink, RendererProcessMemory,
+    TextureBook, QUESTION_TIMEOUT,
+};
 
 /// How long the handover of a surface waits for the renderer's Mach port.
 const PORT_WAIT: Duration = Duration::from_millis(500);
+
+/// Writes a line to the window manager's log.
+fn log(line: &str) {
+    dsx_window::program_names::names().log(line);
+}
 
 /// The renderer process, as the window manager sees it.
 pub struct RendererClient {
@@ -209,7 +214,8 @@ impl RendererHandler for RendererClient {
         self.book.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut starts = self.starts.lock().unwrap_or_else(|e| e.into_inner());
         log(&format!(
-            "graphics: the renderer (dsa-gfx, pid {}) is {}; {path}",
+            "graphics: the renderer ({}, pid {}) is {}; {path}",
+            names().program,
             link.process_id(),
             if *starts > 0 {
                 "running again"

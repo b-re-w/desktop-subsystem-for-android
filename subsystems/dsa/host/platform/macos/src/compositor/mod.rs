@@ -21,13 +21,13 @@ pub use dsx_window::compositor::window_menu_bar as window_menu;
 #[cfg(target_os = "macos")]
 pub mod dock_menu;
 #[cfg(target_os = "macos")]
+pub use dsx_renderer::adapter as renderer;
+#[cfg(target_os = "macos")]
 pub use dsx_window::compositor::key_map;
 #[cfg(target_os = "macos")]
 pub use dsx_window::compositor::menu_bar;
 #[cfg(target_os = "macos")]
 pub use dsx_window::compositor::metal;
-#[cfg(target_os = "macos")]
-pub mod renderer;
 #[cfg(target_os = "macos")]
 pub mod starting_splash;
 #[cfg(target_os = "macos")]

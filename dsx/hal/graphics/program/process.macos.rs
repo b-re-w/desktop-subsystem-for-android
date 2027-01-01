@@ -1,47 +1,61 @@
-//! `dsa-gfx`: the graphics renderer process on macOS.
+//! The graphics renderer process on macOS.
 //!
 //! It takes its end of the window manager's socket pair (`--window-manager <descriptor>`),
-//! starts the gfxstream linked into it on MoltenVK, and serves the guest's graphics streams on the relay sockets
-//! `Start` names. For each frame it asks the window manager for the display's surface, which
+//! starts the gfxstream linked into it on MoltenVK, and serves the guest's graphics streams where
+//! the subsystem has them come ([`Program::serve`]). For each frame it asks the window manager for the display's surface, which
 //! arrives once by the window manager's Mach service (or is looked up by its global ID), and
 //! has gfxstream copy the frame into it on the GPU. A frame gfxstream reads back is written
 //! into the surface here. It ends when the window manager's connection closes.
 
-use dsa_host_unix::process::end_now;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::GraphicsStreamKind;
-use dsa_host_core::device_names as device;
-use dsa_host_core::renderer::{
+use dsx_gfx_sys::EntryPoints;
+use dsx_protocol::renderer::types::{
+    envelope::Body, FrameDone, FramePath as Wire, Start, Started, Target,
+};
+use dsx_transport::fd_frames::{stream_at, FdConnection};
+use dsx_transport::{Connection, TransportError};
+use dsx_window::compositor::frame_display::task_display;
+use dsx_window::compositor::surface::Surface;
+use dsx_window::compositor::surface_port::receive_surfaces;
+
+use crate::adapter::{FramePath, FrameSink, Renderer};
+use crate::names::names;
+use crate::supervise::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
     TEXTURES_PER_DISPLAY,
 };
-use dsa_host_unix::fd_frames::{stream_at, FdConnection};
-use dsa_protocol::renderer::types::{
-    envelope::Body, FrameDone, FramePath as Wire, Started, Target,
-};
-use dsa_transport::{Connection, TransportError};
-use dsx_window::compositor::frame_display::task_display;
-
-use crate::compositor::renderer::{FramePath, FrameSink, Renderer};
-use crate::compositor::surface::Surface;
-use crate::compositor::surface_port::receive_surfaces;
-use crate::launchd::WM_LABEL;
-use crate::wm::run::{bundled_frameworks, bundled_vulkan_driver};
-use dsx_gfx_sys::EntryPoints;
 
 /// How long a surface handed over by Mach port may take to arrive after its `Target`.
 const SURFACE_WAIT: Duration = Duration::from_millis(500);
 
-/// What the renderer calls itself in its handshake.
-pub fn build() -> String {
-    format!("dsa-gfx {}", crate::VERSION)
+/// What a subsystem's renderer program is.
+pub struct Program {
+    /// What it calls itself in its handshake.
+    pub build: String,
+    /// The gfxstream linked into it. Without one its windows show no frames.
+    pub renderer: Option<&'static EntryPoints>,
+    /// The window manager's Mach service, which hands the surfaces over.
+    pub surfaces: String,
+    /// The folder with the Vulkan loader, where the app has one.
+    pub frameworks: Option<PathBuf>,
+    /// The description of the Vulkan driver (MoltenVK's) for that loader, where the app has one.
+    pub vulkan_driver: Option<PathBuf>,
+    /// Serves the guest at places of its own, for a guest whose connections the window manager does
+    /// not take.
+    pub serve: fn(&Start, Option<&Arc<Renderer>>, &Arc<WindowManagerLink>),
+}
+
+/// Ends this process at once, without the libraries' teardown: a driver that hangs in it must
+/// not keep a process whose peer is gone.
+fn end_now(code: i32) -> ! {
+    // SAFETY: ends this process.
+    unsafe { libc::_exit(code) }
 }
 
 /// The surfaces the window manager sent over Mach, by texture ID, until a frame takes them.
@@ -195,23 +209,25 @@ impl FrameSink for RemoteSink {
 }
 
 fn memory() -> RendererProcessMemory {
-    let own = crate::host_memory::process_memory_kb(std::process::id() as i32);
+    // SAFETY: zero is a valid rusage_info_v2, and the flavour matches the structure passed.
+    let own = unsafe {
+        let mut own: libc::rusage_info_v2 = std::mem::zeroed();
+        let info = (&mut own as *mut libc::rusage_info_v2).cast();
+        let process = std::process::id() as i32;
+        (libc::proc_pid_rusage(process, libc::RUSAGE_INFO_V2, info) == 0).then_some(own)
+    };
     RendererProcessMemory::of_this_process(
-        own.map(|(resident, _)| resident),
-        own.map(|(_, footprint)| footprint),
+        own.map(|own| own.ri_resident_size / 1024),
+        own.map(|own| own.ri_phys_footprint / 1024),
         None,
     )
 }
 
-/// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
-/// renderer linked into this program (`dsx_gfx_sys::linked!`); a program built without it passes
-/// `None`, and its task windows show no frames. Never returns.
-pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
+/// Runs the renderer `program` for the window manager `args` names. Never returns.
+pub fn run(program: Program, args: &[String]) -> ! {
+    let own = names().program;
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {
-        eprintln!(
-            "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the window \
-             manager starts it"
-        );
+        eprintln!("{own} draws the graphics of the guest's apps; the window manager starts it");
         end_now(2);
     };
     // SAFETY: ignoring a signal; a window manager gone mid-write ends this process by itself.
@@ -223,10 +239,10 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Ok(mut connection) = FdConnection::new(stream) else {
         end_now(3);
     };
-    let start = match open_renderer(&mut connection, &build()) {
+    let start = match open_renderer(&mut connection, &program.build) {
         Ok(start) => start,
         Err(why) => {
-            eprintln!("dsa-gfx: {why}");
+            eprintln!("{own}: {why}");
             end_now(4);
         }
     };
@@ -238,7 +254,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     // The Vulkan loader finds MoltenVK through the bundle's driver description, unless the
     // environment names another.
     if std::env::var_os("VK_ICD_FILENAMES").is_none() {
-        if let Some(driver) = bundled_vulkan_driver() {
+        if let Some(driver) = &program.vulkan_driver {
             std::env::set_var("VK_ICD_FILENAMES", driver);
         }
     }
@@ -249,7 +265,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     };
     let arrived = Arc::new(Arrived::default());
     let filed = Arc::clone(&arrived);
-    if let Err(why) = receive_surfaces(WM_LABEL, "dsa-app-window", move |texture_id, surface| {
+    if let Err(why) = receive_surfaces(&program.surfaces, own, move |texture_id, surface| {
         filed
             .surfaces
             .lock()
@@ -267,15 +283,14 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         held: Mutex::new(HashMap::new()),
     });
     let display = (start.display_width.max(1), start.display_height.max(1));
-    let set_shared_memory = renderer.map(|entry| entry.set_shared_graphics_memory);
-    let started_renderer = match renderer {
+    let started_renderer = match program.renderer {
         Some(entry) => Renderer::start(
             entry,
-            bundled_frameworks().as_deref(),
+            program.frameworks.as_deref(),
             display,
             Arc::clone(&sink) as Arc<dyn FrameSink>,
         ),
-        None => Err("this dsa-gfx was built without the gfxstream renderer".to_string()),
+        None => Err("this renderer was built without gfxstream".to_string()),
     };
     let renderer = match started_renderer {
         Ok(renderer) => {
@@ -293,7 +308,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             None
         }
     };
-    if dsa_protocol::renderer::send(&mut connection, Body::Started(started)).is_err() {
+    if dsx_protocol::renderer::send(&mut connection, Body::Started(started)).is_err() {
         end_now(5);
     }
     // A lost device reaches the window manager the moment the renderer finds it, so it is
@@ -314,39 +329,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             ));
         }
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    for (kind, socket) in [
-        (GraphicsStreamKind::Command, &start.command_socket),
-        (GraphicsStreamKind::ProcessPipe, &start.process_pipe_socket),
-    ] {
-        if socket.is_empty() {
-            continue;
-        }
-        if let Err(why) = crate::wm::graphics::serve(
-            PathBuf::from(socket),
-            kind,
-            renderer.clone(),
-            Arc::clone(&stop),
-        ) {
-            link.note(&why);
-        }
-    }
-    // A guest whose kernel is a program of this Mac lends the renderer its graphics memory, on a
-    // socket beside the streams'.
-    if let (Some(set), true, Some(folder)) = (
-        set_shared_memory,
-        renderer.is_some(),
-        Path::new(&start.command_socket).parent(),
-    ) {
-        let place = dsa_host_unix::kernel_link::place(folder, device::GRAPHICS_MEMORY);
-        let notes = Arc::clone(&link);
-        let log = Arc::new(move |line: &str| notes.note(line));
-        if let Err(why) = dsa_host_unix::graphics_memory_link::serve(&place, set, 0, log) {
-            link.note(&format!(
-                "graphics memory: host-visible memory goes through the stream: {why}"
-            ));
-        }
-    }
+    (program.serve)(&start, renderer.as_ref(), &link);
 
     loop {
         let frame = match connection.recv(None) {
@@ -354,7 +337,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             Err(TransportError::Timeout) => continue,
             Err(_) => break,
         };
-        let Ok(body) = dsa_protocol::renderer::decode_body(&frame) else {
+        let Ok(body) = dsx_protocol::renderer::decode_body(&frame) else {
             break;
         };
         match link.take(body) {

@@ -1,6 +1,6 @@
 //! gfxstream's host renderer on macOS, on Vulkan through MoltenVK. It is a static library
-//! linked into `dsa-gfx`; its entry points reach [`Renderer::start`] as the [`EntryPoints`]
-//! table `dsa-gfx` hands over.
+//! linked into the renderer's program; its entry points reach [`Renderer::start`] as the
+//! [`EntryPoints`] table that program hands over.
 //!
 //! The guest's graphics streams are served through it. Each task's frames reach the window
 //! manager one of two ways:
@@ -14,13 +14,17 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 
-use dsa_host_core::renderer::GuestHolder;
 use dsx_gfx_sys::EntryPoints;
+use dsx_hal::renderer_memory::GuestHolder;
 
 pub use dsx_window::wm::frame_sink::FrameSink;
+
+use crate::names::names;
+use crate::GraphicsStreamKind;
 
 /// How the frames reach the window manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +57,7 @@ extern "C" fn read_stream(user: *mut c_void, buffer: *mut c_void, count: usize) 
 ///
 /// The renderer takes 0 to mean "nothing yet, ask again" and reads again at once, and only a
 /// negative answer as the end of the stream. A read of 0 bytes from a socket is its end (the
-/// guest's process closed it, or Android stopped), so it is answered -1: answered 0, the stream's
+/// guest's process closed it, or the guest stopped), so it is answered -1: answered 0, the stream's
 /// thread asked again forever and kept a core busy for each stream the guest had closed.
 fn read_result(read: std::io::Result<usize>) -> c_int {
     match read {
@@ -147,7 +151,7 @@ pub trait ReadWrite: Read + Write {
     fn shut_down(&self) {}
 }
 
-impl ReadWrite for std::os::unix::net::UnixStream {
+impl ReadWrite for UnixStream {
     fn shut_down(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
     }
@@ -186,7 +190,7 @@ pub fn preload_vulkan_loader(dir: &Path) -> Result<bool, String> {
 
 impl Renderer {
     /// Starts the renderer `entry` points at for a guest display of `display` pixels, with the
-    /// Vulkan loader in `frameworks` (DSA.app's `Frameworks` folder) when it is there, and sends
+    /// Vulkan loader in `frameworks` (the app's `Frameworks` folder) when it is there, and sends
     /// its frames to `sink`, on the GPU when the renderer can.
     pub fn start(
         entry: &'static EntryPoints,
@@ -199,8 +203,8 @@ impl Renderer {
         if let Some(dir) = frameworks {
             preload_vulkan_loader(dir)?;
         }
-        // The renderer's threads and its lines on standard error go by DSA's program name.
-        entry.set_program_name(dsa_host_core::renderer::RENDERER_PROGRAM);
+        // The renderer's threads and its lines on standard error go by the program's name.
+        entry.set_program_name(names().program);
         // SAFETY: each entry point is called as dsx_gfx_backend.h describes it: the
         // presentation after the start, the sink kept for as long as the renderer runs.
         unsafe {
@@ -238,6 +242,11 @@ impl Renderer {
     /// How the frames reach the window manager.
     pub fn frame_path(&self) -> FramePath {
         self.path
+    }
+
+    /// What takes the graphics memory a guest's kernel lends ([`crate::lent`]).
+    pub fn set_shared_memory(&self) -> dsx_hal::lent_graphics::SetSharedMemory {
+        self.entry.set_shared_graphics_memory
     }
 
     /// Display `display_id` is shown nowhere now: the renderer lets go of the surfaces it
@@ -288,6 +297,33 @@ impl Renderer {
             0 => Ok(()),
             code => Err(format!("the render stream ended with error {code}")),
         }
+    }
+
+    /// The same for a stream of an app, which may use the pictures its process made or was handed,
+    /// and shows none.
+    pub fn serve_app_stream(&self, mut stream: &mut dyn ReadWrite) -> Result<(), String> {
+        let user = &mut stream as *mut &mut dyn ReadWrite as *mut c_void;
+        // SAFETY: as in `serve_stream`.
+        match unsafe { (self.entry.serve_app_stream)(read_stream, write_stream, user) } {
+            0 => Ok(()),
+            code => Err(format!("the app's render stream ended with error {code}")),
+        }
+    }
+
+    /// Serves a connection of the guest's, on the thread that is there for it, until it ends. One whose
+    /// thread fails ends alone: the other streams go on.
+    pub fn serve(&self, kind: GraphicsStreamKind, mut stream: UnixStream) -> Result<(), String> {
+        (stream.set_nonblocking(false)).map_err(|why| format!("a stream cannot be read: {why}"))?;
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
+            GraphicsStreamKind::Command => self.serve_stream(&mut stream),
+            GraphicsStreamKind::App => self.serve_app_stream(&mut stream),
+            GraphicsStreamKind::ProcessPipe => self.serve_process(&mut stream),
+            GraphicsStreamKind::Memory => {
+                Err("the guest's memory is taken by itself, not as a stream".into())
+            }
+        }));
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        served.unwrap_or_else(|_| Err("a stream's thread failed; the other streams go on".into()))
     }
 
     /// Serves one guest process's pipe until it closes.

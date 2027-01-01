@@ -652,12 +652,12 @@ jobs:
       - name: Lint the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo clippy -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window --all-targets -- -D warnings
+        run: cargo clippy -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-renderer -p dsx-syscall -p dsx-window --all-targets -- -D warnings
 
       - name: Test the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo test --no-fail-fast -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window
+        run: cargo test --no-fail-fast -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-renderer -p dsx-syscall -p dsx-window
 
       - name: Lint and test the setup the subsystems share on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
