@@ -1224,6 +1224,29 @@ impl Pool {
         Ok(())
     }
 
+    /// [`Pool::rest_file`] for every page of a file that is shown in the room and that this process may only
+    /// read, for a guest that rests: what reads whole pages in order lets go of each as it goes, and what reads
+    /// a few bytes of one here and there does not. What this process may write stays: the host would write
+    /// it to its disk sooner. Returns how many bytes it held.
+    #[cfg(windows)]
+    pub fn rest_shown(&self) -> u64 {
+        let shown: Vec<u64> = self.files().keys().copied().collect();
+        let mut held = 0;
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|piece| self.address(self.len + piece).cast_const())
+                .collect();
+            for (&piece, pages) in few.iter().zip(crate::held::held(&bases)) {
+                // One that went meanwhile holds nothing, and what is shown there now is as good to let go of.
+                if pages != 0 && self.host.is_only_read(self.len + piece) {
+                    self.host.rest_file(self.len + piece, crate::VIEW);
+                    held += u64::from(pages.count_ones()) * PAGE;
+                }
+            }
+        }
+        held
+    }
+
     /// Has the host read the whole pages of files shown in the `len` bytes from `at`, in the pool's room
     /// ([`Pool::show_file`]), into its cache now, those that are not there: they are touched next, one
     /// after the other. Every byte of the range is shown.

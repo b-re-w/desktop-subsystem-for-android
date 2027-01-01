@@ -394,3 +394,33 @@ fn nfr1_a_files_page_that_was_read_is_let_go_of_and_stays_shown() {
     assert!(pool.rest_file(0, PAGE).is_err());
     assert!(pool.rest_file(LEN + ROOM, PAGE).is_err());
 }
+
+/// What the kernel read a few bytes of here and there goes as the guest rests, and what it may write stays.
+#[cfg(windows)]
+#[test]
+fn nfr1_every_page_of_a_file_that_was_only_read_is_let_go_of_at_rest() {
+    let on_disk = Temporary::new("rest-shown", 40, 0);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let read = FileMemory::of(&on_disk.file, false).unwrap();
+    let written = FileMemory::of(&on_disk.file, true).unwrap();
+    pool.show_file(LEN, &read, 0, false).unwrap();
+    pool.show_file(LEN + 5 * VIEW, &read, VIEW, false).unwrap();
+    pool.show_file(LEN + 2 * VIEW, &written, 0, true).unwrap();
+    // One that is shown and that nobody read.
+    pool.show_file(LEN + 7 * VIEW, &read, 0, false).unwrap();
+    let pages = [0, 3 * PAGE, 5 * VIEW, 2 * VIEW + PAGE];
+    let look = || pages.map(|at| peek(&pool, LEN + at));
+    assert_eq!(look(), [0, 3, 16, 1]);
+    let held = || {
+        (pool.held_files().iter())
+            .map(|one| one.file)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held().len(), 3);
+    // The host may have brought pages beside those that were read.
+    let went = pool.rest_shown();
+    assert!(went >= 3 * PAGE && went % PAGE == 0, "{went}");
+    assert_eq!(held(), [written.handle()]);
+    assert_eq!(pool.rest_shown(), 0);
+    assert_eq!(look(), [0, 3, 16, 1]);
+}
