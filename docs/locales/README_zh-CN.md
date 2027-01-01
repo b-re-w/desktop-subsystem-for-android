@@ -40,8 +40,9 @@ DSA 的每个部分都是开源的，因此任何人都可以让它延续下去�
 **状态。** DSA 可在 Windows 11 上运行，支持 x64 和 ARM64 电脑。其他主机正在开发中
 （参见[支持的平台](#支持的平台)）。
 
-**DSA 1.0 来了。** 第一个稳定版本让 Android 应用重新回到 Windows 桌面。
-[观看发布影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
+**DSA 2.0 来了。** 它采用不使用虚拟机的新架构：应用在真正的 Linux 内核上作为普通的主机进程运行，直接使用主机的内存、文件和设备。介绍该架构的论文将在 arXiv 上公开。
+
+**DSA 1.0 到 1.2 为止。** 此后只发布错误修复版本，直到 DSA 结束对当前 Android 版本的支持。[观看 1.0 发布影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 支持的平台
 
@@ -480,6 +481,7 @@ DSA 还很年轻，仍在不断稳定中，
   请说明您做了什么、发生了什么，
   并附上您的 Windows 版本号（`winver`）以及 DSA 和 Android 的版本（`dsa status`）。
   附上由 `dsa logs collect -o diag.zip` 生成的诊断包，会让错误更容易排查。
+- **请标记负责人。** 报告错误时，请提及相应部分的负责人：[@b-re-w](https://github.com/b-re-w)（DSX Core、DSA）、[@sung0911](https://github.com/sung0911)（DSA）、[@nrono](https://github.com/nrono)（DSW）、[@jookite](https://github.com/jookite)（DSG）。
 - **想先问问或只是聊聊？** 欢迎来
   [DSA Discord](https://discord.gg/MtpQnR4eQQ)。
   问题、您想运行的应用以及早期反馈，在那里都很受欢迎。
