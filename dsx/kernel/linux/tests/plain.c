@@ -59,7 +59,7 @@ typedef unsigned int half;
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        MINCORE = 27, NANOSLEEP = 35, FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
-       SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, CLOCK_GETTIME = 228,
+       SETXATTR = 188, GETXATTR = 191, REMOVEXATTR = 197, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, CLOCK_GETTIME = 228,
        CLONE = 56, EXIT = 60, WAIT = 61,
        UNLINKAT = 263, RING_SETUP = 425, RING_REGISTER = 427, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316, SYNCFS = 306 };
 
@@ -109,7 +109,7 @@ __asm__(
 
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
-enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
+enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, REMOVEXATTR = 14, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
        NANOSLEEP = 101, CLOCK_GETTIME = 113, CLONE = 220, EXIT = 93, WAIT = 260,
        FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
@@ -1483,6 +1483,38 @@ static void check_pipes(const char *path)
 	put_through_pipes(path, 150);
 }
 
+/*
+ * A package manager makes a folder under another name and renames it, and the overlayfs then looks for nothing
+ * below it. A file that is there below at a later mount is seen once the mark is gone, and not before.
+ */
+static void check_added_later(void)
+{
+	const char *layers = "lowerdir=/data/added:/data/below,upperdir=/data/upper,workdir=/data/work";
+	char value[8];
+
+	make_folder("/data/added");
+	make_folder("/data/below/share");
+	MUST(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", 0, (long)layers, 0));
+	make_folder("/over/share/plain");
+	GIVES(call(GETXATTR, (long)"/data/upper/share/plain", (long)"trusted.overlay.opaque", (long)value, 8, 0, 0), -ENODATA);
+	make_folder("/over/share/package.new");
+	MUST(call(RENAMEAT, AT_CWD, (long)"/over/share/package.new", AT_CWD, (long)"/over/share/package", 0, 0));
+	close_file(MUST(open_file("/over/share/package/own", READ_WRITE | MADE)));
+	GIVES(call(GETXATTR, (long)"/data/upper/share/package", (long)"trusted.overlay.opaque", (long)value, 8, 0, 0), 1);
+	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
+	make_folder("/data/added/share");
+	make_folder("/data/added/share/package");
+	close_file(MUST(open_file("/data/added/share/package/later", READ_WRITE | MADE)));
+	MUST(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", 0, (long)layers, 0));
+	GIVES(open_file("/over/share/package/later", 0), -ENOENT);
+	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
+	MUST(call(REMOVEXATTR, (long)"/data/upper/share/package", (long)"trusted.overlay.opaque", 0, 0, 0, 0));
+	MUST(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", 0, (long)layers, 0));
+	close_file(MUST(open_file("/over/share/package/later", 0)));
+	close_file(MUST(open_file("/over/share/package/own", 0)));
+	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
+}
+
 static void check_overlay(void)
 {
 	long file;
@@ -1531,6 +1563,7 @@ static void check_overlay(void)
 	file = MUST(open_file("/data/upper/through", 0));
 	CHECK(about(file).size == 150 && holds(file, 0, 's', 150));
 	close_file(file);
+	check_added_later();
 	/* What is the file system's own is no program's. */
 	GIVES(call(GETXATTR, (long)"/data/holes", (long)"trusted.dsx.room", (long)value, 8, 0, 0), -ENODATA);
 }

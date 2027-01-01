@@ -5,7 +5,7 @@
 # its output, on three develop runs in one day.
 #
 # A job runs Gradle when a step calls a Gradle wrapper or gradle, the Kotlin CLI (./kotlin),
-# or a script of this repository that does: any script under dsa/, apps/, subsystems/ or
+# or a script of this repository that does: any script under apps/, subsystems/ or
 # .github/scripts/ that calls gradlew or ./kotlin (apps.py build, build-test-apps.sh). Such a
 # job must run use-maven-mirror.sh before the first of those steps.
 #

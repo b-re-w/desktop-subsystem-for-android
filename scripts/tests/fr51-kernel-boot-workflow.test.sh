@@ -23,7 +23,7 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 # what the image needs: dm-verity, dm-bow, the old cpuset controller, and no swap or zram.
 # It has no option that is only for a test: the boot is timed on it. The one step that adds one is for a
 # run that asks which calls fail (kernel_answers), which is off unless it is chosen.
-grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config' <<<"$kernel"
+grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/subsystems/dsa/kernel/hosted.config' <<<"$kernel"
 asked="$(sed -n '/^ *if: inputs\.kernel_answers$/,/^ *$/p' <<<"$kernel")"
 if [ "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$kernel")" != "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$asked")" ]; then echo "the kernel that boots Android does a test's work"; exit 1; fi
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do

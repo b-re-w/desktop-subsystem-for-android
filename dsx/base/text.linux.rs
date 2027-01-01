@@ -1,4 +1,4 @@
-//! Text for the title bar's name and the window menu's labels, laid out and drawn by Pango
+//! Text for a title bar's name and the window menu's labels, laid out and drawn by Pango
 //! with cairo, which every desktop that runs GTK programs has. They are loaded at run time,
 //! so building the host needs no development package, and a desktop without them still shows
 //! its windows: the title bar then has no name, and the window menu falls back to the
@@ -14,7 +14,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 use libloading::Library;
 
-use super::drawn_title_bar::Coverage;
+pub use crate::coverage::Coverage;
 
 type Surface = c_void;
 type Cairo = c_void;
@@ -206,6 +206,12 @@ impl Text {
     pub fn line(&self, text: &str, px: f64, max_width: Option<u32>) -> Option<Coverage> {
         let text: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         self.render(&text, px, max_width, false, false, &self.family)
+    }
+
+    /// The same, bold or not and no wider than `max_width`.
+    pub fn face_line(&self, text: &str, px: f64, max_width: u32, bold: bool) -> Option<Coverage> {
+        let text: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        self.render(&text, px, Some(max_width), false, bold, &self.family)
     }
 
     /// `text` at `px` pixels, bold or not, wrapped onto as many lines as it takes to be at

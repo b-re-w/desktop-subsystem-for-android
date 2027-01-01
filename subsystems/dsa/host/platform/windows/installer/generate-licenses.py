@@ -1080,7 +1080,7 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "   - License: GNU General Public License v2.0 (GPL-2.0-only)",
         "   - Full license text: see licenses/kernel-GPL-2.0.txt",
         "   - Where its source is: see licenses/kernel-source-offer.txt",
-        "   - Kernel configurations and build scripts: dsx/kernel/linux/ and dsa/kernel/hosted.config in the source repository",
+        "   - Kernel configurations and build scripts: dsx/kernel/linux/ and subsystems/dsa/kernel/hosted.config in the source repository",
         "",
         "2. Windows Setup Program and WiX Runtime (setup.exe, DsaSetup.exe)",
         "   - WixToolset.BootstrapperApplicationApi, mbanative.dll, WiX 5 Burn engine",

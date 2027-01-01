@@ -113,9 +113,9 @@ cargo build -p dsa-host-windows --release
 
 - программа установки: `subsystems/dsa/host/platform/windows/installer/README.md`
 - хост Windows: `subsystems/dsa/host/platform/windows/README.md`
-- ядро гостя: `dsa/kernel/`
+- ядро гостя: `subsystems/dsa/kernel/`
 - образ Android и компоненты гостя: `subsystems/dsa/guest/`
-- графический тракт: `dsa/graphics/`
+- графический тракт: `subsystems/dsa/graphics/`
 
 Сторонние проекты (AOSP, gfxstream, ядро) не включаются в репозиторий: скрипты загружают
 закреплённую ревизию и применяют хранящиеся здесь исправления. Инструменты Python запускаются
@@ -471,9 +471,9 @@ Orca. Linux пока не выпущен. Хост macOS пока не эксп�
 | `subsystems/dsa/host/cli/` | Команда `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Хост Windows, оконный менеджер, программа установки и DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Хосты Linux и macOS и их общий код |
-| `dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
+| `subsystems/dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
 | `subsystems/dsa/guest/` | Агент, hwcomposer, службы HAL и конфигурация образа |
-| `dsa/kernel/` | Конфигурация и сборка ядра гостя |
+| `subsystems/dsa/kernel/` | Конфигурация и сборка ядра гостя |
 | `scripts/tests/` | Проверки репозитория |
 | `.github/` | Рабочие процессы CI, скрипты выпуска и ресурсы README |
 
