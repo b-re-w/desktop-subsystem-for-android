@@ -81,7 +81,9 @@ void hosted_pieces_interrupt(void)
 
 /* The files whose pieces can go, by their numbers. */
 static DEFINE_XARRAY_ALLOC(coming);
-/* Which piece is in each place, of such a file: the file's number and the piece's. */
+/* All files that have a piece shown, by numbers of their own. */
+static DEFINE_XARRAY_ALLOC1(known);
+/* Which piece is in each place: the file's number of those and the piece's. */
 static DEFINE_XARRAY(placed);
 #define FILE_SHIFT	32
 
@@ -288,12 +290,32 @@ void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages
 	pieces->open = open;
 	pieces->pages = pages;
 	pieces->name = name;
+	pieces->number = 0;
 	pieces->go = false;
 	pieces->come = false;
 	pieces->day = 0;
 	pieces->untold = false;
 	xa_init(&pieces->shown);
 	mutex_init(&pieces->showing);
+}
+
+/*
+ * Notes that the piece is in the place. Only a file whose pieces go cannot do without: of any other the kernel's code in
+ * a program's compartment then does not know what is there, and leaves it. With pieces->showing held.
+ */
+static int place_note(struct pieces *pieces, unsigned long number, unsigned long place)
+{
+	int error = 0;
+
+	if (!pieces->number)
+		error = xa_alloc(&known, &pieces->number, pieces, xa_limit_31b, GFP_NOFS);
+	if (error)
+		pieces->number = 0;
+	else
+		error = xa_err(xa_store(&placed, place,
+					xa_mk_value((unsigned long)pieces->number << FILE_SHIFT | number),
+					GFP_NOFS));
+	return pieces->go ? error : 0;
 }
 
 /* Has the host show piece `number`, and returns its place, or an error. */
@@ -321,16 +343,14 @@ static long piece_show(struct pieces *pieces, unsigned long number)
 	error = -EIO;
 	/* Less than the file had when it was opened: somebody else made it shorter. */
 	if (shown >> PAGE_SHIFT >= min(PIECE_PAGES, pieces->pages - number * PIECE_PAGES))
-		error = pieces->go ? xa_err(xa_store(&placed, place, xa_mk_value((unsigned long)pieces->id << FILE_SHIFT |
-										   number), GFP_NOFS)) : 0;
+		error = place_note(pieces, number, place);
 	else
 		pr_err_ratelimited("%s: the host shows %ld bytes from byte %lu of its file, fewer than it had there\n",
 				   pieces->name, shown, number << PIECE_SHIFT);
 	if (!error)
 		error = xa_err(xa_store(&pieces->shown, number, xa_mk_value(place), GFP_NOFS));
 	if (error) {
-		if (pieces->go)
-			xa_erase(&placed, place);
+		xa_erase(&placed, place);
 		hosted_host->file_hide(place_at(place));
 		place_give(place);
 		return error;
@@ -443,24 +463,56 @@ void pieces_end(struct pieces *pieces)
 		mutex_unlock(&coming_lock);
 	}
 	xa_for_each(&pieces->shown, number, entry) {
-		if (pieces->go)
-			xa_erase(&placed, xa_to_value(entry));
+		xa_erase(&placed, xa_to_value(entry));
 		hosted_host->file_hide(place_at(xa_to_value(entry)));
 		place_give(xa_to_value(entry));
 	}
 	xa_destroy(&pieces->shown);
+	if (pieces->number)
+		xa_erase(&known, pieces->number);
+	pieces->number = 0;
 }
 
-/* What the page `pfn` is of: the file, which is there as long as somebody has its page, and the piece. */
-static struct pieces *piece_of(unsigned long pfn, unsigned long *number)
+/* What is shown at `at`: the file, which is there as long as somebody has a page of it, and the piece. */
+static struct pieces *piece_at(unsigned long at, unsigned long *number)
 {
-	unsigned long at = pfn << PAGE_SHIFT, first = place_at(0);
+	unsigned long first = place_at(0);
 	void *entry = at >= first ? xa_load(&placed, (at - first) >> PIECE_SHIFT) : NULL;
 
 	if (!entry)
 		return NULL;
 	*number = xa_to_value(entry) & ((1UL << FILE_SHIFT) - 1);
-	return xa_load(&coming, xa_to_value(entry) >> FILE_SHIFT);
+	return xa_load(&known, xa_to_value(entry) >> FILE_SHIFT);
+}
+
+/* What the page `pfn` is of, if that is a file whose pieces can go. */
+static struct pieces *piece_of(unsigned long pfn, unsigned long *number)
+{
+	struct pieces *pieces = piece_at(pfn << PAGE_SHIFT, number);
+
+	return pieces && pieces->go ? pieces : NULL;
+}
+
+bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from)
+{
+	unsigned long number;
+	struct pieces *pieces = piece_at(at, &number);
+
+	if (!pieces)
+		return hosted_shown_place(at, name, from);
+	/* As piece_show() has the host show it. */
+	*name = (unsigned long)pieces;
+	*from = (number << PIECE_SHIFT) + at % (1UL << PIECE_SHIFT);
+	return true;
+}
+
+struct page *hosted_file_page(struct address_space *mapping, pgoff_t index)
+{
+	void *entry = xa_load(&mapping->i_pages, index);
+
+	if (!entry || !xa_is_value(entry) || (xa_to_value(entry) & DAX_ENTRY_OTHER))
+		return NULL;
+	return pfn_to_page(xa_to_value(entry) >> DAX_ENTRY_SHIFT);
 }
 
 /* How much of a mapping is looked at for a page that the program used: it used another part of the file then. */
@@ -856,6 +908,8 @@ unsigned long hosted_pieces_rest(void)
 	struct pieces *pieces;
 	void *entry;
 
+	/* First, as the records of their places are among those that go below. */
+	hosted_shown_rest();
 	mutex_lock(&coming_lock);
 	xa_for_each(&coming, id, pieces) {
 		xa_for_each(&pieces->shown, number, entry) {

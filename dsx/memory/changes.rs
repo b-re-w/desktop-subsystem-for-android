@@ -17,7 +17,7 @@
 //! ([`Changes::shared`]). Then two sides write, one at a time: whoever has the word
 //! [`Changes::turn`], a lock of the kernel's.
 
-use crate::{Access, Change, Pool, PAGE};
+use crate::{Access, Change, Pool, PAGE, VIEW};
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -27,9 +27,18 @@ use std::sync::Arc;
 // kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
 // changes the queue holds, and how many were queued up to the last that is more than a note
 // ([`Changes::hold`]), and how many up to the last with which that code gave pages back
-// ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]). Then the
-// records. The kernel has the same as `struct hosted_queue`.
-const HEADER: u64 = 10;
+// ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]), and which files
+// the process has a handle of ([`Changes::names_files`]), and in which pieces that code had the program have a page
+// ([`Changes::shows`]). Then the records. The kernel has the same as
+// `struct hosted_queue`.
+const HEADER: u64 = SHOWN_WORDS + SHOWN / u64::BITS as u64;
+/// Where the bits of the pieces begin ([`Changes::shows`]), and how many there are: `HOSTED_QUEUE_SHOWN`.
+const SHOWN_WORDS: u64 = FILE_WORDS + 2 * FILES as u64;
+const SHOWN: u64 = 4096;
+/// Where the files begin.
+const FILE_WORDS: u64 = 10;
+/// How many files that code can be told of: `HOSTED_QUEUE_FILES`.
+pub const FILES: usize = 4;
 /// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
@@ -85,6 +94,8 @@ const UNWRITTEN: u64 = READ_ONLY | NOTED;
 const WHOLE: u64 = 1 << 20;
 /// With [`WHOLE`]: and memory for the pages behind that one.
 const FILLED: u64 = 1 << 21;
+/// With [`MAP`]: the kernel's code saw to the page's piece itself ([`Change::Shown`]).
+const SHOWS: u64 = 1 << 22;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -280,6 +291,39 @@ impl Changes {
         word.store(open as u32, Ordering::Release);
     }
 
+    /// Says to the kernel's code in the process's compartment which files the process has a handle of, to
+    /// read them, in the queue that begins at `base`: the kernel's name of each, and the handle. For who has
+    /// [`Changes::turn`]. No more than [`FILES`] are said, and none that was said before and is not in `files`.
+    ///
+    /// # Safety
+    ///
+    /// `base` is the beginning of a queue's pages, committed ones of the kernel's memory.
+    pub unsafe fn names_files(base: *mut u8, files: &[(u64, u32)]) {
+        for index in 0..FILES {
+            let (name, handle) = files.get(index).copied().unwrap_or((0, 0));
+            let at = base
+                .cast::<AtomicU64>()
+                .wrapping_add(FILE_WORDS as usize + 2 * index);
+            // SAFETY: both words are in those pages, and both sides reach them as atomics alone.
+            let (named, held) = unsafe { (&*at, &*at.wrapping_add(1)) };
+            // Who looks without the lock finds no name with another file's handle.
+            named.store(0, Ordering::Release);
+            held.store(handle.into(), Ordering::Release);
+            named.store(name, Ordering::Release);
+        }
+    }
+
+    /// Whether the kernel's code may have had the program have a page of the `len` bytes of the pool from `at`
+    /// ([`Change::Shown`]), since the queue was made. For who has [`Changes::turn`].
+    pub fn shows(&self, at: u64, len: u64) -> bool {
+        let pieces = at / VIEW..(at + len).div_ceil(VIEW);
+        pieces.take(SHOWN as usize).any(|piece| {
+            let bit = piece % SHOWN;
+            let bits = self.word(SHOWN_WORDS + bit / u64::from(u64::BITS));
+            bits.load(Ordering::Acquire) >> (bit % u64::from(u64::BITS)) & 1 != 0
+        })
+    }
+
     fn capacity_of(pages: u64) -> u64 {
         (pages * PAGE / WORD - HEADER - NOTE_WORDS - OFFER_WORDS) / RECORD
     }
@@ -314,6 +358,12 @@ impl Changes {
                 at,
                 access,
             } => (guest, pages, at, MAP | bits(access)),
+            Change::Shown {
+                guest,
+                pages,
+                at,
+                access,
+            } => (guest, pages, at, MAP | SHOWS | bits(access)),
             Change::MapFile {
                 guest,
                 pages,
@@ -384,6 +434,7 @@ impl Changes {
                 own,
             } => (guest, pages, at, HOME | slot(own)),
             Change::Copy { at, from } => (from, 1, at, COPY),
+            Change::CopyFile { at, file, from } => (from, 1, at, COPY | FILE | (file as u64) << 32),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -650,6 +701,13 @@ impl Changes {
                 own,
                 access,
             }
+        } else if flags & MAP != 0 && flags & SHOWS != 0 {
+            Change::Shown {
+                guest,
+                pages,
+                at,
+                access,
+            }
         } else if flags & MAP != 0 {
             Change::Map {
                 guest,
@@ -682,6 +740,12 @@ impl Changes {
             }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & COPY != 0 && flags & FILE != 0 {
+            Change::CopyFile {
+                at,
+                file: (flags >> 32) as u32,
+                from: guest,
+            }
         } else if flags & COPY != 0 {
             Change::Copy { at, from: guest }
         } else if flags & READ_ONLY != 0 {

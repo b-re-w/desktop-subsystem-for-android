@@ -1019,7 +1019,7 @@ impl Thread<'_> {
         }
     }
 
-    /// Whether the kernel's code in the compartment hears of the thread's writes to pages that are not
+    /// Whether the kernel's code in the compartment hears of the thread's touches of pages that are not
     /// there, from its next run on. The thread does not leave for such a touch then: its run ends with
     /// [`Exit::Touched`] once that code is done with it. Without it, and for every other touch, the run
     /// ends with [`Exit::Memory`], as it always does for a thread whose calls do not go there.

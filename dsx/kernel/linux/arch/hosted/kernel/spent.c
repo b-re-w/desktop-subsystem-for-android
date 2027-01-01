@@ -89,6 +89,7 @@ static DEFINE_PER_CPU(u64, touched[HOSTED_SPENT_TOUCHES]);
 /* How many touches of files had pages further on mapped with them, and how many KiB. */
 static DEFINE_PER_CPU(u64, further_times);
 static DEFINE_PER_CPU(u64, further_kib);
+static DEFINE_PER_CPU(u64, file_touches[HOSTED_FILE_TOUCHES]);
 static DEFINE_PER_CPU(struct did, ciphered[HOSTED_SPENT_CIPHERS]);
 static DEFINE_PER_CPU(struct did, compared);
 
@@ -192,6 +193,7 @@ static enum hosted_spent_touch touch_of(pte_t before, pte_t after, bool anonymou
 void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write, vm_fault_t fault)
 {
 	this_cpu_inc(touched[touch_of(before, after, anonymous, write, fault)]);
+	hosted_step_touched();
 }
 
 void hosted_spent_further(unsigned long bytes)
@@ -200,6 +202,25 @@ void hosted_spent_further(unsigned long bytes)
 		return;
 	this_cpu_inc(further_times);
 	this_cpu_add(further_kib, bytes >> 10);
+}
+
+void hosted_spent_file(enum hosted_file_touch how)
+{
+	if (how < HOSTED_FILE_TOUCHES)
+		this_cpu_inc(file_touches[how]);
+}
+
+static void say_file_touches(void)
+{
+	u64 all[HOSTED_FILE_TOUCHES] = {};
+	unsigned int which, cpu;
+
+	for_each_possible_cpu(cpu)
+		for (which = 0; which < HOSTED_FILE_TOUCHES; which++)
+			all[which] += READ_ONCE(per_cpu(file_touches[which], cpu));
+	pr_info("hosted_spent: touched in a compartment, of files that are only read: %llu ended there, %llu were written to there, %llu left as no program had the page before, %llu as the process had no handle of the file, %llu for something else\n",
+		all[HOSTED_FILE_DONE], all[HOSTED_FILE_COPIED], all[HOSTED_FILE_FIRST],
+		all[HOSTED_FILE_NO_HANDLE], all[HOSTED_FILE_REST]);
 }
 
 static void say_touched(char *line)
@@ -403,6 +424,7 @@ u64 hosted_spent_now(void)
 
 void hosted_spent_begins(struct hosted_spent_began *began, long number)
 {
+	hosted_step_call(number);
 	current->thread.asks = row_of(number) + 1;
 	began->slept = current->nvcsw;
 	began->ran = task_sched_runtime(current);
@@ -419,6 +441,8 @@ void hosted_spent_ends(const struct hosted_spent_began *began)
 	unsigned long flags;
 	struct row *row;
 
+	if (current->thread.asks == row_of(HOSTED_SPENT_MEMORY) + 1)
+		hosted_step_touched_outside(took);
 	local_irq_save(flags);
 	row = here();
 	if (row) {
@@ -464,6 +488,7 @@ void hosted_spent_enters(long number)
 	struct did *cost = this_cpu_ptr(&look);
 	u64 now = hosted_spent_counter(), resumed = READ_ONCE(door->resumed);
 
+	hosted_step_call(number);
 	/* The program ran since, and nothing else, where the thread's way back is known. */
 	if (times->returned)
 		add_did(this_cpu_ptr(&programs), times->returned, now);
@@ -902,6 +927,7 @@ void hosted_spent_say(void)
 	}
 	pr_info("hosted_spent: %u more calls took %llu us of %llu us\n", little, us(rest), us(whole));
 	say_touched(line);
+	say_file_touches();
 	say_queued(line);
 	kfree(line);
 	say_inside();

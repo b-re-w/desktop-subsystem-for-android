@@ -163,6 +163,13 @@ struct thread_struct {
 	bool leaves_page;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
+	/*
+	 * It does so for a write to a page of a file that nobody writes, or to one that others have too, in the
+	 * program's compartment (hosted_space_copies(), hosted_space_parts()).
+	 */
+	bool copies_file;
+	/* The program has that copy where the page was already, though not yet by the kernel's tables. */
+	bool copied_there;
 	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */
 	unsigned long filled;
 	/*
@@ -311,6 +318,13 @@ struct thread_struct {
 	struct hosted_waiting waiting;
 	/* When it came and went between its program's code and the kernel's (kernel/spent.c). */
 	struct hosted_inside_times inside_times;
+	/*
+	 * Of a child whose steps are counted (kernel/steps_test.c): when the last one ended, 0 for no such child. When
+	 * the task made its last call for a child. Whether it runs another program than its maker's, and has yet to
+	 * begin with its code.
+	 */
+	u64 step_at, step_from;
+	bool step_program, step_begins;
 #endif
 };
 

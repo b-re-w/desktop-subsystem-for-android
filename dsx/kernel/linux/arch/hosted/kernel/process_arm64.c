@@ -13,6 +13,7 @@
 #include <linux/string.h>
 
 #include <asm/processor.h>
+#include <asm/spent.h>
 
 /*
  * The new thread returns 0 from the call that made it, on its own stack and with its own thread
@@ -87,6 +88,7 @@ void start_thread(struct pt_regs *regs, unsigned long pc, unsigned long sp)
 	regs->syscallno = -1;
 	current->thread.whole = true;
 	current->thread.changed = true;
+	hosted_step(HOSTED_STEP_MAPPED);
 }
 
 void show_regs(struct pt_regs *regs)

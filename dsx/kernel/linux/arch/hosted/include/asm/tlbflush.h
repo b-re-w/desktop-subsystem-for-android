@@ -10,6 +10,8 @@
 
 #include <linux/types.h>
 
+#include <asm/spent.h>
+
 struct hosted_mapped;
 struct hosted_run;
 struct mm_struct;
@@ -63,10 +65,22 @@ void hosted_run_end(struct mm_struct *mm, struct hosted_run *run);
 
 /*
  * Whether the program has a small page of its own process's at `address` already, and with `write` one that is its
- * alone: the fault asks nothing of the host, and copies nothing. It is what is likely, and decides nothing but the
+ * alone, also where that is news and where its bytes are in the kernel's memory yet: the fault asks nothing of the host, and copies nothing. It is what is likely, and decides nothing but the
  * way.
  */
 bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool write);
+/*
+ * Whether a program that only reads finds at `address` a page that it has from the one it was forked from and did not
+ * use yet, and that the kernel's code in its compartment has its process attach: one of a file, or one in the
+ * kernel's memory. As the one above, it decides nothing but the way.
+ */
+bool hosted_space_inherited(struct vm_area_struct *vma, unsigned long address);
+/*
+ * In the program's compartment, for a write: whether the program has at `address` a page that others may have too and
+ * that lies in the kernel's memory, or the page of zeros, and the fault can be handled there with
+ * thread.copies_file set. With several threads only for the page of zeros.
+ */
+bool hosted_space_parts(struct vm_area_struct *vma, unsigned long address);
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
  * page, attaches every page of its table that the driver put there. With `told` the fault told the host of
@@ -78,6 +92,18 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address, bool 
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+/*
+ * In the program's compartment, for a fault that reads or runs such a page: maps and attaches it, with those around
+ * it, when a program had it before. No file system is asked, nor the host. The caller holds the lock of the address
+ * space, and leaves the compartment for the fault unless this says HOSTED_FILE_DONE.
+ */
+enum hosted_file_touch hosted_space_cached(struct vm_area_struct *vma, unsigned long address);
+/*
+ * In the program's compartment, for a write to a page of its own of such a file: whether the fault can be handled
+ * there with thread.copies_file set, with the file's page in the tables when this returns true. With the lock of the
+ * address space held.
+ */
+bool hosted_space_copies(struct vm_area_struct *vma, unsigned long address);
 /*
  * After a fault that read a page of any other file: where the program goes through the file, maps and attaches
  * more of its pages that are in the kernel's cache than the memory manager did.

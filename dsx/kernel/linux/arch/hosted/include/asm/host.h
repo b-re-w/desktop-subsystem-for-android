@@ -552,12 +552,35 @@ void hosted_queue_interrupt(void);
 
 /* Ends the programs whose processes something of the host's ended (HOSTED_IRQ_GONE, mm/space.c). */
 void hosted_gone_interrupt(void);
+/*
+ * The files of the guest's own whose pages are the host's, and which the guest alone changes (fs/pages.c). Whether
+ * `vma` maps one to be read, and its page `index` if the host shows that now, which it does as long as the caller has
+ * the lock of the file's mapping by which none is taken away.
+ */
+struct vm_area_struct;
+bool hosted_shown_reads(const struct vm_area_struct *vma);
+struct page *hosted_shown_page(const struct vm_area_struct *vma, pgoff_t index);
+/* As hosted_place_file(), for a page of any file of fs/pages.c. */
+bool hosted_shown_place(unsigned long at, unsigned long *name, unsigned long *from);
+/* The guest rests, or memory is short: none of them stays shown that no program has mapped. May wait. */
+void hosted_shown_rest(void);
+
 #ifdef CONFIG_HOSTED_DISK
 /* In fs/pieces.c. */
 void hosted_pieces_interrupt(void);
 /* Says what files that come `mm`, which nobody has any more, had in its memory. */
 void hosted_pieces_exit(struct mm_struct *mm);
 void hosted_goes_interrupt(void);
+/*
+ * Which file the host shows at `at`, behind the kernel's memory, by what the kernel called it (file_show), and which
+ * of its bytes. False when that is not known. The caller has a page of it.
+ */
+bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from);
+/*
+ * The page `index` of a file that uses the host's own pages (DAX), if some program had it already, or NULL. It stays
+ * as long as the caller has the lock of `mapping` by which none is taken away.
+ */
+struct page *hosted_file_page(struct address_space *mapping, pgoff_t index);
 /*
  * Nobody looks at the guest any more: the pieces go of files of the host that no program has a page of, and the
  * records of their pages. Says how many went. May wait.
@@ -587,6 +610,16 @@ static inline void hosted_pieces_exit(struct mm_struct *mm)
 
 static inline void hosted_goes_interrupt(void)
 {
+}
+
+static inline bool hosted_place_file(unsigned long at, unsigned long *name, unsigned long *from)
+{
+	return false;
+}
+
+static inline struct page *hosted_file_page(struct address_space *mapping, pgoff_t index)
+{
+	return NULL;
 }
 
 static inline unsigned long hosted_pieces_rest(void)

@@ -79,6 +79,12 @@ KBUILD_CFLAGS += -fsanitize=thread -mllvm -tsan-instrument-func-entry-exit=0 \
 		 -mllvm -tsan-distinguish-volatile=1
 endif
 
+# What the kernel finds by number (the pages of a file, above all) is in nodes of 16 places, and not of
+# 64: most files have few pages, and those of the host's are in it 16 at a time with nothing between. A
+# node takes about 200 bytes so, and not 584. The price is one node more on the way to a page of a
+# larger file.
+KBUILD_CPPFLAGS += -DXA_CHUNK_SHIFT=4
+
 # The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
 # so each part lies in the file where it lies in the image, counted in such pieces
 # (kernel/vmlinux.lds.S).
@@ -238,6 +244,15 @@ ifdef CONFIG_AUDIT
 LDFLAGS_vmlinux += --wrap=security_audit_rule_init --wrap=security_audit_rule_match \
 		   --wrap=security_audit_rule_free
 endif
+endif
+
+# The kernel's own threads share one record of what signals do, in kernel/handlers.c.
+LDFLAGS_vmlinux += --wrap=kernel_thread --wrap=kernel_sigaction
+
+# The files of SELinux's permissions are made as somebody asks for one, in security/permissions.c.
+ifdef CONFIG_SECURITY_SELINUX
+LDFLAGS_vmlinux += --wrap=security_get_classes --wrap=security_get_permissions --wrap=d_exchange \
+		   --wrap=simple_recursive_removal
 endif
 
 # The memory programs are told of is the host's, which counts the memory of every guest process:

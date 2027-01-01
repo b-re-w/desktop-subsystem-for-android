@@ -120,6 +120,12 @@ extern const struct hosted_direct_way hosted_direct_ways[], hosted_direct_ways_e
 bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun);
 
 /*
+ * As that, with the page of the kernel's memory at `from`, which the caller holds. That one is touched first, so that
+ * the process has the piece it is in.
+ */
+bool hosted_direct_fill_of_kernels(const void *from, unsigned long page, bool *begun);
+
+/*
  * Whether the window shows all of the `count` bytes from `address`, for a program whose addresses end
  * at `end`. An address behind them would lead to the kernel's own.
  */

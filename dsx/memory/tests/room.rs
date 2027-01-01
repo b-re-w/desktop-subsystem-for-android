@@ -83,6 +83,25 @@ fn fr51_a_files_pages_follow_the_pools_and_are_the_hosts_own() {
     assert_eq!(peek(&pool, LEN + 6), 201);
 }
 
+/// The kernel knows a file by a name of its own for as long as some of it is shown.
+#[test]
+fn x_fr33_a_shown_file_is_known_by_the_kernels_name_until_its_last_piece_goes() {
+    let on_disk = Temporary::new("named", 40, 100);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let file = FileMemory::of(&on_disk.file, false).unwrap().named(77);
+    let other = FileMemory::of(&on_disk.file, false).unwrap();
+    assert_eq!(pool.name_of(file.handle()), None, "none of it is shown");
+    pool.show_file(LEN, &file, 0, false).unwrap();
+    pool.show_file(LEN + VIEW, &file, VIEW, false).unwrap();
+    pool.show_file(LEN + 2 * VIEW, &other, 0, false).unwrap();
+    assert_eq!(pool.name_of(file.handle()), Some(77));
+    assert_eq!(pool.name_of(other.handle()), None, "it was given none");
+    pool.hide_file(LEN).unwrap();
+    assert_eq!(pool.name_of(file.handle()), Some(77));
+    pool.hide_file(LEN + VIEW).unwrap();
+    assert_eq!(pool.name_of(file.handle()), None);
+}
+
 #[test]
 fn fr51_the_last_piece_of_a_file_is_as_long_as_the_file_and_its_place_is_used_again() {
     let mut on_disk = Temporary::new("last", 34, 100);

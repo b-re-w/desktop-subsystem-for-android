@@ -2854,16 +2854,93 @@ mod tests {
         });
     }
 
-    /// Only a write to a page that is not there goes to the kernel's code. The host is told of the others,
+    /// The kernel's code hears of a page that is not there also as the program reads it or takes an instruction from
+    /// it, and is told which of them it was. The thread goes on where it was after each.
+    #[test]
+    fn x_fr33_a_read_and_a_fetch_of_a_page_that_is_not_there_go_to_the_kernels_code() {
+        // mov rbx, [rax]; ud2
+        const READS: &[u8] = &[0x48, 0x8B, 0x18, 0x0F, 0x0B];
+        const READ: u64 = 0b100;
+        const FETCH: u64 = 0b1_0100;
+        with_door(&notes_the_touch(), READS, |compartment, thread, _, data| {
+            let mut before = thread.frame().unwrap();
+            (before[0], before[3], before[17]) = (TOUCHED_AT + 8, 3, 0x4D7);
+            let mut runs = before;
+            runs[16] = TOUCHED_AT + 8;
+            for (frame, code) in [(before, READ), (runs, FETCH)] {
+                thread.set_frame(&frame).unwrap();
+                thread.hears_touches(true);
+                assert_eq!(thread.run().unwrap(), Exit::Touched);
+                assert_eq!(word(data, LEFT as usize), code);
+                assert_eq!(word(data, LEFT as usize + 8), TOUCHED_AT + 8);
+                let mut after = thread.frame().unwrap();
+                after[17] &= !crate::x86_64::RESUME_FLAG;
+                assert_eq!(after, frame);
+            }
+            // With the page there it reads what is in it.
+            let mut page = Pages::new(PAGE as usize);
+            page.bytes_mut()[8] = 7;
+            let memory = page.bytes_mut().as_mut_ptr();
+            // SAFETY: the page is taken away again before it goes.
+            unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ) }.unwrap();
+            thread.set_frame(&before).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(thread.frame().unwrap()[3], 7);
+            compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+        });
+    }
+
+    /// The kernel's code hears of a write to a page that is there and may only be read, and is told that it is. Once
+    /// the page may be written the thread writes to it, where it was.
+    #[test]
+    fn x_fr33_a_write_to_a_page_that_may_only_be_read_goes_to_the_kernels_code() {
+        // mov [rax], rbx; ud2
+        const WRITES: &[u8] = &[0x48, 0x89, 0x18, 0x0F, 0x0B];
+        const WRITE: u64 = 0b111;
+        with_door(
+            &notes_the_touch(),
+            WRITES,
+            |compartment, thread, _, data| {
+                let mut page = Pages::new(PAGE as usize);
+                page.bytes_mut()[8] = 7;
+                let memory = page.bytes_mut().as_mut_ptr();
+                let give = |access| {
+                    // SAFETY: the page is taken away again before it goes.
+                    unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, access) }
+                        .unwrap();
+                };
+                give(Access::READ);
+                let mut before = thread.frame().unwrap();
+                (before[0], before[3], before[17]) = (TOUCHED_AT + 8, 3, 0x4D7);
+                thread.set_frame(&before).unwrap();
+                thread.hears_touches(true);
+                assert_eq!(thread.run().unwrap(), Exit::Touched);
+                assert_eq!(word(data, LEFT as usize), WRITE);
+                assert_eq!(word(data, LEFT as usize + 8), TOUCHED_AT + 8);
+                let mut after = thread.frame().unwrap();
+                after[17] &= !crate::x86_64::RESUME_FLAG;
+                assert_eq!(after, before);
+                // SAFETY: a byte of the page, which nobody writes to now.
+                assert_eq!(unsafe { memory.add(8).read_volatile() }, 7);
+                give(Access::READ_WRITE);
+                assert_eq!(thread.run().unwrap(), RETURNED);
+                // SAFETY: as above.
+                assert_eq!(unsafe { memory.add(8).read_volatile() }, 3);
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+            },
+        );
+    }
+
+    /// Only a touch of a page that is not there and a write go to the kernel's code. The host is told of the others,
     /// and the thread goes on where it was once it has what it touched.
     #[test]
     fn x_fr33_every_other_touch_is_told_to_the_host_with_the_thread_as_it_was() {
-        // mov rbx, [rax]; mov [rax], rbx; ud2
-        const PROGRAM: &[u8] = &[0x48, 0x8B, 0x18, 0x48, 0x89, 0x18, 0x0F, 0x0B];
-        let told = |write, execute| Exit::Memory {
+        // mov rbx, [rax]; ud2
+        const PROGRAM: &[u8] = &[0x48, 0x8B, 0x18, 0x0F, 0x0B];
+        let told = Exit::Memory {
             address: TOUCHED_AT + 8,
-            write,
-            execute,
+            write: false,
+            execute: true,
         };
         with_door(
             &notes_the_touch(),
@@ -2888,22 +2965,16 @@ mod tests {
                     (expected[3], expected[16]) = (rbx, ip);
                     assert_eq!(after, expected);
                 };
-                assert_eq!(thread.run().unwrap(), told(false, false));
-                as_it_was(thread, before[16], 3);
-                give(Access::READ);
-                // The page is there, and is not to be written.
-                assert_eq!(thread.run().unwrap(), told(true, false));
-                as_it_was(thread, before[16] + 3, 7);
                 give(Access::READ_WRITE);
                 assert_eq!(thread.run().unwrap(), RETURNED);
-                as_it_was(thread, before[16] + 6, 7);
-                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
-                // Code that is not there.
+                as_it_was(thread, before[16] + 3, 7);
+                // The page is there, and holds no code.
                 let mut frame = before;
                 frame[16] = TOUCHED_AT + 8;
                 thread.set_frame(&frame).unwrap();
-                assert_eq!(thread.run().unwrap(), told(false, true));
+                assert_eq!(thread.run().unwrap(), told);
                 as_it_was(thread, TOUCHED_AT + 8, 3);
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
                 assert_eq!(word(data, LEFT as usize), 0);
                 assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
             },

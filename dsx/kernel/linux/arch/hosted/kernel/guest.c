@@ -744,12 +744,14 @@ void hosted_guest(void)
 		 * in between is kept, and the host returns from the run at once for it.
 		 */
 		if (!thread->guest) {
+			hosted_step(HOSTED_STEP_COPIED);
 			if (!open_thread(thread)) {
 				if (!fatal_signal_pending(current))
 					pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
 			hosted_devices_inherit();
+			hosted_step(HOSTED_STEP_HOST);
 		}
 		/*
 		 * A thread that was let go and asked waits for its request to be taken, which the
@@ -853,6 +855,7 @@ run:
 			thread->changed = false;
 			hosted_test_lends(current);
 		}
+		hosted_step_runs();
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		hosted_test_lends(NULL);
 		/*

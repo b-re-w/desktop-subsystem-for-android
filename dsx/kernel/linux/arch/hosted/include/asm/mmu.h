@@ -8,6 +8,7 @@
 #include <linux/types.h>
 
 struct hosted_leave;
+struct hosted_links;
 struct hosted_touched;
 struct hosted_walks;
 struct hosted_program_name;
@@ -102,6 +103,8 @@ typedef struct {
 	struct xarray *held;
 	/* Where the program writes new memory from one end to the other (mm/walks.c), or NULL. */
 	struct hosted_walks *walks;
+	/* Where its linker is in the tables of what it writes to (mm/links.c), or NULL. */
+	struct hosted_links *links;
 	/*
 	 * The descriptors whose calls the host's kernel carries out for the process, where it
 	 * does (kernel/pass.c). NULL until the first is passed.

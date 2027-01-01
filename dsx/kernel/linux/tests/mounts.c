@@ -9,6 +9,9 @@
  * and made anew has none either, a file of it reads as it should, and the kernel refuses to have it
  * written.
  *
+ * An EROFS in a file is mounted from the file itself, and as well from a file of an overlayfs, as Android's
+ * APEXes are where a module puts files over a folder of them (arch/hosted/fs/loop.c).
+ *
  * Then disks come and go while the kernel runs (arch/hosted/fs/disk.c, hosted_disk_later): one with files
  * that are the host's own pages, and one that is written, removed and there again with what it held. One
  * that is mounted or open is not removed, and a program in a PID namespace changes none.
@@ -53,17 +56,19 @@ typedef unsigned int half;
 
 #define DIRECT 040000
 
-enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
+enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
 	register long r10 __asm__("r10") = d;
 	register long r8 __asm__("r8") = e;
+	/* The sixth, which only a mapping has here: from the beginning of a file. */
+	register long r9 __asm__("r9") = 0;
 	long result;
 
 	__asm__ volatile("syscall" : "=a" (result)
-			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8)
+			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
 			 : "rcx", "r11", "memory");
 	return result;
 }
@@ -81,7 +86,7 @@ __asm__(
 #define DIRECT 0200000
 
 enum { IOCTL = 29, MKNODAT = 33, MKDIRAT = 34, UMOUNT = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57, LSEEK = 62,
-       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, WAIT = 260 };
+       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, MMAP = 222, WAIT = 260 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
@@ -91,9 +96,11 @@ static long call(long number, long a, long b, long c, long d, long e)
 	register long x2 __asm__("x2") = c;
 	register long x3 __asm__("x3") = d;
 	register long x4 __asm__("x4") = e;
+	/* The sixth, which only a mapping has here: from the beginning of a file. */
+	register long x5 __asm__("x5") = 0;
 
 	__asm__ volatile("svc #0" : "+r" (x0)
-			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4) : "memory");
+			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
 	return x0;
 }
 
@@ -279,6 +286,74 @@ static void node_of(const char *path, const char *number)
 	must(call(MKNODAT, AT_CWD, (long)path, DISK, (long)(part[0] << 8 | part[1]), 0), path);
 }
 
+/*
+ * One program after another maps the same file, whose pages are the host's own. The first has each brought by the
+ * file system, and those after it get what the kernel knows by then: each reads what a read gives, the pages one
+ * after the other and then from the last one back.
+ */
+#define MAPPED 64
+#define MAPPERS 3
+
+/*
+ * Writes a byte to each page of a mapping of its own of `file`, every third of which it read before, and says how
+ * many bytes are not as they should be then: the rest of each page is the file's, and `map`, another mapping of the
+ * same pages, has nothing of what was written.
+ */
+static word writes_its_pages(long file, const char *map)
+{
+	/* PROT_READ | PROT_WRITE, MAP_PRIVATE. */
+	volatile char *own = (volatile char *)must(call(MMAP, 0, MAPPED * PAGE, 3, 2, file), "a file to write to");
+	word wrong = 0, page, at;
+
+	for (page = 0; page < MAPPED; page += 3)
+		wrong += own[page * PAGE + 9] != map[page * PAGE + 9];
+	for (page = 0; page < MAPPED; page++)
+		own[page * PAGE + page] = '#';
+	for (page = 0; page < MAPPED; page++) {
+		for (at = 0; at < PAGE; at++)
+			wrong += own[page * PAGE + at] != (at == page ? '#' : map[page * PAGE + at]);
+		wrong += map[page * PAGE + page] == '#';
+	}
+	return wrong;
+}
+
+static void programs_map_a_file(const char *path)
+{
+	static char page[PAGE] __attribute__((aligned(PAGE)));
+	long file = must(open_file(path, 0), path), child;
+	word which, at, number;
+	int ended;
+
+	for (which = 0; which < MAPPERS; which++) {
+		child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0), "a program that maps a file");
+		if (!child) {
+			/* PROT_READ, MAP_PRIVATE. */
+			const char *map = (const char *)must(call(MMAP, 0, MAPPED * PAGE, 1, 2, file), "a file to map");
+			long own = must(open_file(path, 0), path);
+			word wrong = 0;
+
+			for (number = 0; number < MAPPED; number++) {
+				const char *there = map + (which & 1 ? MAPPED - 1 - number : number) * PAGE;
+
+				wrong += there[0] < '0' || there[0] > '9';
+			}
+			for (number = 0; number < MAPPED; number++) {
+				must(call(READ, own, (long)page, PAGE, 0, 0) == PAGE ? 0 : -1, "the file");
+				for (at = 0; at < PAGE; at++)
+					wrong += page[at] != map[number * PAGE + at];
+			}
+			wrong += writes_its_pages(file, map);
+			for (;;)
+				call(EXIT_ALL, wrong != 0, 0, 0, 0, 0);
+		}
+		ended = -1;
+		must(call(WAIT, child, (long)&ended, 0, 0, 0), "the program that maps a file");
+		must(ended ? -1 : 0, "a program that has another file's bytes in a mapping");
+	}
+	call(CLOSE, file, 0, 0, 0, 0);
+	say("mounts: each program that maps a file has the file's bytes\n");
+}
+
 /* The number that the file `path` of /sys has. */
 static word number_in(const char *path)
 {
@@ -313,6 +388,7 @@ static void disks_come_and_go(void)
 	file = must(open_file("/later/numbers.txt", 0), "a file of it");
 	must(call(READ, file, (long)page, sizeof(page), 0, 0) == sizeof(page) ? 0 : -1, "the file");
 	must(begins(page, "0000000\n") ? 0 : -1, "what the file holds");
+	programs_map_a_file("/later/numbers.txt");
 	must(tell(REMOVE, "later\n") == -EBUSY ? 0 : -1, "a mounted disk that was not to go");
 	call(CLOSE, file, 0, 0, 0, 0);
 	must(call(UMOUNT, (long)"/later", 0, 0, 0, 0), "the disk, to unmount");
@@ -482,6 +558,32 @@ static void parts_of_pages(void)
 	say("mounts: parts of a page are read and written as they are\n");
 }
 
+/* The EROFS that the disk has in a file, a page into it, and one of its files. */
+static void mount_file(const char *path)
+{
+	char line[8];
+	long file;
+
+	must(call(MOUNT, (long)path, (long)"/inside", (long)"erofs", READ_ONLY, (long)"fsoffset=4096"), path);
+	file = must(open_file("/inside/numbers.txt", 0), "a file of an EROFS in a file");
+	must(call(READ, file, (long)line, sizeof(line), 0, 0) == sizeof(line) ? 0 : -1, "the file");
+	must(begins(line, "0000000\n") ? 0 : -1, "what the file holds");
+	call(CLOSE, file, 0, 0, 0, 0);
+	must(call(UMOUNT, (long)"/inside", 0, 0, 0, 0), "an EROFS in a file, to unmount");
+}
+
+static void mounts_from_files(void)
+{
+	must(call(MKDIRAT, AT_CWD, (long)"/inside", 0700, 0, 0), "a folder");
+	must(call(MKDIRAT, AT_CWD, (long)"/over", 0700, 0, 0), "a folder");
+	mount_file("/disk/payload.erofs");
+	must(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", READ_ONLY,
+		  (long)"lowerdir=/inside:/disk"), "an overlayfs");
+	mount_file("/over/payload.erofs");
+	must(call(UMOUNT, (long)"/over", 0, 0, 0, 0), "the overlayfs, to unmount");
+	say("mounts: an EROFS is mounted from a file, and from one of an overlayfs\n");
+}
+
 void begin(void);
 void begin(void)
 {
@@ -534,6 +636,7 @@ void begin(void)
 	must(call(UMOUNT, (long)"/written", 0, 0, 0, 0), "the ext4 of the data, to unmount");
 	expect(0, "once the one that was written is gone");
 	say("mounts: an ext4 that nobody can write has no thread of its own\n");
+	mounts_from_files();
 	disks_come_and_go();
 	parts_of_pages();
 	/* LINUX_REBOOT_CMD_POWER_OFF */

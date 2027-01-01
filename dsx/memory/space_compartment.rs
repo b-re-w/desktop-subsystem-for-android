@@ -533,8 +533,12 @@ impl AddressSpace {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
                 _ => self.pool.len(),
             });
-            // Until something else comes, the host is asked for all of them at once.
-            if !matches!(change, Change::MapOwn { .. } | Change::Whole { .. }) {
+            // Until something else comes, the host is asked for all of them at once. A copy of a file's page goes to
+            // one that is attached nowhere yet.
+            if !matches!(
+                change,
+                Change::MapOwn { .. } | Change::Whole { .. } | Change::CopyFile { .. }
+            ) {
                 self.make(to, &mut making, &mut gone)?;
             }
             // The place of one that went may be used again by these alone. Past all others the pages wait, so
@@ -546,6 +550,7 @@ impl AddressSpace {
                 | Change::Home { own, pages, .. } => gone.holds(own, pages * PAGE),
                 Change::Whole { own, .. } => gone.holds(own - own % WHOLE, WHOLE),
                 Change::Copy { at, from } => gone.holds(at, PAGE) || gone.holds(from, PAGE),
+                Change::CopyFile { at, .. } => gone.holds(at, PAGE),
                 _ => false,
             };
             if again {
@@ -697,6 +702,41 @@ impl AddressSpace {
                          on this host itself"
                     );
                 }
+                Change::CopyFile { at, file, from } => {
+                    #[cfg(windows)]
+                    self.copy_file(to, at, file, from)?;
+                    // As above.
+                    #[cfg(not(windows))]
+                    panic!(
+                        "the kernel had the page at {at:#x} filled from byte {from:#x} of the file \
+                         {file}, which it does on no host whose processes have their pages in slots"
+                    );
+                }
+                Change::Shown {
+                    guest,
+                    pages,
+                    at,
+                    access,
+                } => {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let there = (at - at % VIEW..at + pages * PAGE)
+                        .step_by(VIEW as usize)
+                        .all(|piece| self.pool.has_given(piece));
+                    // No host but these gives its processes pieces.
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let there = true;
+                    let from = Source::Pool;
+                    let run = Run {
+                        pages,
+                        from,
+                        at,
+                        access,
+                    };
+                    match there {
+                        true => self.put(to, guest, run)?,
+                        false => self.take(to, guest, pages)?,
+                    }
+                }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages, false)?,
                 Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,
@@ -731,6 +771,9 @@ impl AddressSpace {
     ///
     /// Where the host has no memory for them together, it is asked for each by itself, once it has back what
     /// is in `gone`.
+    ///
+    /// Where another page is attached, every thread forgets that one before any has the new one: a thread that wrote
+    /// there may tell another of it at once, which is to find what was written.
     fn make<T: Attach>(
         &mut self,
         to: &T,
@@ -764,6 +807,19 @@ impl AddressSpace {
         }
         if !there {
             self.drop_own(to, gone)?;
+        }
+        let mut parted = false;
+        for one in &making.0 {
+            for (start, run) in self.attached(one.guest, one.run.pages) {
+                let same = one.run.at + (start - one.guest);
+                if (run.from, run.at) != (one.run.from, same) {
+                    self.take(to, start, run.pages)?;
+                    parted = true;
+                }
+            }
+        }
+        if parted {
+            self.settle(to)?;
         }
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
@@ -827,6 +883,47 @@ impl AddressSpace {
                 true => copy.write_bytes(0, PAGE as usize),
                 false => std::ptr::copy_nonoverlapping(own.address(from), copy, PAGE as usize),
             }
+        }
+        self.copied = Some(at);
+        Ok(())
+    }
+
+    /// Fills the process's own page at `at`, which the kernel let nobody have yet, with the page from byte
+    /// `from` of `file`. Where no page near it is attached, the view that it takes is gone after: it is
+    /// attached nowhere, and the compartment never hears of it.
+    #[cfg(windows)]
+    fn copy_file<T: Attach>(
+        &mut self,
+        to: &T,
+        at: u64,
+        file: u32,
+        from: u64,
+    ) -> Result<(), T::Error> {
+        // As in `AddressSpace::copy`.
+        if self.left {
+            self.settle(to)?;
+        }
+        let own = self.own_pages()?;
+        to.host(Step::Make, || own.have(at, PAGE))?;
+        let copy = own.address(at);
+        let start = from - from % SHOWN;
+        let mut made = None;
+        let view = match self.views.get(&(file, start, false)) {
+            Some((view, _)) => view,
+            None => made.insert(to.host(Step::View, || View::of(file, start, false))?),
+        };
+        if from - start + PAGE > view.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the page to copy is past the end of the file",
+            )
+            .into());
+        }
+        // SAFETY: the first is a whole page of the view, which is there until `made` is dropped or the last page
+        // attached from it goes, and the second one of the process's own that is there and attached nowhere.
+        unsafe {
+            let page = view.base().cast_const().add((from - start) as usize);
+            std::ptr::copy_nonoverlapping(page, copy, PAGE as usize);
         }
         self.copied = Some(at);
         Ok(())

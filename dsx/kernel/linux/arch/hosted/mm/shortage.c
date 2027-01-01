@@ -117,6 +117,7 @@ static void drop(struct work_struct *work)
 
 	if (looks())
 		hosted_shortage_look("before files go");
+	hosted_shown_rest();
 	unused = does & DROPS_FILES ? global_node_page_state(NR_INACTIVE_FILE) : 0;
 	if (does & DROPS_USED)
 		unused += global_node_page_state(NR_ACTIVE_FILE);
