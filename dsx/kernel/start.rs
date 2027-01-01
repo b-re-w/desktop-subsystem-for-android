@@ -3571,6 +3571,14 @@ fn space_state(space: u64, state: u64) {
 }
 
 kernel_abi! {
+fn space_serves(space: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.serves(space);
+    }
+}
+}
+
+kernel_abi! {
 fn page_bring(at: u64, thread: u64) {
     if let Some(spaces) = spaces() {
         spaces.bring(at, thread.checked_sub(1));

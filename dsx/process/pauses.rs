@@ -5,6 +5,11 @@
 //! for what they do next. While the guest rests nobody waits for it, and what stands then is mostly that of
 //! processes which wake now and then for a moment and would keep it for as long after each.
 //!
+//! Whether the guest rests the kernel's process says, in a word that both share ([`Channel::says_rests`]). So nobody is
+//! woken as the user comes back, and a process that sleeps then does not give up any more. A process that
+//! somebody may call is never told so where the guest does not say what its processes are to the user: who calls
+//! a server is not to wait for it longer than while the user works.
+//!
 //! Such a process gives it up [`SOON`], but only if its last pause was as long as [`LONG`]. One that woke earlier
 //! keeps it for as long as ever until it pauses for that long again, so a process makes its compartment again at most
 //! twice for each pause of [`LONG`], and one that wakes at even times no more often than it would otherwise.
@@ -16,7 +21,8 @@
 //! Android's 55 processes' own, 81 seconds after one rest.
 
 use dsx_syscall::channel::Rests;
-use std::sync::atomic::{AtomicU8, Ordering};
+#[cfg(doc)]
+use dsx_syscall::Channel;
 use std::time::Duration;
 
 /// How long all threads wait before the process gives up its compartment. It maps only the pieces of the pool it
@@ -28,34 +34,12 @@ pub const LONG: Duration = Duration::from_secs(30);
 /// The same while the guest rests. What one wake of a process has several of its threads do comes within this.
 pub const SOON: Duration = Duration::from_secs(2);
 
-/// Whether the guest rests, as far as the process knows, and what it gives up then.
-#[derive(Default)]
-pub struct Pauses(AtomicU8);
-
-impl Pauses {
-    /// The guest came to rest, and the process is to give up so much.
-    pub fn rests(&self, rests: Rests) {
-        self.0.store(rests as u8, Ordering::Relaxed);
-    }
-
-    /// Whether what the process touched goes as it sleeps again.
-    pub fn puts_away(&self) -> bool {
-        self.0.load(Ordering::Relaxed) == Rests::Memory as u8
-    }
-
-    /// The user works with the guest again. A process that nobody works with may not hear of it, and is not waited
-    /// for.
-    pub fn is_worked_with(&self) {
-        self.rests(Rests::Not);
-    }
-
-    /// How long a wait that begins now may take before the process is asked to give up its compartment, where `last`
-    /// says how long its last pause was.
-    pub fn until_given_up(&self, last: impl FnOnce() -> Duration) -> Duration {
-        match self.0.load(Ordering::Relaxed) != Rests::Not as u8 && last() >= LONG {
-            true => SOON,
-            false => LONG,
-        }
+/// How long a wait that begins now may take before the process is asked to give up its compartment, where the kernel's
+/// process `says` what it gives up, and `last` says how long its last pause was.
+pub fn until_given_up(says: Rests, last: impl FnOnce() -> Duration) -> Duration {
+    match says != Rests::Not && last() >= LONG {
+        true => SOON,
+        false => LONG,
     }
 }
 
@@ -65,28 +49,21 @@ mod tests {
 
     #[test]
     fn x_nfr5_a_compartment_goes_soon_only_while_the_guest_rests() {
-        let pauses = Pauses::default();
-        assert_eq!(pauses.until_given_up(|| Duration::MAX), LONG);
-        for (rests, puts_away) in [(Rests::Compartment, false), (Rests::Memory, true)] {
-            pauses.rests(rests);
-            assert_eq!(pauses.until_given_up(|| Duration::MAX), SOON);
-            assert_eq!(pauses.puts_away(), puts_away);
-            pauses.is_worked_with();
-            assert_eq!(pauses.until_given_up(|| Duration::MAX), LONG);
-            assert!(!pauses.puts_away());
+        assert_eq!(until_given_up(Rests::Not, || Duration::MAX), LONG);
+        for says in [Rests::Compartment, Rests::Memory] {
+            assert_eq!(until_given_up(says, || Duration::MAX), SOON);
+            assert_eq!(until_given_up(says, || LONG), SOON);
+            assert_eq!(until_given_up(says, || LONG - SOON), LONG);
         }
     }
 
     /// Goes through the wakes of a process, `every` so often, and counts how often its compartment is made again and
     /// how long it stands.
     fn wakes(every: Duration, times: u32, rests: bool) -> (u32, Duration) {
-        let pauses = Pauses::default();
-        if rests {
-            pauses.rests(Rests::Memory);
-        }
+        let says = if rests { Rests::Memory } else { Rests::Not };
         let (mut last, mut made, mut stood) = (Duration::MAX, 0, Duration::ZERO);
         for _ in 0..times {
-            let until = pauses.until_given_up(|| last);
+            let until = until_given_up(says, || last);
             stood += until.min(every);
             if until <= every {
                 made += 1;

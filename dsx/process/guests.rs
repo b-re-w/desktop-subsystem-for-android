@@ -733,6 +733,10 @@ pub trait Process: Send + Sync + 'static {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Says what the process gives up from now on each time that it sleeps again ([`Rests`]), without waking it. Linux
+    /// and macOS take such memory from a process that sleeps by themselves, so there is nobody to tell there.
+    fn says_rests(&self, _rests: Rests) {}
+
     /// Has the process hold no page of the kernel's memory until it touches it again, on a host that has
     /// the memory of a freed page back only once nobody holds it. The process keeps every piece it
     /// was given, and does not run for this. One that did not run since the last time holds none.
@@ -1213,6 +1217,8 @@ struct Space<H: Host> {
     leaves: Option<u64>,
     /// What the process is to the user of the guest ([`Spaces::state`]).
     state: State,
+    /// Somebody may call the process ([`Spaces::serves`]).
+    serves: bool,
     /// What the host was last asked to give the process, if that is known.
     level: Option<Level>,
     /// What the process begins registered with ([`Spaces::register_barriers`]).
@@ -2316,6 +2322,8 @@ pub struct Guests<H: Host = ThisHost> {
     places: OnceLock<Arc<Mutex<Places>>>,
     /// How fast the guest is to work ([`Guests::work`]). Taken after a space.
     speed: Mutex<Speed>,
+    /// How fast the guest worked as it came to rest, until somebody looks at it again. Taken after a space.
+    resting: Mutex<Option<Speed>>,
     /// Held by the thread that asks the processes which pages of files they hold.
     asking: Mutex<()>,
     /// Whether the processes are told to let go of files' pages now.
@@ -2324,7 +2332,7 @@ pub struct Guests<H: Host = ThisHost> {
     not_through: Mutex<BTreeSet<u64>>,
     /// The kernel told of a process's state once: this guest has somebody who knows them.
     says_states: AtomicBool,
-    /// How many apps the user opened.
+    /// How often the user opened an app or came to look at the guest.
     opened: AtomicU64,
     /// What [`Guests::put_away`] knows of the times before.
     cold: Mutex<Cold>,
@@ -2416,6 +2424,7 @@ impl<H: Host> Guests<H> {
             unexpected: Arc::default(),
             places: OnceLock::new(),
             speed: Mutex::default(),
+            resting: Mutex::default(),
             asking: Mutex::default(),
             letting_go: Mutex::default(),
             not_through: Mutex::default(),
@@ -2474,19 +2483,61 @@ impl<H: Host> Guests<H> {
     /// every other's: if none of its processes runs, one is made while the guest hears of it. The
     /// guest is not at rest any more, so no round of [`Guests::rest`] begins that waits for its turn.
     pub fn opens(&self, name: Option<&str>) {
-        self.opened.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut round = locked(&self.letting_go);
-            if matches!(*round, Round::GoesAndAgain(_)) {
-                *round = Round::Goes;
-            }
-        }
+        self.somebody_looks();
         let number = {
             let mut held = self.held();
             held.made += 1;
             held.made
         };
         self.ahead.opens(name, number);
+        self.rests_no_more();
+    }
+
+    /// Ends what goes on of a round of [`Guests::rest`], and has none begin that waits for its turn.
+    fn somebody_looks(&self) {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        let mut round = locked(&self.letting_go);
+        if matches!(*round, Round::GoesAndAgain(_)) {
+            *round = Round::Goes;
+        }
+    }
+
+    /// Somebody looks at the guest again: its processes keep what they have as they sleep, until the next
+    /// [`Guests::rest`]. None is woken for it.
+    pub fn looked_at(&self) {
+        self.somebody_looks();
+        self.rests_no_more();
+    }
+
+    fn rests_no_more(&self) {
+        if locked(&self.resting).take().is_some() {
+            self.says_rests();
+        }
+    }
+
+    /// What the process of `space` gives up each time that it sleeps again. While the guest works faster than when it
+    /// came to rest it does so for somebody, and then no process gives up anything.
+    fn rests_of(&self, space: &Space<H>) -> Rests {
+        let speed = *locked(&self.speed);
+        match *locked(&self.resting) {
+            Some(at) if speed >= at => {
+                let says = self.says_states.load(Ordering::Relaxed);
+                let said = says.then_some(space.state);
+                cold::rests(said, space.serves, dsx_hal::audio::plays())
+            }
+            _ => Rests::Not,
+        }
+    }
+
+    /// Says to each process what it gives up from now on.
+    fn says_rests(&self) {
+        let spaces: Vec<_> = self.held().spaces.values().cloned().collect();
+        for space in spaces {
+            let space = locked(&space);
+            if let Some(guest) = &space.guest {
+                guest.says_rests(self.rests_of(&space));
+            }
+        }
     }
 
     /// How many processes were made ahead.
@@ -2644,6 +2695,9 @@ impl<H: Host> Guests<H> {
                 }
             }
             self.level(&mut space);
+        }
+        if speed != before && locked(&self.resting).is_some() {
+            self.says_rests();
         }
     }
 
@@ -2816,10 +2870,11 @@ impl<H: Host> Guests<H> {
         }
         // Whoever gives the kernel its orders also takes its power away, and a process that does
         // not listen is not to hold that up.
+        // Counted here: who comes to look right after this is not to be taken for one who was there before.
+        let mut opened = self.opened.load(Ordering::SeqCst);
         let asks = move || {
             let mut quiet = quiet;
             loop {
-                let opened = self.opened.load(Ordering::Relaxed);
                 self.rest_once(frees, quiet, opened);
                 if quiet == Quiet::Rests {
                     self.put_away(opened);
@@ -2830,6 +2885,7 @@ impl<H: Host> Guests<H> {
                     return;
                 };
                 quiet = next;
+                opened = self.opened.load(Ordering::SeqCst);
                 *round = Round::Goes;
             }
         };
@@ -2852,6 +2908,14 @@ impl<H: Host> Guests<H> {
                 .collect()
         };
         if quiet == Quiet::Rests {
+            let speed = *locked(&self.speed);
+            {
+                let mut resting = locked(&self.resting);
+                // Whoever opens an app counts it first and then looks here.
+                if self.opened.load(Ordering::SeqCst) == opened {
+                    *resting = Some(speed);
+                }
+            }
             self.take_unused(&spaces, || self.opened.load(Ordering::Relaxed) == opened);
         }
         let (began, mut pieces, mut ran) = (std::time::Instant::now(), 0, 0);
@@ -3045,7 +3109,6 @@ impl<H: Host> Guests<H> {
     fn rest_one_by_one(&'static self, rests: bool) -> std::io::Result<()> {
         let spaces: VecDeque<u64> = self.held().spaces.keys().copied().collect();
         let spaces = Arc::new(Mutex::new(spaces));
-        let says = self.says_states.load(Ordering::Relaxed);
         loop {
             let (tells, told) = mpsc::channel();
             let spaces = spaces.clone();
@@ -3056,13 +3119,11 @@ impl<H: Host> Guests<H> {
                 };
                 let guest = (self.space(number)).and_then(|space| {
                     let space = locked(&space);
-                    Some((space.guest.clone()?, space.state))
+                    Some((space.guest.clone()?, self.rests_of(&space)))
                 });
-                if let Some((guest, state)) = guest {
-                    let rests = match rests {
-                        true => cold::rests(says.then_some(state), dsx_hal::audio::plays()),
-                        false => Rests::Not,
-                    };
+                if let Some((guest, says)) = guest {
+                    guest.says_rests(says);
+                    let rests = if rests { says } else { Rests::Not };
                     if locked(&self.not_through).insert(number) {
                         // What a process that is gone held is not held any more.
                         let _ = guest.rest_files(rests);
@@ -4784,6 +4845,7 @@ impl<H: Host> Space<H> {
             outlived: false,
             leaves: None,
             state: State::Front,
+            serves: false,
             level: None,
             barriers: 0,
             kept: BTreeMap::new(),
@@ -7736,6 +7798,20 @@ impl<H: Host> Spaces for Guests<H> {
         let mut space = locked(&space);
         space.state = state;
         self.level(&mut space);
+        if let Some(guest) = &space.guest {
+            guest.says_rests(self.rests_of(&space));
+        }
+    }
+
+    fn serves(&self, space: u64) {
+        let Some(space) = self.space(space) else {
+            return;
+        };
+        let mut space = locked(&space);
+        space.serves = true;
+        if let Some(guest) = &space.guest {
+            guest.says_rests(self.rests_of(&space));
+        }
     }
 
     fn place_host(&self, space: u64, address: u64) {
@@ -7804,6 +7880,8 @@ mod tests {
         holds: Option<Vec<file::Held>>,
         /// Held while it does not answer.
         silent: Arc<Mutex<()>>,
+        /// What it was told last that it gives up as it sleeps.
+        gives_up: Mutex<Option<Rests>>,
         /// How often it was asked which parts of files it shows.
         asked: AtomicU64,
         /// How often it let go of files' pages.
@@ -7893,6 +7971,10 @@ mod tests {
 
         fn held(&self, _shown: &[file::Shown]) -> Vec<file::Held> {
             self.holds.clone().unwrap_or_default()
+        }
+
+        fn says_rests(&self, rests: Rests) {
+            *locked(&self.gives_up) = Some(rests);
         }
 
         fn rest_files(&self, _rests: Rests) -> std::io::Result<()> {
@@ -8681,6 +8763,44 @@ mod tests {
         assert_eq!(left(), [8, 0]);
         guests.put_away(0);
         assert_eq!(left(), [0, 0], "it did not run since");
+    }
+
+    /// From the guest's rest until somebody looks at it a process gives up what it has as it sleeps again, and one that
+    /// somebody may call never does. Nobody is told otherwise.
+    #[test]
+    fn x_nfr5_what_sleeps_gives_up_what_it_has_until_somebody_looks_and_a_server_never_does() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let [job, server] = [(); 2].map(|()| {
+            let process = Arc::new(NoProcess::default());
+            let number = guests.open(0, 1).unwrap();
+            locked(&guests.space(number).unwrap()).guest = Some(process.clone());
+            (number, process)
+        });
+        let told = || [&job, &server].map(|(_, process)| *locked(&process.gives_up));
+        let rest = || guests.rest_once(|| (), Quiet::Rests, guests.opened.load(Ordering::SeqCst));
+        guests.serves(server.0);
+        rest();
+        assert_eq!(told(), [Some(Rests::Memory), Some(Rests::Not)]);
+        guests.looked_at();
+        assert_eq!(told(), [Some(Rests::Not); 2]);
+        // As another shell is opened and ends. The guest works for somebody meanwhile, and is done.
+        rest();
+        guests.work(Speed::Full);
+        assert_eq!(told(), [Some(Rests::Not); 2]);
+        guests.work(Speed::Usual);
+        assert_eq!(told(), [Some(Rests::Memory), Some(Rests::Not)]);
+        // It begins to listen.
+        guests.serves(job.0);
+        assert_eq!(told(), [Some(Rests::Not); 2]);
+        // An app was opened as the guest came to rest.
+        guests.looked_at();
+        guests.rest_once(
+            || (),
+            Quiet::Rests,
+            guests.opened.load(Ordering::SeqCst) + 1,
+        );
+        assert!(locked(&guests.resting).is_none());
     }
 
     /// A distribution that says whose windows are away still says nothing of the others.

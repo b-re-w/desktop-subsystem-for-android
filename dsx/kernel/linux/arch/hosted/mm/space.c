@@ -150,6 +150,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	atomic_set(&mm->context.callers, 0);
 	spin_lock_init(&mm->context.telling);
 	mm->context.away = false;
+	mm->context.serves = false;
 #ifdef CONFIG_HOSTED_TOUCHED
 	mm->context.touched = NULL;
 #endif

@@ -15,7 +15,7 @@ use super::{cannot_run, end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::ending::host::{all_see, has_ended};
 use crate::ending::{Leaving, Within};
-use crate::pauses::{Pauses, LONG, SOON};
+use crate::pauses::{until_given_up, LONG, SOON};
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::for_kernel;
@@ -292,8 +292,8 @@ struct Process {
     memory: Aside<(AddressSpace, Arc<Changes>)>,
     /// The same queue, for a thread that only asks whether there is anything to apply.
     queue: RwLock<Arc<Changes>>,
-    /// How long it keeps its compartment while its threads wait.
-    pauses: Pauses,
+    /// Where the kernel's process says what it gives up as it sleeps ([`Channel::rests`]).
+    says: Arc<Channel>,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -984,7 +984,7 @@ fn run(
     let changes = Arc::new(changes);
     let process = Arc::new(Process {
         compartment,
-        pauses: Pauses::default(),
+        says: control.clone(),
         memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes.clone(),
@@ -1169,7 +1169,6 @@ fn let_go(process: &Arc<Process>, pipe: usize, rests: Rests) {
         .stack_size(HOST_STACK)
         .spawn(move || {
             if rests != Rests::Not {
-                process.pauses.rests(rests);
                 if let Err(error) = process.gives_up(STILL) {
                     eprintln!(
                         "the guest process keeps its compartment as the guest rests: {error}"
@@ -1340,9 +1339,8 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
     // may end a little early, so this does not ask for all of it.
     let rest = || {
         let waited = keeps.get();
-        // Nobody else says so to a process that waits: what the user works with is not behind other programs.
-        if waited == SOON && !crate::priority::low() {
-            process.pauses.is_worked_with();
+        // Somebody came to look at the guest since this wait began.
+        if waited == SOON && process.says.rests() == Rests::Not {
             keeps.set(LONG);
             return Some(LONG - SOON);
         }
@@ -1374,7 +1372,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             withdrew.set(channel.withdraws());
         }
         // Last: all of the above is done with it.
-        if gave_up && process.pauses.puts_away() && crate::priority::low() {
+        if gave_up && process.says.rests() == Rests::Memory {
             process.puts_away(|| compartment.rests() && !channel.answered());
         }
         None
@@ -1387,7 +1385,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         let kind = Asked::of(&request);
         let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
-        let long = (process.pauses).until_given_up(|| compartment.last_pause());
+        let long = until_given_up(process.says.rests(), || compartment.last_pause());
         keeps.set(long);
         let reply = match near.take() {
             None => channel.request_or_after(request, long, &rest),

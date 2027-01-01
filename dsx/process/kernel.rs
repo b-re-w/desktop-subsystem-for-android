@@ -34,7 +34,7 @@ pub use host::*;
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::child::Child;
 use dsx_kernel::waits::{noted, Wait};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Rests, Socket};
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
@@ -176,6 +176,11 @@ impl Controls {
         // First: whoever goes on for the other finds it.
         self.over.store(true, Ordering::SeqCst);
         self.channel.close();
+    }
+
+    /// Says what the process gives up as it sleeps again ([`Channel::says_rests`]).
+    pub fn says_rests(&self, rests: Rests) {
+        self.channel.says_rests(rests);
     }
 
     /// Whether the process was told to end by [`Controls::over`].

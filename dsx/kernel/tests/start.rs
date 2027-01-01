@@ -1663,6 +1663,8 @@ impl Spaces for OneCall {
     fn forget_file(&self, _file: u32) {}
     fn state(&self, _space: u64, _state: State) {}
 
+    fn serves(&self, _space: u64) {}
+
     /// Its thread is never away.
     fn ran(&self, _thread: u64) -> [u64; 2] {
         [0; 2]

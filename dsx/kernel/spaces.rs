@@ -875,6 +875,9 @@ pub trait Spaces: Sync {
     /// kernel's locks held: the host only sets it.
     fn state(&self, space: u64, state: State);
 
+    /// Somebody may call the process of `space` from now on, by a socket of its own. Called once for each.
+    fn serves(&self, space: u64);
+
     /// The host's pages of the process of `space` are at `address` from now on. The kernel
     /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
     /// names.
@@ -1185,6 +1188,8 @@ impl Spaces for NoSpaces {
     /// There is no process to give a priority.
     fn state(&self, _space: u64, _state: State) {}
 
+    fn serves(&self, _space: u64) {}
+
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
@@ -1414,6 +1419,8 @@ impl Spaces for Recorded {
 
     /// There is no process to give a priority.
     fn state(&self, _space: u64, _state: State) {}
+
+    fn serves(&self, _space: u64) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None

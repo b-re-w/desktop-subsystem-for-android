@@ -24,8 +24,8 @@ pub(crate) use host::{give_thread, give_worker, makes_usual_threads};
 #[cfg(windows)]
 pub(crate) use host::{low, Ahead};
 
-/// How fast the guest as a whole is to work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How fast the guest as a whole is to work, the fastest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Speed {
     /// The user waits for something: the processors run at once as fast as they can.
     Full,

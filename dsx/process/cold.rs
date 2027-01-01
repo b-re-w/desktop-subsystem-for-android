@@ -53,10 +53,18 @@ pub(crate) fn may_go(known: Known, sounds: bool, in_use: bool) -> bool {
 /// What a process that is `said` to be that to the user gives up by itself after each wake, until the user works
 /// with it. What it touched goes too where all of its memory may go now, whatever is heard later. The exception is what
 /// carries the sound: a stream may begin while the guest rests, and what the host put away then is not to be late for
-/// it. Of a guest that does not tell its processes apart it is not known who waits for them.
-pub(crate) fn rests(said: Option<State>, sounds: bool) -> Rests {
+/// it, and what the user notices although they see no window.
+///
+/// A guest that does not tell its processes apart has servers among them, which somebody may call while nobody looks
+/// at it. One that `serves` keeps everything for as long as while the user works. In a guest that does tell them
+/// apart the processes serve each other, and who rests is known.
+pub(crate) fn rests(said: Option<State>, serves: bool, sounds: bool) -> Rests {
     match said {
-        Some(State::Sound) | None => Rests::Compartment,
+        None if serves => Rests::Not,
+        None if sounds => Rests::Compartment,
+        None => Rests::Memory,
+        Some(State::Noticed) => Rests::Not,
+        Some(State::Sound) => Rests::Compartment,
         Some(state) if may_go(Known::Said(state), sounds, sounds) => Rests::Memory,
         Some(_) => Rests::Compartment,
     }
@@ -151,16 +159,28 @@ mod tests {
     #[test]
     fn x_nfr5_what_a_wake_touched_goes_by_itself_but_never_what_carries_the_sound() {
         for sounds in [false, true] {
-            assert_eq!(rests(None, sounds), Rests::Compartment);
-            for state in [State::Sound, State::Front, State::Noticed] {
-                assert_eq!(rests(Some(state), sounds), Rests::Compartment, "{state:?}");
+            for state in [State::Sound, State::Front] {
+                let gives = rests(Some(state), false, sounds);
+                assert_eq!(gives, Rests::Compartment, "{state:?}");
             }
-            assert_eq!(rests(Some(State::Unseen), sounds), Rests::Memory);
+            assert_eq!(rests(Some(State::Noticed), false, sounds), Rests::Not);
+            // A part of Android's that others call.
+            assert_eq!(rests(Some(State::Unseen), true, sounds), Rests::Memory);
         }
         for state in [State::Background, State::Away, State::Cached] {
-            assert_eq!(rests(Some(state), false), Rests::Memory, "{state:?}");
-            assert_eq!(rests(Some(state), true), Rests::Compartment, "{state:?}");
+            let gives = |sounds| rests(Some(state), false, sounds);
+            assert_eq!(gives(false), Rests::Memory, "{state:?}");
+            assert_eq!(gives(true), Rests::Compartment, "{state:?}");
         }
+    }
+
+    #[test]
+    fn x_nfr5_a_server_is_as_ready_while_nobody_looks_as_while_somebody_does() {
+        for sounds in [false, true] {
+            assert_eq!(rests(None, true, sounds), Rests::Not);
+        }
+        assert_eq!(rests(None, false, false), Rests::Memory);
+        assert_eq!(rests(None, false, true), Rests::Compartment);
     }
 
     #[test]

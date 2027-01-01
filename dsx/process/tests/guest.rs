@@ -10,7 +10,6 @@ use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::guests::{Handing, Process};
 use dsx_process::kernel::{Asked, Ends, Guest, Waiting};
-use dsx_process::priority::Level;
 use dsx_syscall::channel::{Rests, STATE};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
@@ -898,13 +897,16 @@ fn x_nfr5_what_a_wake_touched_goes_as_the_process_sleeps_again() {
     if !hypervisor() {
         return;
     }
-    let left = |rests: Rests, level: Level| {
+    let left = |rests: Rests, comes_to_look: bool| {
         let (guest, second, _pool) = two_threads();
-        guest.give_level(level).unwrap();
+        guest.says_rests(rests);
         // Longer ago than a process counts as at work.
         std::thread::sleep(Duration::from_millis(300));
         guest.rest_files(rests).unwrap();
         guest.put_away(&|| true).unwrap();
+        if comes_to_look {
+            guest.says_rests(Rests::Not);
+        }
         second.reply(Reply::Return(0));
         assert_eq!(number_and_first(second.next()).0, EXIT);
         // Longer than it waits after a wake, and less than it would otherwise.
@@ -915,9 +917,9 @@ fn x_nfr5_what_a_wake_touched_goes_as_the_process_sleeps_again() {
         assert_eq!(guest.wait().unwrap().code(), Some(3));
         left
     };
-    let keeps = left(Rests::Compartment, Level::Low);
-    let goes = left(Rests::Memory, Level::Low);
-    let worked_with = left(Rests::Memory, Level::Usual);
+    let keeps = left(Rests::Compartment, false);
+    let goes = left(Rests::Memory, false);
+    let worked_with = left(Rests::Memory, true);
     println!(
         "KiB a wake leaves: {} told to keep it, {} to let it go, {} worked with",
         keeps >> 10,

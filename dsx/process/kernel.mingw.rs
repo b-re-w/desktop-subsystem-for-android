@@ -1055,6 +1055,10 @@ impl crate::guests::Process for Guest {
         Guest::held(self, shown)
     }
 
+    fn says_rests(&self, rests: Rests) {
+        self.control.says_rests(rests);
+    }
+
     fn rest_files(&self, rests: Rests) -> std::io::Result<()> {
         // One that did not run since holds none, and goes on sleeping.
         let last = match rests {

@@ -1189,3 +1189,7 @@ call file_links(folder: u64, drives: text, length: u64) -> i64
 call file_link_read(folder: u64, path: text, length: u64, text: text_out, room: u64) -> i64
 call file_link_make(folder: u64, path: text, length: u64, text: text, text_length: u64, about: about_out) -> i64
 call file_link(folder: u64, from: text, from_length: u64, to: text, to_length: u64) -> i64
+/// The process of address space `space` listens at a socket, or waits for datagrams at a port it chose: somebody may
+/// call it, and is not to wait for what the host lets go of while a process sleeps. Said once for each space, with no
+/// lock held.
+call space_serves(space: u64)

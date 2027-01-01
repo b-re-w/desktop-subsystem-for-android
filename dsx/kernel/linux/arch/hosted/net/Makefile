@@ -13,6 +13,7 @@ endif
 obj-$(CONFIG_INET) += socket.o datagram.o echo.o groups.o names.o network.o packet.o \
 			forward.o forward_tcp.o
 obj-$(CONFIG_INET_DIAG) += diag.o
+obj-$(CONFIG_SECURITY_NETWORK) += serves.o
 obj-$(CONFIG_HOSTED_TEST_BPF) += bpf_test.o
 # Maps of BPF's that take memory for what is in them.
 ifdef CONFIG_BPF_SYSCALL

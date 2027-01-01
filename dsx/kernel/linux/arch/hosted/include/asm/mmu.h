@@ -153,6 +153,8 @@ typedef struct {
 	spinlock_t telling;
 	/* Whether the user sees none of its windows and does not hear its app (mm/state_said.c). */
 	bool away;
+	/* Whether the host was told that somebody may call it (net/serves.c). */
+	bool serves;
 #ifdef CONFIG_HOSTED_TOUCHED
 	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
 	struct hosted_touched *touched;

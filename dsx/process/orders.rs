@@ -33,6 +33,9 @@ pub enum Order {
     /// The user opened the app whose processes go by this name, or without one a program that runs
     /// from every other's: its process is made while the guest hears of it, if none runs.
     Opens(Option<String>),
+    /// Somebody looks at the guest again, after [`Order::LetGo`]: its processes keep what they have as they did
+    /// before that. An app that the user opens says so too.
+    LookedAt,
     /// The guest shuts itself down, as at the end of the input with `--power-button`, but with the
     /// input there for [`Order::End`].
     PowerOff,
@@ -51,6 +54,7 @@ impl Order {
             Order::Work(speed) => format!("work {}\n", speed.name()),
             Order::Opens(None) => "opens\n".to_owned(),
             Order::Opens(Some(name)) => format!("opens {name}\n"),
+            Order::LookedAt => "looked at\n".to_owned(),
             Order::PowerOff => "power off\n".to_owned(),
             Order::End => "end\n".to_owned(),
         }
@@ -63,6 +67,7 @@ impl Order {
             "go on" => Some(Order::GoOn),
             "let go before resting" => Some(Order::LetGo(Quiet::Soon)),
             "let go" => Some(Order::LetGo(Quiet::Rests)),
+            "looked at" => Some(Order::LookedAt),
             "power off" => Some(Order::PowerOff),
             "end" => Some(Order::End),
             "opens" => Some(Order::Opens(None)),
@@ -138,6 +143,11 @@ impl KernelOrders {
         self.give(Order::LetGo(Quiet::Soon))
     }
 
+    /// Somebody looks at the guest again.
+    pub fn looked_at(&self) -> Result<(), String> {
+        self.give(Order::LookedAt)
+    }
+
     /// The user opened `app`: the kernel's process makes the app's process while the guest hears of
     /// it. An order is one line, so `app` is refused when it is no name of an app's.
     pub fn opens(&self, app: &str) -> Result<(), String> {
@@ -187,6 +197,7 @@ mod tests {
         orders.clone().thaw().unwrap();
         orders.let_go_before_resting().unwrap();
         orders.let_go().unwrap();
+        orders.looked_at().unwrap();
         orders.work(Speed::Frugal).unwrap();
         orders.opens("com.example.app").unwrap();
         orders.opens_one().unwrap();
@@ -203,6 +214,7 @@ mod tests {
                 Some(Order::GoOn),
                 Some(Order::LetGo(Quiet::Soon)),
                 Some(Order::LetGo(Quiet::Rests)),
+                Some(Order::LookedAt),
                 Some(Order::Work(Speed::Frugal)),
                 Some(Order::Opens(Some("com.example.app".to_owned()))),
                 Some(Order::Opens(None))
@@ -238,6 +250,7 @@ mod tests {
             Order::GoOn,
             Order::LetGo(Quiet::Soon),
             Order::LetGo(Quiet::Rests),
+            Order::LookedAt,
             Order::Work(Speed::Full),
             Order::Work(Speed::Usual),
             Order::Work(Speed::Frugal),

@@ -574,6 +574,8 @@ pub(crate) struct Slot {
     // Odd while the thread waits for an event beside its answer, or may ([`Channel::request_near`]), and one more
     // each time.
     beside: AtomicU32,
+    // Of the control channel: what the process gives up as it sleeps again ([`Channel::says_rests`]).
+    rests: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -933,6 +935,17 @@ impl Channel {
                 .map(|it| u32::from_le_bytes([it[0], it[1], it[2], it[3]]))
                 .collect(),
         )
+    }
+
+    /// Says what the process of this control channel gives up each time that it sleeps again, from now on. Nobody is
+    /// woken for it: the process looks as its threads begin to wait.
+    pub fn says_rests(&self, rests: Rests) {
+        (self.slot().rests).store(rests as u32, Ordering::Relaxed);
+    }
+
+    /// What was said last ([`Channel::says_rests`]), at first [`Rests::Not`].
+    pub fn rests(&self) -> Rests {
+        Rests::of(self.slot().rests.load(Ordering::Relaxed).into())
     }
 
     /// Forgets all that the thread and the kernel said here for a program that ended, before the

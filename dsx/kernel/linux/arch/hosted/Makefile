@@ -116,6 +116,11 @@ LDFLAGS_vmlinux += --wrap=dev_ifconf
 # a program sent it, come to net/network.c first, which adds the host's networks to the answer.
 LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 
+# Which processes somebody may call is known as they ask the security modules for their sockets (net/serves.c).
+ifdef CONFIG_SECURITY_NETWORK
+LDFLAGS_vmlinux += --wrap=security_socket_listen --wrap=security_socket_accept --wrap=security_socket_bind
+endif
+
 # Where a packet goes that came to the guest is the kernel's to say. What it has no way for goes on
 # over the host, and who asks for the way gets that then (net/forward.c).
 LDFLAGS_vmlinux += --wrap=ip_route_input_noref --wrap=ip6_route_input
