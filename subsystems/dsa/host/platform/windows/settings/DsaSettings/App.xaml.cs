@@ -80,6 +80,7 @@ public partial class App : Application
             {
             }
         }
+        Look.Use(new SharedText());
         // Japanese and Chinese are drawn in their own UI fonts, not in Malgun Gothic's Korean
         // forms of the same characters.
         var language = UiLanguage.Resolve(System.Globalization.CultureInfo.CurrentUICulture);

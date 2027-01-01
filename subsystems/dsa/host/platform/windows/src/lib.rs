@@ -166,7 +166,18 @@ pub mod vm_leftovers;
 pub use dsa_host_windows_base::guest_listener;
 #[cfg(windows)]
 pub mod volume_watch;
-pub mod vulkan_driver;
+/// Which Vulkan of the computer the renderer runs on, as every subsystem chooses it.
+pub mod vulkan_driver {
+    pub use dsx_renderer::vulkan_driver::*;
+
+    use crate::render_gpu::GpuRequest;
+
+    /// As [`dsx_renderer::vulkan_driver::plan`], whose words then name `dsa gpus`.
+    pub fn plan(setting: VulkanDriverSetting, found: &Found, request: &GpuRequest) -> DriverPlan {
+        dsx_renderer::names::use_gpu_list("dsa gpus");
+        dsx_renderer::vulkan_driver::plan(setting, found, request)
+    }
+}
 #[cfg(windows)]
 pub mod window_manager;
 #[cfg(windows)]

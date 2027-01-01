@@ -90,7 +90,7 @@ add_executable(dsa-sensors
 file(GLOB DSA_SENSORS_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 set_source_files_properties(${DSA_SENSORS_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
-target_include_directories(dsa-sensors PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)
+target_include_directories(dsa-sensors PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports ${REPO_DIR}/dsx/hal/graphics/include)
 target_include_directories(dsa-sensors SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include
     ${BINDER_NDK}/include_cpp

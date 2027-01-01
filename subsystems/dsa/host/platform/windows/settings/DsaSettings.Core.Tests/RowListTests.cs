@@ -12,7 +12,7 @@ public class RowListTests
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
-    private const string Local = "clr-namespace:Dsa.Settings";
+    private const string Local = "clr-namespace:Dsx.Settings";
 
     private static string SettingsApp()
     {
@@ -87,14 +87,14 @@ public class RowListTests
             .Where(name => Page(name).Descendants(Wpf + "ItemsControl").Any())
             .ToList();
         Assert.True(plain.Count == 0,
-            "these pages list rows in a plain ItemsControl, whose rows UI Automation cannot read; use l:RowList: "
+            "these pages list rows in a plain ItemsControl, whose rows UI Automation cannot read; use s:RowList: "
             + string.Join(", ", plain));
     }
 
     [Fact]
     public void Fr17_a_row_list_exposes_its_rows_controls_rather_than_data_items()
     {
-        var source = File.ReadAllText(Path.Combine(SettingsApp(), "RowList.cs"));
+        var source = File.ReadAllText(SettingsSources.Shared("RowList.cs"));
         Assert.Contains("class RowList : ItemsControl", source);
         Assert.Contains("OnCreateAutomationPeer() => new RowListAutomationPeer(this)", source);
         // The element peer walks the visual tree; an ItemsControlAutomationPeer would put a data

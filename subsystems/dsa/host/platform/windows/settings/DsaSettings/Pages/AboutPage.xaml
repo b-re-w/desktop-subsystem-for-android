@@ -1,11 +1,12 @@
 <Page
     x:Class="Dsa.Settings.Pages.AboutPage"
     ScrollViewer.CanContentScroll="False"
-    l:SmoothScroll.IsEnabled="True"
+    s:SmoothScroll.IsEnabled="True"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:l="clr-namespace:Dsa.Settings">
+    xmlns:l="clr-namespace:Dsa.Settings"
+    xmlns:s="clr-namespace:Dsx.Settings">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -50,22 +51,22 @@
                     </ui:CardControl.Header>
                     <TextBlock Text="{Binding AndroidVersion, Mode=OneWay}" Style="{StaticResource CardValue}" />
                 </ui:CardControl>
-                <l:SettingCard Click="OnPlayBootAnimation"
+                <s:SettingCard Click="OnPlayBootAnimation"
                                AutomationProperties.Name="{l:Text AboutBootAnimationCard.Header}"
                                AutomationProperties.HelpText="{l:Text AboutBootAnimationCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text AboutBootAnimationCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text AboutBootAnimationCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
-                <l:SettingCard Click="OnOpenLicenses"
+                </s:SettingCard>
+                <s:SettingCard Click="OnOpenLicenses"
                                AutomationProperties.Name="{l:Text AboutLicenseCard.Header}"
                                AutomationProperties.HelpText="{l:Text AboutLicenseCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text AboutLicenseCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text AboutLicenseCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
+                </s:SettingCard>
                 <ui:CardControl>
                     <ui:CardControl.Header>
                         <TextBlock Text="{l:Text AboutSourceCard.Header}" Style="{StaticResource CardTitle}" />

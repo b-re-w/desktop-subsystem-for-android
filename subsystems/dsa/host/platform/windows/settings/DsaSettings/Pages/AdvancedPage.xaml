@@ -1,11 +1,12 @@
 <Page
     x:Class="Dsa.Settings.Pages.AdvancedPage"
     ScrollViewer.CanContentScroll="False"
-    l:SmoothScroll.IsEnabled="True"
+    s:SmoothScroll.IsEnabled="True"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:l="clr-namespace:Dsa.Settings">
+    xmlns:l="clr-namespace:Dsa.Settings"
+    xmlns:s="clr-namespace:Dsx.Settings">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -26,7 +27,7 @@
                             <TextBlock Text="{l:Text ClipboardCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="ClipboardSwitch" IsChecked="{Binding Clipboard, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="ClipboardSwitch" IsChecked="{Binding Clipboard, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnClipboardToggled"
                                      AutomationProperties.Name="{l:Text ClipboardCard.Header}" />
                 </ui:CardControl>
@@ -39,7 +40,7 @@
                             <TextBlock Text="{l:Text FileSharingCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="FileSharingSwitch" IsChecked="{Binding FileSharing, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="FileSharingSwitch" IsChecked="{Binding FileSharing, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnFileSharingToggled"
                                      AutomationProperties.Name="{l:Text FileSharingCard.Header}" />
                 </ui:CardControl>
@@ -49,36 +50,36 @@
                             <TextBlock Text="{l:Text SharedFoldersCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text SharedFoldersCard.Description}" Style="{StaticResource CardDescription}" />
                             <WrapPanel Margin="0,6,0,0">
-                                <l:SettingCheckBox x:Name="ShareDocumentsBox" Tag="Documents" Content="{l:Text Folder_Documents}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="ShareDocumentsBox" Tag="Documents" Content="{l:Text Folder_Documents}" Margin="0,0,16,4"
                                           IsChecked="{Binding ShareDocuments, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
-                                <l:SettingCheckBox x:Name="ShareDownloadsBox" Tag="Downloads" Content="{l:Text Folder_Downloads}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="ShareDownloadsBox" Tag="Downloads" Content="{l:Text Folder_Downloads}" Margin="0,0,16,4"
                                           IsChecked="{Binding ShareDownloads, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
-                                <l:SettingCheckBox x:Name="SharePicturesBox" Tag="Pictures" Content="{l:Text Folder_Pictures}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="SharePicturesBox" Tag="Pictures" Content="{l:Text Folder_Pictures}" Margin="0,0,16,4"
                                           IsChecked="{Binding SharePictures, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
-                                <l:SettingCheckBox x:Name="ShareMusicBox" Tag="Music" Content="{l:Text Folder_Music}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="ShareMusicBox" Tag="Music" Content="{l:Text Folder_Music}" Margin="0,0,16,4"
                                           IsChecked="{Binding ShareMusic, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
-                                <l:SettingCheckBox x:Name="ShareVideosBox" Tag="Videos" Content="{l:Text Folder_Videos}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="ShareVideosBox" Tag="Videos" Content="{l:Text Folder_Videos}" Margin="0,0,16,4"
                                           IsChecked="{Binding ShareVideos, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
-                                <l:SettingCheckBox x:Name="ShareDesktopBox" Tag="Desktop" Content="{l:Text Folder_Desktop}" Margin="0,0,16,4"
+                                <s:SettingCheckBox x:Name="ShareDesktopBox" Tag="Desktop" Content="{l:Text Folder_Desktop}" Margin="0,0,16,4"
                                           IsChecked="{Binding ShareDesktop, Mode=OneWay}" IsEnabled="{Binding CanChooseFolders, Mode=OneWay}"
                                           Click="OnFolderToggled" />
                             </WrapPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
                 </ui:CardControl>
-                <l:SettingCard Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenAndroidFiles"
+                <s:SettingCard Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenAndroidFiles"
                                AutomationProperties.Name="{l:Text AndroidFilesCard.Header}"
                                AutomationProperties.HelpText="{l:Text AndroidFilesCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text AndroidFilesCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text AndroidFilesCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
+                </s:SettingCard>
                 <!-- A card of its own, so the text wraps inside the page's width like the others. -->
                 <ui:CardControl x:Name="FilesDropCard" Icon="{ui:SymbolIcon ArrowUpload24}">
                     <ui:CardControl.Header>
@@ -96,7 +97,7 @@
                             <TextBlock Text="{l:Text FreezeCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="FreezeSwitch" IsChecked="{Binding Freeze, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="FreezeSwitch" IsChecked="{Binding Freeze, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnFreezeToggled"
                                      AutomationProperties.Name="{l:Text FreezeCard.Header}" />
                 </ui:CardControl>
@@ -108,7 +109,7 @@
                             <TextBlock Text="{l:Text LinksCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="LinksSwitch" IsChecked="{Binding LinksInAndroid, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="LinksSwitch" IsChecked="{Binding LinksInAndroid, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnLinksToggled"
                                      AutomationProperties.Name="{l:Text LinksCard.Header}" />
                 </ui:CardControl>
@@ -125,11 +126,11 @@
                         <StackPanel>
                             <TextBlock Text="{l:Text BackupSwitchCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text BackupSwitchCard.Description}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding BackupOffNote, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding BackupOffNote, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasBackupOffNote, Converter={StaticResource Visible}}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="BackupSwitch" IsChecked="{Binding BackupEnabled, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="BackupSwitch" IsChecked="{Binding BackupEnabled, Mode=OneWay}"
                                      IsEnabled="{Binding CanToggleBackup, Mode=OneWay}" Click="OnBackupToggled"
                                      AutomationProperties.Name="{l:Text BackupSwitchCard.Header}" />
                 </ui:CardControl>
@@ -139,13 +140,13 @@
                         <StackPanel>
                             <TextBlock Text="{l:Text BackupCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text BackupCard.Description}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding BackupFolder, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding BackupFolder, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasBackupFolder, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding BackupLast, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding BackupLast, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasBackup, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding BackupApps, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding BackupApps, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasBackup, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding BackupLastError, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding BackupLastError, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasBackupLastError, Converter={StaticResource Visible}}" />
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -181,7 +182,7 @@
                                                AutomationProperties.Name="{l:ItemName CopyButton.ToolTip, Item=RecoveryKeyCard.Header}" />
                                 </Grid>
                             </Border>
-                            <TextBlock l:Words.Text="{Binding RecoveryKeyAdvice, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding RecoveryKeyAdvice, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasRecoveryKey, Converter={StaticResource Visible}}" />
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -214,8 +215,8 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text KeyProtectionCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding KeyProtectionText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding KeyProtectionDetail, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding KeyProtectionText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding KeyProtectionDetail, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasKeyProtectionDetail, Converter={StaticResource Visible}}" />
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -245,12 +246,12 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text ArmCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding ArmStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding ArmAbis, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding ArmStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding ArmAbis, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                             <TextBlock Text="{l:Text ArmCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch x:Name="ArmTranslationSwitch" IsChecked="{Binding ArmTranslation, Mode=OneWay}"
+                    <s:SettingSwitch x:Name="ArmTranslationSwitch" IsChecked="{Binding ArmTranslation, Mode=OneWay}"
                                      IsEnabled="{Binding CanChange, Mode=OneWay}" Click="OnArmTranslationToggled"
                                      AutomationProperties.Name="{l:Text ArmCard.Header}" />
                 </ui:CardControl>
@@ -283,7 +284,7 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text ArmDefaultCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding ArmDefaultDescription, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding ArmDefaultDescription, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
                     <ui:Button Content="{l:Text ArmDefaultButton.Content}" Click="OnUseDefaultArmTranslator"
@@ -306,14 +307,14 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text GappsCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding GappsStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding GappsSource, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding GappsStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding GappsSource, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasGappsSource, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding GappsServicesSource, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding GappsServicesSource, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding HasGappsServicesSource, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding GappsServicesUpdateText, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding GappsServicesUpdateText, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding GappsServicesUpdateNeeded, Converter={StaticResource Visible}}" />
-                            <TextBlock l:Words.Text="{Binding GappsBlockedText, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding GappsBlockedText, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding GappsBlocked, Converter={StaticResource Visible}}" />
                             <TextBlock Text="{l:Text GappsCard.Description}" Style="{StaticResource CardDescription}" />
                             <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
@@ -361,7 +362,7 @@
                         <StackPanel>
                             <TextBlock Text="{l:Text GappsRegisterCard.Header}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text GappsRegisterCard.Description}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding GappsDeviceIdText, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                            <TextBlock s:Words.Text="{Binding GappsDeviceIdText, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                        Visibility="{Binding ShowsGappsDeviceIdHint, Converter={StaticResource Visible}}" />
                             <Border Style="{StaticResource CodeBlock}"
                                     Visibility="{Binding HasGappsDeviceId, Converter={StaticResource Visible}}">
@@ -393,14 +394,14 @@
                     <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
                     <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
                 </StackPanel>
-                <l:RowList ItemsSource="{Binding Foundations, Mode=OneWay}" AutomationProperties.Name="{l:Text Foundation_Header}">
-                    <l:RowList.ItemTemplate>
+                <s:RowList ItemsSource="{Binding Foundations, Mode=OneWay}" AutomationProperties.Name="{l:Text Foundation_Header}">
+                    <s:RowList.ItemTemplate>
                         <DataTemplate>
                             <ui:CardControl Icon="{ui:SymbolIcon PuzzlePiece24}">
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name, Mode=OneWay}" Style="{StaticResource CardTitle}" />
-                                        <TextBlock l:Words.Text="{Binding Status, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock s:Words.Text="{Binding Status, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <StackPanel Style="{StaticResource CardControls}">
@@ -422,8 +423,8 @@
                                 </StackPanel>
                             </ui:CardControl>
                         </DataTemplate>
-                    </l:RowList.ItemTemplate>
-                </l:RowList>
+                    </s:RowList.ItemTemplate>
+                </s:RowList>
 
                 <TextBlock Text="{l:Text AltStoresHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <TextBlock Text="{l:Text AltStoresCard.Description}" Style="{StaticResource CardDescription}" Margin="0,0,0,8" />
@@ -434,14 +435,14 @@
                     <ui:SymbolIcon Symbol="LockClosed24" FontSize="12" Margin="0,0,4,0" VerticalAlignment="Center" />
                     <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
                 </StackPanel>
-                <l:RowList ItemsSource="{Binding AltStores, Mode=OneWay}" AutomationProperties.Name="{l:Text AltStoresHeader.Text}">
-                    <l:RowList.ItemTemplate>
+                <s:RowList ItemsSource="{Binding AltStores, Mode=OneWay}" AutomationProperties.Name="{l:Text AltStoresHeader.Text}">
+                    <s:RowList.ItemTemplate>
                         <DataTemplate>
                             <ui:CardControl Icon="{ui:SymbolIcon ShoppingBag24}">
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name, Mode=OneWay}" Style="{StaticResource CardTitle}" />
-                                        <TextBlock l:Words.Text="{Binding Status, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock s:Words.Text="{Binding Status, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <StackPanel Style="{StaticResource CardControls}">
@@ -458,15 +459,15 @@
                                 </StackPanel>
                             </ui:CardControl>
                         </DataTemplate>
-                    </l:RowList.ItemTemplate>
-                </l:RowList>
+                    </s:RowList.ItemTemplate>
+                </s:RowList>
 
                 <TextBlock Text="{l:Text WidevineHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <ui:CardControl Icon="{ui:SymbolIcon VideoClip24}">
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text WidevineCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding WidevineStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding WidevineStatus, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                             <TextBlock Text="{l:Text WidevineCard.Description}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -489,7 +490,7 @@
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text WidevineQualityCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding WidevineQualityNotice, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding WidevineQualityNotice, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
                 </ui:CardControl>
@@ -529,7 +530,7 @@
                                    Visibility="{Binding RootElevationNeedsAdministrator, Converter={StaticResource Visible}}"
                                    Click="OnRootElevationAsAdministrator"
                                    AutomationProperties.Name="{l:ItemName ChangeAsAdmin.Content, Item=RootElevationCard.Header}" />
-                        <l:SettingSwitch x:Name="RootElevationSwitch" IsChecked="{Binding RootElevation, Mode=OneWay}"
+                        <s:SettingSwitch x:Name="RootElevationSwitch" IsChecked="{Binding RootElevation, Mode=OneWay}"
                                          IsEnabled="{Binding CanChangeRootElevation, Mode=OneWay}" Click="OnRootElevationToggled"
                                          AutomationProperties.Name="{l:Text RootElevationCard.Header}"
                                          AutomationProperties.HelpText="{l:Text AdminShield.ToolTip}" />
@@ -561,14 +562,14 @@
                               SelectionChanged="OnRootApprovalChosen"
                               AutomationProperties.Name="{l:Text RootApprovalCard.Header}" />
                 </ui:CardControl>
-                <l:SettingCard Icon="{ui:SymbolIcon DocumentBulletList24}" Click="OnOpenServiceLogs"
+                <s:SettingCard Icon="{ui:SymbolIcon DocumentBulletList24}" Click="OnOpenServiceLogs"
                                AutomationProperties.Name="{l:Text RootLogCard.Header}"
                                AutomationProperties.HelpText="{Binding RootElevationLog, Mode=OneWay}">
                     <StackPanel>
                         <TextBlock Text="{l:Text RootLogCard.Header}" Style="{StaticResource CardTitle}" />
-                        <TextBlock l:Words.Text="{Binding RootElevationLog, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        <TextBlock s:Words.Text="{Binding RootElevationLog, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
+                </s:SettingCard>
                 <TextBlock Text="{l:Text RootNote.Text}" Style="{StaticResource Note}" />
 
                 <!-- Management: which apps this computer lets Android install, and the signing
@@ -592,7 +593,7 @@
                                 <TextBlock Text="{l:Text Managed_ByOrganization}" Style="{StaticResource CardDescription}" />
                             </StackPanel>
                             <StackPanel Margin="0,8,0,0">
-                                <l:SettingRadioButton x:Name="InstallPolicyOpenButton" GroupName="InstallPolicy" Tag="open" Margin="0,0,0,6"
+                                <s:SettingRadioButton x:Name="InstallPolicyOpenButton" GroupName="InstallPolicy" Tag="open" Margin="0,0,0,6"
                                              IsChecked="{Binding InstallPolicyOpen, Mode=OneWay}"
                                              IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
                                              AutomationProperties.Name="{l:Text InstallPolicy_Open}"
@@ -601,8 +602,8 @@
                                         <TextBlock Text="{l:Text InstallPolicy_Open}" Style="{StaticResource CardTitle}" />
                                         <TextBlock Text="{l:Text InstallPolicy_OpenDescription}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
-                                </l:SettingRadioButton>
-                                <l:SettingRadioButton x:Name="InstallPolicyNoSideloadButton" GroupName="InstallPolicy" Tag="no-sideload" Margin="0,0,0,6"
+                                </s:SettingRadioButton>
+                                <s:SettingRadioButton x:Name="InstallPolicyNoSideloadButton" GroupName="InstallPolicy" Tag="no-sideload" Margin="0,0,0,6"
                                              IsChecked="{Binding InstallPolicyNoSideload, Mode=OneWay}"
                                              IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
                                              AutomationProperties.Name="{l:Text InstallPolicy_NoSideload}"
@@ -611,8 +612,8 @@
                                         <TextBlock Text="{l:Text InstallPolicy_NoSideload}" Style="{StaticResource CardTitle}" />
                                         <TextBlock Text="{l:Text InstallPolicy_NoSideloadDescription}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
-                                </l:SettingRadioButton>
-                                <l:SettingRadioButton x:Name="InstallPolicyAllowlistButton" GroupName="InstallPolicy" Tag="allowlist"
+                                </s:SettingRadioButton>
+                                <s:SettingRadioButton x:Name="InstallPolicyAllowlistButton" GroupName="InstallPolicy" Tag="allowlist"
                                              IsChecked="{Binding InstallPolicyAllowlist, Mode=OneWay}"
                                              IsEnabled="{Binding CanChangeInstallPolicy, Mode=OneWay}" Click="OnInstallPolicyChosen"
                                              AutomationProperties.Name="{l:Text InstallPolicy_Allowlist}"
@@ -621,7 +622,7 @@
                                         <TextBlock Text="{l:Text InstallPolicy_Allowlist}" Style="{StaticResource CardTitle}" />
                                         <TextBlock Text="{l:Text InstallPolicy_AllowlistDescription}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
-                                </l:SettingRadioButton>
+                                </s:SettingRadioButton>
                             </StackPanel>
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -646,8 +647,8 @@
                         <TextBlock Text="{l:Text AllowlistNone.Text}" Style="{StaticResource CardDescription}" />
                     </ui:CardControl.Header>
                 </ui:CardControl>
-                <l:RowList ItemsSource="{Binding AllowlistRows, Mode=OneWay}">
-                    <l:RowList.ItemTemplate>
+                <s:RowList ItemsSource="{Binding AllowlistRows, Mode=OneWay}">
+                    <s:RowList.ItemTemplate>
                         <DataTemplate>
                             <ui:CardControl Icon="{ui:SymbolIcon Certificate24}"
                                             AutomationProperties.Name="{Binding Label}"
@@ -655,7 +656,7 @@
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                        <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock s:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <ui:Button Content="{l:Text AllowlistRemoveButton.Content}" Click="OnRemoveAllowlistEntry"
@@ -663,8 +664,8 @@
                                            AutomationProperties.Name="{l:ItemName AllowlistRemoveButton.Content}" />
                             </ui:CardControl>
                         </DataTemplate>
-                    </l:RowList.ItemTemplate>
-                </l:RowList>
+                    </s:RowList.ItemTemplate>
+                </s:RowList>
                 <ui:CardControl Icon="{ui:SymbolIcon Add24}">
                     <ui:CardControl.Header>
                         <StackPanel>
@@ -676,7 +677,7 @@
                             <ui:TextBox x:Name="AllowlistPackageEntry" Margin="0,6,0,0" PlaceholderText="{l:Text AllowlistPackageEntry.Placeholder}"
                                         IsEnabled="{Binding CanEditAllowlist, Mode=OneWay}"
                                         AutomationProperties.Name="{l:Text AllowlistPackageEntry.Name}" />
-                            <TextBlock l:Words.Text="{Binding AllowlistInputProblem, Mode=OneWay}" Style="{StaticResource CardDescription}" Margin="0,4,0,0"
+                            <TextBlock s:Words.Text="{Binding AllowlistInputProblem, Mode=OneWay}" Style="{StaticResource CardDescription}" Margin="0,4,0,0"
                                        Visibility="{Binding HasAllowlistInputProblem, Converter={StaticResource Visible}}" />
                         </StackPanel>
                     </ui:CardControl.Header>
@@ -701,7 +702,7 @@
                                    Visibility="{Binding TracesNeedAdministrator, Converter={StaticResource Visible}}"
                                    Click="OnInputTraceAsAdministrator"
                                    AutomationProperties.Name="{l:ItemName ChangeAsAdmin.Content, Item=InputTraceCard.Header}" />
-                        <l:SettingSwitch x:Name="InputTraceSwitch" IsChecked="{Binding InputTrace, Mode=OneWay}"
+                        <s:SettingSwitch x:Name="InputTraceSwitch" IsChecked="{Binding InputTrace, Mode=OneWay}"
                                          IsEnabled="{Binding CanChangeTraces, Mode=OneWay}" Click="OnInputTraceToggled"
                                          AutomationProperties.Name="{l:Text InputTraceCard.Header}"
                                          AutomationProperties.HelpText="{l:Text AdminShield.ToolTip}" />
@@ -723,7 +724,7 @@
                                    Visibility="{Binding TracesNeedAdministrator, Converter={StaticResource Visible}}"
                                    Click="OnResizeTraceAsAdministrator"
                                    AutomationProperties.Name="{l:ItemName ChangeAsAdmin.Content, Item=ResizeTraceCard.Header}" />
-                        <l:SettingSwitch x:Name="ResizeTraceSwitch" IsChecked="{Binding ResizeTrace, Mode=OneWay}"
+                        <s:SettingSwitch x:Name="ResizeTraceSwitch" IsChecked="{Binding ResizeTrace, Mode=OneWay}"
                                          IsEnabled="{Binding CanChangeTraces, Mode=OneWay}" Click="OnResizeTraceToggled"
                                          AutomationProperties.Name="{l:Text ResizeTraceCard.Header}"
                                          AutomationProperties.HelpText="{l:Text AdminShield.ToolTip}" />
@@ -732,22 +733,22 @@
                 <TextBlock Text="{l:Text DiagnosticsNote.Text}" Style="{StaticResource Note}" />
 
                 <TextBlock Text="{l:Text LogsHeader.Text}" Style="{StaticResource SectionHeader}" />
-                <l:SettingCard Icon="{ui:SymbolIcon Folder24}" Click="OnOpenUserLogs"
+                <s:SettingCard Icon="{ui:SymbolIcon Folder24}" Click="OnOpenUserLogs"
                                AutomationProperties.Name="{l:Text UserLogsCard.Header}"
                                AutomationProperties.HelpText="{l:Text UserLogsCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text UserLogsCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text UserLogsCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
-                <l:SettingCard Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenServiceLogs"
+                </s:SettingCard>
+                <s:SettingCard Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenServiceLogs"
                                AutomationProperties.Name="{l:Text ServiceLogsCard.Header}"
                                AutomationProperties.HelpText="{Binding LogDir, Mode=OneWay}">
                     <StackPanel>
                         <TextBlock Text="{l:Text ServiceLogsCard.Header}" Style="{StaticResource CardTitle}" />
-                        <TextBlock l:Words.Text="{Binding LogDir, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        <TextBlock s:Words.Text="{Binding LogDir, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </l:SettingCard>
+                </s:SettingCard>
 
                 <TextBlock Text="{l:Text CommandLineHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <ui:CardControl Icon="{ui:SymbolIcon WindowConsole20}">

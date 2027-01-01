@@ -153,14 +153,14 @@ jobs:
           fi
           part 'apps/(setup|settings/common)/|subsystems/dsa/host/platform/windows/settings/' settings
           part 'dsx/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
-          part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
+          part 'dsx/protocol/|dsx/hal/graphics/include/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
           part 'dsx/protocol/|subsystems/dsa/guest/power/' power
           part 'dsx/protocol/|subsystems/dsa/guest/gnss/' gnss
           part 'dsx/protocol/|subsystems/dsa/guest/radio/' radio
           part 'dsx/protocol/|subsystems/dsa/guest/bluetooth/' bluetooth
           part 'subsystems/dsa/guest/(channel_link|bluetooth|gnss|radio|power|hwcomposer)/' channel_link
-          part 'dsx/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
-          part 'dsx/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
+          part 'dsx/protocol/|dsx/hal/graphics/include/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
+          part 'dsx/protocol/|dsx/hal/graphics/include/|subsystems/dsa/guest/(camera|device_ports)/' camera
 
   # The repository rules, and the icons, from the master SVGs in subsystems/dsa/host/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed

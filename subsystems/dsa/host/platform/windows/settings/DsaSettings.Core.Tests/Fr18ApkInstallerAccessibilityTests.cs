@@ -184,7 +184,7 @@ public class Fr18ApkInstallerAccessibilityTests
         // With a UI Automation notification that interrupts what is being read, where the
         // framework has notifications (4.8.1); on 4.8 the words are only on screen.
         Assert.Contains("UiaNotification.Send(peer, \"ActionCompleted\", \"ImportantMostRecent\"", code);
-        var notification = File.ReadAllText(Find(System.IO.Path.Combine("..", "DsaSettings", "UiaNotification.cs")));
+        var notification = File.ReadAllText(SettingsSources.Shared("UiaNotification.cs"));
         Assert.Contains("\"RaiseNotificationEvent\"", notification);
         // An app that installed but did not open says why, too.
         var open = code[code.IndexOf("private async void OnOpen", StringComparison.Ordinal)..];

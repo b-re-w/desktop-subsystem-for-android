@@ -237,6 +237,22 @@
                         <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Height="3" CornerRadius="1.5"
                                 Background="{DynamicResource Accent}" />
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <!-- Work whose end is not known: the whole bar, coming and going. -->
+                        <Trigger Property="IsIndeterminate" Value="True">
+                            <Trigger.EnterActions>
+                                <BeginStoryboard x:Name="Working">
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PART_Indicator" Storyboard.TargetProperty="Opacity"
+                                                         From="1" To="0.3" Duration="0:0:1" AutoReverse="True" RepeatBehavior="Forever" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <StopStoryboard BeginStoryboardName="Working" />
+                            </Trigger.ExitActions>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

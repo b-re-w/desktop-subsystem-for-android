@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:l="clr-namespace:Dsa.Settings"
+    xmlns:s="clr-namespace:Dsx.Settings"
     Title="{Binding Title, Mode=OneWay}"
     Width="800"
     Height="600"
@@ -15,7 +16,7 @@
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
     WindowStartupLocation="CenterOwner"
-    l:SmoothScroll.IsEnabled="True">
+    s:SmoothScroll.IsEnabled="True">
     <!-- The first setup: the steps on the left, the open one beside them, and the buttons below. -->
     <Grid>
         <Grid.RowDefinitions>
@@ -32,8 +33,8 @@
                      Style="{StaticResource WindowTitleBar}" />
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="8,0,0,0">
-            <l:RowList ItemsSource="{Binding Entries, Mode=OneWay}" AutomationProperties.Name="{l:Text FirstSetup_Steps}">
-                <l:RowList.ItemTemplate>
+            <s:RowList ItemsSource="{Binding Entries, Mode=OneWay}" AutomationProperties.Name="{l:Text FirstSetup_Steps}">
+                <s:RowList.ItemTemplate>
                     <DataTemplate>
                         <ui:Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinWidth="0" Height="36" Margin="0,2"
                                    Padding="12,0" BorderThickness="0" Click="OnStep" IsEnabled="{Binding CanOpen}" Content="{Binding Title}"
@@ -52,42 +53,42 @@
                             </ui:Button.Style>
                         </ui:Button>
                     </DataTemplate>
-                </l:RowList.ItemTemplate>
-            </l:RowList>
+                </s:RowList.ItemTemplate>
+            </s:RowList>
         </ScrollViewer>
 
         <ScrollViewer x:Name="Scroller" Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="24,0,24,16">
-                <TextBlock l:Words.Text="{Binding Current.Title, Mode=OneWay}" Style="{StaticResource PageTitle}" Margin="0,0,0,8" />
+                <TextBlock s:Words.Text="{Binding Current.Title, Mode=OneWay}" Style="{StaticResource PageTitle}" Margin="0,0,0,8" />
                 <StackPanel Visibility="{Binding IsChoosing, Mode=OneWay, Converter={StaticResource Visible}}">
-                    <TextBlock l:Words.Text="{Binding Current.Text, Mode=OneWay}" Style="{StaticResource CardTitle}" MaxWidth="560"
+                    <TextBlock s:Words.Text="{Binding Current.Text, Mode=OneWay}" Style="{StaticResource CardTitle}" MaxWidth="560"
                                HorizontalAlignment="Left" Margin="0,0,0,16" />
                     <ItemsControl x:Name="Choices" Focusable="False" />
-                    <l:RowList ItemsSource="{Binding Summary, Mode=OneWay}">
-                        <l:RowList.ItemTemplate>
+                    <s:RowList ItemsSource="{Binding Summary, Mode=OneWay}">
+                        <s:RowList.ItemTemplate>
                             <DataTemplate>
                                 <ui:CardControl>
                                     <ui:CardControl.Header>
-                                        <TextBlock l:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock s:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
                                     </ui:CardControl.Header>
-                                    <TextBlock l:Words.Text="{Binding Value, Mode=OneTime}" Style="{StaticResource CardValue}" />
+                                    <TextBlock s:Words.Text="{Binding Value, Mode=OneTime}" Style="{StaticResource CardValue}" />
                                 </ui:CardControl>
                             </DataTemplate>
-                        </l:RowList.ItemTemplate>
-                    </l:RowList>
+                        </s:RowList.ItemTemplate>
+                    </s:RowList>
                     <ui:ProgressRing IsIndeterminate="True" Width="24" Height="24" HorizontalAlignment="Left" Margin="0,16,0,0"
                                      Visibility="{Binding IsAsking, Mode=OneWay, Converter={StaticResource Visible}}"
                                      AutomationProperties.Name="{l:Text FirstSetup_Downloads}" />
                     <StackPanel Visibility="{Binding HasDownloads, Mode=OneWay, Converter={StaticResource Visible}}">
                         <TextBlock Text="{l:Text FirstSetup_Downloads}" Style="{StaticResource SectionHeader}" />
-                        <l:RowList ItemsSource="{Binding Downloads, Mode=OneWay}" AutomationProperties.Name="{l:Text FirstSetup_Downloads}">
-                            <l:RowList.ItemTemplate>
+                        <s:RowList ItemsSource="{Binding Downloads, Mode=OneWay}" AutomationProperties.Name="{l:Text FirstSetup_Downloads}">
+                            <s:RowList.ItemTemplate>
                                 <DataTemplate>
                                     <ui:CardControl>
                                         <ui:CardControl.Header>
                                             <StackPanel>
-                                                <TextBlock l:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
-                                                <TextBlock l:Words.Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource CardDescription}" />
+                                                <TextBlock s:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
+                                                <TextBlock s:Words.Text="{Binding Detail, Mode=OneTime}" Style="{StaticResource CardDescription}" />
                                             </StackPanel>
                                         </ui:CardControl.Header>
                                         <ui:HyperlinkButton Content="{l:Text FirstSetup_Terms}" Click="OnTerms" Tag="{Binding TermsUrl}"
@@ -95,21 +96,21 @@
                                                             AutomationProperties.Name="{l:ItemName FirstSetup_Terms, Path=Title}" />
                                     </ui:CardControl>
                                 </DataTemplate>
-                            </l:RowList.ItemTemplate>
-                        </l:RowList>
+                            </s:RowList.ItemTemplate>
+                        </s:RowList>
                         <TextBlock Text="{l:Text FirstSetup_Terms_Notice}" Style="{StaticResource CardDescription}" Margin="0,8,0,0"
                                    Visibility="{Binding HasTerms, Mode=OneWay, Converter={StaticResource Visible}}" />
                     </StackPanel>
                 </StackPanel>
                 <!-- What was chosen, as it is done. -->
-                <l:RowList ItemsSource="{Binding Tasks, Mode=OneWay}">
-                    <l:RowList.ItemTemplate>
+                <s:RowList ItemsSource="{Binding Tasks, Mode=OneWay}">
+                    <s:RowList.ItemTemplate>
                         <DataTemplate>
                             <ui:CardControl>
                                 <ui:CardControl.Header>
                                     <StackPanel>
-                                        <TextBlock l:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
-                                        <TextBlock l:Words.Text="{Binding StateText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock s:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
+                                        <TextBlock s:Words.Text="{Binding StateText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <Grid HorizontalAlignment="Right">
@@ -125,8 +126,8 @@
                                 </Grid>
                             </ui:CardControl>
                         </DataTemplate>
-                    </l:RowList.ItemTemplate>
-                </l:RowList>
+                    </s:RowList.ItemTemplate>
+                </s:RowList>
                 <StackPanel Margin="0,8,0,0">
                     <ui:InfoBar Title="{l:Text FirstSetup_Title}" Message="{Binding Result, Mode=OneWay}"
                                 Severity="Informational" IsClosable="False" IsOpen="{Binding HasResult, Mode=OneWay}" />

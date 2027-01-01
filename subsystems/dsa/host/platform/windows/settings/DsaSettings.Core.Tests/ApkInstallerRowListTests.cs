@@ -13,7 +13,7 @@ public class ApkInstallerRowListTests
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static readonly XName RowList = XName.Get("RowList", "clr-namespace:Dsa.Settings");
+    private static readonly XName RowList = XName.Get("RowList", "clr-namespace:Dsx.Settings");
 
     private static string InstallerApp()
     {
@@ -68,8 +68,8 @@ public class ApkInstallerRowListTests
         // puts data items in front of the rows while the settings app's stay readable.
         var project = XDocument.Load(Path.Combine(InstallerApp(), "DsaApkInstaller.csproj"));
         Assert.Contains(project.Descendants("Compile"),
-            e => (string?)e.Attribute("Include") == @"..\DsaSettings\RowList.cs");
+            e => (string?)e.Attribute("Include") == "$(SharedWindow)RowList.cs");
         Assert.False(File.Exists(Path.Combine(InstallerApp(), "RowList.cs")),
-            "the APK Installer keeps its own RowList.cs; build the settings app's instead");
+            "the APK Installer keeps its own RowList.cs; build the shared one instead");
     }
 }

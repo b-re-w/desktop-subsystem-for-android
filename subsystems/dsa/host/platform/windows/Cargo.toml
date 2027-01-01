@@ -34,6 +34,8 @@ dsa-host-core.workspace = true
 # The host's helpers: GUIDs, pipes, paths and the like.
 dsa-host-windows-base.workspace = true
 dsa-protocol.workspace = true
+# Which Vulkan of the computer the renderer runs on.
+dsx-renderer.workspace = true
 # The renderer's entry points; only dsa-gfx.exe and the renderer's tests link the renderer.
 dsx-gfx-sys.workspace = true
 serde = { version = "1", features = ["derive"] }

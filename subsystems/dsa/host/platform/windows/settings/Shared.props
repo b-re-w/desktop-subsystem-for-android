@@ -1,0 +1,27 @@
+<Project>
+  <!--
+    What DSA's settings app and APK Installer take from the settings apps of every subsystem
+    (apps\settings\common\window.mingw) and from setup. DsaSettings.Core has the plain part compiled in, and
+    each project here uses it by these short names. DSA's own library has a few types of the same names as
+    others of the shared one, so the whole namespace is not imported.
+  -->
+  <PropertyGroup>
+    <SharedWindow>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\..\..\apps\settings\common\window.mingw'))\</SharedWindow>
+    <ILRepackTargetsFile>$(SharedWindow)MergeIntoExe.targets</ILRepackTargetsFile>
+    <!-- The installer has the licences of what is merged in its own notices. -->
+    <MergeWritesNotice>false</MergeWritesNotice>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Dsx.Settings.Core.TitleBarLook" Alias="TitleBarLook" />
+    <Using Include="Dsx.Settings.Core.TitleBarSystem" Alias="TitleBarSystem" />
+    <Using Include="Dsx.Settings.Core.UiFonts" Alias="UiFonts" />
+    <Using Include="Dsx.Settings.Core.UiFontSet" Alias="UiFontSet" />
+    <Using Include="Dsx.Settings.Core.WheelScroll" Alias="WheelScroll" />
+    <Using Include="Dsx.Settings.Core.WindowFit" Alias="WindowFit" />
+    <Using Include="Dsx.Settings.Core.PixelRect" Alias="PixelRect" />
+    <Using Include="Dsx.Settings.Core.WindowChange" Alias="WindowChange" />
+    <Using Include="Dsx.Settings.Core.MemoryTrim" Alias="MemoryTrim" />
+    <Using Include="Dsx.Settings.Core.PollCompaction" Alias="PollCompaction" />
+    <Using Include="Dsx.Settings.Core.TrimQueue" Alias="TrimQueue" />
+  </ItemGroup>
+</Project>

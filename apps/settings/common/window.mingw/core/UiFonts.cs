@@ -1,6 +1,6 @@
 namespace Dsx.Settings.Core;
 
-/// <summary>The four font lists the settings app draw text with: the
+/// <summary>The four font lists a settings app draws text with: the
 /// text and display faces, and their strong (Semibold) forms.</summary>
 public sealed record UiFontSet(string Text, string Display, string StrongText, string StrongDisplay);
 

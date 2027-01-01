@@ -107,7 +107,7 @@ public class Fr17TextWrapTests
             Assert.DoesNotContain("KoreanWords", get);
         }
         // What a TextBlock draws keeps the words, and its name is the plain text.
-        var words = File.ReadAllText(Path.Combine(folder, "Words.cs"));
+        var words = File.ReadAllText(SettingsSources.Shared("Words.cs"));
         Assert.Contains("block.Text = KoreanWords.Keep(plain);", words);
         Assert.Contains("AutomationProperties.SetName(block, plain);", words);
         var markup = File.ReadAllText(Path.Combine(folder, "Text.cs"));
@@ -129,7 +129,7 @@ public class Fr17TextWrapTests
                 .Select(t => $"{Path.GetFileName(f)}: {t.Attribute("Text")!.Value}"))
             .ToList();
         Assert.True(offenders.Count == 0,
-            "these descriptions bind Text directly, so Korean breaks inside a word; bind l:Words.Text instead: "
+            "these descriptions bind Text directly, so Korean breaks inside a word; bind s:Words.Text instead: "
             + string.Join("; ", offenders));
     }
 }

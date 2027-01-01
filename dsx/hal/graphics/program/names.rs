@@ -28,3 +28,15 @@ pub fn names() -> &'static Names {
     static PLAIN: Names = Names { program: "dsx-gfx" };
     NAMES.get().copied().unwrap_or(&PLAIN)
 }
+
+static GPU_LIST: OnceLock<&'static str> = OnceLock::new();
+
+/// Names the subsystem's command that lists the GPUs, for what the user is told to do. The first call wins.
+pub fn use_gpu_list(command: &'static str) {
+    let _ = GPU_LIST.set(command);
+}
+
+/// That command, where the subsystem has one.
+pub fn gpu_list() -> Option<&'static str> {
+    GPU_LIST.get().copied()
+}

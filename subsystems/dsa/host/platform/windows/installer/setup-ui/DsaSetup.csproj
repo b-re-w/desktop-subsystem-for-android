@@ -17,7 +17,8 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <DebugType>embedded</DebugType>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest>..\..\..\..\..\..\..\apps\setup\package.mingw\setup-ui\app.manifest</ApplicationManifest>
+    <AppConfig>..\..\..\..\..\..\..\apps\setup\package.mingw\setup-ui\App.config</AppConfig>
     <ApplicationIcon>assets\logo.ico</ApplicationIcon>
     <Product>Desktop Subsystem for Android&#x2122;</Product>
     <Company>ThisIsThePy</Company>

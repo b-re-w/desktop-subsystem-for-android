@@ -57,8 +57,11 @@ namespace Dsx.Setup
         /// <summary>Whether the computer had the subsystem before this run: an older release's
         /// bundle or package, or this package.</summary>
         private bool replaces;
-        private SettingsOpening settingsOpening;
         private bool autoClose;
+
+        /// <summary>What goes on after the installation, for the window's thread alone.</summary>
+        private FollowUp followUp;
+
         private bool restartRequired;
         private bool restartAccepted;
         private int result = ErrorSuccess;
@@ -90,6 +93,9 @@ namespace Dsx.Setup
 
         /// <summary>The platform of the package this bundle carries: x64 or arm64.</summary>
         internal string PackageArchitecture { get; private set; }
+
+        /// <summary>When the settings app opens after this run.</summary>
+        internal SettingsOpening SettingsOpening { get; private set; }
 
         internal string LayoutDirectory => this.layoutDirectory;
 
@@ -200,7 +206,7 @@ namespace Dsx.Setup
             }
 
             // The last screen is closed: setup has ended for the user.
-            if (this.settingsOpening == SettingsOpening.Now)
+            if (this.SettingsOpening == SettingsOpening.Now)
             {
                 this.OpenSettings();
             }
@@ -364,6 +370,11 @@ namespace Dsx.Setup
         /// anything is applied, and while the engine applies it asks first.</summary>
         internal void RequestCancel()
         {
+            if (this.CancelFollowUp())
+            {
+                return;
+            }
+
             switch (this.run.Cancel())
             {
                 case CancelStep.Ended:
@@ -410,6 +421,12 @@ namespace Dsx.Setup
         /// and the window closes once the engine has stopped.</summary>
         internal bool CanClose()
         {
+            if (this.CancelFollowUp())
+            {
+                this.autoClose = true;
+                return false;
+            }
+
             switch (this.run.Cancel())
             {
                 case CancelStep.Ended:
@@ -788,6 +805,16 @@ namespace Dsx.Setup
                 }
             }
 
+            else if (args.MessageType == InstallMessage.User && (args.UIHint & 0xF) == 3 && this.command.Display == Display.Full
+                     && this.Subsystem.PackageQuestion is string question)
+            {
+                var answer = MessageBoxResult.Cancel;
+                this.dispatcher.Invoke(() => answer = MessageBox.Show(this.window, question, Text.Caption,
+                    MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.No));
+                args.Result = (Result)answer;
+                this.Log("asked what the package asks: " + answer);
+            }
+
             if (this.run.Hold())
             {
                 args.Result = Result.Cancel;
@@ -871,13 +898,15 @@ namespace Dsx.Setup
 
             if (status >= 0)
             {
-                this.settingsOpening = SettingsAfterSetup.Decide(
-                    this.command.Display == Display.Full,
-                    this.PlannedAction == LaunchAction.Install,
-                    this.replaces,
-                    this.restartRequired,
-                    SettingsOpener.IsPerson());
-                if (this.settingsOpening == SettingsOpening.AfterRestart)
+                this.SettingsOpening = this.Subsystem.SettingsProgram == null
+                    ? SettingsOpening.Never
+                    : SettingsAfterSetup.Decide(
+                        this.command.Display == Display.Full,
+                        this.PlannedAction == LaunchAction.Install,
+                        this.replaces,
+                        this.restartRequired,
+                        SettingsOpener.IsPerson());
+                if (this.SettingsOpening == SettingsOpening.AfterRestart)
                 {
                     this.OpenSettingsAtSignIn();
                 }
@@ -888,6 +917,12 @@ namespace Dsx.Setup
             if (tooLate && this.command.Display == Display.Full && !this.restartAccepted)
             {
                 this.window.ShowCancelTooLate(this.PlannedAction, promptRestart);
+                return;
+            }
+
+            if (this.ShowsPassiveFailure(status) && !this.autoClose)
+            {
+                this.window.ShowFailure(this.PlannedAction, this.lastError, false, promptRestart);
                 return;
             }
 
@@ -902,6 +937,11 @@ namespace Dsx.Setup
                 if (this.PlannedAction == LaunchAction.Install)
                 {
                     this.Subsystem.Installed();
+                    if (this.Subsystem.FollowUp() is FollowUp next)
+                    {
+                        this.Begin(next, promptRestart);
+                        return;
+                    }
                 }
 
                 this.window.ShowSuccess(this.PlannedAction, promptRestart);
@@ -912,6 +952,42 @@ namespace Dsx.Setup
                 this.window.ShowFailure(this.PlannedAction, cancelled ? null : this.lastError, cancelled, promptRestart);
             }
         }
+
+        private void Begin(FollowUp next, bool promptRestart)
+        {
+            this.window.ShowFollowUp(next);
+            this.followUp = next;
+            next.Start(result => this.OnWindowThread(() =>
+            {
+                this.followUp = null;
+                if (this.autoClose)
+                {
+                    this.window.Close();
+                }
+                else
+                {
+                    this.window.ShowFollowUpResult(result, promptRestart);
+                }
+            }));
+        }
+
+        /// <summary>Stops what goes on after the installation. Whether there was something to stop.</summary>
+        private bool CancelFollowUp()
+        {
+            if (this.followUp == null)
+            {
+                return false;
+            }
+
+            this.Log("stopping what goes on after the installation");
+            this.window.ShowCancelling();
+            this.followUp.Cancel();
+            return true;
+        }
+
+        private bool ShowsPassiveFailure(int status) =>
+            status < 0 && status != HresultUserExit && status != HresultCancelled
+            && this.command.Display == Display.Passive && this.Subsystem.SaysWhyPassiveFailed;
 
         protected override void OnShutdown(ShutdownEventArgs args)
         {
@@ -939,7 +1015,7 @@ namespace Dsx.Setup
                 // The window was closed while the engine planned; it closes now that it stopped.
                 this.window.Close();
             }
-            else if (status < 0 && this.command.Display == Display.Full)
+            else if (status < 0 && (this.command.Display == Display.Full || this.ShowsPassiveFailure(status)))
             {
                 bool cancelled = status == HresultUserExit || status == HresultCancelled;
                 this.window.ShowFailure(this.PlannedAction, cancelled ? null : this.lastError, cancelled, false);

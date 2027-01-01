@@ -12,11 +12,15 @@ public static class Look
 
     public static ITextSource Text => _text ?? throw new InvalidOperationException("the app gave no texts at its start");
 
+    /// <summary>Gives the shared parts their words alone, for an app whose look is its own. An app calls this
+    /// or <see cref="Speak"/>.</summary>
+    public static void Use(ITextSource text) => _text = text;
+
     /// <summary>Has every window speak <paramref name="language"/> with the words of
     /// <paramref name="text"/>. An app calls this once, before its first window.</summary>
     public static void Speak(Application app, ITextSource text, UiLanguage language)
     {
-        _text = text;
+        Use(text);
         // Japanese and Chinese are drawn in their own UI fonts, not in Malgun Gothic's Korean
         // forms of the same characters.
         if (UiFonts.For(language) is { } fonts)

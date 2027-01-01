@@ -1,5 +1,6 @@
 namespace Dsx.Setup
 {
+    using System;
     using System.Windows;
     using System.Windows.Controls;
     using WixToolset.BootstrapperApplicationApi;
@@ -53,11 +54,74 @@ namespace Dsx.Setup
         /// subsystem has none.</summary>
         internal abstract string SettingsProgram { get; }
 
+        /// <summary>A line under the first screen's text with a link in it, such as the notice of a library
+        /// that is installed with it, or null.</summary>
+        internal virtual LinkedText Notice => null;
+
+        /// <summary>What the screen of an installed subsystem says besides repairing and uninstalling,
+        /// or null.</summary>
+        internal virtual string MaintenanceNote => null;
+
+        /// <summary>How much taller the window is than usual, for texts that need it.</summary>
+        internal virtual double ExtraHeight => 0;
+
+        /// <summary>The one question that the package asks by itself, with Yes, No and Cancel, or null when it
+        /// asks none.</summary>
+        internal virtual string PackageQuestion => null;
+
+        /// <summary>Whether a run that shows its progress alone stays to say why it failed, where nothing
+        /// else is left that could. What the user stopped needs no words.</summary>
+        internal virtual bool SaysWhyPassiveFailed => false;
+
+        /// <summary>What setup does for the user once the subsystem is installed, while the window waits, or
+        /// null. Asked after <see cref="Installed"/>.</summary>
+        internal virtual FollowUp FollowUp() => null;
+
         /// <summary>The installation is done and the last screen comes next (never for a quiet or
         /// passive one).</summary>
         internal virtual void Installed()
         {
         }
+    }
+
+    /// <summary>A text that ends in a link.</summary>
+    internal sealed class LinkedText
+    {
+        internal string Before { get; set; }
+
+        internal string Link { get; set; }
+
+        internal string Url { get; set; }
+    }
+
+    /// <summary>Work after the installation that has no measure of how far it is. The user can stop it, which
+    /// leaves the subsystem installed.</summary>
+    internal abstract class FollowUp
+    {
+        internal abstract string Title { get; }
+
+        internal abstract string Detail { get; }
+
+        /// <summary>Begins. <paramref name="done"/> is called once, on any thread, also after
+        /// <see cref="Cancel"/>.</summary>
+        internal abstract void Start(Action<FollowUpResult> done);
+
+        internal abstract void Cancel();
+    }
+
+    /// <summary>How it went, for the last screen.</summary>
+    internal sealed class FollowUpResult
+    {
+        internal bool Succeeded { get; set; }
+
+        internal string Title { get; set; }
+
+        internal string Text { get; set; }
+
+        /// <summary>A button that closes setup and does <see cref="Open"/>, or null for Done.</summary>
+        internal string OpenButton { get; set; }
+
+        internal Action Open { get; set; }
     }
 
     /// <summary>What a computer lacks: a title, and a sentence around a link to where to get it.</summary>

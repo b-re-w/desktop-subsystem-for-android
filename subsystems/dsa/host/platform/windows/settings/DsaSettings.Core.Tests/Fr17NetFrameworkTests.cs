@@ -210,9 +210,14 @@ public class Fr17NetFrameworkTests
         Assert.Equal(new[] { "ARM64", "x64" }, targets.Select(t => t.Value).OrderBy(v => v, StringComparer.Ordinal));
         Assert.Contains(targets, t => (string?)t.Attribute("Condition") == "'$(Platform)' == 'ARM64'" && t.Value == "ARM64");
         // The libraries are merged into the executable when it is built.
-        Assert.Equal(@"$(MSBuildThisFileDirectory)..\MergeIntoExe.targets", Property("ILRepackTargetsFile"));
+        Assert.Contains(project.Descendants("Import"), i => (string?)i.Attribute("Project") == @"..\Shared.props");
+        Assert.Null(Property("ILRepackTargetsFile"));
+        var shared = XDocument.Load(Find("Shared.props"));
+        Assert.Equal("$(SharedWindow)MergeIntoExe.targets", (string?)shared.Descendants("ILRepackTargetsFile").Single());
+        // The installer ships the licences, and no file beside the executable.
+        Assert.Equal("false", (string?)shared.Descendants("MergeWritesNotice").Single());
         Assert.Contains(project.Descendants("PackageReference"), r => (string?)r.Attribute("Include") == "ILRepack.Lib.MSBuild.Task");
-        Assert.Contains(project.Descendants("ProjectReference"), r => (string?)r.Attribute("Include") == @"..\WpfUi\Wpf.Ui.csproj");
+        Assert.Contains(project.Descendants("ProjectReference"), r => (string?)r.Attribute("Include") == @"$(SharedWindow)WpfUi\Wpf.Ui.csproj");
         Assert.DoesNotContain(project.Descendants("PackageReference"), r => (string?)r.Attribute("Include") == "WPF-UI");
 
         var config = XDocument.Load(Find(folder, "App.config"));
@@ -223,7 +228,7 @@ public class Fr17NetFrameworkTests
     [Fact]
     public void Fr17_the_merge_takes_every_library_and_leaves_none_beside_the_executable()
     {
-        var targets = XDocument.Load(Find("MergeIntoExe.targets"));
+        var targets = XDocument.Load(SettingsSources.Shared("MergeIntoExe.targets"));
         var merge = targets.Descendants("Target").Single(t => (string?)t.Attribute("Name") == "MergeIntoExe");
         Assert.Equal("CopyFilesToOutputDirectory", (string?)merge.Attribute("AfterTargets"));
         var repack = merge.Element("ILRepack")!;
@@ -231,16 +236,18 @@ public class Fr17NetFrameworkTests
         Assert.Equal("@(_MergeInput)", (string?)repack.Attribute("InputAssemblies"));
         Assert.Contains("@(_MergeLibrary->'$(OutDir)%(Filename)%(Extension)')",
             (string?)merge.Element("Delete")!.Attribute("Files"));
+        Assert.All(merge.Elements("Exec").Concat(merge.Elements("Error")), step =>
+            Assert.Contains("'$(MergeWritesNotice)' != 'false'", (string?)step.Attribute("Condition")));
     }
 
     [Fact]
     public void Fr17_wpf_ui_is_built_from_its_pinned_source_with_the_merged_theme_lookup()
     {
-        var script = File.ReadAllText(Find("WpfUi", "fetch-wpf-ui.ps1"));
+        var script = File.ReadAllText(SettingsSources.Shared("WpfUi", "fetch-wpf-ui.ps1"));
         Assert.Contains("$version = '3.0.5'", script);
         Assert.Matches(@"\$sha256 = '[0-9a-f]{64}'", script);
         Assert.Contains("internal const string LibraryNamespace = \"wpf.ui\";", script);
-        var project = XDocument.Load(Find("WpfUi", "Wpf.Ui.csproj"));
+        var project = XDocument.Load(SettingsSources.Shared("WpfUi", "Wpf.Ui.csproj"));
         Assert.Equal("Wpf.Ui", (string?)project.Descendants("AssemblyName").Single());
         Assert.Equal("net48", (string?)project.Descendants("TargetFramework").Single());
     }

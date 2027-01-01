@@ -1,11 +1,12 @@
 <Page
     x:Class="Dsa.Settings.Pages.DeviceIdentityPage"
     ScrollViewer.CanContentScroll="False"
-    l:SmoothScroll.IsEnabled="True"
+    s:SmoothScroll.IsEnabled="True"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:l="clr-namespace:Dsa.Settings">
+    xmlns:l="clr-namespace:Dsa.Settings"
+    xmlns:s="clr-namespace:Dsx.Settings">
     <Page.Resources>
         <!-- One value: its name and what it is for, the box, and what is wrong with what is
              typed. An empty box shows what Android reports without a change. -->
@@ -14,9 +15,9 @@
                 <ui:CardControl.Header>
                     <StackPanel>
                         <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                        <TextBlock l:Words.Text="{Binding Description}" Style="{StaticResource CardDescription}" />
-                        <TextBlock l:Words.Text="{Binding OriginText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                        <TextBlock l:Words.Text="{Binding Problem, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                        <TextBlock s:Words.Text="{Binding Description}" Style="{StaticResource CardDescription}" />
+                        <TextBlock s:Words.Text="{Binding OriginText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        <TextBlock s:Words.Text="{Binding Problem, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                    Visibility="{Binding HasProblem, Converter={StaticResource Visible}}" />
                     </StackPanel>
@@ -61,8 +62,8 @@
                                        Click="OnCopySpecs" />
                         </Grid>
                     </ui:CardExpander.Header>
-                    <l:RowList x:Name="SpecsRows" ItemsSource="{Binding AboutRows, Mode=OneWay}" Grid.IsSharedSizeScope="True">
-                        <l:RowList.ItemTemplate>
+                    <s:RowList x:Name="SpecsRows" ItemsSource="{Binding AboutRows, Mode=OneWay}" Grid.IsSharedSizeScope="True">
+                        <s:RowList.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
@@ -75,8 +76,8 @@
                                              TextWrapping="Wrap" AutomationProperties.Name="{Binding Label}" />
                                 </Grid>
                             </DataTemplate>
-                        </l:RowList.ItemTemplate>
-                    </l:RowList>
+                        </s:RowList.ItemTemplate>
+                    </s:RowList>
                 </ui:CardExpander>
                 <TextBlock Text="{l:Text IdentityComputerNote.Text}" Style="{StaticResource Note}" />
 
@@ -105,17 +106,17 @@
                 </StackPanel>
 
                 <TextBlock Text="{l:Text IdentityNamesHeader.Text}" Style="{StaticResource SectionHeader}" />
-                <l:RowList ItemsSource="{Binding Names, Mode=OneWay}" ItemTemplate="{StaticResource FieldCard}" />
+                <s:RowList ItemsSource="{Binding Names, Mode=OneWay}" ItemTemplate="{StaticResource FieldCard}" />
                 <!-- Whether Android declares the device a PC: a switch, saved with the values above. -->
                 <ui:CardControl Icon="{ui:SymbolIcon Desktop24}">
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text Identity_pc}" Style="{StaticResource CardTitle}" />
                             <TextBlock Text="{l:Text Identity_pc_Description}" Style="{StaticResource CardDescription}" />
-                            <TextBlock l:Words.Text="{Binding PcSource, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            <TextBlock s:Words.Text="{Binding PcSource, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <l:SettingSwitch IsChecked="{Binding Pc, Mode=TwoWay}" IsEnabled="{Binding CanReset, Mode=OneWay}"
+                    <s:SettingSwitch IsChecked="{Binding Pc, Mode=TwoWay}" IsEnabled="{Binding CanReset, Mode=OneWay}"
                                      AutomationProperties.Name="{l:Text Identity_pc}" />
                 </ui:CardControl>
 
@@ -130,7 +131,7 @@
                         </StackPanel>
                     </ui:CardControl.Header>
                 </ui:CardControl>
-                <l:RowList ItemsSource="{Binding FingerprintParts, Mode=OneWay}" ItemTemplate="{StaticResource FieldCard}" />
+                <s:RowList ItemsSource="{Binding FingerprintParts, Mode=OneWay}" ItemTemplate="{StaticResource FieldCard}" />
                 <ContentControl Content="{Binding WholeFingerprint, Mode=OneWay}" ContentTemplate="{StaticResource FieldCard}" />
             </StackPanel>
         </ScrollViewer>

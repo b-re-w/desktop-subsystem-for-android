@@ -25,6 +25,7 @@ namespace Dsx.Setup
         private readonly SetupApplication app;
         private readonly Subsystem subsystem;
         private readonly IOptionsPage options;
+        private Action open;
         private bool dark;
         private Screen screen;
 
@@ -33,6 +34,8 @@ namespace Dsx.Setup
             this.app = app;
             this.subsystem = app.Subsystem;
             this.InitializeComponent();
+            this.Height += this.subsystem.ExtraHeight;
+            this.ScreenRow.Height = new GridLength(this.ScreenRow.Height.Value + this.subsystem.ExtraHeight);
             // The window's language picks the font WPF falls back to for the characters Segoe UI
             // lacks: Yu Gothic for Japanese, Microsoft YaHei or JhengHei for Chinese, Malgun
             // Gothic for Korean, so each draws in its own forms.
@@ -132,6 +135,7 @@ namespace Dsx.Setup
                 : Text.ProgressInstall;
             // The bar is named for what it measures, so a screen reader says "Installing, 40".
             AutomationProperties.SetName(this.Progress, this.ProgressTitle.Text);
+            this.Progress.IsIndeterminate = false;
             this.Progress.Value = 0;
             this.ProgressPercent.Text = "0%";
             Show(this.ProgressDetail, Text.ProgressPreparing);
@@ -157,6 +161,29 @@ namespace Dsx.Setup
         {
             Show(this.ProgressDetail, Text.ProgressCancelling);
             this.CancelButton.IsEnabled = false;
+        }
+
+        /// <summary>The subsystem is installed, and setup does what comes after it.</summary>
+        internal void ShowFollowUp(FollowUp work)
+        {
+            this.ProgressTitle.Text = work.Title;
+            AutomationProperties.SetName(this.Progress, work.Title);
+            this.Progress.IsIndeterminate = true;
+            this.ProgressPercent.Text = string.Empty;
+            Show(this.ProgressDetail, work.Detail);
+            this.CancelButton.IsEnabled = true;
+            this.Show(Screen.Progress);
+        }
+
+        /// <summary>How that went; the subsystem itself is installed either way.</summary>
+        internal void ShowFollowUpResult(FollowUpResult result, bool restart)
+        {
+            this.open = result.Open;
+            this.OpenButton.Content = result.OpenButton;
+            bool opens = result.Succeeded && result.OpenButton != null;
+            this.SetResult(result.Succeeded ? Badge.Success : Badge.Info, result.Title, result.Text, restart);
+            this.Show(Screen.Result, done: !restart && !opens, close: restart || opens, restart: restart, open: opens && !restart);
+            this.Announce(ScreenReader.Announcement(result.Title, result.Text, restart ? Text.RestartText : null));
         }
 
         internal void ShowSuccess(LaunchAction action, bool restart)
@@ -303,7 +330,7 @@ namespace Dsx.Setup
             }
         }
 
-        private void Show(Screen screen, bool done = false, bool close = false, bool restart = false)
+        private void Show(Screen screen, bool done = false, bool close = false, bool restart = false, bool open = false)
         {
             this.Hero.Visibility = screen == Screen.Options || screen == Screen.Help ? Visibility.Collapsed : Visibility.Visible;
             this.InstallPanel.Visibility = Visible(screen == Screen.Install || screen == Screen.Detecting);
@@ -313,7 +340,7 @@ namespace Dsx.Setup
             this.ResultPanel.Visibility = Visible(screen == Screen.Result);
             this.HelpPanel.Visibility = Visible(screen == Screen.Help);
 
-            bool passive = this.app.Display != Display.Full;
+            bool passive = this.app.Display != Display.Full && screen != Screen.Result;
             this.CancelButton.Visibility = Visible(screen == Screen.Detecting || screen == Screen.Install || screen == Screen.Options || screen == Screen.Progress);
             // The subsystem's own page is a step before installation, so its way out goes back.
             this.CancelButton.Content = screen == Screen.Options ? Text.BackButton : Text.CancelButton;
@@ -321,6 +348,7 @@ namespace Dsx.Setup
             this.UninstallButton.Visibility = Visible(screen == Screen.Maintenance);
             this.RepairButton.Visibility = Visible(screen == Screen.Maintenance);
             this.OkButton.Visibility = Visible(screen == Screen.Options);
+            this.OpenButton.Visibility = Visible(open);
             this.RestartButton.Visibility = Visible(restart);
             this.InstallButton.Visibility = Visible(screen == Screen.Detecting || screen == Screen.Install);
             this.InstallButton.IsEnabled = screen == Screen.Install;
@@ -330,6 +358,7 @@ namespace Dsx.Setup
             // Enter presses the screen's main button; Escape its way out.
             this.InstallButton.IsDefault = screen == Screen.Install;
             this.OkButton.IsDefault = screen == Screen.Options;
+            this.OpenButton.IsDefault = open;
             this.RepairButton.IsDefault = screen == Screen.Maintenance;
             this.DoneButton.IsDefault = done;
             this.RestartButton.IsDefault = restart;
@@ -407,7 +436,23 @@ namespace Dsx.Setup
             this.LegalText.Inlines.Add(this.Link(Text.LegalLink, () => SetupApplication.Open(Text.LicenseUrl)));
             this.LegalText.Inlines.Add(new Run(Words(Text.LegalAfter)));
             AutomationProperties.SetName(this.LegalText, Text.LegalBefore + Text.LegalLink + Text.LegalAfter);
+            var notice = this.subsystem.Notice;
+            this.NoticeText.Visibility = Visible(notice != null);
+            if (notice != null)
+            {
+                this.NoticeText.Inlines.Add(new Run(Words(notice.Before)));
+                this.NoticeText.Inlines.Add(this.Link(notice.Link, () => SetupApplication.Open(notice.Url)));
+                AutomationProperties.SetName(this.NoticeText, notice.Before + notice.Link);
+            }
+
             Show(this.MaintenanceText, Text.ModifyText);
+            var note = this.subsystem.MaintenanceNote;
+            this.MaintenanceNote.Visibility = Visible(note != null);
+            if (note != null)
+            {
+                Show(this.MaintenanceNote, note);
+            }
+
             this.HelpText.Text = Text.HelpText;
             Show(this.ResultRestart, Text.RestartText);
             this.LocationHeader.Text = Text.LocationHeader;
@@ -653,6 +698,13 @@ namespace Dsx.Setup
         {
             this.Pressed(sender);
             this.app.AcceptRestart();
+            this.Close();
+        }
+
+        private void OnOpen(object sender, RoutedEventArgs e)
+        {
+            this.Pressed(sender);
+            this.open();
             this.Close();
         }
 

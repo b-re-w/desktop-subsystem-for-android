@@ -16,7 +16,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
-flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$here/../device_ports")
+flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src" -I"$here/../device_ports" -I"$here/../../../../dsx/hal/graphics/include")
 protobuf=()
 if [[ -n "${PROTOBUF_PREFIX:-}" ]]; then
     protobuf+=(-I"$PROTOBUF_PREFIX/include" -L"$PROTOBUF_PREFIX/lib" -Wl,-rpath,"$PROTOBUF_PREFIX/lib")

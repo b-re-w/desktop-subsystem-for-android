@@ -109,7 +109,7 @@ add_executable(dsa-codec2
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-codec2 PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports ${REPO_DIR}/dsx/hal/include)
+target_include_directories(dsa-codec2 PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports ${REPO_DIR}/dsx/hal/graphics/include ${REPO_DIR}/dsx/hal/include)
 # The shims go first, so they stand in for the platform libraries' headers.
 target_include_directories(dsa-codec2 SYSTEM BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 target_include_directories(dsa-codec2 SYSTEM PRIVATE

@@ -135,7 +135,7 @@ public class Nfr1SettingsAppMemoryTests
         Assert.Equal(new MemoryTrim(false, false), MemoryTrim.After(WindowChange.Restored));
         var window = File.ReadAllText(Find("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("WorkingSetTrim.Attach(this)", window);
-        var trim = File.ReadAllText(Find("DsaSettings", "WorkingSetTrim.cs"));
+        var trim = File.ReadAllText(SettingsSources.Shared("WorkingSetTrim.cs"));
         Assert.Contains("SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1))", trim);
     }
 
@@ -145,7 +145,7 @@ public class Nfr1SettingsAppMemoryTests
         Assert.Equal(new MemoryTrim(true, false), MemoryTrim.After(WindowChange.PageLeft));
         var window = File.ReadAllText(Find("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("Navigation.Navigated += (_, _) => WorkingSetTrim.PageLeft(this)", window);
-        var trim = File.ReadAllText(Find("DsaSettings", "WorkingSetTrim.cs"));
+        var trim = File.ReadAllText(SettingsSources.Shared("WorkingSetTrim.cs"));
         Assert.Contains("GCLargeObjectHeapCompactionMode.CompactOnce", trim);
     }
 

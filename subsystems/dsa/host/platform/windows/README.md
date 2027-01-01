@@ -1004,9 +1004,7 @@ only.
 | `settings/DsaSettings/` | The app: its window, pages and texts (`Strings.resx`, `Strings.ko.resx`) |
 | `settings/DsaSettings.Core/` | Reading `dsa`'s JSON, and the view models the pages show |
 | `settings/DsaSettings.Core.Tests/` | The view model tests, against a fake `dsa` |
-| `settings/WpfUi/` | WPF UI 3.0.5 built from its pinned source, fetched by `fetch-wpf-ui.ps1` |
-| `settings/Polyfills/` | `System.Index` and `System.Range` for .NET Framework, shared by every assembly of the apps |
-| `settings/MergeIntoExe.targets` | Merges each app's libraries into its executable when it is built |
+| `settings/Shared.props` | What both apps take from `apps/settings/common/window.mingw/`, which the settings apps of every subsystem share: the controls, the title bar, scrolling and the memory rules, WPF UI 3.0.5 built from its pinned source, and the merging of each app's libraries into its executable |
 
 The apps are built for the .NET Framework 4.8 that Windows includes. From
 `subsystems/dsa/host/platform/windows/settings`, with the .NET SDK (8 or later; the .NET Framework
@@ -1018,8 +1016,8 @@ dotnet build DsaSettings/DsaSettings.csproj -c Release -p:Platform=x64
 ```
 
 Use `-p:Platform=ARM64` for an ARM64 PC. The build fetches WPF UI's pinned source into
-`.scratch/settings-netfx/` the first time (`settings/WpfUi/fetch-wpf-ui.ps1`) and merges the
-app's libraries into its executable (`settings/MergeIntoExe.targets`), so the output folder
+`.scratch/settings-netfx/` the first time (`WpfUi/fetch-wpf-ui.ps1` of the shared folder) and merges the
+app's libraries into its executable (`MergeIntoExe.targets` there), so the output folder
 holds `DsaSettings.exe`, `DsaSettings.exe.config` and the language folders. The installer
 copies those into `C:\Program Files\DSA\settings\`, makes the native image with NGen, and
 adds the Start menu shortcut "DSA Settings".

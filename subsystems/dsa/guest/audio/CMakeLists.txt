@@ -90,7 +90,7 @@ add_executable(dsa-audio
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)
+target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports ${REPO_DIR}/dsx/hal/graphics/include)
 # Fetched and generated headers, whose warnings are not ours to fix.
 target_include_directories(dsa-audio SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include

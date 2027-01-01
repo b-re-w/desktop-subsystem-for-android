@@ -18,7 +18,7 @@ public class CardAlignmentTests
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
-    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
+    private static readonly XNamespace Local = "clr-namespace:Dsx.Settings";
 
     private const string CardControls = "{StaticResource CardControls}";
 
