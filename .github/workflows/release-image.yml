@@ -203,7 +203,11 @@ jobs:
   channel:
     name: Check the branch and decide the release channel
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Reads the Image test's runs.
+      actions: read
     outputs:
       channel: ${{ steps.channel.outputs.channel }}
       image_channel: ${{ steps.channel.outputs.image_channel }}
@@ -266,6 +270,14 @@ jobs:
           echo "DSA $VERSION is released from ${REF#refs/heads/} on the $channel channel"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "image_channel=$channel" >> "$GITHUB_OUTPUT"
+
+      # What is published was made, checked, booted and used on every supported release of Android. There
+      # is no input to go on without it.
+      - name: Check that the Image test passed on every supported Android
+        if: ${{ !inputs.dev_build }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release/check-image-tests.sh "$GITHUB_SHA"
 
       # A fork has none of the official secrets until its owner adds them; this names the
       # missing ones before an hour of building, instead of a build step failing on them.
