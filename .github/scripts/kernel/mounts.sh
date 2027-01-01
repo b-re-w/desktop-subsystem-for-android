@@ -29,6 +29,11 @@ if [ "$status" -ne 0 ] || ! grep -qaF "mounts: an ext4 that nobody can write has
   echo "an ext4 that nobody can write has a thread of its own, or could not be used" >&2
   exit 1
 fi
+if ! grep -qaF "mounts: an EROFS is mounted from a file, and from one of an overlayfs" "$shared.txt" ||
+   grep -qa "keeps a copy of what is read of the files in the erofs of /[a-z]*/payload.erofs" "$shared.txt"; then
+  echo "an EROFS could not be mounted from a file, or its pages are in memory twice" >&2
+  exit 1
+fi
 if ! grep -qaF "mounts: disks come and go while the kernel runs" "$shared.txt"; then
   echo "a disk could not be added to the running kernel, or not removed from it" >&2
   exit 1

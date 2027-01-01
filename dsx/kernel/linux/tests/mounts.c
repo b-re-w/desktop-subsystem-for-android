@@ -9,6 +9,9 @@
  * and made anew has none either, a file of it reads as it should, and the kernel refuses to have it
  * written.
  *
+ * An EROFS in a file is mounted from the file itself, and as well from a file of an overlayfs, as Android's
+ * APEXes are where a module puts files over a folder of them (arch/hosted/fs/loop.c).
+ *
  * Then disks come and go while the kernel runs (arch/hosted/fs/disk.c, hosted_disk_later): one with files
  * that are the host's own pages, and one that is written, removed and there again with what it held. One
  * that is mounted or open is not removed, and a program in a PID namespace changes none.
@@ -555,6 +558,32 @@ static void parts_of_pages(void)
 	say("mounts: parts of a page are read and written as they are\n");
 }
 
+/* The EROFS that the disk has in a file, a page into it, and one of its files. */
+static void mount_file(const char *path)
+{
+	char line[8];
+	long file;
+
+	must(call(MOUNT, (long)path, (long)"/inside", (long)"erofs", READ_ONLY, (long)"fsoffset=4096"), path);
+	file = must(open_file("/inside/numbers.txt", 0), "a file of an EROFS in a file");
+	must(call(READ, file, (long)line, sizeof(line), 0, 0) == sizeof(line) ? 0 : -1, "the file");
+	must(begins(line, "0000000\n") ? 0 : -1, "what the file holds");
+	call(CLOSE, file, 0, 0, 0, 0);
+	must(call(UMOUNT, (long)"/inside", 0, 0, 0, 0), "an EROFS in a file, to unmount");
+}
+
+static void mounts_from_files(void)
+{
+	must(call(MKDIRAT, AT_CWD, (long)"/inside", 0700, 0, 0), "a folder");
+	must(call(MKDIRAT, AT_CWD, (long)"/over", 0700, 0, 0), "a folder");
+	mount_file("/disk/payload.erofs");
+	must(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", READ_ONLY,
+		  (long)"lowerdir=/inside:/disk"), "an overlayfs");
+	mount_file("/over/payload.erofs");
+	must(call(UMOUNT, (long)"/over", 0, 0, 0, 0), "the overlayfs, to unmount");
+	say("mounts: an EROFS is mounted from a file, and from one of an overlayfs\n");
+}
+
 void begin(void);
 void begin(void)
 {
@@ -607,6 +636,7 @@ void begin(void)
 	must(call(UMOUNT, (long)"/written", 0, 0, 0, 0), "the ext4 of the data, to unmount");
 	expect(0, "once the one that was written is gone");
 	say("mounts: an ext4 that nobody can write has no thread of its own\n");
+	mounts_from_files();
 	disks_come_and_go();
 	parts_of_pages();
 	/* LINUX_REBOOT_CMD_POWER_OFF */
