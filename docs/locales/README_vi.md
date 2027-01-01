@@ -37,8 +37,12 @@ thành phần của DSA đều là mã nguồn mở, nên bất kỳ ai cũng c�
 **Trạng thái.** DSA chạy trên Windows 11, trên PC x64 và ARM64. Các máy chủ khác đang được
 phát triển (xem [Nền tảng được hỗ trợ](#nền-tảng-được-hỗ-trợ)).
 
-**DSA 1.0 đã ra mắt.** Bản phát hành ổn định đầu tiên đưa ứng dụng Android trở lại desktop Windows.
-[Xem video ra mắt](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 đã ra mắt.** Phiên bản này có kiến trúc mới không dùng máy ảo: ứng dụng chạy như các tiến trình thông
+thường của máy chủ trên nhân Linux thật và dùng bộ nhớ, tệp và thiết bị của máy chủ. Bài báo về kiến trúc sẽ
+được công bố trên arXiv.
+
+**DSA 1.0 kết thúc ở bản 1.2.** Sau đó chỉ có các bản phát hành sửa lỗi, cho đến khi DSA ngừng hỗ trợ các phiên
+bản Android hiện tại. [Xem video ra mắt 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Nền tảng được hỗ trợ
 
@@ -112,9 +116,9 @@ Các phần khác có cách xây dựng riêng, được mô tả bên cạnh ch
 
 - trình cài đặt: `subsystems/dsa/host/platform/windows/installer/README.md`
 - máy chủ Windows: `subsystems/dsa/host/platform/windows/README.md`
-- kernel khách: `dsa/kernel/`
+- kernel khách: `subsystems/dsa/kernel/`
 - ảnh Android và các thành phần khách: `subsystems/dsa/guest/`
-- đường đồ họa: `dsa/graphics/`
+- đường đồ họa: `subsystems/dsa/graphics/`
 
 Các dự án upstream (AOSP, gfxstream, kernel) không được đưa thẳng vào kho: các script tải về một
 bản sửa đổi được ghim và áp dụng các bản vá được giữ ở đây. Các công cụ Python chạy bằng `uv run`.
@@ -450,9 +454,9 @@ trên [Discord của DSA](https://discord.gg/MtpQnR4eQQ).
 | `subsystems/dsa/host/cli/` | Lệnh `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Máy chủ Windows, trình quản lý cửa sổ, trình cài đặt và DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Máy chủ Linux và macOS, và phần chúng dùng chung |
-| `dsa/graphics/` | Vulkan remoting, bắt đầu từ gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan remoting, bắt đầu từ gfxstream |
 | `subsystems/dsa/guest/` | Agent, hwcomposer, dịch vụ HAL và cấu hình ảnh |
-| `dsa/kernel/` | Cấu hình và bản dựng kernel khách |
+| `subsystems/dsa/kernel/` | Cấu hình và bản dựng kernel khách |
 | `scripts/tests/` | Các kiểm tra của kho mã |
 | `.github/` | Quy trình CI, script phát hành và tài nguyên của README |
 
@@ -470,6 +474,8 @@ không.
   Hãy cho biết bạn đã làm gì và chuyện gì xảy ra, kèm bản dựng Windows (`winver`) và phiên bản DSA
   và Android (`dsa status`). Gói chẩn đoán từ `dsa logs collect -o diag.zip` giúp tìm ra lỗi dễ
   hơn nhiều.
+- **Gắn thẻ người phụ trách.** Khi báo lỗi, hãy nhắc đến người phụ trách phần liên quan:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Muốn hỏi trước hoặc chỉ muốn trao đổi?** Hãy đến
   [Discord của DSA](https://discord.gg/MtpQnR4eQQ). Ở đó luôn hoan nghênh câu hỏi, những gì bạn
   đang thử chạy và phản hồi sớm.

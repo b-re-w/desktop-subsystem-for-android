@@ -37,7 +37,9 @@ kaynaklıdır, bu nedenle herkes onu sürdürebilir.
 **Durum.** DSA, Windows 11'de x64 ve ARM64 bilgisayarlarda çalışır. Diğer ana bilgisayarlar
 üzerinde çalışılıyor (bkz. [Desteklenen platformlar](#desteklenen-platformlar)).
 
-**DSA 1.0 çıktı.** İlk kararlı sürüm, Android uygulamalarını Windows masaüstüne geri getiriyor. [Tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 çıktı.** Sanal makine kullanmayan yeni bir mimarisi var: uygulamalar gerçek Linux çekirdeği üzerinde sıradan ana bilgisayar işlemleri olarak çalışır ve ana bilgisayarın belleğini, dosyalarını ve aygıtlarını kullanır. Mimariyi anlatan makale arXiv'de yayımlanacak.
+
+**DSA 1.0, 1.2 ile sona eriyor.** Sonrasında, DSA güncel Android sürümlerine desteği bitirene kadar yalnızca hata düzeltme sürümleri yayımlanır. [1.0 tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Desteklenen platformlar
 
@@ -113,9 +115,9 @@ Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
 
 - yükleyici: `subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows ana bilgisayarı: `subsystems/dsa/host/platform/windows/README.md`
-- konuk çekirdeği: `dsa/kernel/`
+- konuk çekirdeği: `subsystems/dsa/kernel/`
 - Android görüntüsü ve konuk bileşenleri: `subsystems/dsa/guest/`
-- grafik yolu: `dsa/graphics/`
+- grafik yolu: `subsystems/dsa/graphics/`
 
 Yukarı akış projeleri (AOSP, gfxstream, çekirdek) depoya dahil edilmez: betikler sabitlenmiş bir
 revizyonu getirir ve burada tutulan yamaları uygular. Python araçları `uv run` ile çalışır.
@@ -461,9 +463,9 @@ beklediğinizle birlikte bir
 | `subsystems/dsa/host/cli/` | `dsa` komutu |
 | `subsystems/dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux ve macOS ana bilgisayarları ve paylaştıkları |
-| `dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
+| `subsystems/dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
 | `subsystems/dsa/guest/` | Aracı, hwcomposer, HAL hizmetleri ve görüntü yapılandırması |
-| `dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |
+| `subsystems/dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |
 | `scripts/tests/` | Depo denetimleri |
 | `.github/` | CI iş akışları, sürüm betikleri ve README'nin varlıkları |
 
@@ -481,6 +483,8 @@ ya da olmasın her rapor yardımcı olur.
   Ne yaptığınızı ve ne olduğunu, Windows derlemeniz (`winver`) ve DSA ile Android sürümleriyle
   (`dsa status`) birlikte yazın. `dsa logs collect -o diag.zip` ile alınan bir tanılama paketi,
   bir hatanın izini sürmeyi çok kolaylaştırır.
+- **Sorumlu kişiyi etiketleyin.** Hata bildirirken ilgili bölümden sorumlu kişiden bahsedin:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Önce sormak veya sadece konuşmak mı istiyorsunuz?**
   [DSA Discord](https://discord.gg/MtpQnR4eQQ)'a gelin. Sorular, çalıştırmaya çalıştığınız şeyler
   ve erken geri bildirimler orada memnuniyetle karşılanır.

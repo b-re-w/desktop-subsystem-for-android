@@ -37,8 +37,12 @@ on.
 **Status.** DSA runs on Windows 11, on x64 and ARM64 PCs. Other hosts are in progress
 (see [Supported platforms](#supported-platforms)).
 
-**DSA 1.0 is here.** The first stable release brings Android apps back to the Windows
-desktop. [Watch the launch film](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 is here.** It has a new architecture with no virtual machine: apps run as ordinary host
+processes on the real Linux kernel and use the host's own memory, files and devices. The paper on the
+architecture will be published on arXiv.
+
+**DSA 1.0 ends with 1.2.** From there it gets bug-fix releases only, until DSA ends its support for
+the current Android versions. [Watch the 1.0 launch film](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Supported platforms
 
@@ -490,6 +494,8 @@ fix in hand.
   what happened, with your Windows build (`winver`) and the DSA and Android versions
   (`dsa status`). A diagnostic bundle from `dsa logs collect -o diag.zip` makes a bug much
   easier to track down.
+- **Tag who looks after it.** In a bug report, mention the person for the part it is about:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Want to ask first or just talk it through?** Come to the
   [DSA Discord](https://discord.gg/MtpQnR4eQQ). Questions, what you are trying to run, and early feedback are all
   welcome there.

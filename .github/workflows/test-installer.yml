@@ -23,7 +23,7 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - "dsa/**"
+  #     - "subsystems/dsa/**"
   #     - ".github/workflows/test-installer.yml"
   #     - ".github/scripts/installer/**"
   # On the release pull request into main, each update starts a run that waits for the

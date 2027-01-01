@@ -37,7 +37,9 @@ bersifat sumber terbuka, sehingga siapa pun dapat meneruskannya.
 **Status.** DSA berjalan di Windows 11, pada PC x64 dan ARM64. Host lain sedang dikerjakan
 (lihat [Platform yang didukung](#platform-yang-didukung)).
 
-**DSA 1.0 telah hadir.** Rilis stabil pertama membawa aplikasi Android kembali ke desktop Windows. [Tonton film peluncurannya](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 telah hadir.** Versi ini memakai arsitektur baru tanpa mesin virtual: aplikasi berjalan sebagai proses host biasa di atas kernel Linux asli dan memakai memori, berkas, dan perangkat host. Makalah tentang arsitekturnya akan diterbitkan di arXiv.
+
+**DSA 1.0 berakhir di 1.2.** Setelah itu hanya ada rilis perbaikan bug, sampai DSA mengakhiri dukungan untuk versi Android saat ini. [Tonton film peluncuran 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Platform yang didukung
 
@@ -112,9 +114,9 @@ Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
 
 - penginstal: `subsystems/dsa/host/platform/windows/installer/README.md`
 - host Windows: `subsystems/dsa/host/platform/windows/README.md`
-- kernel guest: `dsa/kernel/`
+- kernel guest: `subsystems/dsa/kernel/`
 - image Android dan komponen guest: `subsystems/dsa/guest/`
-- jalur grafis: `dsa/graphics/`
+- jalur grafis: `subsystems/dsa/graphics/`
 
 Proyek upstream (AOSP, gfxstream, kernel) tidak di-vendor: skrip mengambil revisi yang
 dipatok dan menerapkan patch yang disimpan di sini. Alat Python dijalankan dengan `uv run`.
@@ -465,9 +467,9 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 | `subsystems/dsa/host/cli/` | Perintah `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Host Linux dan macOS serta bagian yang mereka gunakan bersama |
-| `dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
 | `subsystems/dsa/guest/` | Agen, hwcomposer, layanan HAL, dan konfigurasi image |
-| `dsa/kernel/` | Konfigurasi dan build kernel guest |
+| `subsystems/dsa/kernel/` | Konfigurasi dan build kernel guest |
 | `scripts/tests/` | Pemeriksaan repositori |
 | `.github/` | Alur kerja CI, skrip rilis, dan aset README |
 
@@ -485,6 +487,8 @@ memiliki perbaikannya maupun tidak.
   Ceritakan apa yang Anda lakukan dan apa yang terjadi, beserta build Windows Anda (`winver`)
   serta versi DSA dan Android (`dsa status`). Paket diagnostik dari
   `dsa logs collect -o diag.zip` membuat bug jauh lebih mudah dilacak.
+- **Tandai penanggung jawabnya.** Saat melaporkan bug, sebut orang yang menangani bagian tersebut:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Ingin bertanya dulu atau sekadar berdiskusi?** Datanglah ke
   [Discord DSA](https://discord.gg/MtpQnR4eQQ). Pertanyaan, apa yang sedang Anda coba
   jalankan, dan masukan awal semuanya diterima di sana.

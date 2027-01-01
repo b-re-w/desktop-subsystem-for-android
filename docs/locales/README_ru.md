@@ -37,7 +37,9 @@ DSA запускает приложения Android на рабочем стол
 **Состояние.** DSA работает в Windows 11 на ПК с x64 и ARM64. Другие хосты в разработке
 (см. [Поддерживаемые платформы](#поддерживаемые-платформы)).
 
-**DSA 1.0 вышла.** Первый стабильный выпуск возвращает приложения Android на рабочий стол Windows. [Смотреть ролик о выпуске](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 вышла.** В ней новая архитектура без виртуальной машины: приложения работают как обычные процессы хоста на настоящем ядре Linux и используют память, файлы и устройства хоста. Статья об архитектуре будет опубликована на arXiv.
+
+**DSA 1.0 завершается версией 1.2.** После неё выходят только выпуски с исправлениями ошибок, пока DSA не прекратит поддержку текущих версий Android. [Смотреть ролик о выпуске 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Поддерживаемые платформы
 
@@ -111,9 +113,9 @@ cargo build -p dsa-host-windows --release
 
 - программа установки: `subsystems/dsa/host/platform/windows/installer/README.md`
 - хост Windows: `subsystems/dsa/host/platform/windows/README.md`
-- ядро гостя: `dsa/kernel/`
+- ядро гостя: `subsystems/dsa/kernel/`
 - образ Android и компоненты гостя: `subsystems/dsa/guest/`
-- графический тракт: `dsa/graphics/`
+- графический тракт: `subsystems/dsa/graphics/`
 
 Сторонние проекты (AOSP, gfxstream, ядро) не включаются в репозиторий: скрипты загружают
 закреплённую ревизию и применяют хранящиеся здесь исправления. Инструменты Python запускаются
@@ -469,9 +471,9 @@ Orca. Linux пока не выпущен. Хост macOS пока не эксп�
 | `subsystems/dsa/host/cli/` | Команда `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Хост Windows, оконный менеджер, программа установки и DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Хосты Linux и macOS и их общий код |
-| `dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
+| `subsystems/dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
 | `subsystems/dsa/guest/` | Агент, hwcomposer, службы HAL и конфигурация образа |
-| `dsa/kernel/` | Конфигурация и сборка ядра гостя |
+| `subsystems/dsa/kernel/` | Конфигурация и сборка ядра гостя |
 | `scripts/tests/` | Проверки репозитория |
 | `.github/` | Рабочие процессы CI, скрипты выпуска и ресурсы README |
 
@@ -489,6 +491,8 @@ DSA молод и ещё стабилизируется, поэтому помо
   Опишите, что вы делали и что произошло, укажите сборку Windows (`winver`) и версии DSA и
   Android (`dsa status`). Диагностический архив, созданный командой
   `dsa logs collect -o diag.zip`, сильно упрощает поиск ошибки.
+- **Отметьте ответственного.** В сообщении об ошибке упомяните того, кто отвечает за эту часть:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Хотите сначала спросить или просто обсудить?** Приходите в
   [Discord DSA](https://discord.gg/MtpQnR4eQQ). Там рады вопросам, рассказам о том, что вы
   пытаетесь запустить, и ранним отзывам.

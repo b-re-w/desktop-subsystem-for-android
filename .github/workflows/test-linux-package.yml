@@ -18,7 +18,7 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - "dsa/**"
+  #     - "subsystems/dsa/**"
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
   #     - ".github/scripts/graphics/build-linux-renderer.sh"

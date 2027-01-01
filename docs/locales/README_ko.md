@@ -35,8 +35,12 @@ DSA는 Android 앱을 데스크톱에서 실행하고, Android 태스크마다 �
 **상태.** DSA는 Windows 11의 x64 PC와 ARM64 PC에서 동작합니다. 다른 호스트는 진행 중입니다
 ([지원 플랫폼](#지원-플랫폼) 참고).
 
-**DSA 1.0이 나왔습니다.** 첫 정식 릴리스로, Android 앱이 다시 Windows 데스크톱에서
-열립니다. [출시 영상 보기](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0이 나왔습니다.** 가상 머신이 없는 새로운 아키텍처를 적용했습니다. 앱이 진짜 Linux 커널 위에서
+평범한 호스트 프로세스로 돌고, 호스트의 메모리와 파일, 장치를 그대로 씁니다. 아키텍처를 발표하는 논문은
+arXiv에 공개할 예정입니다.
+
+**DSA 1.0은 1.2가 마지막입니다.** 그 뒤로는 현재 Android 버전에 대한 DSA 지원이 끝날 때까지 버그를
+고치는 릴리스만 냅니다. [1.0 출시 영상 보기](https://www.youtube.com/watch?v=4VgRY6QKiwM)
 
 ## 지원 플랫폼
 
@@ -110,7 +114,7 @@ cargo build -p dsa-host-windows --release
 
 - 설치 프로그램: `subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows 호스트: `subsystems/dsa/host/platform/windows/README.md`
-- 게스트 커널: `dsa/kernel/`
+- 게스트 커널: `subsystems/dsa/kernel/`
 - Android 이미지와 게스트 구성 요소: `subsystems/dsa/guest/`
 - 그래픽 경로: `subsystems/dsa/graphics/`(게스트 드라이버)와 `dsx/hal/graphics/`(호스트 렌더러와 둘이 함께 쓰는 헤더)
 
@@ -451,7 +455,7 @@ Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고
 | `dsx/hal/graphics/` | gfxstream에서 시작한 Vulkan 원격의 호스트 쪽 |
 | `subsystems/dsa/graphics/` | 게스트 Vulkan 드라이버의 빌드와 그 검사 |
 | `subsystems/dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
-| `dsa/kernel/` | 게스트 커널 구성과 빌드 |
+| `subsystems/dsa/kernel/` | 게스트 커널 구성과 빌드 |
 | `scripts/tests/` | 저장소 검사 |
 | `.github/` | CI 워크플로, 릴리스 스크립트, README 자료 |
 
@@ -469,6 +473,8 @@ DSA는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
   했고 어떻게 되었는지와 함께 Windows 빌드(`winver`), DSA와 Android 버전(`dsa status`)을
   적어 주세요. `dsa logs collect -o diag.zip`으로 만든 진단 묶음이 있으면 원인을 훨씬 빨리
   찾을 수 있습니다.
+- **담당자를 태그해 주세요.** 버그를 올릴 때 해당하는 부분의 담당자를 태그해 주세요.
+  [@b-re-w](https://github.com/b-re-w)(DSX Core, DSA), [@sung0911](https://github.com/sung0911)(DSA), [@nrono](https://github.com/nrono)(DSW), [@jookite](https://github.com/jookite)(DSG)입니다.
 - **먼저 물어보거나 이야기 나누고 싶나요?** [DSA Discord](https://discord.gg/MtpQnR4eQQ)에 남겨 주세요. 궁금한
   점, 돌려 보려는 앱, 써 본 소감 모두 반갑습니다.
 - **변경을 보내 주시나요?** 작업은 `develop` 브랜치에서 하고, 릴리스는 `preview`에서

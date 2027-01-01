@@ -9,7 +9,7 @@
 #                                    nothing done twice
 #   check <worktree> [--arch A] --all        compile every file of arch/hosted
 #   check <worktree> [--options F] ...       with the options in the file F, for a worktree of another
-#                                            repository that has the core and not dsa/kernel/hosted.config
+#                                            repository that has the core and not subsystems/dsa/kernel/hosted.config
 #   check <worktree> [--arch A] <file>...    compile these files (paths under dsx/kernel/linux/)
 #
 # The kernel is built for the host's own processor, x86_64 or arm64, or for a browser, wasm, and
@@ -68,7 +68,7 @@ revision_of() { grep -v '^#' "$1/dsx/kernel/linux/revision" | tr -d '[:space:]';
 sync_tree() {
     local from="$1/dsx/kernel/linux" to="$2" file rel
     mkdir -p "$to"
-    tr -d '\r' <"${given_options:-$1/dsa/kernel/hosted.config}" >"$options"
+    tr -d '\r' <"${given_options:-$1/subsystems/dsa/kernel/hosted.config}" >"$options"
     cat "$from/tests/init.config" "$from/tests/checks.config" "$from/tests/own-tests.config" | tr -d '\r' >"$test_options"
     while IFS= read -r -d '' file; do
         rel="${file#"$from"/}"

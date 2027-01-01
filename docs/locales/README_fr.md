@@ -38,8 +38,12 @@ poursuivre.
 **État.** DSA fonctionne sous Windows 11, sur les PC x64 et ARM64. D'autres hôtes sont en
 cours (voir [Plateformes prises en charge](#plateformes-prises-en-charge)).
 
-**DSA 1.0 est là.** La première version stable ramène les applications Android sur le bureau
-Windows. [Regarder le film de lancement](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 est là.** Il repose sur une nouvelle architecture sans machine virtuelle : les applications s'exécutent
+comme des processus ordinaires de l'hôte sur le vrai noyau Linux et utilisent la mémoire, les fichiers et les
+périphériques de l'hôte. L'article sur l'architecture sera publié sur arXiv.
+
+**DSA 1.0 s'arrête à la version 1.2.** Ensuite, seules des corrections de bogues sont publiées, jusqu'à ce que
+DSA cesse de prendre en charge les versions actuelles d'Android. [Regarder le film de lancement de la 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Plateformes prises en charge
 
@@ -117,9 +121,9 @@ Les autres parties ont leur propre build, décrit à côté d'elles :
 
 - le programme d'installation : `subsystems/dsa/host/platform/windows/installer/README.md`
 - l'hôte Windows : `subsystems/dsa/host/platform/windows/README.md`
-- le noyau invité : `dsa/kernel/`
+- le noyau invité : `subsystems/dsa/kernel/`
 - l'image Android et les composants invités : `subsystems/dsa/guest/`
-- le chemin graphique : `dsa/graphics/`
+- le chemin graphique : `subsystems/dsa/graphics/`
 
 Les projets amont (AOSP, gfxstream, le noyau) ne sont pas intégrés au dépôt : des scripts
 récupèrent une révision figée et appliquent les correctifs conservés ici. Les outils Python
@@ -506,9 +510,9 @@ aussi ouvert aux questions.
 | `subsystems/dsa/host/cli/` | La commande `dsa` |
 | `subsystems/dsa/host/platform/windows/` | L'hôte Windows, le gestionnaire de fenêtres, le programme d'installation et DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Les hôtes Linux et macOS et ce qu'ils partagent |
-| `dsa/graphics/` | Le déport de Vulkan, à partir de gfxstream |
+| `subsystems/dsa/graphics/` | Le déport de Vulkan, à partir de gfxstream |
 | `subsystems/dsa/guest/` | L'agent, le hwcomposer, les services HAL et la configuration de l'image |
-| `dsa/kernel/` | La configuration et le build du noyau invité |
+| `subsystems/dsa/kernel/` | La configuration et le build du noyau invité |
 | `scripts/tests/` | Les vérifications du dépôt |
 | `.github/` | Les workflows de CI, les scripts de publication et les ressources du README |
 
@@ -526,6 +530,8 @@ ayez un correctif en main ou non.
   Dites ce que vous avez fait et ce qui s'est passé, avec votre build de Windows (`winver`) et
   les versions de DSA et d'Android (`dsa status`). Un paquet de diagnostic obtenu avec
   `dsa logs collect -o diag.zip` rend un bogue beaucoup plus facile à localiser.
+- **Mentionnez la personne responsable.** Dans un rapport de bogue, mentionnez la personne chargée de la partie
+  concernée : [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Vous voulez d'abord poser une question ou simplement en discuter ?** Rejoignez le
   [Discord de DSA](https://discord.gg/MtpQnR4eQQ). Les questions, ce que vous essayez de faire
   fonctionner et les premiers retours y sont tous les bienvenus.

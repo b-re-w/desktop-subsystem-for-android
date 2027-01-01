@@ -38,8 +38,12 @@ modo que cualquiera puede continuarlo.
 **Estado.** DSA funciona en Windows 11, en equipos x64 y ARM64. Otros hosts están en
 desarrollo (consulte [Plataformas compatibles](#plataformas-compatibles)).
 
-**Ya está aquí DSA 1.0.** La primera versión estable devuelve las aplicaciones de Android al
-escritorio de Windows. [Vea el vídeo de lanzamiento](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**Ya está aquí DSA 2.0.** Tiene una arquitectura nueva sin máquina virtual: las aplicaciones se ejecutan como
+procesos normales del host sobre el kernel Linux real y usan la memoria, los archivos y los dispositivos del
+host. El artículo sobre la arquitectura se publicará en arXiv.
+
+**DSA 1.0 termina con la 1.2.** A partir de ahí solo recibe versiones de corrección de errores, hasta que DSA
+deje de admitir las versiones actuales de Android. [Vea el vídeo de lanzamiento de la 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Plataformas compatibles
 
@@ -116,9 +120,9 @@ Las demás partes tienen su propia compilación, descrita junto a ellas:
 
 - el instalador: `subsystems/dsa/host/platform/windows/installer/README.md`
 - el host de Windows: `subsystems/dsa/host/platform/windows/README.md`
-- el kernel del invitado: `dsa/kernel/`
+- el kernel del invitado: `subsystems/dsa/kernel/`
 - la imagen de Android y los componentes del invitado: `subsystems/dsa/guest/`
-- la ruta de gráficos: `dsa/graphics/`
+- la ruta de gráficos: `subsystems/dsa/graphics/`
 
 Los proyectos upstream (AOSP, gfxstream, el kernel) no se incluyen en el repositorio: unos
 scripts descargan una revisión fijada y aplican los parches que se mantienen aquí. Las
@@ -502,9 +506,9 @@ Un paquete de diagnóstico de `dsa logs collect -o diag.zip` ayuda. El
 | `subsystems/dsa/host/cli/` | El comando `dsa` |
 | `subsystems/dsa/host/platform/windows/` | El host de Windows, el gestor de ventanas, el instalador y DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Los hosts de Linux y macOS, y lo que comparten |
-| `dsa/graphics/` | Vulkan remoto, a partir de gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan remoto, a partir de gfxstream |
 | `subsystems/dsa/guest/` | El agente, el hwcomposer, los servicios HAL y la configuración de la imagen |
-| `dsa/kernel/` | La configuración y la compilación del kernel del invitado |
+| `subsystems/dsa/kernel/` | La configuración y la compilación del kernel del invitado |
 | `scripts/tests/` | Comprobaciones del repositorio |
 | `.github/` | Flujos de trabajo de CI, scripts de publicación y los recursos del README |
 
@@ -522,6 +526,8 @@ corrección preparada.
   Indique lo que hizo y lo que ocurrió, con su compilación de Windows (`winver`) y las
   versiones de DSA y de Android (`dsa status`). Un paquete de diagnóstico de
   `dsa logs collect -o diag.zip` hace que un error sea mucho más fácil de localizar.
+- **Mencione a la persona responsable.** Al informar de un error, mencione a quien se ocupa de esa parte:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **¿Prefiere preguntar antes o simplemente comentarlo?** Venga al
   [Discord de DSA](https://discord.gg/MtpQnR4eQQ). Allí son bienvenidas las preguntas, lo que
   intenta ejecutar y las primeras impresiones.

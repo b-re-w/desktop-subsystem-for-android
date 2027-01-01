@@ -23,7 +23,7 @@
 # that holds only system.vhdx.) Without -ImageDir the package carries no Android image; the service then downloads the
 # newest supported image from -ListUrl after installation. -Kernel names the kernel the package
 # installs: the kernel built with Android's options for the package's processor (dsx/kernel/linux,
-# with dsa/kernel/hosted.config), a vmlinux that dsa-kernel.exe runs as a program of this computer.
+# with subsystems/dsa/kernel/hosted.config), a vmlinux that dsa-kernel.exe runs as a program of this computer.
 # -PlaceholderKernel puts an empty kernel in the package, for testing the installer before a
 # kernel is built.
 #

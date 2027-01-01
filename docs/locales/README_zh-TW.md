@@ -36,8 +36,9 @@ DSA 的每個部分都是開放原始碼，因此任何人都能延續它。
 
 **狀態。** DSA 可在 Windows 11 的 x64 與 ARM64 電腦上執行。其他主機仍在開發中（請參閱[支援平台](#支援平台)）。
 
-**DSA 1.0 來了。** 第一個穩定版本讓 Android 應用程式重新回到 Windows 桌面。
-[觀看發表影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
+**DSA 2.0 來了。** 它採用不使用虛擬機器的新架構：應用程式在真正的 Linux 核心上以一般的主機處理程序執行，直接使用主機的記憶體、檔案和裝置。介紹此架構的論文將在 arXiv 上公開。
+
+**DSA 1.0 到 1.2 為止。** 此後只發布錯誤修正版本，直到 DSA 結束對目前 Android 版本的支援。[觀看 1.0 發表影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 支援平台
 
@@ -102,9 +103,9 @@ cargo build -p dsa-host-windows --release
 
 - 安裝程式：`subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows 主機：`subsystems/dsa/host/platform/windows/README.md`
-- 客體核心：`dsa/kernel/`
+- 客體核心：`subsystems/dsa/kernel/`
 - Android 映像與客體元件：`subsystems/dsa/guest/`
-- 圖形路徑：`dsa/graphics/`
+- 圖形路徑：`subsystems/dsa/graphics/`
 
 上游專案（AOSP、gfxstream、核心）不會收錄到本存放庫中：指令碼會擷取釘選的修訂版本，並套用這裡保存的修補程式。
 Python 工具以 `uv run` 執行。
@@ -373,9 +374,9 @@ macOS 主機目前還不會匯出應用程式樹狀結構。
 | `subsystems/dsa/host/cli/` | `dsa` 指令 |
 | `subsystems/dsa/host/platform/windows/` | Windows 主機、視窗管理員、安裝程式與 DSA Settings |
 | `subsystems/dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 與 macOS 主機，以及兩者共用的部分 |
-| `dsa/graphics/` | 從 gfxstream 出發的 Vulkan 遠端處理 |
+| `subsystems/dsa/graphics/` | 從 gfxstream 出發的 Vulkan 遠端處理 |
 | `subsystems/dsa/guest/` | 代理程式、hwcomposer、HAL 服務與映像設定 |
-| `dsa/kernel/` | 客體核心的設定與建置 |
+| `subsystems/dsa/kernel/` | 客體核心的設定與建置 |
 | `scripts/tests/` | 存放庫檢查 |
 | `.github/` | CI 工作流程、發行指令碼與 README 的素材 |
 
@@ -391,6 +392,7 @@ DSA 還很年輕，仍在穩定化階段，因此每一份回報都有幫助，�
 - **發現錯誤或有想法嗎？** 請[開啟 issue](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new)。
   說明您做了什麼、發生了什麼，並附上您的 Windows 組建（`winver`）以及 DSA 與 Android 的版本（`dsa status`）。
   附上 `dsa logs collect -o diag.zip` 產生的診斷套件，能讓錯誤更容易追查。
+- **請標記負責人。** 回報錯誤時，請提及相應部分的負責人：[@b-re-w](https://github.com/b-re-w)（DSX Core、DSA）、[@sung0911](https://github.com/sung0911)（DSA）、[@nrono](https://github.com/nrono)（DSW）、[@jookite](https://github.com/jookite)（DSG）。
 - **想先問問看，或只是想討論一下？** 歡迎來到 [DSA Discord](https://discord.gg/MtpQnR4eQQ)。
   不論是問題、您想執行的東西，還是初步的意見回饋，都很歡迎。
 - **要送出變更嗎？** 開發工作在 `develop` 分支上進行；版本在 `preview` 上準備，`main` 展示已發布的程式碼。
