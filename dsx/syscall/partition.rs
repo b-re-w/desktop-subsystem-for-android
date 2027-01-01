@@ -228,6 +228,12 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
         Ok(true)
     }
 
+    /// Whether the processors say from the first on about how far their counter is from the host's
+    /// ([`crate::counter::LAG_NEAR`]). Code that reads it then asks its kernel for the time once in many
+    /// readings, to have it found out.
+    #[cfg(target_arch = "x86_64")]
+    fn clock_is_near(&self) -> bool;
+
     /// The values of `registers` on processor `index`, in their order.
     fn get(&self, index: u32, registers: &[Self::Reg]) -> Result<Vec<u64>, Error>;
 
@@ -478,6 +484,9 @@ impl<H: Hypervisor> Partition<H> {
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     fn misses_clock(&self, at_once: bool) {
         let missed = self.clock_missed.fetch_add(1, Ordering::Relaxed) + 1;
+        // That comes once in so many readings that it is time for it.
+        #[cfg(target_arch = "x86_64")]
+        let at_once = at_once || self.hypervisor.clock_is_near();
         let failed = self.clock_failed.load(Ordering::Relaxed);
         if missed < self.clock_after.load(Ordering::Relaxed) && (failed || !at_once) {
             return;
@@ -491,7 +500,15 @@ impl<H: Hypervisor> Partition<H> {
     /// It could not be told now how a processor's counter goes with the host's.
     fn clock_fails(&self) {
         let missed = self.clock_missed.load(Ordering::Relaxed);
-        let after = 2 * missed.max(CLOCKS_MISSED);
+        #[cfg(target_arch = "x86_64")]
+        let least = if self.hypervisor.clock_is_near() {
+            1
+        } else {
+            CLOCKS_MISSED
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let least = CLOCKS_MISSED;
+        let after = 2 * missed.max(least);
         self.clock_after.store(after, Ordering::Relaxed);
         // No other processor tries it before.
         self.clock_wanted.store(UNSET, Ordering::Relaxed);
@@ -1703,6 +1720,8 @@ mod tests {
         static CLOCKS: Cell<u32> = const { Cell::new(0) };
         /// Whether the host is too busy to tell how that goes with its own.
         static UNSURE: Cell<bool> = const { Cell::new(false) };
+        /// Whether its processors say about how far their counter is from the host's.
+        static NEAR: Cell<bool> = const { Cell::new(false) };
         /// The calls that had pages taken up.
         static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
         /// The processors that ran an instruction of the compartment's own.
@@ -1801,6 +1820,10 @@ mod tests {
         }
         fn clock() -> u32 {
             SLEPT.get()
+        }
+        #[cfg(target_arch = "x86_64")]
+        fn clock_is_near(&self) -> bool {
+            NEAR.get()
         }
         fn set_clock(&self, _: u32, _: u32) -> Result<bool, Error> {
             CLOCKS.set(CLOCKS.get() + 1);
@@ -2324,6 +2347,30 @@ mod tests {
             // The next partition's counter is another one.
             assert!(compartment.rest(Duration::ZERO).unwrap());
         }
+    }
+
+    /// Where the processors say about how far their counter is, the code leaves for the time once in many readings,
+    /// and the first time is the one to find it out. One that could not be told is looked at after twice as many.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn nfr4_a_counter_that_is_about_known_is_looked_at_as_the_code_leaves_for_it_once() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        let looked = |thread: &mut Thread<'_, Fake<false>>| {
+            thread.run().unwrap();
+            thread.run().unwrap();
+            CLOCKS.replace(0)
+        };
+        NEAR.set(true);
+        assert_eq!(looked(&mut thread), 0, "nobody asked for the time");
+        UNSURE.set(true);
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 1);
+        UNSURE.set(false);
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 1, "it was the second");
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 0, "it is known");
     }
 
     /// The host is busy as it is looked at, and nothing can be told. The code goes on leaving for the time,
