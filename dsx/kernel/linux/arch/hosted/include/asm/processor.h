@@ -318,6 +318,13 @@ struct thread_struct {
 	struct hosted_waiting waiting;
 	/* When it came and went between its program's code and the kernel's (kernel/spent.c). */
 	struct hosted_inside_times inside_times;
+	/*
+	 * Of a child whose steps are counted (kernel/steps_test.c): when the last one ended, 0 for no such child. When
+	 * the task made its last call for a child. Whether it runs another program than its maker's, and has yet to
+	 * begin with its code.
+	 */
+	u64 step_at, step_from;
+	bool step_program, step_begins;
 #endif
 };
 

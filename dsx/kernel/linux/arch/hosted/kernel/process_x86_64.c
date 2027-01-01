@@ -11,6 +11,7 @@
 #include <linux/string.h>
 
 #include <asm/processor.h>
+#include <asm/spent.h>
 
 /*
  * The selectors and flags an x86-64 Linux program starts with: 64-bit code and data of the
@@ -69,6 +70,7 @@ void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp)
 	regs->flags = HOSTED_USER_FLAGS;
 	current->thread.whole = true;
 	current->thread.changed = true;
+	hosted_step(HOSTED_STEP_MAPPED);
 }
 
 void show_regs(struct pt_regs *regs)

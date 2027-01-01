@@ -48,6 +48,60 @@ static inline unsigned long hosted_spent_place(unsigned long at, unsigned long s
 }
 #endif
 
+/* What a child does from its maker's call on, one after the other (kernel/steps_test.c). */
+enum hosted_step {
+	/* Its maker's call, until the child's own thread of the kernel runs. */
+	HOSTED_STEP_COPIED,
+	/* The host has a process for it, whoever made that, and until its code runs there. */
+	HOSTED_STEP_HOST,
+	HOSTED_STEP_BEGINS,
+	/* Its code, with all that this has the kernel do, until it runs another program or ends. */
+	HOSTED_STEP_CODE,
+	/* execve(): the file is open; there is an address space with the arguments; the host's process is that one's. */
+	HOSTED_STEP_FILE,
+	HOSTED_STEP_ARGUMENTS,
+	HOSTED_STEP_PASSED,
+	/* What was mapped goes, and what the host's thread was. The program is mapped. */
+	HOSTED_STEP_OLD,
+	HOSTED_STEP_THREAD,
+	HOSTED_STEP_MAPPED,
+	/* As the three from HOSTED_STEP_HOST on, of the new program. */
+	HOSTED_STEP_NEW_HOST,
+	HOSTED_STEP_NEW_BEGINS,
+	HOSTED_STEP_NEW_CODE,
+	/* Its end: the memory, then files and all else, the host's thread and the process. */
+	HOSTED_STEP_MEMORY,
+	HOSTED_STEP_FILES,
+	HOSTED_STEP_CLOSED,
+	HOSTED_STEP_SPACE,
+	/* Until its maker, which waits for it, makes the next one. */
+	HOSTED_STEP_HEARD,
+	HOSTED_STEPS,
+};
+
+struct task_struct;
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+/* The current task is done with `step`, if it is a child whose maker's call was seen. */
+void hosted_step(enum hosted_step step);
+/* Its code is about to run. */
+void hosted_step_runs(void);
+/* It begins the call `number`, in its compartment or out of it. */
+void hosted_step_call(long number);
+/* It makes `task`. */
+void hosted_step_made(struct task_struct *task, bool is_thread);
+/* It is done, and its maker hears of it next. */
+void hosted_step_over(void);
+/* It touched memory that it did not have, and the kernel's process handled that in `took` nanoseconds. */
+void hosted_step_touched(void);
+void hosted_step_touched_outside(u64 took);
+#else
+static inline void hosted_step(enum hosted_step step) { }
+static inline void hosted_step_runs(void) { }
+static inline void hosted_step_made(struct task_struct *task, bool is_thread) { }
+static inline void hosted_step_over(void) { }
+#endif
+
 /* Why the host was told of a part of an address space (mm/space.c). */
 enum hosted_spent_why {
 	/* The page a process touched, and those around it. */
