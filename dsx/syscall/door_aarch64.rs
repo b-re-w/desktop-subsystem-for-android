@@ -200,6 +200,10 @@ macro_rules! way {
             "cmp x1, 16",
             "b.hs 9f",
             "tbz x0, 6, 9f",
+            // In the upper half that is the way in's own page, and none that the kernel's code gives a program.
+            // The byte above this bit may be a tag.
+            "mrs x1, far_el1",
+            "tbnz x1, 55, 9f",
             "6:",
             "ldr x1, [sp, {hears}]",
             "cbz x1, 9f",
@@ -1028,6 +1032,11 @@ pub(crate) mod tests {
             cpu.set(offset_of!(Slot, hears), 1);
             assert_eq!(cpu.run(), Left::Enters);
             assert_eq!((cpu.x[1], cpu.x[2]), (refused, 0x70_0008));
+            // Also with a tag in the address, whatever its bits are.
+            let mut cpu = Cpu::raised(refused);
+            cpu.set(offset_of!(Slot, hears), 1);
+            cpu.system.insert(FAR, 0xFF00_0000_0070_0008);
+            assert_eq!(cpu.run(), Left::Enters);
         }
         // It is no call.
         assert_eq!(cpu.kernels(REGISTERS + FIRST + 8), u64::MAX);
@@ -1064,6 +1073,26 @@ pub(crate) mod tests {
             assert_eq!(cpu.pc, Doorway::get().tell);
             assert_eq!((cpu.x, cpu.sp), (before.x, before.sp));
             assert_eq!(cpu.tables(), PROGRAM);
+        }
+    }
+
+    /// The way in is there for the program's addresses too, and no program may write to it. That is the host's
+    /// to hear of, and not the kernel's code's, which gives a program no such page.
+    #[test]
+    fn x_fr33_a_write_to_the_way_in_itself_is_told_to_the_host() {
+        for level in 0..4 {
+            for at in [slot_address(3), BASE, VECTORS] {
+                let before = {
+                    let mut cpu = Cpu::raised(WRITE & !0x3F | 0b00_1100 | level);
+                    cpu.set(offset_of!(Slot, hears), 1);
+                    cpu.system.insert(FAR, at);
+                    cpu
+                };
+                let mut cpu = before.clone();
+                assert_eq!(cpu.run(), Left::Tells(FROM_EL0.into()), "{at:#x}");
+                assert_eq!((cpu.x, cpu.sp), (before.x, before.sp));
+                assert_eq!(cpu.tables(), PROGRAM);
+            }
         }
     }
 

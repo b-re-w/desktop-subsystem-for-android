@@ -116,7 +116,8 @@ pub(crate) struct Slot {
     /// code instead, where the word on top of its stack says.
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's touches of pages that
-    /// are not there, whatever it wanted of them, and of its writes to those it may only read.
+    /// are not there, whatever it wanted of them, and of its writes to those it may only read. A page
+    /// of the way in itself is the host's to hear of.
     pub hears: u32,
     /// The address of the last page fault.
     pub address: u64,
@@ -711,7 +712,10 @@ core::arch::global_asm!(
     "test byte ptr [rsp + {code}], {there}",
     "jz 13f",
     "test byte ptr [rsp + {code}], {wrote}",
-    "jnz 13f",
+    "jz 9f",
+    // What is in the upper half and there is the way in's own, and no page that the kernel's code gives a program.
+    "test byte ptr [rsp + {address} + 7], 0x80",
+    "jz 13f",
     // The host is told. When it changed none of the registers the thread goes on behind this.
     "9:",
     "hlt",
