@@ -14,7 +14,7 @@
 //!
 //! What every host shares is here: the messages, who of the guest has which interface ([`Users`]), and what
 //! happens when a file closes with transfers on their way. How a host does a transfer is its own ([`Open`],
-//! `usb.mingw.rs`).
+//! `usb.mingw.rs`, `usb.linux.rs`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -26,6 +26,9 @@ use crate::serial::{EBUSY, EINVAL, EIO, ENODEV};
 
 #[cfg(windows)]
 #[path = "usb.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "usb.linux.rs"]
 pub mod host;
 #[cfg(any(test, feature = "played-serial"))]
 #[path = "usb_played.rs"]

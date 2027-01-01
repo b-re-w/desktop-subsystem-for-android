@@ -12,6 +12,8 @@
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
 #[cfg(target_os = "linux")]
+pub(crate) use host::lend_usb;
+#[cfg(target_os = "linux")]
 pub use host::KERNEL_MEMORY;
 
 #[cfg(windows)]

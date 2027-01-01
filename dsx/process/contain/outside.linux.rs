@@ -17,6 +17,9 @@
 //!   tell the host's service from them by the other end of a connection. It sends the connection
 //!   over the same socket, and this program, outside that namespace, says whether its other end
 //!   is root.
+//! - **The devices on USB**, where this program was told to lend them ([`lend_usb`]). `/dev/bus/usb` is not in the
+//!   container. The kernel's process names one by its bus and its number, and gets a file of it that can take no
+//!   driver of the host's away.
 //! - **A thread's debug registers.** No program inside may trace another, so the guest's kernel has
 //!   no way to give a guest thread a debugger's breakpoints. A process of this program's that joins
 //!   the container's namespaces may, and does it for the threads of its guest processes alone. The
@@ -40,10 +43,11 @@ use super::{served_node, User};
 use crate::debug::{Ask, QUESTION_MOST};
 use dsx_kernel::links::{hear, Hearing};
 use std::ffi::CString;
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Where the container holds the host's `/dev`, out of its programs' reach: no Landlock rule
 /// lets them open or list anything there.
@@ -398,6 +402,15 @@ fn serve_pressure(
                 }
                 continue;
             }
+            if which == dsx_kernel::pressure::OPEN_USB {
+                let device = (got == 3 && LENDS_USB.load(Ordering::Relaxed))
+                    .then(|| open_usb(fd, user, question[1], question[2]));
+                if let Err(why) = device.unwrap_or(Err(ErrorKind::PermissionDenied.into())) {
+                    // SAFETY: as above.
+                    unsafe { reply(fd, -1, why.raw_os_error().unwrap_or(libc::EACCES)) };
+                }
+                continue;
+            }
             let path = match which {
                 dsx_kernel::pressure::OPEN_GROUP => group.as_ref(),
                 dsx_kernel::pressure::OPEN_HOST => Some(&host),
@@ -614,6 +627,61 @@ fn open_pressure(socket: RawFd, pidfd: RawFd, path: &CString) -> Result<()> {
         libc::_exit(0)
     }
 }
+
+/// Whether the kernel's process may have devices on USB. A container lends none until it is said.
+static LENDS_USB: AtomicBool = AtomicBool::new(false);
+
+/// Lends the host's devices on USB to the containers that this program starts from now on.
+pub(crate) fn lend_usb() {
+    LENDS_USB.store(true, Ordering::Relaxed);
+}
+
+/// Opens the device that is `number` on `bus` with `user`'s rights, and gives it to the kernel's process over
+/// `socket`. It is no hub, and the file can take no driver of the host's from it: what a keyboard, a mouse or a
+/// key for signing in says goes to the driver that has it, which so nobody who has the file can change.
+fn open_usb(socket: RawFd, user: User, bus: u8, number: u8) -> Result<()> {
+    let path = CString::new(format!("/dev/bus/usb/{bus:03}/{number:03}"))?;
+    // SAFETY: the child runs only the plain calls below on what was made before, and ends.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(Error::last_os_error());
+    }
+    if pid > 0 {
+        return joined(pid);
+    }
+    // SAFETY: the child of fork, with one thread: plain calls on what was made before.
+    unsafe {
+        let errno = || *libc::__errno_location();
+        if libc::geteuid() != user.uid
+            && (libc::syscall(libc::SYS_setgroups, 0, std::ptr::null::<libc::gid_t>()) != 0
+                || libc::syscall(libc::SYS_setresgid, user.gid, user.gid, user.gid) != 0
+                || libc::syscall(libc::SYS_setresuid, user.uid, user.uid, user.uid) != 0)
+        {
+            reply(socket, -1, errno());
+            libc::_exit(0);
+        }
+        let file = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        let mut descriptor = [0u8; 18];
+        let all = u32::MAX;
+        if file < 0 {
+            reply(socket, -1, errno());
+        } else if libc::pread(file, descriptor.as_mut_ptr().cast(), 18, 0) != 18
+            || descriptor[4] == HUB
+        {
+            reply(socket, -1, libc::EACCES);
+        } else if libc::ioctl(file, KEEP_DRIVERS as _, &all) != 0 {
+            reply(socket, -1, errno());
+        } else {
+            reply(socket, file, 0);
+        }
+        libc::_exit(0)
+    }
+}
+
+/// The class of a hub in a device's descriptor.
+const HUB: u8 = 9;
+/// USBDEVFS_DROP_PRIVILEGES: the file takes no interface from a driver from then on.
+const KEEP_DRIVERS: libc::c_ulong = 0x4004_551e;
 
 /// Sends the kernel's process the file `file`, or `errno` where there is none (`file` < 0).
 ///

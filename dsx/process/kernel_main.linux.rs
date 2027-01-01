@@ -31,6 +31,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--kernel-memory",
     "--app-programs",
     "--sensor-buffers",
+    "--usb",
 ];
 
 /// How the usage line writes them.
@@ -38,7 +39,7 @@ pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
                               [--sound-name <name>] [--sound-identity <id>] \
                               [--app-prefix <id>] [--app-audio <socket>] \
                               [--listening-ports <socket>] [--kernel-memory <socket>] \
-                              [--app-programs <folder>] [--sensor-buffers <socket>]";
+                              [--app-programs <folder>] [--sensor-buffers <socket>] [--usb lent]";
 
 /// The signal that asks for the guest's memory.
 const ASKED: libc::c_int = libc::SIGUSR1;
@@ -155,6 +156,12 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
     }
     let value = value.into_string().ok().filter(|value| !value.is_empty())?;
     match option {
+        // Whoever starts the container lends them, and the kernel's process inside asks for them: both are told.
+        "--usb" => {
+            (value == "lent").then_some(())?;
+            crate::contain::lend_usb();
+            names.lends_usb = true;
+        }
         "--guest-name" => names.guest = value,
         "--product-name" => names.product = value,
         "--sound-name" => names.sound = value,
@@ -213,6 +220,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.kernel_memory {
         given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
+    if names.lends_usb {
+        given.extend(["--usb".to_owned(), "lent".to_owned()]);
     }
     for (option, path) in [
         ("--app-programs", &names.app_programs),

@@ -582,9 +582,9 @@ impl Gamepads {
     }
 }
 
-/// A socket that hears the kernel's uevents, for the controllers' batteries; `None` when it
+/// A socket that hears the kernel's uevents, for the controllers' batteries and the devices on USB; `None` when it
 /// cannot be had (the batteries are then read when a controller comes).
-fn uevents() -> Option<OwnedFd> {
+pub(crate) fn uevents() -> Option<OwnedFd> {
     // SAFETY: plain system calls on a socket this function owns.
     unsafe {
         let socket = libc::socket(

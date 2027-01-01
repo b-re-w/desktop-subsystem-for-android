@@ -56,6 +56,9 @@ pub const CHECK_SERVICE: u8 = 2;
 /// Not a file either: something of one thread's debug registers, which is said in the bytes after
 /// this one ([`ask_starter`]). No program inside the container may trace another.
 pub const DEBUG: u8 = 3;
+/// A device on USB of the host's, by the two bytes after this one: its bus and its number there
+/// ([`open_usb`]). The opener gives one that is no hub, and only where whoever started the container lends them.
+pub const OPEN_USB: u8 = 4;
 
 /// The watch that no program made: the host's memory began to be short. The numbers of the others
 /// start above it.
@@ -65,9 +68,9 @@ pub const SHORT: u64 = 0;
 #[path = "pressure.linux.rs"]
 mod host;
 #[cfg(target_os = "linux")]
-pub use host::ask_starter;
-#[cfg(target_os = "linux")]
 pub(crate) use host::service_at;
+#[cfg(target_os = "linux")]
+pub use host::{ask_starter, open_usb};
 #[cfg(windows)]
 #[path = "pressure.mingw.rs"]
 mod host;

@@ -44,7 +44,7 @@ const MORE: &[&str] = host::MORE;
 const MORE: &[&str] = &[dsx_hal::serial::LINK, dsx_hal::usb::LINK];
 
 /// What serves one connection of the guest's kernel.
-#[cfg(any(windows, feature = "played-serial"))]
+#[cfg(any(windows, target_os = "linux", feature = "played-serial"))]
 type ServeOne = Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>;
 
 /// The same of this process's own `ports`, with those there are now: what tells of a change is the caller's
@@ -59,7 +59,7 @@ where
 }
 
 /// The same of this process's own devices on USB.
-#[cfg(any(windows, feature = "played-serial"))]
+#[cfg(any(windows, target_os = "linux", feature = "played-serial"))]
 fn own_devices<H>(devices: Arc<dsx_hal::plugged::Plugged<H>>) -> ServeOne
 where
     H: dsx_hal::plugged::Host<Item = dsx_hal::usb::Device, Given = Arc<dyn dsx_hal::usb::Open>>,
@@ -70,7 +70,7 @@ where
 }
 
 /// Serves each connection that the guest's kernel makes to `name` with `serve_one`, on this thread.
-#[cfg(any(windows, feature = "played-serial"))]
+#[cfg(any(windows, target_os = "linux", feature = "played-serial"))]
 fn serve_kernel(
     name: &'static str,
     mut listener: ServedListener,

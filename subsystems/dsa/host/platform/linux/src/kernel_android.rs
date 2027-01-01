@@ -248,6 +248,7 @@ pub(crate) fn create(
         ("--app-prefix", app_id("")),
         ("--app-programs", programs.display().to_string()),
         ("--sensor-buffers", sensor_buffers.display().to_string()),
+        ("--usb", "lent".to_owned()),
     ]);
     let shares = KernelShares::new(folders);
     let launcher = KernelLauncher::new(

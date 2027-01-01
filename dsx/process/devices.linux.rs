@@ -27,8 +27,10 @@ use dsx_hal::app_audio::AppVolumes;
 use dsx_hal::audio::host::{MixerNames, PulseAudio};
 use dsx_hal::audio::AudioDevice;
 use dsx_hal::camera::host::portal::HostCameras;
+use dsx_hal::plugged::Plugged;
 use dsx_hal::sensors::host::lend::SocketLender;
 use dsx_hal::sensors::host::LinuxSensors;
+use dsx_hal::usb;
 #[cfg(not(feature = "pattern-video"))]
 use dsx_hal::video::host::V4l2Decoders;
 use dsx_kernel::links::served::ServedListener;
@@ -69,6 +71,8 @@ pub struct Names {
     pub app_programs: Option<PathBuf>,
     /// The Unix socket of the host's service that lends IIO buffers.
     pub sensor_buffers: Option<PathBuf>,
+    /// Whether the guest has the host's devices on USB. One that is a sandbox has none.
+    pub lends_usb: bool,
 }
 
 impl Default for Names {
@@ -84,6 +88,7 @@ impl Default for Names {
             kernel_memory: None,
             app_programs: None,
             sensor_buffers: None,
+            lends_usb: false,
         }
     }
 }
@@ -131,10 +136,10 @@ fn kept(text: &str) -> &'static str {
     Box::leak(text.to_owned().into_boxed_str())
 }
 
-/// What this host serves beside the devices of every host: nothing. Its serial ports are terminals of the
-/// guest's kind already, which the guest does not have yet.
+/// What this host serves beside the devices of every host. Its serial ports are terminals of the guest's kind
+/// already, which the guest does not have yet.
 #[cfg_attr(feature = "played-serial", allow(dead_code))]
-pub(super) const MORE: &[&str] = &[];
+pub(super) const MORE: &[&str] = &[usb::LINK];
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
 pub(super) fn serve(
@@ -191,12 +196,36 @@ pub(super) fn serve(
             let cameras = Arc::new(HostCameras::new(Arc::clone(&log), identity));
             dsx_hal::camera::serve(Box::new(listener), cameras, build, &names.guest, stop, log);
         }
+        usb::LINK => serve_usb(listener, &stop, log, names.lends_usb),
         _ => {
             let lender = SocketLender::new(names.sensor_buffers.clone(), build.clone());
             let sensors = LinuxSensors::new(Box::new(lender));
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
         }
     }
+}
+
+/// Serves the devices on USB. In a container the program that started it opens each
+/// ([`dsx_kernel::pressure::open_usb`]).
+fn serve_usb(listener: ServedListener, stop: &Stop, log: Log, lends: bool) {
+    if !lends {
+        let none = super::own_devices(Plugged::new(usb::Without));
+        return super::serve_kernel(usb::LINK, listener, stop, log, none);
+    }
+    let opens = match crate::contain::contained() {
+        true => dsx_kernel::pressure::open_usb,
+        false => usb::host::open_here,
+    };
+    let devices = Plugged::new(usb::host::Computer::new(opens));
+    // The host tells of those that come and go for as long as this lasts.
+    let changes = usb::host::follow(devices.teller());
+    if let Err(why) = &changes {
+        log(&format!(
+            "usb: a device that comes later is not seen: {why}"
+        ));
+    }
+    let serve = super::own_devices(devices);
+    super::serve_kernel(usb::LINK, listener, stop, log, serve);
 }
 
 /// A connection to the host's service over its Unix socket at `place`, in the protocol's frames.

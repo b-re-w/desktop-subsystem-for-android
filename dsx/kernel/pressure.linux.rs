@@ -143,7 +143,19 @@ fn opener() -> Option<&'static Mutex<OwnedFd>> {
 /// The pressure file `which` ([`super::OPEN_GROUP`], [`super::OPEN_HOST`]), as the opener opened
 /// it.
 fn opened(socket: &Mutex<OwnedFd>, which: u8) -> io::Result<File> {
-    let (errno, given) = asked(socket, which, None)?;
+    given(socket, &[which])
+}
+
+/// The device on USB that is `number` on `bus`, as the program that started this process's container opened it
+/// ([`super::OPEN_USB`]). Unsupported where no such program gave a socket to ask it over.
+pub fn open_usb(bus: u8, number: u8) -> io::Result<File> {
+    let socket = opener().ok_or(io::ErrorKind::Unsupported)?;
+    given(socket, &[super::OPEN_USB, bus, number])
+}
+
+/// The file that the answer to `question` is.
+fn given(socket: &Mutex<OwnedFd>, question: &[u8]) -> io::Result<File> {
+    let (errno, given) = asked(socket, question, None)?;
     match given {
         Some(file) => Ok(File::from(file)),
         None => Err(io::Error::from_raw_os_error(if errno > 0 {
@@ -161,7 +173,7 @@ fn opened(socket: &Mutex<OwnedFd>, which: u8) -> io::Result<File> {
 pub(crate) fn service_at(fd: RawFd) -> Option<bool> {
     let socket = opener()?;
     Some(matches!(
-        asked(socket, super::CHECK_SERVICE, Some(fd)),
+        asked(socket, &[super::CHECK_SERVICE], Some(fd)),
         Ok((0, None))
     ))
 }
@@ -211,21 +223,22 @@ fn answered(socket: &Mutex<OwnedFd>, question: &[u8]) -> io::Result<u64> {
     }
 }
 
-/// Asks the opener `which`, with the descriptor `give` where there is one, and returns the
+/// Asks the opener `question`, whose first byte says which, with the descriptor `give` where there is one, and returns the
 /// error number it answered and the descriptor it gave, where it gave one. One question is
 /// answered at a time.
 fn asked(
     socket: &Mutex<OwnedFd>,
-    which: u8,
+    question: &[u8],
     give: Option<RawFd>,
 ) -> io::Result<(i32, Option<OwnedFd>)> {
     let socket = socket.lock().unwrap_or_else(PoisonError::into_inner);
     let fd = socket.as_raw_fd();
-    let mut byte = which;
     let mut asking = libc::iovec {
-        iov_base: std::ptr::from_mut(&mut byte).cast(),
-        iov_len: 1,
+        // The call only reads it.
+        iov_base: question.as_ptr().cast_mut().cast(),
+        iov_len: question.len(),
     };
+    let length = question.len() as isize;
     let mut giving = [0u64; 4];
     // SAFETY: a zeroed header is valid; its pointers are set below to this frame's own.
     let mut question: libc::msghdr = unsafe { std::mem::zeroed() };
@@ -246,7 +259,7 @@ fn asked(
         }
     }
     // SAFETY: every pointer of `question` is to this frame's own, as long as it says.
-    if unsafe { libc::sendmsg(fd, &question, libc::MSG_NOSIGNAL) } != 1 {
+    if unsafe { libc::sendmsg(fd, &question, libc::MSG_NOSIGNAL) } != length {
         return Err(io::Error::last_os_error());
     }
     let mut errno: i32 = 0;
@@ -663,7 +676,7 @@ mod tests {
         let opener = Mutex::new(kernel);
         let (errno, given) = asked(
             &opener,
-            super::super::CHECK_SERVICE,
+            &[super::super::CHECK_SERVICE],
             Some(connection.as_raw_fd()),
         )
         .unwrap();

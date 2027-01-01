@@ -84,6 +84,7 @@ mod scope;
 // What the program that started a container does for it from outside.
 #[path = "contain/outside.linux.rs"]
 mod outside;
+pub(crate) use outside::lend_usb;
 // What keeps the container from the host's own services on the host's network.
 #[path = "contain/guard.linux.rs"]
 mod guard;
