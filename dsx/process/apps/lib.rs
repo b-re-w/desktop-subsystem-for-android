@@ -2,6 +2,7 @@
 //!
 //! - `admin` (the feature of that name): the small service that does what needs an administrator, while it is asked.
 //! - `consent` (Windows, the feature of that name): how the person at the computer is asked for their consent.
+//! - [`firewall`]: who may connect to the servers of a guest, decided at the installation.
 //! - `programs` (Windows): a program of its own for each app, with the app's name and icon.
 //! - `groups` (Windows): what an app's window and processes are children of, for one row in the task manager.
 //!
@@ -16,6 +17,7 @@ pub mod admin;
 ))]
 #[path = "consent.mingw.rs"]
 pub mod consent;
+pub mod firewall;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "groups.mingw.rs"]
 pub mod groups;
