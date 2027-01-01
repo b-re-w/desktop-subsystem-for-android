@@ -362,11 +362,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
         // Whoever asked for them asked the window manager that is gone.
         next_frames = NextFrames::default();
         kept.reattached(Instant::now());
-        for presenter in presenters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-        {
+        for presenter in presenters.all() {
             presenter.window_manager_replaced();
         }
         // What the user closed meanwhile is told to the window manager that can end the task.
@@ -433,11 +429,7 @@ fn show_frames(
         } = match work {
             Work::Frame(show) => show,
             Work::Left(task_id) => {
-                let presenter = presenters
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&task_id)
-                    .cloned();
+                let presenter = presenters.get(task_id);
                 if let Some(Err(why)) = presenter.map(|presenter| presenter.carry_out_left()) {
                     note(log.as_deref(), &why);
                 }
@@ -452,11 +444,7 @@ fn show_frames(
         let presenter = if opening {
             presenters.wait_for(frame.task_id, WINDOW_OPENING)
         } else {
-            presenters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&frame.task_id)
-                .cloned()
+            presenters.get(frame.task_id)
         };
         if let Some(presenter) = presenter {
             if !pictures.is_empty() {

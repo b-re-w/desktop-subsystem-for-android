@@ -525,6 +525,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "windows",
+ "windows-core",
+ "windows-future",
  "windows-sys 0.61.2",
 ]
 
@@ -534,6 +537,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "libc",
+ "libloading",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",

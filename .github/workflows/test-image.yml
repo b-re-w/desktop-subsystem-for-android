@@ -28,7 +28,7 @@ on:
   #     - "dsx/hal/graphics/**"
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
-  #     - "dsa/kernel/**"
+  #     - "subsystems/dsa/kernel/**"
   #     - "dsx/kernel/**"
   #     - "dsx/process/**"
   #     - "subsystems/dsa/guest/channeld/**"
@@ -1260,7 +1260,7 @@ jobs:
       BOOT_IMAGE: "true"
     steps: *image-steps
 
-  # The kernel that is a program of the host, with Android's options (dsa/kernel/hosted.config),
+  # The kernel that is a program of the host, with Android's options (subsystems/dsa/kernel/hosted.config),
   # built from this commit as the Kernel core test builds it, for the boot on the kernel process.
   # The compiler cache is that test's, read only.
   hosted-kernel:
@@ -1273,7 +1273,7 @@ jobs:
       KERNEL_CCACHE: core-kernel-ccache-build-android
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
       # Android's options as they ship, with no test's work: the boot is timed on this kernel.
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/subsystems/dsa/kernel/hosted.config
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -1302,7 +1302,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
             ${{ env.KERNEL_CCACHE }}-
@@ -1363,7 +1363,7 @@ jobs:
       KERNEL_CCACHE: core-kernel-ccache-build-arm64
       DSX_KERNEL_ARCH: arm64
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/subsystems/dsa/kernel/hosted.config
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -1708,7 +1708,7 @@ jobs:
         if: ${{ env.CHECKED == 'true' && inputs.against != '' }}
         run: |
           other="$GITHUB_WORKSPACE/.scratch/against/source"
-          for part in dsx/kernel/linux dsx/kernel/host_table.calls dsa/kernel; do
+          for part in dsx/kernel/linux dsx/kernel/host_table.calls subsystems/dsa/kernel; do
             diff -rq "$part" "$other/$part" > /dev/null \
               || { echo "::error::the two commits differ in $part, and only one kernel is there for both"; exit 1; }
           done

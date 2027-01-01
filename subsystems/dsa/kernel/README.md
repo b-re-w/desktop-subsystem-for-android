@@ -13,7 +13,7 @@ program carries it (the installers and the packages), and the Android image hold
 ## Building
 
 ```sh
-DSX_KERNEL_CONFIG="$PWD/dsa/kernel/hosted.config" dsx/kernel/linux/build.sh vmlinux
+DSX_KERNEL_CONFIG="$PWD/subsystems/dsa/kernel/hosted.config" dsx/kernel/linux/build.sh vmlinux
 ```
 
 `DSX_KERNEL_ARCH=arm64` makes the ARM64 one. A release makes both, and the one for macOS, through

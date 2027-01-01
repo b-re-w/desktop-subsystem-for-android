@@ -1,7 +1,7 @@
 # 호스트 아키텍처: `dsx/` core와 어댑터의 경계
 
 이 문서는 DSA의 코드를 두 저장소가 함께 쓰는 core(`dsx/`)와 DSA만 쓰는 것(`subsystems/dsa/`)으로
-나누는 선을 긋고, 지금 `dsa/`에 있는 코드를 그리로 옮기는 순서를 정한다. 근거는 INTENT D13(플랫폼
+나누는 선을 긋고, 예전 `dsa/`에 있던 코드를 그리로 옮긴 순서를 적는다. 근거는 INTENT D13(플랫폼
 중립 core, 정책은 core에, 어댑터는 얇게), D34(두 저장소와 함께 쓰는 core), D1(커널 프로세스 구조)과
 AGENTS.md의 "Repositories"와 "Architecture rules"다.
 
@@ -88,13 +88,13 @@ window.macos.rs      macOS
 ### 1.3 `subsystems/dsa/`: DSA만 쓰는 것
 
 - 안드로이드 쪽: 에이전트(시스템 앱), hwcomposer, HAL 클라이언트, 이미지 구성(`subsystems/dsa/guest/`).
-- 안드로이드 커널 구성(binder 내장)과 그 빌드(`dsa/kernel/`).
+- 안드로이드 커널 구성(binder 내장)과 그 빌드(`subsystems/dsa/kernel/`).
 - 안드로이드 이미지 고르기와 구성 읽기(`image.json`), 안드로이드 버전 목록.
 - 안드로이드 고유 제어 메시지를 core의 층에 잇는 부분. 지금 `session.rs`가 안드로이드 프로토콜에
   묶여 있는 것이 옮기기의 걸림돌이다. 세션의 OS 중립 상태 기계는 `dsx/process/`로, 안드로이드
   메시지 해석은 여기로 나눈다.
 - 이미지에 싣는 바깥 앱과 그 설정은 `apps/`, 의존하는 라이브러리의 패치는 `patches/<라이브러리>/`다.
-- Vulkan 원격(`dsa/graphics/`)은 게스트에 기대지 않는 부분이 `dsx/hal/`로, 안드로이드 드라이버
+- Vulkan 원격(`subsystems/dsa/graphics/`)은 게스트에 기대지 않는 부분이 `dsx/hal/`로, 안드로이드 드라이버
   쪽이 여기로 간다.
 
 ### 1.4 옮기는 순서

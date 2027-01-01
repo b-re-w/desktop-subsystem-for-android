@@ -115,9 +115,9 @@ Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
 
 - yükleyici: `subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows ana bilgisayarı: `subsystems/dsa/host/platform/windows/README.md`
-- konuk çekirdeği: `dsa/kernel/`
+- konuk çekirdeği: `subsystems/dsa/kernel/`
 - Android görüntüsü ve konuk bileşenleri: `subsystems/dsa/guest/`
-- grafik yolu: `dsa/graphics/`
+- grafik yolu: `subsystems/dsa/graphics/`
 
 Yukarı akış projeleri (AOSP, gfxstream, çekirdek) depoya dahil edilmez: betikler sabitlenmiş bir
 revizyonu getirir ve burada tutulan yamaları uygular. Python araçları `uv run` ile çalışır.
@@ -463,9 +463,9 @@ beklediğinizle birlikte bir
 | `subsystems/dsa/host/cli/` | `dsa` komutu |
 | `subsystems/dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux ve macOS ana bilgisayarları ve paylaştıkları |
-| `dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
+| `subsystems/dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
 | `subsystems/dsa/guest/` | Aracı, hwcomposer, HAL hizmetleri ve görüntü yapılandırması |
-| `dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |
+| `subsystems/dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |
 | `scripts/tests/` | Depo denetimleri |
 | `.github/` | CI iş akışları, sürüm betikleri ve README'nin varlıkları |
 
