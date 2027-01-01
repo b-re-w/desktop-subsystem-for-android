@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Dsx.Settings.Core;
 using Xunit;
 
 namespace Dsa.Settings.Core.Tests;
@@ -56,9 +57,11 @@ public class SetupGuideTests
         public string Get(string key) => key switch
         {
             "FirstSetup_ArmDefault_Named" => "Default ({0})",
-            "FirstSetup_Download_Size" => "{0}, {1} MB",
-            "FirstSetup_Download" => "from {0}",
-            "FirstSetup_Failed" => "not done: {0}",
+            "Guide_Download_Size" => "{0}, {1} MB",
+            "Guide_Download" => "from {0}",
+            "Guide_Failed" => "not done",
+            "A11y_Notice" => "{0}: {1}",
+            "A11y_ItemName" => "{0}, {1}",
             "Guide_Working_Percent" => "{0}%",
             _ => key,
         };
@@ -69,16 +72,26 @@ public class SetupGuideTests
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         var cli = new FakeCli().Answer("first-setup status --json", Status).Answer("first-setup close --json", "{\"due\":false}");
         var work = new FakeWork();
-        var guide = new SetupGuide(new DsaService(cli), work, new Named());
-        await guide.LoadAsync();
-        return (guide, cli, work);
+        var guide = await FirstSetup.OpenAsync(new DsaService(cli), work, new Named());
+        return (guide!, cli, work);
     }
 
     private static GuideChoice Choice(SetupGuide guide, string id) =>
-        guide.Steps.SelectMany(step => step.Choices).Single(choice => choice.Id == id);
+        guide.Steps.SelectMany(step => step.Choices).Single(choice => choice.Title == Titles[id]);
+
+    private static readonly Dictionary<string, string> Titles = new()
+    {
+        ["google-play"] = "Google Play",
+        ["microg"] = "microG",
+        ["no-google"] = "FirstSetup_NoGoogle",
+        ["aurora"] = "Aurora Store",
+        ["fdroid"] = "F-Droid",
+        ["epic"] = "Epic Games Store",
+        ["arm-own"] = "FirstSetup_ArmOwn",
+    };
 
     private static void Choose(SetupGuide guide, string id, bool on = true) =>
-        guide.Steps.Single(step => step.Choices.Any(choice => choice.Id == id)).Choose(Choice(guide, id), on);
+        guide.Steps.Single(step => step.Choices.Contains(Choice(guide, id))).Choose(Choice(guide, id), on);
 
     private static async Task ToLastAsync(SetupGuide guide)
     {
@@ -95,22 +108,22 @@ public class SetupGuideTests
     {
         var (guide, cli, _) = await OpenAsync();
         cli.Answer("first-setup downloads fdroid arm-default folder-Documents --json", Nothing);
-        Assert.Equal("welcome", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Welcome", guide.Current.Title);
         Assert.False(guide.CanGoBack);
         // A step that was not reached cannot be opened from the list.
         Assert.Equal(new[] { true, false, false, false, false, false }, guide.Entries.Select(entry => entry.CanOpen));
         await guide.OpenAsync(guide.Steps[3]);
-        Assert.Equal("welcome", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Welcome", guide.Current.Title);
 
         await ToLastAsync(guide);
-        Assert.Equal("check", guide.Current!.Id);
+        Assert.Equal("Guide_Check", guide.Current.Title);
         Assert.Equal("FirstSetup_Finish", guide.NextText);
         Assert.Equal(new[] { "Guide_None", "F-Droid", "Default (Digitalis)", "Folder_Documents" }, guide.Summary.Select(line => line.Value));
         await guide.OpenAsync(guide.Steps[1]);
-        Assert.Equal("google", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Google", guide.Current.Title);
         Assert.Equal("Guide_Next", guide.NextText);
         await guide.BackAsync();
-        Assert.Equal("welcome", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Welcome", guide.Current.Title);
     }
 
     [Theory]
@@ -136,7 +149,7 @@ public class SetupGuideTests
         Assert.True(Choice(guide, "aurora").IsRecommended);
         Choose(guide, "microg");
         Choose(guide, "google-play");
-        Assert.Equal("google-play", Assert.Single(guide.Steps[1].Chosen).Id);
+        Assert.Equal("Google Play", Assert.Single(guide.Steps[1].Chosen).Title);
         Assert.False(Choice(guide, "aurora").IsRecommended);
         Choose(guide, "no-google");
         Assert.True(Choice(guide, "aurora").IsRecommended);
@@ -165,14 +178,14 @@ public class SetupGuideTests
         await guide.NextAsync();
         await guide.NextAsync();
         await guide.NextAsync();
-        Assert.Equal("arm", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Arm", guide.Current.Title);
         await guide.NextAsync();
-        Assert.Equal("arm", guide.Current!.Id);
+        Assert.Equal("FirstSetup_Arm", guide.Current.Title);
         Assert.Equal("FirstSetup_ArmFolder_Needed", guide.Problem);
         Choice(guide, "arm-own").Take("D:\\my translator");
         cli.Answer("first-setup downloads fdroid arm-own folder-Documents --arm-folder D:\\my translator --json", Nothing);
         await ToLastAsync(guide);
-        Assert.Equal("", guide.Problem);
+        Assert.Null(guide.Problem);
         work.Runs.Enqueue(new[] { "{\"tasks\":[]}", "{\"finished\":true,\"failed\":0,\"canceled\":false}" });
         await guide.NextAsync();
         Assert.Contains("--arm-folder D:\\my translator --cancel-with-input --yes --json", work.Calls[0]);
@@ -194,6 +207,10 @@ public class SetupGuideTests
         Assert.Equal(new[] { "Aurora Store", "Google Play" }, guide.Downloads.Select(download => download.Title));
         Assert.Equal(new[] { "from auroraoss.com", "LiteGapps, 300 MB" }, guide.Downloads.Select(download => download.Detail));
         Assert.Equal(new[] { false, true }, guide.Downloads.Select(download => download.HasTerms));
+        Assert.Equal("Guide_Terms, Google Play", guide.Downloads[1].TermsName);
+        // Another choice asks anew.
+        await guide.BackAsync();
+        Assert.Equal("Guide_Next", guide.NextText);
     }
 
     [Fact]
@@ -220,7 +237,7 @@ public class SetupGuideTests
         // A start of Android that nothing needed is not shown.
         Assert.Equal(new[] { "FirstSetup_Computer", "Aurora Store" }, guide.Tasks.Select(task => task.Title));
         Assert.Equal(new[] { "Guide_Done", "not done: the server is away" }, guide.Tasks.Select(task => task.StateText));
-        Assert.Equal("FirstSetup_SomeFailed", guide.Result);
+        Assert.Equal("Guide_SomeFailed", guide.Result);
         Assert.False(guide.IsDone);
         Assert.Equal("Guide_Retry", guide.NextText);
         Assert.Equal("Guide_Close", guide.LeaveText);
@@ -235,7 +252,7 @@ public class SetupGuideTests
         Assert.Equal(work.Calls[0], work.Calls[1]);
         Assert.True(guide.IsDone);
         Assert.False(guide.HasNext);
-        Assert.Equal("FirstSetup_AllDone", guide.Result);
+        Assert.Equal("Guide_AllDone", guide.Result);
     }
 
     [Fact]
@@ -262,8 +279,8 @@ public class SetupGuideTests
         });
         await guide.NextAsync();
         Assert.True(work.Stopped);
-        Assert.Equal("FirstSetup_Stopping", left);
-        Assert.Equal("FirstSetup_CanceledText", guide.Result);
+        Assert.Equal("Guide_Stopping", left);
+        Assert.Equal("Guide_Stopped", guide.Result);
         Assert.Equal("Guide_Retry", guide.NextText);
     }
 
@@ -273,8 +290,8 @@ public class SetupGuideTests
         var (guide, cli, work) = await OpenAsync();
         Choose(guide, "google-play");
         await guide.NextAsync();
-        await guide.LeaveAsync();
-        await guide.LeaveAsync();
+        guide.Leave();
+        guide.Leave();
         Assert.Equal(new[] { "first-setup status --json", "first-setup close --json" }, cli.Calls);
         Assert.Empty(work.Calls);
     }
@@ -328,13 +345,18 @@ public class SetupGuideTests
         var settings = Path.GetDirectoryName(Path.GetDirectoryName(StringTables.Path("Strings.resx")!)!)!;
         var sources = new[]
         {
-            Path.Combine(settings, "DsaSettings.Core", "SetupGuide.cs"),
-            Path.Combine(settings, "DsaSettings", "GuideWindow.xaml"),
-            Path.Combine(settings, "DsaSettings", "GuideWindow.xaml.cs"),
+            Path.Combine(settings, "DsaSettings.Core", "FirstSetup.cs"),
+            SettingsSources.Shared("core", "SetupGuide.cs"),
+            SettingsSources.Shared("GuideWindow.xaml"),
+            SettingsSources.Shared("GuideWindow.xaml.cs"),
         };
         var keys = sources.SelectMany(source => Regex.Matches(File.ReadAllText(source), "\\b(?:FirstSetup|Guide)_\\w+").Cast<Match>())
             .Select(match => match.Value).Where(key => !key.EndsWith("_", StringComparison.Ordinal)).Distinct().ToList();
         Assert.True(keys.Count > 40);
         Assert.DoesNotContain(keys, key => !table.ContainsKey(key));
+        // And what the shared window asks for by other names.
+        var own = new SharedText(new KeyText());
+        Assert.All(new[] { "Cancel", "Close", "Minimize", "Maximize", "Restore", "Toggle_On", "Toggle_Off", "Pane_Toggle", "Item_Name", "Notice" },
+            key => Assert.Contains(own.Get(key), table.Keys));
     }
 }

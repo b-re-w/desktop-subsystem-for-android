@@ -7,7 +7,7 @@ namespace Dsa.Settings.Core.Tests;
 /// the card's right edge, as in the Windows Settings app. The card keeps at least 120 px for its
 /// control, so a text left at its default alignment starts 120 px from the edge: a short value
 /// hangs in the middle of that box while a longer one reaches the edge, and the values in a list
-/// of cards stop lining up. One style, CardValue in App.xaml, places every such text.</summary>
+/// of cards stop lining up. One style, CardValue in Theme.xaml, places every such text.</summary>
 public class CardValueStyleTests
 {
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
@@ -34,7 +34,7 @@ public class CardValueStyleTests
         return "";
     }
 
-    private static XDocument AppXaml() => XDocument.Load(Path.Combine(SettingsApp(), "App.xaml"));
+    private static XDocument AppXaml() => SettingsSources.Theme();
 
     private static string? Setter(XElement style, string property) => style.Elements(Wpf + "Setter")
         .FirstOrDefault(s => (string?)s.Attribute("Property") == property)?.Attribute("Value")?.Value;
@@ -75,6 +75,7 @@ public class CardValueStyleTests
     private static List<(string file, XElement text)> CardContentTexts()
     {
         return Directory.GetFiles(SettingsApp(), "*.xaml", SearchOption.AllDirectories)
+            .Append(SettingsSources.Shared("GuideWindow.xaml"))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
             .SelectMany(file => XDocument.Load(file).Descendants(Ui + "CardControl")
@@ -89,7 +90,7 @@ public class CardValueStyleTests
     {
         var style = AppXaml().Descendants(Wpf + "Style")
             .SingleOrDefault(s => (string?)s.Attribute(X + "Key") == "CardValue");
-        Assert.True(style is not null, "App.xaml has no CardValue style");
+        Assert.True(style is not null, "Theme.xaml has no CardValue style");
         Assert.Equal("TextBlock", (string?)style!.Attribute("TargetType"));
         // Right in its box and right on every line, so a short value and a wrapped one both end
         // at the card's edge, and never wider than one width on every page.
@@ -116,7 +117,7 @@ public class CardValueStyleTests
             foreach (var property in new[] { "HorizontalAlignment", "TextAlignment", "TextWrapping", "MaxWidth" })
             {
                 Assert.True(Setter(style, property) is null,
-                    $"App.xaml style {(string?)style.Attribute(X + "Key")} sets {property} again, so its values no longer line up with the others");
+                    $"Theme.xaml style {(string?)style.Attribute(X + "Key")} sets {property} again, so its values no longer line up with the others");
             }
         }
     }

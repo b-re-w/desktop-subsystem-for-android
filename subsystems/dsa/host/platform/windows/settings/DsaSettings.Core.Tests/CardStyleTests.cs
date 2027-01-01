@@ -15,7 +15,7 @@ public class CardStyleTests
 
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static XDocument AppXaml() => Xaml("App.xaml");
+    private static XDocument AppXaml() => SettingsSources.Theme();
 
     private static XDocument Xaml(string file)
     {
@@ -61,8 +61,24 @@ public class CardStyleTests
     // must replace the strong fonts with the regular ones when they run in those languages; and
     // Japanese and Chinese take their own fonts before Malgun Gothic. Both follow the language
     // the string tables are read in.
+    [Fact]
+    public void Fr17_the_settings_app_speaks_the_language_its_texts_are_read_in()
+    {
+        var app = File.ReadAllText(XamlPath("DsaSettings", "App.xaml.cs"));
+        Assert.Contains("Look.Speak(this, new SharedText(Text), UiLanguage.Resolve(System.Globalization.CultureInfo.CurrentUICulture))", app);
+        var code = File.ReadAllText(SettingsSources.Shared("Look.cs"));
+        Assert.Contains("Set(app, \"TextFont\", new FontFamily(fonts.Text))", code);
+        Assert.Contains("Set(app, \"StrongTextFont\", app.Resources[\"TextFont\"])", code);
+        Assert.Contains("Set(app, \"StrongDisplayFont\", app.Resources[\"DisplayFont\"])", code);
+        Assert.DoesNotContain("TwoLetterISOLanguageName", code);
+        Assert.True(code.IndexOf("UiFonts.For(language)", StringComparison.Ordinal)
+            < code.IndexOf("UiFonts.HasNoSemibold(language)", StringComparison.Ordinal));
+        // A style looks a font up where the theme has it, so the theme has each.
+        var fonts = AppXaml().Descendants(Wpf + "FontFamily").Select(font => (string?)font.Attribute(X + "Key")).ToList();
+        Assert.All(new[] { "TextFont", "DisplayFont", "StrongTextFont", "StrongDisplayFont" }, key => Assert.Contains(key, fonts));
+    }
+
     [Theory]
-    [InlineData("DsaSettings")]
     [InlineData("DsaApkInstaller")]
     public void Fr17_korean_and_chinese_replace_the_strong_fonts_with_the_regular_ones(string app)
     {
@@ -103,7 +119,8 @@ public class CardStyleTests
         var root = Path.GetDirectoryName(Path.GetDirectoryName(XamlPath("DsaSettings", "App.xaml")))!;
         string[] heavy = { "\"Medium\"", "\"SemiBold\"", "\"DemiBold\"", "\"Bold\"", "\"ExtraBold\"", "\"Black\"" };
         foreach (var file in Directory.GetFiles(Path.Combine(root, "DsaSettings"), "*.xaml", SearchOption.AllDirectories)
-            .Concat(Directory.GetFiles(Path.Combine(root, "DsaApkInstaller"), "*.xaml", SearchOption.AllDirectories)))
+            .Concat(Directory.GetFiles(Path.Combine(root, "DsaApkInstaller"), "*.xaml", SearchOption.AllDirectories))
+            .Concat(SettingsSources.SharedXaml()))
         {
             var text = File.ReadAllText(file);
             Assert.False(heavy.Any(h => text.Contains("FontWeight=" + h) || text.Contains("Property=\"FontWeight\" Value=" + h)),
@@ -126,7 +143,8 @@ public class CardStyleTests
         return found!;
     }
 
-    private static XDocument AppXamlOf(string app) => XDocument.Load(XamlPath(app, "App.xaml"));
+    private static XDocument AppXamlOf(string app) =>
+        app == "DsaSettings" ? AppXaml() : XDocument.Load(XamlPath(app, "App.xaml"));
 
     private static XElement KeyedStyle(string key) => AppXaml().Descendants(Wpf + "Style")
         .Single(s => (string?)s.Attribute(X + "Key") == key);
@@ -340,7 +358,7 @@ public class CardStyleTests
         Assert.Equal("Collapsed", (string?)nav.Attribute("IsBackButtonVisible"));
         Assert.Equal("{StaticResource PaneTemplate}", (string?)nav.Attribute("Template"));
         Assert.Equal("{StaticResource PaneItemTemplate}", (string?)nav.Attribute("ItemTemplate"));
-        Assert.DoesNotContain(window.Descendants(), e => (string?)e.Attribute(X + "Name") == "PART_BackButton");
+        Assert.DoesNotContain(AppXaml().Descendants(), e => (string?)e.Attribute(X + "Name") == "PART_BackButton");
     }
 
     [Fact]
@@ -357,17 +375,17 @@ public class CardStyleTests
         var iconWidth = double.Parse(((string?)icon.Attribute("Width"))!);
         var iconRight = Thickness((string?)icon.Attribute("Margin"))[2];
 
-        var paneLeft = Thickness((string?)Named(window, "PaneGrid").Attribute("Margin"))[0];
-        var iconColumn = double.Parse(((string?)PaneItemTemplate(window).Descendants(Wpf + "ColumnDefinition").First().Attribute("Width"))!);
-        var labelMargin = Thickness((string?)Named(window, "ElementContentPresenter").Attribute("Margin"))[0];
-        var toggle = Named(window, "PART_ToggleButton");
+        var paneLeft = Thickness((string?)Named(AppXaml(), "PaneGrid").Attribute("Margin"))[0];
+        var iconColumn = double.Parse(((string?)PaneItemTemplate(AppXaml()).Descendants(Wpf + "ColumnDefinition").First().Attribute("Width"))!);
+        var labelMargin = Thickness((string?)Named(AppXaml(), "ElementContentPresenter").Attribute("Margin"))[0];
+        var toggle = Named(AppXaml(), "PART_ToggleButton");
 
         // The icon column: title bar, hamburger and items share one centre line, which stays
         // where it is when the pane closes to the icon column's width.
         Assert.Equal(24, titleBarPadding + iconWidth / 2);
         Assert.Equal(24, paneLeft + iconColumn / 2);
         Assert.Equal(24, paneLeft + double.Parse(((string?)toggle.Attribute("Width"))!) / 2);
-        Assert.Contains("To=\"40\"", PaneTemplate(window).ToString());
+        Assert.Contains("To=\"40\"", PaneTemplate(AppXaml()).ToString());
 
         // The label column: the title starts where the labels do, twice the icon's width from
         // the icon's left edge.
@@ -384,10 +402,10 @@ public class CardStyleTests
         // A closed install bar must not leave its margins between the title bar and the pane.
         Assert.Equal("{Binding IsOpen, Converter={StaticResource Visible}}",
             (string?)Named(window, "InstallBar").Attribute("Visibility"));
-        var card = Named(window, "ContentCard");
+        var card = Named(AppXaml(), "ContentCard");
         Assert.Equal("8,0,0,0", (string?)card.Attribute("CornerRadius"));
         Assert.Equal("{TemplateBinding FrameMargin}", (string?)card.Attribute("Margin"));
-        Assert.Equal("0", (string?)Named(window, "PART_ToggleButton").Attribute("Grid.Row"));
+        Assert.Equal("0", (string?)Named(AppXaml(), "PART_ToggleButton").Attribute("Grid.Row"));
     }
 
     [Fact]
@@ -397,14 +415,13 @@ public class CardStyleTests
         Assert.Equal("36", Setter(style, "MinHeight"));
         Assert.Equal("0,2,0,2", Setter(style, "Margin"));
 
-        var window = Xaml("MainWindow.xaml");
-        Assert.Equal("36", (string?)Named(window, "MainBorder").Attribute("Height"));
-        Assert.Equal("{DynamicResource ControlCornerRadius}", (string?)Named(window, "MainBorder").Attribute("CornerRadius"));
-        var pill = Named(window, "ActiveRectangle");
+        Assert.Equal("36", (string?)Named(AppXaml(), "MainBorder").Attribute("Height"));
+        Assert.Equal("{DynamicResource ControlCornerRadius}", (string?)Named(AppXaml(), "MainBorder").Attribute("CornerRadius"));
+        var pill = Named(AppXaml(), "ActiveRectangle");
         Assert.Equal("3", (string?)pill.Attribute("Width"));
         Assert.Equal("16", (string?)pill.Attribute("Height"));
         Assert.Equal("{DynamicResource NavigationViewSelectionIndicatorForeground}", (string?)pill.Attribute("Fill"));
-        var triggers = PaneItemTemplate(window).ToString();
+        var triggers = PaneItemTemplate(AppXaml()).ToString();
         Assert.Contains("NavigationViewItemBackgroundSelected", triggers);
         Assert.Contains("NavigationViewItemBackgroundPointerOver", triggers);
     }

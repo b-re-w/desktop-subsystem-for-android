@@ -2943,7 +2943,7 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>初期設定</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>手順</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>選んだものをまとめてダウンロードし、Android は最後に 1 回だけ再起動します。そのとき開いているアプリのウィンドウは閉じます。</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>ダウンロードするもの</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>{0} から、{1} MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>{0} から</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>規約を読む</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>続行すると、Google からダウンロードするものの規約に同意したことになります。</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>完了</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>できませんでした: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>できませんでした</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>キャンセル済み</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>停止しています</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>すべて完了しました。</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>一部を完了できませんでした。それ以外は適用済みです。再試行すると残りだけを行います。あとで設定から行うこともできます。</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>キャンセルしました。完了したものは残り、次に Android を起動したときから使われます。再試行すると残りを続けます。</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

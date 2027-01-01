@@ -5,7 +5,7 @@ namespace Dsa.Settings.Core.Tests;
 
 /// <summary>The library's text box draws a 1 px dark focus rectangle around itself, and its
 /// selectable mode keeps that rectangle while dropping the padding, so a read-only value looked
-/// like a cramped outlined box. Editable boxes take the library's look through App.xaml, and a
+/// like a cramped outlined box. Editable boxes take the library's look through Theme.xaml, and a
 /// read-only value is plain selectable text.</summary>
 public class TextInputStyleTests
 {
@@ -47,10 +47,10 @@ public class TextInputStyleTests
     private static string? Setter(XElement style, string property) => style.Elements(Wpf + "Setter")
         .FirstOrDefault(s => (string?)s.Attribute("Property") == property)?.Attribute("Value")?.Value;
 
-    private static XElement Style(string key) => File_("App.xaml").Descendants(Wpf + "Style")
+    private static XElement Style(string key) => SettingsSources.Theme().Descendants(Wpf + "Style")
         .Single(s => (string?)s.Attribute(X + "Key") == key);
 
-    private static XElement Implicit(string type) => File_("App.xaml").Descendants(Wpf + "Style")
+    private static XElement Implicit(string type) => SettingsSources.Theme().Descendants(Wpf + "Style")
         .Single(s => (string?)s.Attribute("TargetType") == type && s.Attribute(X + "Key") is null);
 
     private static IEnumerable<XElement> TextBoxes(XDocument xaml) => xaml.Descendants()

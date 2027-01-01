@@ -2943,7 +2943,7 @@ La modifica vale subito.</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>Configurazione iniziale</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>Passaggi</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ La modifica vale subito.</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>Tutto ciò che hai scelto viene scaricato in una volta e Android si riavvia una sola volta alla fine. Le finestre delle app aperte in quel momento si chiudono.</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>Cosa viene scaricato</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>Da {0}, {1} MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>Da {0}</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>Leggi i termini</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>Continuando accetti i termini di ciò che viene scaricato da Google.</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ La modifica vale subito.</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>Fatto</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>Non eseguito: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>Non eseguito</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>Annullato</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>Interruzione in corso</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>È tutto fatto.</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>Alcune parti non sono state eseguite; il resto è già attivo. Riprova per fare solo ciò che manca, oppure fallo più tardi nelle impostazioni.</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>Annullato. Ciò che è stato fatto resta e Android lo userà dal prossimo avvio. Riprova per continuare con il resto.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

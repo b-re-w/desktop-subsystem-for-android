@@ -2941,7 +2941,7 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>초기 설정</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>단계</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3085,19 +3085,19 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>고른 것을 한 번에 받고, Android는 마지막에 한 번만 다시 시작합니다. 그때 열려 있는 앱 창은 닫힙니다.</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>받을 것</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>{0}에서 받음, {1}MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>{0}에서 받음</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>약관 보기</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>계속하면 Google에서 받는 것의 약관에 동의하게 됩니다.</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3115,22 +3115,22 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>끝남</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>하지 못함: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>하지 못함</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>취소함</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>멈추는 중</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>모두 끝났습니다.</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>일부를 하지 못했습니다. 나머지는 적용했습니다. 다시 시도하면 못 한 것만 하고, 나중에 설정에서 할 수도 있습니다.</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>취소했습니다. 끝난 것은 그대로 남고, Android를 다음에 시작할 때부터 쓰입니다. 다시 시도하면 나머지를 이어서 합니다.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

@@ -35,8 +35,6 @@ public partial class App : Application
     internal static DeviceIdentityViewModel DeviceIdentity => _deviceIdentity ??= new(Cli, Service, Text);
     internal static BackgroundViewModel Background => _background ??= new(Service, Text);
     internal static GamesViewModel Games => _games ??= new(Service, Text, Cli);
-    /// <summary>A first setup from its start: what there is to choose is read anew each time.</summary>
-    internal static SetupGuide NewSetupGuide() => new(Service, Cli, Text);
     internal static AndroidVersionViewModel AndroidVersion => _androidVersion ??= new(Cli, Text);
 
     /// <summary>The argument that names an APK to install. Earlier releases associated APK files
@@ -80,27 +78,8 @@ public partial class App : Application
             {
             }
         }
-        Look.Use(new SharedText());
-        // Japanese and Chinese are drawn in their own UI fonts, not in Malgun Gothic's Korean
-        // forms of the same characters.
-        var language = UiLanguage.Resolve(System.Globalization.CultureInfo.CurrentUICulture);
-        if (UiFonts.For(language) is { } fonts)
-        {
-            Resources["TextFont"] = new System.Windows.Media.FontFamily(fonts.Text);
-            Resources["DisplayFont"] = new System.Windows.Media.FontFamily(fonts.Display);
-            Resources["StrongTextFont"] = new System.Windows.Media.FontFamily(fonts.StrongText);
-            Resources["StrongDisplayFont"] = new System.Windows.Media.FontFamily(fonts.StrongDisplay);
-        }
-        // Malgun Gothic, Microsoft YaHei UI and Microsoft JhengHei UI have no Semibold: a
-        // strong font would draw Korean and Chinese titles in Bold.
-        if (UiFonts.HasNoSemibold(language))
-        {
-            Resources["StrongTextFont"] = Resources["TextFont"];
-            Resources["StrongDisplayFont"] = Resources["DisplayFont"];
-        }
-        // The text beside every toggle switch, in the language just chosen.
-        Resources["ToggleOnText"] = Text.Get("Toggle.On");
-        Resources["ToggleOffText"] = Text.Get("Toggle.Off");
+        // Every window speaks the language just chosen, in the fonts that language is drawn in.
+        Look.Speak(this, new SharedText(Text), UiLanguage.Resolve(System.Globalization.CultureInfo.CurrentUICulture));
         // The app opens on the settings, or, given an APK, hands it to the APK Installer.
         var at = Array.IndexOf(e.Args, InstallApkArgument);
         if (at >= 0 && at + 1 < e.Args.Length)

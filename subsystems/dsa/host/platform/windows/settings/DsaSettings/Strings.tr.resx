@@ -2943,7 +2943,7 @@ Hemen geçerli olur.</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>İlk kurulum</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>Adımlar</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ Hemen geçerli olur.</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>Seçtiklerinizin tümü bir kerede indirilir ve Android yalnızca sonda bir kez yeniden başlatılır. O sırada açık olan uygulama pencereleri kapanır.</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>İndirilecekler</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>Kaynak: {0}, {1} MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>Kaynak: {0}</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>Koşulları oku</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>Devam ederek Google'dan indirilenlerin koşullarını kabul edersiniz.</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ Hemen geçerli olur.</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>Tamamlandı</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>Yapılamadı: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>Yapılamadı</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>İptal edildi</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>Durduruluyor</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>Her şey tamamlandı.</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>Bazı bölümler yapılamadı; kalanlar uygulandı. Yalnızca eksikleri tamamlamak için yeniden deneyin ya da daha sonra ayarlardan yapın.</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>İptal edildi. Yapılanlar kalır ve Android bir sonraki başlatılışında bunları kullanır. Geri kalanına devam etmek için yeniden deneyin.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

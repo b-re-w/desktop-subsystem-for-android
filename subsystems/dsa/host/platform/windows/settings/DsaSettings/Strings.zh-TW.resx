@@ -2943,7 +2943,7 @@ DSA 不會隨附或轉發 Widevine。</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>初始設定</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>步驟</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ DSA 不會隨附或轉發 Widevine。</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>所選內容會一次下載完成，Android 只在最後重新啟動一次。屆時開啟的應用程式視窗會關閉。</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>將要下載的內容</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>來自 {0}，{1} MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>來自 {0}</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>檢視條款</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>繼續即表示您接受從 Google 下載之內容的條款。</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ DSA 不會隨附或轉發 Widevine。</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>完成</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>未完成：{0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>未完成</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>已取消</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>正在停止</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>全部完成。</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>部分內容未能完成，其餘已生效。再試一次時只會處理未完成的部分，也可以稍後在設定中處理。</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>已取消。已完成的內容會保留，並在下次啟動 Android 後生效。再試一次可繼續處理其餘部分。</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

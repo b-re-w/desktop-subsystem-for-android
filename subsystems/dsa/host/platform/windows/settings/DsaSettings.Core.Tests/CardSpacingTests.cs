@@ -7,7 +7,7 @@ namespace Dsa.Settings.Core.Tests;
 /// padding inside. The spacing used to be written on each card, and a closed notice bar kept the
 /// 4 px its page gave it: in the Widevine section two closed bars put 12 px between the Widevine
 /// card and the cards under it, where every other gap is 4 px, and a card and two bars set their
-/// own spacing (0,16,0,0, 0,8,0,0 and 0,0,0,8). Now the styles in App.xaml own the padding, the
+/// own spacing (0,16,0,0, 0,8,0,0 and 0,0,0,8). Now the styles in Theme.xaml own the padding, the
 /// height and the spacing, and a page that sets its own fails here.</summary>
 public class CardSpacingTests
 {
@@ -42,11 +42,12 @@ public class CardSpacingTests
         return "";
     }
 
-    private static XDocument AppXaml() => XDocument.Load(Path.Combine(SettingsApp(), "App.xaml"));
+    private static XDocument AppXaml() => SettingsSources.Theme();
 
-    /// <summary>Every XAML file of the settings app but App.xaml, which holds the styles.</summary>
+    /// <summary>Every XAML file of the settings app and its first settings, but not the styles.</summary>
     private static IEnumerable<(string file, XDocument doc)> Views() =>
         Directory.GetFiles(SettingsApp(), "*.xaml", SearchOption.AllDirectories)
+            .Append(SettingsSources.Shared("GuideWindow.xaml"))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)
                 && Path.GetFileName(file) != "App.xaml")
@@ -63,7 +64,7 @@ public class CardSpacingTests
     {
         var spacing = AppXaml().Root!.Descendants(Wpf + "Thickness")
             .SingleOrDefault(e => (string?)e.Attribute(X + "Key") == "CardSpacing");
-        Assert.True(spacing is not null, "App.xaml has no CardSpacing");
+        Assert.True(spacing is not null, "Theme.xaml has no CardSpacing");
         Assert.Equal("0,0,0,4", spacing!.Value);
     }
 

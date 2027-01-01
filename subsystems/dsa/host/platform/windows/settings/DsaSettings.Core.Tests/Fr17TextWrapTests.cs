@@ -39,7 +39,7 @@ public class Fr17TextWrapTests
     [InlineData("Note")]
     public void Fr17_descriptions_wrap_flush_left_and_no_wider_than_a_readable_line(string style)
     {
-        var app = Xaml("App.xaml");
+        var app = SettingsSources.Theme();
         Assert.Equal("Wrap", Setter(app, style, "TextWrapping"));
         Assert.Equal("Left", Setter(app, style, "TextAlignment"));
         Assert.Equal("{StaticResource DescriptionMaxWidth}", Setter(app, style, "MaxWidth"));

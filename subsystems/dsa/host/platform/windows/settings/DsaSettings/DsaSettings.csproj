@@ -49,23 +49,10 @@
     <ProjectReference Include="..\DsaSettings.Core\DsaSettings.Core.csproj" />
   </ItemGroup>
 
-  <!-- The window of the settings apps of every subsystem: its controls for screen readers, its title bar and
-       scrolling, and what it does with its memory. -->
+  <!-- The window of the settings apps of every subsystem: its look, its navigation pane, its first settings,
+       its controls for screen readers, and what it does with its memory. -->
+  <Import Project="$(SharedWindow)Window.props" />
   <ItemGroup>
-    <Compile Include="$(SharedWindow)Announce.cs" Link="Shared\Announce.cs" />
-    <Compile Include="$(SharedWindow)FolderPicker.cs" Link="Shared\FolderPicker.cs" />
-    <Compile Include="$(SharedWindow)Heading.cs" Link="Shared\Heading.cs" />
-    <Compile Include="$(SharedWindow)PaneItem.cs" Link="Shared\PaneItem.cs" />
-    <Compile Include="$(SharedWindow)RowList.cs" Link="Shared\RowList.cs" />
-    <Compile Include="$(SharedWindow)SmoothScroll.cs" Link="Shared\SmoothScroll.cs" />
-    <Compile Include="$(SharedWindow)StartupPlacement.cs" Link="Shared\StartupPlacement.cs" />
-    <Compile Include="$(SharedWindow)Switches.cs" Link="Shared\Switches.cs" />
-    <Compile Include="$(SharedWindow)TitleBarActivation.cs" Link="Shared\TitleBarActivation.cs" />
-    <Compile Include="$(SharedWindow)UiaNotification.cs" Link="Shared\UiaNotification.cs" />
-    <Compile Include="$(SharedWindow)Words.cs" Link="Shared\Words.cs" />
-    <Compile Include="$(SharedWindow)WorkingSetTrim.cs" Link="Shared\WorkingSetTrim.cs" />
-    <Compile Include="$(SharedWindow)Look.cs" Link="Shared\Look.cs" />
-    <Page Include="$(SharedWindow)TitleBarStyle.xaml" Link="TitleBarStyle.xaml" />
     <Using Include="Dsx.Settings" />
   </ItemGroup>
 
@@ -80,11 +67,5 @@
   <ItemGroup>
     <Resource Include="Assets\logo.png" />
     <Resource Include="Assets\logo.ico" />
-  </ItemGroup>
-
-  <!-- The interface languages, shared with setup, by their short names. -->
-  <ItemGroup>
-    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
-    <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
   </ItemGroup>
 </Project>

@@ -34,6 +34,7 @@ public class InfoBarTitleTests
             .SelectMany(app => Directory.GetFiles(Path.Combine(root, app), "*.xaml", SearchOption.AllDirectories))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Concat(SettingsSources.SharedXaml())
             .SelectMany(file => bar.Matches(File.ReadAllText(file))
                 .Where(m => !Regex.IsMatch(m.Value, @"\bTitle\s*="))
                 .Select(m => Path.GetFileName(file) + ": " + Regex.Replace(m.Value, @"\s+", " ")))

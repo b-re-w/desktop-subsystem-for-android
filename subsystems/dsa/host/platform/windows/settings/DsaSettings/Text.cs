@@ -27,19 +27,6 @@ internal sealed class ResourceText : ITextSource
     }
 }
 
-/// <summary>DSA's words for the parts that the settings apps of every subsystem share, which ask for them by
-/// other names.</summary>
-internal sealed class SharedText : Dsx.Settings.Core.ITextSource
-{
-    public string Get(string key) => App.Text.Get(key switch
-    {
-        "Notice" => "A11y_Notice",
-        _ => key,
-    });
-
-    public string Language => UiLanguage.Resolve(CultureInfo.CurrentUICulture).Tag;
-}
-
 /// <summary>A text in the user's language, in XAML: <c>{l:Text NavGeneral}</c>. With
 /// <c>FirstLine=True</c> it is only the text's first line, as a setting shows its tool tip of
 /// several lines under its name.</summary>

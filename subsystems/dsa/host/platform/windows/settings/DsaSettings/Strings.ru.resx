@@ -2943,7 +2943,7 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>Начальная настройка</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>Шаги</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>Всё выбранное загружается за один раз, а Android перезапускается только один раз, в конце. Открытые в этот момент окна приложений закроются.</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>Что будет загружено</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>Источник: {0}, {1} МБ</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>Источник: {0}</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>Читать условия</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>Продолжая, вы принимаете условия для того, что загружается от Google.</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>Готово</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>Не выполнено: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>Не выполнено</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>Отменено</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>Остановка</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>Всё готово.</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>Кое-что не выполнено, остальное уже применено. Повторите, чтобы сделать только недостающее, или сделайте это позже в настройках.</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>Отменено. Сделанное сохранено и начнёт использоваться при следующем запуске Android. Повторите, чтобы продолжить с остальным.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

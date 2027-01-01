@@ -87,7 +87,7 @@ public partial class GeneralPage : Page
     {
         if (Window.GetWindow(this) is { } window)
         {
-            await GuideWindow.OpenAsync(window);
+            await MainWindow.OpenFirstSetupAsync(window);
         }
     }
 

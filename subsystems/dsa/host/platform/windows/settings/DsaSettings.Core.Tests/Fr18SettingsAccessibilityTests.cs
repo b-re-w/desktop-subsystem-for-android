@@ -45,6 +45,7 @@ public class Fr18SettingsAccessibilityTests
         var app = SettingsFolder();
         return Directory.EnumerateFiles(app, "*.xaml", SearchOption.AllDirectories)
             .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(p => p is "bin" or "obj"))
+            .Concat(SettingsSources.SharedXaml())
             .Select(f => (Compat.GetRelativePath(app, f), XDocument.Load(f, LoadOptions.SetLineInfo)))
             .ToList();
     }
@@ -237,11 +238,11 @@ public class Fr18SettingsAccessibilityTests
     [Fact]
     public void Fr18_page_titles_and_section_headers_have_heading_levels()
     {
-        var app = Xaml("App.xaml");
+        var app = SettingsSources.Theme();
         string? Level(string key) => app.Descendants(Wpf + "Style")
             .Single(s => (string?)s.Attribute(X + "Key") == key)
             .Elements(Wpf + "Setter")
-            .FirstOrDefault(s => (string?)s.Attribute("Property") == "s:Heading.Level")
+            .FirstOrDefault(s => (string?)s.Attribute("Property") == "l:Heading.Level")
             ?.Attribute("Value")?.Value;
         Assert.Equal("Level1", Level("PageTitle"));
         Assert.Equal("Level2", Level("SectionHeader"));
@@ -262,12 +263,12 @@ public class Fr18SettingsAccessibilityTests
     [Fact]
     public void Fr18_every_info_bar_announces()
     {
-        var app = Xaml("App.xaml");
-        Assert.Equal("clr-namespace:Dsx.Settings", (string?)app.Root!.Attribute(XNamespace.Xmlns + "s"));
+        var app = SettingsSources.Theme();
+        Assert.Equal("clr-namespace:Dsx.Settings", (string?)app.Root!.Attribute(XNamespace.Xmlns + "l"));
         var style = app.Descendants(Wpf + "Style")
             .Single(s => (string?)s.Attribute("TargetType") == "ui:InfoBar" && s.Attribute(X + "Key") is null);
         Assert.Contains(style.Elements(Wpf + "Setter"),
-            s => (string?)s.Attribute("Property") == "s:Announce.Changes" && (string?)s.Attribute("Value") == "True");
+            s => (string?)s.Attribute("Property") == "l:Announce.Changes" && (string?)s.Attribute("Value") == "True");
 
         // A bar with a style of its own would lose the announcement the implicit style gives it.
         var restyled = AllXaml()
@@ -417,15 +418,20 @@ public class Fr18SettingsAccessibilityTests
     [Fact]
     public void Fr18_the_title_bar_and_navigation_buttons_have_names()
     {
-        var code = Code("MainWindow.xaml.cs");
-        Assert.Contains("NameTitleBarButtons();", code);
-        foreach (var key in new[] { "A11y_Minimize", "A11y_Maximize", "A11y_Restore", "A11y_Close" })
+        Assert.Contains("WindowLook.Attach(this);", Code("MainWindow.xaml.cs"));
+        var code = File.ReadAllText(SettingsSources.Shared("WindowLook.cs"));
+        Assert.Contains("NameTitleBarButtons(window);", code);
+        var words = new SharedText(new ResxText("Strings.resx"));
+        foreach (var (key, name) in new[] { ("Minimize", "Minimize"), ("Maximize", "Maximize"), ("Restore", "Restore"), ("Close", "Close") })
         {
             Assert.Contains("\"" + key + "\"", code);
+            Assert.Equal(name, words.Get(key));
         }
-        var toggle = Xaml("MainWindow.xaml").Descendants(Wpf + "Button")
+        var toggle = SettingsSources.Theme().Descendants(Wpf + "Button")
             .Single(b => (string?)b.Attribute(X + "Name") == "PART_ToggleButton");
-        Assert.Equal("{l:Text A11y_NavToggle}", (string?)toggle.Attribute(AutomationName));
+        Assert.Equal("{DynamicResource PaneToggleText}", (string?)toggle.Attribute(AutomationName));
+        Assert.Contains("Set(app, \"PaneToggleText\", text.Get(\"Pane_Toggle\"))", File.ReadAllText(SettingsSources.Shared("Look.cs")));
+        Assert.Equal("Show or hide navigation", words.Get("Pane_Toggle"));
     }
 
     [Fact]

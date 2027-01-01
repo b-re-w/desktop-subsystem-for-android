@@ -86,6 +86,7 @@ public class SymbolNameTests
             .Where(file => file.EndsWith(".xaml", StringComparison.Ordinal) || file.EndsWith(".cs", StringComparison.Ordinal))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Concat(SettingsSources.SharedXaml())
             .SelectMany(file => name.Matches(File.ReadAllText(file))
                 .Select(m => (file: Path.GetFileName(file),
                     symbol: m.Groups.Values().Skip(1).First(g => g.Success).Value)))
@@ -115,6 +116,7 @@ public class SymbolNameTests
             .Where(file => file.EndsWith(".xaml", StringComparison.Ordinal) || file.EndsWith(".cs", StringComparison.Ordinal))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Concat(SettingsSources.SharedXaml())
             .SelectMany(file => name.Matches(File.ReadAllText(file))
                 .Select(m => (file: Path.GetFileName(file),
                     symbol: m.Groups.Values().Skip(1).First(g => g.Success).Value)))

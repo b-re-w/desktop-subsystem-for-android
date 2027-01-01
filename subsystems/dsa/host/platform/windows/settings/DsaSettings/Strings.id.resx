@@ -2943,7 +2943,7 @@ Berlaku segera.</value>
   <data name="FirstSetup_Title" xml:space="preserve">
     <value>Penyiapan awal</value>
   </data>
-  <data name="FirstSetup_Steps" xml:space="preserve">
+  <data name="Guide_Steps" xml:space="preserve">
     <value>Langkah</value>
   </data>
   <data name="FirstSetup_Go" xml:space="preserve">
@@ -3087,19 +3087,19 @@ Berlaku segera.</value>
   <data name="FirstSetup_Check_Text" xml:space="preserve">
     <value>Semua pilihan Anda diunduh sekaligus, dan Android hanya dinyalakan ulang satu kali di akhir. Jendela aplikasi yang terbuka saat itu akan ditutup.</value>
   </data>
-  <data name="FirstSetup_Downloads" xml:space="preserve">
+  <data name="Guide_Downloads" xml:space="preserve">
     <value>Yang diunduh</value>
   </data>
-  <data name="FirstSetup_Download_Size" xml:space="preserve">
+  <data name="Guide_Download_Size" xml:space="preserve">
     <value>Dari {0}, {1} MB</value>
   </data>
-  <data name="FirstSetup_Download" xml:space="preserve">
+  <data name="Guide_Download" xml:space="preserve">
     <value>Dari {0}</value>
   </data>
-  <data name="FirstSetup_Terms" xml:space="preserve">
+  <data name="Guide_Terms" xml:space="preserve">
     <value>Baca ketentuan</value>
   </data>
-  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+  <data name="Guide_Terms_Notice" xml:space="preserve">
     <value>Dengan melanjutkan, Anda menyetujui ketentuan untuk yang diunduh dari Google.</value>
   </data>
   <data name="FirstSetup_Restart" xml:space="preserve">
@@ -3117,22 +3117,22 @@ Berlaku segera.</value>
   <data name="Guide_Done" xml:space="preserve">
     <value>Selesai</value>
   </data>
-  <data name="FirstSetup_Failed" xml:space="preserve">
-    <value>Tidak berhasil: {0}</value>
+  <data name="Guide_Failed" xml:space="preserve">
+    <value>Tidak berhasil</value>
   </data>
-  <data name="FirstSetup_Canceled" xml:space="preserve">
+  <data name="Guide_Task_Stopped" xml:space="preserve">
     <value>Dibatalkan</value>
   </data>
-  <data name="FirstSetup_Stopping" xml:space="preserve">
+  <data name="Guide_Stopping" xml:space="preserve">
     <value>Menghentikan</value>
   </data>
-  <data name="FirstSetup_AllDone" xml:space="preserve">
+  <data name="Guide_AllDone" xml:space="preserve">
     <value>Semuanya selesai.</value>
   </data>
-  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+  <data name="Guide_SomeFailed" xml:space="preserve">
     <value>Sebagian tidak berhasil; sisanya sudah diterapkan. Coba lagi untuk mengerjakan yang kurang saja, atau lakukan nanti di pengaturan.</value>
   </data>
-  <data name="FirstSetup_CanceledText" xml:space="preserve">
+  <data name="Guide_Stopped" xml:space="preserve">
     <value>Dibatalkan. Yang sudah selesai tetap ada dan dipakai saat Android dinyalakan berikutnya. Coba lagi untuk melanjutkan sisanya.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">

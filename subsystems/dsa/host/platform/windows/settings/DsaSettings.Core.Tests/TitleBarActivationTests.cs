@@ -78,7 +78,12 @@ public class TitleBarActivationTests
         var merged = Xaml(app, "App.xaml").Descendants(Wpf + "ResourceDictionary")
             .Select(d => (string?)d.Attribute("Source"));
         Assert.Contains("/TitleBarStyle.xaml", merged);
-        Assert.Contains("TitleBarActivation.Attach(this", File.ReadAllText(FilePath(app, window + ".xaml.cs")));
+        // The settings window does it with everything else that the settings windows share.
+        var code = File.ReadAllText(FilePath(app, window + ".xaml.cs"));
+        var attached = code.Contains("WindowLook.Attach(this")
+            ? File.ReadAllText(SettingsSources.Shared("WindowLook.cs")).Contains("TitleBarActivation.Attach(window)")
+            : code.Contains("TitleBarActivation.Attach(this");
+        Assert.True(attached, window + " does not follow its window's focus");
         var colours = File.ReadAllText(SettingsSources.Shared("TitleBarActivation.cs"));
         foreach (var key in new[] { "TitleBarActiveBackground", "TitleBarActiveForeground", "TitleBarInactiveBackground",
             "TitleBarInactiveForeground", "TitleBarInactiveIconOpacity" })

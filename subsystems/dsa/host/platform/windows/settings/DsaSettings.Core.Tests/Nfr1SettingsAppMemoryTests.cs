@@ -90,7 +90,7 @@ public class Nfr1SettingsAppMemoryTests
     [Fact]
     public void Nfr1_tool_tips_draw_no_shadow_effect()
     {
-        var xaml = XDocument.Load(Find("DsaSettings", "App.xaml"));
+        var xaml = SettingsSources.Theme();
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var toolTip = xaml.Descendants(p + "Style").Single(s => (string?)s.Attribute("TargetType") == "ToolTip");
         Assert.Contains(toolTip.Elements(p + "Setter"), s => (string?)s.Attribute("Property") == "Template");
@@ -133,8 +133,8 @@ public class Nfr1SettingsAppMemoryTests
         Assert.Equal(new MemoryTrim(true, true), MemoryTrim.After(WindowChange.Minimized));
         Assert.Equal(new MemoryTrim(true, true), MemoryTrim.After(WindowChange.Hidden));
         Assert.Equal(new MemoryTrim(false, false), MemoryTrim.After(WindowChange.Restored));
-        var window = File.ReadAllText(Find("DsaSettings", "MainWindow.xaml.cs"));
-        Assert.Contains("WorkingSetTrim.Attach(this)", window);
+        Assert.Contains("WindowLook.Attach(this)", File.ReadAllText(Find("DsaSettings", "MainWindow.xaml.cs")));
+        Assert.Contains("WorkingSetTrim.Attach(window)", File.ReadAllText(SettingsSources.Shared("WindowLook.cs")));
         var trim = File.ReadAllText(SettingsSources.Shared("WorkingSetTrim.cs"));
         Assert.Contains("SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1))", trim);
     }

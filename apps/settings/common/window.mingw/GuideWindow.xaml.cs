@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -11,7 +12,7 @@ using TextBlock = System.Windows.Controls.TextBlock;
 namespace Dsx.Settings;
 
 /// <summary>Shows a <see cref="SetupGuide"/> over the settings window, and the one that follows it. Closing it
-/// leaves what is being done to go on.</summary>
+/// leaves tasks that are done one after the other to go on, and stops what is done in one go.</summary>
 public partial class GuideWindow : FluentWindow
 {
     private SetupGuide _guide;
@@ -58,15 +59,23 @@ public partial class GuideWindow : FluentWindow
         _drawn = _guide.Current;
         Scroller.ScrollToTop();
         Choices.ItemsSource = _drawn.Choices.Select(Choice).ToList();
+        AutomationProperties.SetName(Choices, _drawn.Title);
         Fields.ItemsSource = _drawn.Fields.Select(Field).ToList();
         // The page changed under whoever does not see it; and the first thing to answer has the focus.
         Announce.Say(this, AccessibleText.Notice(Look.Text, _drawn.Title, _drawn.Text));
         Dispatcher.BeginInvoke(() =>
         {
             var first = WindowLook.Descendants<Control>(Fields).Concat(WindowLook.Descendants<Control>(Choices))
-                .FirstOrDefault(control => control.Focusable && control.IsTabStop && control.IsVisible);
+                .FirstOrDefault(control => control.Focusable && control.IsTabStop && control.IsEnabled && control.IsVisible);
             (first ?? NextButton).Focus();
         }, DispatcherPriority.Input);
+    }
+
+    private TextBlock Described(string text)
+    {
+        var block = new TextBlock { Style = (Style)FindResource("CardDescription") };
+        Words.Show(block, text);
+        return block;
     }
 
     private UIElement Choice(GuideChoice choice)
@@ -74,45 +83,47 @@ public partial class GuideWindow : FluentWindow
         var step = _guide.Current;
         var title = new TextBlock { Style = (Style)FindResource("CardTitle") };
         Words.Show(title, choice.Title);
+        var mark = Described(Look.Text.Get("Guide_Recommended"));
+        mark.Margin = new Thickness(8, 2, 0, 0);
         var head = new StackPanel { Orientation = Orientation.Horizontal };
         head.Children.Add(title);
-        if (choice.IsRecommended)
-        {
-            var mark = new TextBlock { Style = (Style)FindResource("CardDescription"), Margin = new Thickness(8, 2, 0, 0) };
-            Words.Show(mark, Look.Text.Get("Guide_Recommended"));
-            head.Children.Add(mark);
-        }
+        head.Children.Add(mark);
         var words = new StackPanel { Margin = new Thickness(4, 0, 0, 0) };
         words.Children.Add(head);
         if (choice.HasText)
         {
-            var text = new TextBlock { Style = (Style)FindResource("CardDescription") };
-            Words.Show(text, choice.Text);
-            words.Children.Add(text);
+            words.Children.Add(Described(choice.Text));
         }
-        var folder = new TextBlock { Style = (Style)FindResource("CardDescription"), Visibility = Visibility.Collapsed };
+        if (choice.HasNote)
+        {
+            words.Children.Add(Described(choice.Note));
+        }
+        var folder = Described("");
         words.Children.Add(folder);
 
         System.Windows.Controls.Primitives.ToggleButton button = step.IsSingle
             ? new SettingRadioButton { GroupName = "Guide" }
             : new SettingCheckBox();
         button.Content = words;
-        button.IsChecked = choice.IsChosen;
+        button.IsEnabled = choice.CanChange;
         button.VerticalContentAlignment = VerticalAlignment.Top;
-        AutomationProperties.SetName(button, choice.IsRecommended
-            ? AccessibleText.ItemName(Look.Text, choice.Title, Look.Text.Get("Guide_Recommended"))
-            : choice.Title);
-        AutomationProperties.SetHelpText(button, choice.Text);
         void Show()
         {
+            var place = choice.IsChosen ? choice.Folder ?? "" : "";
             button.IsChecked = choice.IsChosen;
-            folder.Text = choice.Folder ?? "";
-            folder.Visibility = choice.HasFolder && choice.IsChosen ? Visibility.Visible : Visibility.Collapsed;
+            mark.Visibility = choice.IsRecommended ? Visibility.Visible : Visibility.Collapsed;
+            Words.Show(folder, place);
+            folder.Visibility = place.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(button, choice.IsRecommended
+                ? AccessibleText.ItemName(Look.Text, choice.Title, Look.Text.Get("Guide_Recommended"))
+                : choice.Title);
+            AutomationProperties.SetHelpText(button,
+                string.Join(" ", new[] { choice.Text, choice.Note, place }.Where(part => part.Length > 0)));
         }
         button.Click += (_, _) =>
         {
             step.Choose(choice, button.IsChecked == true);
-            if (choice.TakesFolder && FolderPicker.Pick(this) is { } picked)
+            if (choice is { TakesFolder: true, IsChosen: true } && FolderPicker.Pick(this) is { } picked)
             {
                 choice.Take(picked);
             }
@@ -169,17 +180,43 @@ public partial class GuideWindow : FluentWindow
         }
     }
 
-    private void OnStep(object sender, RoutedEventArgs e)
+    private async void OnStep(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: SetupGuide.Entry entry })
         {
-            _guide.Open(entry.Step);
+            await _guide.OpenAsync(entry.Step);
         }
     }
 
-    private void OnBack(object sender, RoutedEventArgs e) => _guide.Back();
+    private async void OnBack(object sender, RoutedEventArgs e) => await _guide.BackAsync();
 
-    private void OnLeave(object sender, RoutedEventArgs e) => Close();
+    /// <summary>The button stops what can be stopped, and the window stays to show how it ended.</summary>
+    private void OnLeave(object sender, RoutedEventArgs e)
+    {
+        if (_guide.CanStop)
+        {
+            _guide.Stop();
+        }
+        else
+        {
+            Close();
+        }
+    }
+
+    private void OnTerms(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string { Length: > 0 } page })
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose();
+            }
+            catch (Win32Exception)
+            {
+                // No program opens web pages on this computer, so nothing opens.
+            }
+        }
+    }
 
     private async void OnNext(object sender, RoutedEventArgs e)
     {

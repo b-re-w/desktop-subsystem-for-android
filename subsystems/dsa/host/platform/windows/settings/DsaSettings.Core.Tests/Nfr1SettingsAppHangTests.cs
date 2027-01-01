@@ -161,10 +161,10 @@ public class Nfr1SettingsAppHangTests
     [Fact]
     public void Fr17_page_margins_change_only_at_the_wide_breakpoint()
     {
-        Assert.Equal(36, PageMargins.Side(640));
-        Assert.Equal(36, PageMargins.Side(1007.9));
-        Assert.Equal(56, PageMargins.Side(1008));
-        Assert.Equal(56, PageMargins.Side(1600));
+        Assert.Equal(36, Dsx.Settings.Core.PageMargins.Side(640));
+        Assert.Equal(36, Dsx.Settings.Core.PageMargins.Side(1007.9));
+        Assert.Equal(56, Dsx.Settings.Core.PageMargins.Side(1008));
+        Assert.Equal(56, Dsx.Settings.Core.PageMargins.Side(1600));
     }
 
     [Fact]
@@ -214,8 +214,8 @@ public class Nfr1SettingsAppHangTests
         }
         var follow = File.ReadAllText(SettingsSources.File("DsaSettings", "StatusFollow.cs"));
         Assert.Contains("if (!flight.Running)", follow);
-        var window = File.ReadAllText(SettingsSources.File("DsaSettings", "MainWindow.xaml.cs"));
-        Assert.Contains("if (side == _pageSide)", window);
+        var window = File.ReadAllText(SettingsSources.Shared("WindowLook.cs"));
+        Assert.Contains("if (side != before)", window);
         var trim = File.ReadAllText(SettingsSources.Shared("WorkingSetTrim.cs"));
         Assert.Contains("if (Queue.Request(change))", trim);
     }
@@ -241,6 +241,13 @@ internal static class SettingsSources
         }
         throw new FileNotFoundException(inRepository);
     }
+
+    /// <summary>How that window looks: the styles, and the templates of its navigation pane.</summary>
+    public static System.Xml.Linq.XDocument Theme() => System.Xml.Linq.XDocument.Load(Shared("Theme.xaml"));
+
+    /// <summary>The XAML of that window, which the app compiles in as its own.</summary>
+    public static IEnumerable<string> SharedXaml() =>
+        Directory.EnumerateFiles(Path.GetDirectoryName(Shared("Theme.xaml"))!, "*.xaml");
 
     private static string Find(string inSettings, Func<string, bool> exists)
     {

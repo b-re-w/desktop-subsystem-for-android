@@ -40,10 +40,11 @@ public class CardAlignmentTests
         return "";
     }
 
-    private static XDocument AppXaml() => XDocument.Load(Path.Combine(SettingsApp(), "App.xaml"));
+    private static XDocument AppXaml() => SettingsSources.Theme();
 
     private static IEnumerable<(string file, XDocument doc)> Pages() =>
         Directory.GetFiles(SettingsApp(), "*.xaml", SearchOption.AllDirectories)
+            .Append(SettingsSources.Shared("GuideWindow.xaml"))
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)
                 && !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar)
                 && Path.GetFileName(file) != "App.xaml")
