@@ -23,6 +23,7 @@ use crate::compositor::caption::{
 use crate::compositor::caption_icon::{IconLook, TitleIcon};
 use crate::tasks::{Bounds, StatusBarAppearance};
 
+pub use dsx_base::coverage::Coverage;
 use dsx_base::png::{self, Rgba};
 
 /// An app's title bar icon, decoded once and kept at the side the window draws it.
@@ -183,14 +184,6 @@ pub fn scale_premultiplied(image: &Rgba, side: u32) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Text as one coverage byte (0 to 255) per pixel, rows from the top.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Coverage {
-    pub width: u32,
-    pub height: u32,
-    pub alpha: Vec<u8>,
 }
 
 /// `text` placed in a rectangle `width` x `height` pixels: at its left, centred top to

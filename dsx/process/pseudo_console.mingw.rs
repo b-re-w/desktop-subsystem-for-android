@@ -397,6 +397,7 @@ fn start_here(orders: &mut impl Read) -> Result<BackgroundChild> {
         streams,
         console: Console::Shared,
         token: None,
+        under: None,
     })
 }
 
@@ -471,6 +472,7 @@ mod tests {
                 streams: [None; 3],
                 console: Console::None,
                 token: None,
+                under: None,
             })
             .unwrap();
         let (says, said) = std::sync::mpsc::channel();
@@ -656,6 +658,7 @@ mod tests {
                 streams,
                 console: Console::None,
                 token: None,
+                under: None,
             })
             .unwrap();
         let code = child.wait_for(None).unwrap().unwrap();

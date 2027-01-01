@@ -194,17 +194,28 @@ impl<P> Default for PresenterMap<P> {
 }
 
 impl<P> PresenterMap<P> {
-    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<i32, Arc<P>>>> {
-        self.map.lock()
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i32, Arc<P>>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Adds task `task_id`'s presenter and wakes whoever waits for it.
+    /// Adds task `task_id`'s presenter and wakes whoever waits for it. There is no other way in, so
+    /// that no window is added which a frame goes on waiting for.
     pub fn insert(&self, task_id: i32, presenter: Arc<P>) {
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(task_id, presenter);
+        self.lock().insert(task_id, presenter);
         self.added.notify_all();
+    }
+
+    /// Task `task_id`'s presenter, if it has one now.
+    pub fn get(&self, task_id: i32) -> Option<Arc<P>> {
+        self.lock().get(&task_id).cloned()
+    }
+
+    pub fn remove(&self, task_id: i32) -> Option<Arc<P>> {
+        self.lock().remove(&task_id)
+    }
+
+    pub fn all(&self) -> Vec<Arc<P>> {
+        self.lock().values().cloned().collect()
     }
 
     /// Ends every wait for a presenter, now and from now on: the program is ending, and no
@@ -3746,14 +3757,7 @@ impl Ui {
     /// earliest of what each window's presenter and tree say. `None` while nothing is due
     /// until an event rings.
     fn tick(&self) -> Option<Instant> {
-        let presenters: Vec<Arc<WindowPresenter>> = self
-            .setup
-            .presenters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .collect();
+        let presenters = self.setup.presenters.all();
         let mut next: Option<Instant> = None;
         let mut due = |at: Option<Instant>| {
             if let Some(at) = at {
@@ -3811,12 +3815,7 @@ impl Ui {
                 }
             }
         }
-        let presenter = self
-            .setup
-            .presenters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&task_id);
+        let presenter = self.setup.presenters.remove(task_id);
         let hwnd = self.open.remove(&task_id);
         if let Some(hwnd) = hwnd {
             super::key_mapping::window_closed(hwnd as isize);
