@@ -79,9 +79,39 @@ enum hosted_step {
 	HOSTED_STEPS,
 };
 
+/* What happens to a task, for the moments of a run (kernel/times_test.c). */
+enum hosted_moment {
+	/* In its compartment: it comes into the kernel's code, goes back to its program, and leaves in the middle. */
+	HOSTED_MOMENT_ENTER,
+	HOSTED_MOMENT_RETURN,
+	HOSTED_MOMENT_LEAVE,
+	/* It was stopped in its program. */
+	HOSTED_MOMENT_STOP,
+	/* The kernel's process begins what it asks for, and is done with that. */
+	HOSTED_MOMENT_BEGIN,
+	HOSTED_MOMENT_END,
+	/* It is done with an enum hosted_step. */
+	HOSTED_MOMENT_STEP,
+	/* It made a task, runs another program, and ends. */
+	HOSTED_MOMENT_MADE,
+	HOSTED_MOMENT_EXEC,
+	HOSTED_MOMENT_EXIT,
+	/* It wakes a task, and its processor goes on with another one. */
+	HOSTED_MOMENT_WAKING,
+	HOSTED_MOMENT_SWITCH,
+	HOSTED_MOMENTS,
+};
+
 struct task_struct;
 
 #ifdef CONFIG_HOSTED_TEST_SPENT
+void hosted_moment(enum hosted_moment what, unsigned long first, unsigned long second, unsigned long third,
+		   unsigned long fourth);
+/*
+ * One of the current task's call `number`, or of what else it asks for (HOSTED_SPENT_MEMORY and the one behind it).
+ * `since` is when its program began to run again on the host's counter, or 0.
+ */
+void hosted_moment_call(enum hosted_moment what, long number, unsigned long since);
 /* The current task is done with `step`, if it is a child whose maker's call was seen. */
 void hosted_step(enum hosted_step step);
 /* Its code is about to run. */

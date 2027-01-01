@@ -424,6 +424,7 @@ u64 hosted_spent_now(void)
 
 void hosted_spent_begins(struct hosted_spent_began *began, long number)
 {
+	hosted_moment_call(HOSTED_MOMENT_BEGIN, number, 0);
 	hosted_step_call(number);
 	current->thread.asks = row_of(number) + 1;
 	began->slept = current->nvcsw;
@@ -441,6 +442,7 @@ void hosted_spent_ends(const struct hosted_spent_began *began)
 	unsigned long flags;
 	struct row *row;
 
+	hosted_moment(HOSTED_MOMENT_END, 0, 0, 0, 0);
 	if (current->thread.asks == row_of(HOSTED_SPENT_MEMORY) + 1)
 		hosted_step_touched_outside(took);
 	local_irq_save(flags);
@@ -488,6 +490,7 @@ void hosted_spent_enters(long number)
 	struct did *cost = this_cpu_ptr(&look);
 	u64 now = hosted_spent_counter(), resumed = READ_ONCE(door->resumed);
 
+	hosted_moment_call(HOSTED_MOMENT_ENTER, number, resumed);
 	hosted_step_call(number);
 	/* The program ran since, and nothing else, where the thread's way back is known. */
 	if (times->returned)
@@ -531,6 +534,7 @@ void hosted_spent_returns(void)
 	/* The end of one that left is in the kernel's process, which goes on with it from there. */
 	if (!hosted_is_inside())
 		return;
+	hosted_moment(HOSTED_MOMENT_RETURN, 0, 0, 0, 0);
 	times->returned = hosted_spent_counter();
 	if (row)
 		add_did(&row->inside, times->entered, times->returned);
@@ -546,6 +550,7 @@ void hosted_spent_leaves(void)
 	struct row *row = row_at(times->row);
 	u64 now = hosted_spent_counter(), left = READ_ONCE(current->thread.door.left) ?: now;
 
+	hosted_moment(HOSTED_MOMENT_LEAVE, syscall_get_nr(current, &current->thread.regs), 0, 0, left);
 	if (row)
 		add_did(&row->left, times->entered, left);
 	add_did(this_cpu_ptr(&handed), left, now);
@@ -564,6 +569,7 @@ void hosted_spent_stopped(void)
 	u64 resumed = READ_ONCE(door->resumed), left = READ_ONCE(door->left);
 	unsigned long flags;
 
+	hosted_moment(HOSTED_MOMENT_STOP, resumed != 0, 0, 0, left);
 	/* It left for the host with none of the kernel's code in between, as for a page to read. */
 	if (resumed && left > resumed) {
 		local_irq_save(flags);

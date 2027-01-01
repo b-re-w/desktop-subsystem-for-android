@@ -8,7 +8,7 @@ obj-$(CONFIG_PSI) += pressure.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += handlers_test.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
 obj-$(CONFIG_HOSTED_TEST_APART) += apart_test.o
-obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o steps_test.o waits.o
+obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o steps_test.o times_test.o waits.o
 obj-$(CONFIG_HOSTED_TEST_ANSWERS) += answers.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
@@ -21,6 +21,7 @@ CFLAGS_quota.o := -DCONFIG_CFS_BANDWIDTH=1
 CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_one_processor.o := -DCONFIG_HOSTED_LOCK_WAIT=1 -DCONFIG_HOSTED_TEST_ONE_PROCESSOR=1
+CFLAGS_times_test.o := -DCONFIG_HOSTED_TEST_SPENT=1
 CFLAGS_waits.o := -DCONFIG_HOSTED_TEST_SPENT=1
 CFLAGS_answers.o := -DCONFIG_HOSTED_TEST_ANSWERS=1
 obj-$(CONFIG_HOSTED_TEST_COSTS) += costs_test.o
