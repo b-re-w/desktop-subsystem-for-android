@@ -710,10 +710,11 @@ static int usb_claim(struct usb_file *file, unsigned int interface)
 	if (file->less && (interface >= 32 || !(file->may & BIT(interface))))
 		return -EACCES;
 	error = file_ask(file, USB_CLAIM, interface, 0, 1);
-	if (!error)
-		scoped_guard(mutex, &file->lock)
-			file->claimed |= BIT_ULL(interface);
-	return error;
+	if (error)
+		return error;
+	guard(mutex)(&file->lock);
+	file->claimed |= BIT_ULL(interface);
+	return 0;
 }
 
 static int usb_release(struct usb_file *file, unsigned int interface)
