@@ -69,12 +69,11 @@ use windows_sys::Win32::System::Threading::{
 /// its own privacy settings each time a device is opened, as for any other program: a device the
 /// user turned off for desktop apps stays off, and Windows shows that the device is in use.
 /// The guest's sound, its video codecs and its sensors need no leave.
-const OF_A_KERNEL: [Use; 5] = [
+const OF_A_KERNEL: [Use; 4] = [
     Use::Compartments,
     Use::Network,
     Use::Microphone,
     Use::Cameras,
-    Use::SerialPorts,
 ];
 /// What the guest's processes may use of that: they make their compartments and the sockets, and
 /// the kernel's process opens the devices.
@@ -85,8 +84,6 @@ const OF_THEIR_ANSWERS: [Use; 1] = [Use::Network];
 /// The kinds of devices, by the numbers drivers know them by: cameras (`KSCATEGORY_VIDEO_CAMERA`),
 /// and devices on USB (`GUID_DEVINTERFACE_USB_DEVICE`, and the class of WinUSB's).
 const CAMERAS: GUID = GUID::from_u128(0xe5323777_f976_4f5b_9b55_b94699c46e44);
-/// Serial ports (`GUID_DEVINTERFACE_COMPORT`).
-const SERIAL_PORTS: GUID = GUID::from_u128(0x86e0d1e0_8089_11d0_9ce4_08003e301f73);
 const USB: [GUID; 2] = [
     GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed),
     GUID::from_u128(0xdee824ef_729b_4a0e_9c14_b7117d33a817),
@@ -111,7 +108,6 @@ impl Use {
             Use::Microphone => (&["microphone"], &[]),
             Use::Cameras => (&["webcam"], &[CAMERAS]),
             Use::Usb => (&[], &USB),
-            Use::SerialPorts => (&["serialcommunication"], &[SERIAL_PORTS]),
         }
     }
 }
@@ -1277,8 +1273,8 @@ mod tests {
         }
     }
 
-    /// A guest's kernel has what it had before a container could be opened with less, and the serial
-    /// ports: these, each written out, and no other that Windows knows. The one beside them is named after the container
+    /// A guest's kernel has what it had before a container could be opened with less: these, each
+    /// written out, and no other that Windows knows. The one beside them is named after the container
     /// and opens only what this program says that it does.
     #[test]
     fn x_nfr3_a_guests_kernel_has_the_same_capabilities_as_ever() {
@@ -1294,13 +1290,10 @@ mod tests {
             "privateNetworkClientServer",
             "microphone",
             "webcam",
-            "serialcommunication",
         ]
         .map(named)
         .into();
-        // The cameras and the serial ports, by the kinds of device they are.
         expected.push("S-1-15-3-3845273463-1331427702-1186551195-1148109977".to_owned());
-        expected.push("S-1-15-3-2262880736-298877065-582812-1931423806".to_owned());
         expected.sort();
         let name = format!("dsx.test.kernels-uses.{}", std::process::id());
         let own = Container::open(&name).map(|container| told_by_the_host(&container));

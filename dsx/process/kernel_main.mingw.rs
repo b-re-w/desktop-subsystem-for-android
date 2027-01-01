@@ -33,6 +33,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--kernel-memory",
     "--guest-programs",
     crate::told_ends::OPTION,
+    crate::lent_devices::OPTION,
     "--service-user",
 ];
 
@@ -41,7 +42,7 @@ pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
                               [--kernel-memory <place>] [--guest-programs <place>] \
-                              [--told-of-ends <process>] \
+                              [--told-of-ends <process>] [--lent-by <process>] \
                               [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
@@ -69,6 +70,7 @@ pub fn names() -> Names {
         guest_programs: None,
         told_of_ends: None,
         hears_ends: false,
+        lent_by: None,
         service_user: None,
     }
 }
@@ -84,6 +86,7 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--kernel-memory" => names.kernel_memory = Some(value),
         "--guest-programs" => names.guest_programs = Some(value),
         crate::told_ends::OPTION => names.told_of_ends = Some(value),
+        crate::lent_devices::OPTION => names.lent_by = Some(value),
         "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
@@ -157,6 +160,10 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
             crate::told_ends::Ends::for_kernel(),
         ]);
     }
+    given.extend([
+        crate::lent_devices::OPTION.to_owned(),
+        crate::lent_devices::Lending::for_kernel(),
+    ]);
     if let Some(user) = &names.service_user {
         given.extend(["--service-user".to_owned(), user.clone()]);
     }
@@ -195,7 +202,7 @@ fn try_an_end(program: std::path::PathBuf) {
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
 /// rights, with the echo requests of the guest's programs sent from here, and with `localhost` while
-/// listeners for the guest's servers are made here. With `ends`, the program that guest processes run from,
+/// listeners for the guest's servers are made here, and with the host's devices lent from here. With `ends`, the program that guest processes run from,
 /// their ends are heard of here.
 pub fn while_inside(
     container: &Container,
@@ -208,6 +215,9 @@ pub fn while_inside(
         .then(|| crate::localhost::Listeners::start(container))
         .transpose()?;
     let _echoes = crate::echoes::Echoes::start(container)?;
+    // A guest without the host's devices runs all the same.
+    let _lent = crate::lent_devices::Lending::start(container)
+        .map_err(|why| eprintln!("the guest has no serial port of the host's: {why}"));
     let _ends = ends
         .map(|_| crate::told_ends::Ends::start(container))
         .transpose()?;

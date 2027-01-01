@@ -3,7 +3,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,12 +27,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     HCMNOTIFICATION,
 };
 use windows_sys::Win32::Foundation::{
-    DEVPROPKEY, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_FAILED, WAIT_OBJECT_0,
+    DEVPROPKEY, ERROR_IO_PENDING, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-};
+use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE,
 };
@@ -178,13 +177,30 @@ fn port_at(path: String) -> Option<Port> {
 /// This computer's ports.
 pub struct Computer;
 
+/// The same, each given as it is open, for another process to have ([`Opened::over`]).
+pub struct Handles;
+
+impl Host for Handles {
+    type Given = File;
+
+    fn now(&self) -> io::Result<Vec<Port>> {
+        Computer.now()
+    }
+
+    fn open(&self, port: &Port) -> io::Result<File> {
+        opened(&port.path)
+    }
+}
+
 impl Host for Computer {
+    type Given = Arc<dyn Open>;
+
     fn now(&self) -> io::Result<Vec<Port>> {
         Ok(paths()?.into_iter().filter_map(port_at).collect())
     }
 
     fn open(&self, port: &Port) -> io::Result<Arc<dyn Open>> {
-        Ok(Arc::new(Opened::new(&port.path)?))
+        Ok(Arc::new(Opened::over(opened(&port.path)?)?))
     }
 }
 
@@ -348,7 +364,7 @@ struct Set {
     holds: u8,
 }
 
-struct Opened {
+pub struct Opened {
     port: OwnedHandle,
     ending: OwnedHandle,
     /// Whether nothing more is to be read, and what tells the reader that this is over.
@@ -394,27 +410,21 @@ fn bits(line: Option<Line>, holds: u8) -> u32 {
     }
 }
 
+/// The port at `path`, open and as it was left. Shared with nobody, as Windows wants a port to be.
+fn opened(path: &str) -> io::Result<File> {
+    (OpenOptions::new().read(true).write(true))
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OVERLAPPED)
+        .open(path)
+}
+
 impl Opened {
-    fn new(path: &str) -> io::Result<Opened> {
-        let path = wide(path);
-        // SAFETY: a path with its end. Shared with nobody, as Windows wants a port to be.
-        let port = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                null_mut(),
-            )
-        };
-        if port == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
+    /// A port that is open in this process, whoever opened it ([`Handles`]).
+    pub fn over(port: File) -> io::Result<Opened> {
+        let port = OwnedHandle::from(port);
+        let handle = port.as_raw_handle();
         let opened = Opened {
-            // SAFETY: just opened, and nobody else's.
-            port: unsafe { OwnedHandle::from_raw_handle(port) },
+            port,
             ending: event()?,
             rests: AtomicBool::new(false),
             again: event()?,
@@ -443,9 +453,9 @@ impl Opened {
             WriteTotalTimeoutConstant: 0,
         };
         // SAFETY: an open port.
-        checked(unsafe { SetCommTimeouts(port, &times) })?;
+        checked(unsafe { SetCommTimeouts(handle, &times) })?;
         // SAFETY: as above.
-        checked(unsafe { SetCommMask(port, EV_CTS | EV_DSR | EV_RING | EV_RLSD | EV_BREAK) })?;
+        checked(unsafe { SetCommMask(handle, EV_CTS | EV_DSR | EV_RING | EV_RLSD | EV_BREAK) })?;
         opened.apply(&lock(&opened.set))?;
         Ok(opened)
     }

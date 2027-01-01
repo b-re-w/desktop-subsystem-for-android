@@ -113,6 +113,8 @@ struct Fake {
 }
 
 impl Host for Fake {
+    type Given = Arc<dyn Open>;
+
     fn now(&self) -> io::Result<Vec<Port>> {
         let there = self.there.lock().unwrap();
         Ok(there.iter().map(|(port, _)| port.clone()).collect())
@@ -137,7 +139,7 @@ fn plug(fake: &Fake, port: Port, made: Made) -> Arc<Made> {
 }
 
 /// A connection of the guest's to `ports`, which began with `first`.
-fn connect(ports: &Arc<Ports>, first: &[u8]) -> impl Connection {
+fn connect(ports: &Arc<Ports<Fake>>, first: &[u8]) -> impl Connection {
     let (mut guest, host) = connection_pair();
     let ports = Arc::clone(ports);
     std::thread::spawn(move || ports.serve(Box::new(host)));
@@ -337,4 +339,29 @@ fn x_fr7_windows_says_which_ports_there_are_and_tells_of_a_change_until_it_is_dr
     // Whatever this computer has: nothing of it is opened.
     host::Computer.now().unwrap();
     drop(changes);
+}
+
+/// What a kernel's process that somebody else has the better of could ask for.
+#[test]
+fn x_fr7_a_port_is_asked_for_by_its_number_in_the_list_alone() {
+    for path in [r"\\.\COM3", r"\\?\hid#a", r"C:\a\b"] {
+        assert_eq!(Asked::read(&[&[1], path.as_bytes()].concat()), None);
+    }
+    let fake = Fake::default();
+    plug(&fake, port("a", false), Made::default());
+    let ports = Ports::new(fake.clone());
+    // One that is there and was never told of is none of the guest's.
+    assert_eq!(ports.open(0).err(), Some(ENODEV));
+    ports.changed();
+    assert!(ports.open(0).is_ok());
+    for id in [1, u32::MAX, u32::from_le_bytes(*b"COM3")] {
+        assert_eq!(ports.open(id).err(), Some(ENODEV));
+    }
+    // Once it is gone its number is of no other.
+    fake.there.lock().unwrap().clear();
+    ports.changed();
+    plug(&fake, port("b", false), Made::default());
+    ports.changed();
+    assert_eq!(ports.open(0).err(), Some(ENODEV));
+    assert!(ports.open(1).is_ok());
 }

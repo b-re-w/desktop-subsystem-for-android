@@ -399,6 +399,11 @@ impl Pipe {
         self.handle
     }
 
+    /// The same end once more, for other use beside this one.
+    pub(crate) fn again(&self) -> Result<OwnedHandle> {
+        self.handle.try_clone()
+    }
+
     /// The number of the process that opened it.
     pub(crate) fn client(&self) -> Result<u32> {
         let mut client = 0;
