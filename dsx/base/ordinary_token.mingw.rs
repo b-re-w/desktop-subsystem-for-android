@@ -34,7 +34,7 @@ type Sid = [u64; 9];
 /// `None` when this process's own is an ordinary one. It fails rather than give one that is
 /// elevated.
 pub fn ordinary_token() -> io::Result<Option<OwnedHandle>> {
-    let own = own()?;
+    let own = own_token()?;
     let mut kind: TOKEN_ELEVATION_TYPE = 0;
     let mut length = 0;
     // SAFETY: an open token, and a value of the size this information has.
@@ -54,7 +54,8 @@ pub fn ordinary_token() -> io::Result<Option<OwnedHandle>> {
     }
 }
 
-fn own() -> io::Result<OwnedHandle> {
+/// This process's own token, to start a program with.
+pub fn own_token() -> io::Result<OwnedHandle> {
     let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     let mut token: HANDLE = null_mut();
     // SAFETY: this process's own token, and a handle to fill.
@@ -216,7 +217,7 @@ mod tests {
     // The computers that test this run it as an administrator, where there is most to lose.
     #[test]
     fn l_fr18_a_lowered_token_has_no_administrators_rights() {
-        let lowered = lowered(&own().unwrap()).unwrap();
+        let lowered = lowered(&own_token().unwrap()).unwrap();
         assert!(!is_administrator(&lowered).unwrap());
         assert!(integrity(&lowered) <= MEDIUM, "{:#x}", integrity(&lowered));
         assert_eq!(
@@ -238,13 +239,13 @@ mod tests {
     fn says_whether_it_is_an_administrator() {
         println!(
             "administrator: {}",
-            is_administrator(&own().unwrap()).unwrap()
+            is_administrator(&own_token().unwrap()).unwrap()
         );
     }
 
     #[test]
     fn l_fr18_a_program_started_with_a_lowered_token_is_no_administrator() {
-        let token = lowered(&own().unwrap()).unwrap();
+        let token = lowered(&own_token().unwrap()).unwrap();
         let program = std::env::current_exe().unwrap();
         let words = [
             "--ignored",
@@ -261,6 +262,7 @@ mod tests {
             streams: [None, Some(says.as_handle()), Some(says.as_handle())],
             console: Console::None,
             token: Some(&token),
+            under: None,
         })
         .unwrap();
         drop(says);
