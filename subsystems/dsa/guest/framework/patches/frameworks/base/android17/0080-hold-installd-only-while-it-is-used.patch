@@ -1,0 +1,248 @@
+Subject: Installer: hold installd only while it is used
+
+installd makes, measures and removes the folders of apps, and nothing of it is needed while the device
+rests. It ran from boot to shutdown, and the system server held it from several places.
+
+servicemanager now has it end when the device rests and nobody holds it, and starts it for whoever asks
+(frameworks/native 0080). In the system server all calls go through one object, DsaInstalld, which holds it from the
+first call to the next rest and takes it again with the next call. A call waits for its start, some
+hundredths of a second, as an app is installed or its storage is measured. Opening an app calls it only
+where the app's folders have to be made.
+
+It does not end under what it works at:
+
+- A call that is on its way keeps it.
+- The token of a file that is to be sealed (fs-verity) is good only in the installd that gave it, so it stays until
+  the token is collected.
+- On Android 17 it moves or copies an app's data on after the call has returned. After such a call it
+  stays as before.
+
+What it knows only from the system server is told again to each that starts: which volumes are mounted, as
+after its crash before, and how much cache each app may have, which was lost then.
+
+Applies to frameworks/base of Android 17, after 0060.
+---
+new file mode 100644
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/DsaInstalld.java
+@@ -0,0 +1,179 @@
++/*
++ * Copyright (C) 2026 The Desktop Subsystem for Android project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.pm;
++
++import android.annotation.Nullable;
++import android.os.IBinder;
++import android.os.IInstalld;
++import android.os.IInterface;
++import android.os.RemoteException;
++import android.os.ServiceManager;
++import android.util.Slog;
++
++import com.android.internal.annotations.GuardedBy;
++import com.android.server.DsaOnCallServices;
++
++import java.lang.ref.WeakReference;
++import java.lang.reflect.InvocationHandler;
++import java.lang.reflect.InvocationTargetException;
++import java.lang.reflect.Method;
++import java.lang.reflect.Proxy;
++import java.util.Arrays;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * DSA: installd, which makes, measures and removes the folders of apps, for all of the system server. It
++ * runs only while it is used: servicemanager has it end when the device rests and nobody holds it, and
++ * starts it for whoever asks. So this holds it from the first call to the next rest, and every
++ * {@link Installer} calls it through this.
++ *
++ * What installd was told and keeps only in its memory is told again to each that starts: which volumes are
++ * mounted, and how much cache each app may have.
++ */
++final class DsaInstalld implements InvocationHandler {
++    private static final String TAG = "DsaInstalld";
++    private static final String SERVICE = "installd";
++
++    private static final DsaInstalld sInstance = new DsaInstalld();
++    private static final IInstalld sProxy = (IInstalld) Proxy.newProxyInstance(
++            DsaInstalld.class.getClassLoader(), new Class<?>[] {IInstalld.class}, sInstance);
++
++    static {
++        DsaOnCallServices.addHolder(sInstance::letGo);
++    }
++
++    private final Object mLock = new Object();
++
++    @GuardedBy("mLock")
++    private @Nullable IInstalld mInstalld;
++    // The one linked to mInstalld.
++    @GuardedBy("mLock")
++    private @Nullable IBinder.DeathRecipient mDied;
++    // How many calls are on their way.
++    @GuardedBy("mLock")
++    private int mCalls;
++    // Whether it may still work on for a call that has returned. Only the app that asked hears of the end.
++    @GuardedBy("mLock")
++    private boolean mWorksOn;
++    // The last object it gave out, as the token of a file whose content it is to seal. It is good only as
++    // long as that installd runs.
++    @GuardedBy("mLock")
++    private @Nullable WeakReference<Object> mGivenOut;
++    // The quotas it was told, by the volume, the user and the app.
++    @GuardedBy("mLock")
++    private final Map<List<Object>, Long> mQuotas = new LinkedHashMap<>();
++
++    private DsaInstalld() {}
++
++    /** installd, whether it runs or not. A call waits for its start. */
++    static IInstalld get() {
++        return sProxy;
++    }
++
++    @Override
++    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
++        if (method.getDeclaringClass() == Object.class) {
++            return switch (method.getName()) {
++                case "equals" -> proxy == args[0];
++                case "hashCode" -> System.identityHashCode(proxy);
++                default -> TAG;
++            };
++        }
++        final IInstalld installd = begin(method.getName(), args);
++        try {
++            final Object result = method.invoke(installd, args);
++            if (result instanceof IInterface) {
++                synchronized (mLock) {
++                    mGivenOut = new WeakReference<>(result);
++                }
++            }
++            return result;
++        } catch (InvocationTargetException e) {
++            throw e.getCause();
++        } finally {
++            synchronized (mLock) {
++                mCalls--;
++            }
++        }
++    }
++
++    private IInstalld begin(String call, Object[] args) throws RemoteException {
++        synchronized (mLock) {
++            if (mInstalld == null) connectLocked();
++            switch (call) {
++                case "setAppQuota" ->
++                        mQuotas.put(Arrays.asList(args[0], args[1], args[2]), (Long) args[3]);
++                case "moveAppDataPath", "copyAppDataPath" -> mWorksOn = true;
++            }
++            mCalls++;
++            return mInstalld;
++        }
++    }
++
++    @GuardedBy("mLock")
++    private void connectLocked() throws RemoteException {
++        final IBinder binder = ServiceManager.waitForService(SERVICE);
++        if (binder == null) {
++            throw new RemoteException("installd does not start");
++        }
++        final IInstalld installd = IInstalld.Stub.asInterface(binder);
++        final IBinder.DeathRecipient died = new IBinder.DeathRecipient() {
++            @Override
++            public void binderDied() {
++                synchronized (mLock) {
++                    if (mDied != this) return;
++                    Slog.w(TAG, "installd died; the next call has it started");
++                    mDied = null;
++                    mInstalld = null;
++                    mWorksOn = false;
++                }
++            }
++        };
++        binder.linkToDeath(died, 0);
++        try {
++            installd.invalidateMounts();
++            for (Map.Entry<List<Object>, Long> quota : mQuotas.entrySet()) {
++                final List<Object> of = quota.getKey();
++                installd.setAppQuota((String) of.get(0), (Integer) of.get(1), (Integer) of.get(2),
++                        quota.getValue());
++            }
++        } catch (RuntimeException e) {
++            // It goes on without, as it did before when it could not read them.
++            Slog.w(TAG, "installd could not be told of the volumes and quotas", e);
++        }
++        mInstalld = installd;
++        mDied = died;
++    }
++
++    /**
++     * Lets go of installd, unless it is at work or gave out something that is still in use. Returns
++     * whether it was held.
++     */
++    private boolean letGo() {
++        synchronized (mLock) {
++            if (mInstalld == null || mCalls != 0 || mWorksOn) return false;
++            if (mGivenOut != null && mGivenOut.get() != null) return false;
++            mGivenOut = null;
++            mInstalld.asBinder().unlinkToDeath(mDied, 0);
++            mDied = null;
++            mInstalld = null;
++            return true;
++        }
++    }
++}
+--- a/services/core/java/com/android/server/pm/Installer.java
++++ b/services/core/java/com/android/server/pm/Installer.java
+@@ -29,11 +29,9 @@
+ import android.os.Build;
+ import android.os.CreateAppDataArgs;
+ import android.os.CreateAppDataResult;
+-import android.os.IBinder;
+ import android.os.IInstalld;
+ import android.os.ParcelFileDescriptor;
+ import android.os.ReconcileSdkDataArgs;
+-import android.os.RemoteException;
+ import android.os.ServiceManager;
+ import android.os.storage.CrateMetadata;
+ import android.text.format.DateUtils;
+@@ -108,22 +106,10 @@
+     }
+ 
+     private void connect() {
+-        IBinder binder = ServiceManager.getService("installd");
+-        if (binder != null) {
+-            try {
+-                binder.linkToDeath(() -> {
+-                    Slog.w(TAG, "installd died; reconnecting");
+-                    mInstalldLatch = new CountDownLatch(1);
+-                    connect();
+-                }, 0);
+-            } catch (RemoteException e) {
+-                binder = null;
+-            }
+-        }
+-
+-        if (binder != null) {
+-            IInstalld installd = IInstalld.Stub.asInterface(binder);
+-            mInstalld = installd;
++        // DSA: installd runs only while it is used, so what is kept here is not installd itself. It
++        // tells each installd that starts of the mounts.
++        if (ServiceManager.getService("installd") != null) {
++            mInstalld = DsaInstalld.get();
+             mInstalldLatch.countDown();
+             try {
+                 invalidateMounts();

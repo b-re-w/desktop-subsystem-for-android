@@ -364,7 +364,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   screen in the same way: they start when the screen goes on. `gatekeeperd` starts when a credential is
   checked, and the system server asks for it as the user is asked to confirm who they are. `cameraserver` and the camera HAL start
   when somebody asks for the camera, and the system server asks for them as it opens an app that may
-  use one: an app with the camera permission, or the dialog that asks the user for it. A service that somebody still holds
+  use one: an app with the camera permission, or the dialog that asks the user for it. `installd` starts
+  when an app is installed or its storage is measured. A service that somebody still holds
   as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each

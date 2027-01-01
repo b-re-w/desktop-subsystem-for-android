@@ -1,0 +1,22 @@
+Subject: servicemanager: run installd only while it is used
+
+installd works for the system server alone, when an app is installed, removed or measured. It joins the
+services that end when the device rests and nobody holds them, and starts when it is asked for. It does
+not start with the screen: no app's opening waits for it.
+
+The system server lets go of it as the device rests, and tells each that starts what the one before knew
+(frameworks/base 0080).
+
+Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0077.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -372,6 +372,8 @@
+         {"android.hardware.identity.IIdentityCredentialStore/default", "vendor.identity-remote",
+          "android.security.identity", false},
+         {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr, false},
++        // The system server tells each that starts what the one before knew.
++        {"installd", "installd", nullptr, false},
+         {"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, false},
+         // Asked for as an app that may use a camera is opened. The HAL starts with cameraserver, which
+         // has it start.
