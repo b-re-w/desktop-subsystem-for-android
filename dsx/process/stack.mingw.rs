@@ -11,6 +11,8 @@
 //! thread was in, and nothing is put on its stack until it goes on.
 
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT};
 use windows_sys::Win32::System::Memory::{
@@ -47,9 +49,28 @@ pub fn give_back() {
 pub struct Whose {
     thread: OwnedHandle,
     low: usize,
+    works: Works,
+}
+
+/// Whether a thread did anything since its stack was last wiped. The thread says so itself, as soon as
+/// something woke it and again before it waits for the next: whoever wipes in between leaves nothing that
+/// is not said once more.
+#[derive(Clone)]
+pub struct Works(Arc<AtomicBool>);
+
+impl Works {
+    pub fn say(&self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl Whose {
+    /// What the thread says that it works by, before and behind each of its waits. One that never says it
+    /// after this has its stack wiped once.
+    pub fn works(&self) -> Works {
+        self.works.clone()
+    }
+
     /// The calling thread's.
     pub fn mine() -> std::io::Result<Self> {
         let mut low = 0;
@@ -59,7 +80,8 @@ impl Whose {
         // SAFETY: the handle stands for the calling thread, for as long as this runs.
         let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentThread() as _) };
         let thread = me.try_clone_to_owned()?;
-        Ok(Self { thread, low })
+        let works = Works(Arc::new(AtomicBool::new(true)));
+        Ok(Self { thread, low, works })
     }
 }
 
@@ -78,23 +100,109 @@ pub fn clear_ahead() {
     std::hint::black_box(&mut ahead);
 }
 
+/// The most that a stack keeps of what [`wipe`] overwrote, as the thread goes on to use it at once. Of more
+/// the host has it back, which takes another thread.
+const KEEPS: usize = 64 << 10;
+
 /// Overwrites what no function has now of this thread's stack and of `others`', each of a thread that is
-/// there, with zeros, and gives the host back those pages. What a call that is over left there is
-/// nowhere then. Another thread is made for it, as for [`give_back`].
+/// there, with zeros. What a call that is over left there is nowhere then. The stack of a thread that did
+/// nothing since the last time ([`Works`]) is as it was left then.
+///
+/// The host has the pages of the others back, and those of this thread when they are more than [`KEEPS`].
 pub fn wipe(others: &[Whose]) -> std::io::Result<()> {
+    let failed = |number: u32| std::io::Error::from_raw_os_error(number as i32);
+    for whose in others {
+        // Before it is stopped: what it does from then on it says again.
+        if whose.works.0.swap(false, Ordering::AcqRel) {
+            take_back(&whose.thread, whose.low, true).map_err(failed)?;
+        }
+    }
+    let used = used_from().map_err(failed)?;
+    let here = std::hint::black_box(0u8);
+    if (&raw const here as usize).saturating_sub(used) > KEEPS {
+        return wipe_from_another();
+    }
+    // SAFETY: from there on this thread's stack is committed up to its stack pointer.
+    unsafe { zero_below_here(used) };
+    Ok(())
+}
+
+/// As [`wipe`] for this thread alone, by another one that is made for it, as for [`give_back`].
+fn wipe_from_another() -> std::io::Result<()> {
     let mine = Whose::mine()?;
     std::thread::scope(|scope| {
         let other = std::thread::Builder::new().stack_size(OTHERS_STACK);
-        let other = other.spawn_scoped(scope, || {
-            for whose in others.iter().chain([&mine]) {
-                take_back(&whose.thread, whose.low, true)?;
-            }
-            Ok(())
-        })?;
+        let other = other.spawn_scoped(scope, || take_back(&mine.thread, mine.low, true))?;
         // Nothing in it panics.
-        let done: Result<(), u32> = other.join().unwrap_or(Err(0));
+        let done = other.join().unwrap_or(Err(0));
         done.map_err(|number| std::io::Error::from_raw_os_error(number as i32))
-    })
+    })?;
+    Ok(())
+}
+
+/// Where the part of this thread's stack begins that was ever used: below are the page that tells the host
+/// that the stack grows, and those that never were.
+fn used_from() -> Result<usize, u32> {
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: the call writes the two numbers.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let mut there = MEMORY_BASIC_INFORMATION::default();
+    let mut at = low;
+    while at < high {
+        // SAFETY: the call writes the structure, whose size it is told.
+        let told = unsafe { VirtualQuery(at as _, &mut there, size_of_val(&there)) };
+        if told == 0 || there.RegionSize == 0 {
+            // SAFETY: reads this thread's own word.
+            return Err(unsafe { GetLastError() });
+        }
+        if there.State == MEM_COMMIT && there.Protect == PAGE_READWRITE {
+            return Ok(at);
+        }
+        at += there.RegionSize;
+    }
+    Ok(high)
+}
+
+/// Writes zeros from `from` up to the stack pointer. It calls nothing, whose place would be there.
+///
+/// # Safety
+///
+/// `from` is aligned to 16 bytes, and from there this thread's stack can be written.
+#[inline(never)]
+unsafe fn zero_below_here(from: usize) {
+    // SAFETY: nothing is in use below the stack pointer ([`BELOW`]), and the caller's contract. The
+    // direction flag is clear wherever Rust's code runs.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::asm!(
+            "mov rcx, rsp",
+            "sub rcx, rdi",
+            "jbe 2f",
+            "shr rcx, 3",
+            "xor eax, eax",
+            "rep stosq",
+            "2:",
+            inout("rdi") from => _,
+            out("rcx") _,
+            out("rax") _,
+        );
+    }
+    // SAFETY: as above. The last 16 bytes may be this function's own.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!(
+            "mov {end}, sp",
+            "sub {end}, {end}, #16",
+            "2:",
+            "cmp {at}, {end}",
+            "b.hs 3f",
+            "stp xzr, xzr, [{at}], #16",
+            "b 2b",
+            "3:",
+            at = inout(reg) from => _,
+            end = out(reg) _,
+        );
+    }
 }
 
 /// [`give_back`], which says how many bytes the host took, or the number of its error.
