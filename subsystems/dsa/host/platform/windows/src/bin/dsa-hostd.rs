@@ -239,7 +239,7 @@ mod windows_host {
             [mode, folder] if mode == "set-firewall-rules" => {
                 use dsa_host_windows::firewall_rules::make;
                 use dsa_host_windows::uninstall::installer_folder;
-                use dsx_setup::firewall::Made;
+                use dsx_apps::firewall::Made;
                 let made = make(&installer_folder(folder))?;
                 eprintln!(
                     "{}",
@@ -265,7 +265,7 @@ mod windows_host {
                     eprintln!("{left}");
                 }
                 let notice = program_folder.join(app_programs::DSA.notice);
-                if let Err(why) = dsx_setup::endings::clear(&notice) {
+                if let Err(why) = dsx_process::endings::clear(&notice) {
                     eprintln!("{why}");
                 }
                 firewall_rules::remove(&program_folder)

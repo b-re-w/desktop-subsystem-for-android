@@ -1,9 +1,9 @@
 //! The rules of the firewall for the programs of apps, one set for each app under its own name.
-//! [`dsx_setup::firewall`] decides who may connect.
+//! [`crate::firewall`] decides who may connect.
 
 use std::path::{Path, PathBuf};
 
-use dsx_setup::firewall::{self, Network, Rules};
+use crate::firewall::{self, Network, Rules};
 
 /// The name of an app's rule for `network`, of the subsystem `mark` ([`super::Subsystem::mark`]). It never
 /// starts with the app's own words: Windows reads a name that starts with `@` as the place of a text in some
