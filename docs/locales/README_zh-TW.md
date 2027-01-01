@@ -103,9 +103,9 @@ cargo build -p dsa-host-windows --release
 
 - 安裝程式：`subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows 主機：`subsystems/dsa/host/platform/windows/README.md`
-- 客體核心：`dsa/kernel/`
+- 客體核心：`subsystems/dsa/kernel/`
 - Android 映像與客體元件：`subsystems/dsa/guest/`
-- 圖形路徑：`dsa/graphics/`
+- 圖形路徑：`subsystems/dsa/graphics/`
 
 上游專案（AOSP、gfxstream、核心）不會收錄到本存放庫中：指令碼會擷取釘選的修訂版本，並套用這裡保存的修補程式。
 Python 工具以 `uv run` 執行。
@@ -374,9 +374,9 @@ macOS 主機目前還不會匯出應用程式樹狀結構。
 | `subsystems/dsa/host/cli/` | `dsa` 指令 |
 | `subsystems/dsa/host/platform/windows/` | Windows 主機、視窗管理員、安裝程式與 DSA Settings |
 | `subsystems/dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 與 macOS 主機，以及兩者共用的部分 |
-| `dsa/graphics/` | 從 gfxstream 出發的 Vulkan 遠端處理 |
+| `subsystems/dsa/graphics/` | 從 gfxstream 出發的 Vulkan 遠端處理 |
 | `subsystems/dsa/guest/` | 代理程式、hwcomposer、HAL 服務與映像設定 |
-| `dsa/kernel/` | 客體核心的設定與建置 |
+| `subsystems/dsa/kernel/` | 客體核心的設定與建置 |
 | `scripts/tests/` | 存放庫檢查 |
 | `.github/` | CI 工作流程、發行指令碼與 README 的素材 |
 

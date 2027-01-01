@@ -106,9 +106,9 @@ cargo build -p dsa-host-windows --release
 
 - インストーラー: `subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows のホスト: `subsystems/dsa/host/platform/windows/README.md`
-- ゲストのカーネル: `dsa/kernel/`
+- ゲストのカーネル: `subsystems/dsa/kernel/`
 - Android イメージとゲストのコンポーネント: `subsystems/dsa/guest/`
-- グラフィックスの経路: `dsa/graphics/`
+- グラフィックスの経路: `subsystems/dsa/graphics/`
 
 上流のプロジェクト (AOSP、gfxstream、カーネル) はリポジトリに取り込んでいません。
 スクリプトが固定されたリビジョンを取得し、このリポジトリにあるパッチを適用します。
@@ -408,9 +408,9 @@ macOS のホストは、まだアプリのツリーを公開していません�
 | `subsystems/dsa/host/cli/` | `dsa` コマンド |
 | `subsystems/dsa/host/platform/windows/` | Windows のホスト、ウィンドウ マネージャー、インストーラー、DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux と macOS のホストと、その共通部分 |
-| `dsa/graphics/` | gfxstream を出発点とする Vulkan リモーティング |
+| `subsystems/dsa/graphics/` | gfxstream を出発点とする Vulkan リモーティング |
 | `subsystems/dsa/guest/` | エージェント、hwcomposer、HAL サービス、イメージの構成 |
-| `dsa/kernel/` | ゲストのカーネルの構成とビルド |
+| `subsystems/dsa/kernel/` | ゲストのカーネルの構成とビルド |
 | `scripts/tests/` | リポジトリのチェック |
 | `.github/` | CI のワークフロー、リリース用スクリプト、README の素材 |
 

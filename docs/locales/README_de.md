@@ -115,9 +115,9 @@ Andere Teile haben einen eigenen Build, der jeweils daneben beschrieben ist:
 
 - das Installationsprogramm: `subsystems/dsa/host/platform/windows/installer/README.md`
 - der Windows-Host: `subsystems/dsa/host/platform/windows/README.md`
-- der Gast-Kernel: `dsa/kernel/`
+- der Gast-Kernel: `subsystems/dsa/kernel/`
 - das Android-Abbild und die Gast-Komponenten: `subsystems/dsa/guest/`
-- der Grafikpfad: `dsa/graphics/`
+- der Grafikpfad: `subsystems/dsa/graphics/`
 
 Upstream-Projekte (AOSP, gfxstream, der Kernel) werden nicht eingebunden: Skripte holen eine
 festgelegte Revision und wenden die hier gepflegten Patches an. Python-Werkzeuge laufen mit
@@ -480,9 +480,9 @@ Auch der [DSA-Discord](https://discord.gg/MtpQnR4eQQ) steht für Fragen offen.
 | `subsystems/dsa/host/cli/` | Der Befehl `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Der Windows-Host, Fenstermanager, Installationsprogramm und DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Die Hosts für Linux und macOS und ihre gemeinsamen Teile |
-| `dsa/graphics/` | Vulkan-Remoting, ausgehend von gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan-Remoting, ausgehend von gfxstream |
 | `subsystems/dsa/guest/` | Der Agent, hwcomposer, HAL-Dienste und die Abbildkonfiguration |
-| `dsa/kernel/` | Die Konfiguration und der Build des Gast-Kernels |
+| `subsystems/dsa/kernel/` | Die Konfiguration und der Build des Gast-Kernels |
 | `scripts/tests/` | Prüfungen des Repositorys |
 | `.github/` | CI-Workflows, Release-Skripte und die Assets der README |
 
