@@ -1815,7 +1815,7 @@ def framework_overlay_sources(dest, record=None, serial=False):
     booleans = "".join(f'    <bool name="{name}">{str(value).lower()}</bool>\n'
                        for name, value in framework_overlay_booleans(serial).items())
     strings = "".join(f'    <string name="{name}" translatable="false">{value}</string>\n'
-                      for name, value in FRAMEWORK_OVERLAY_STRINGS.items())
+                      for name, value in framework_overlay_strings(serial).items())
     (dest / "res/values/dsa.xml").write_text(
         f'<?xml version="1.0" encoding="utf-8"?>\n<resources>\n{integers}{booleans}{strings}</resources>\n')
     write_overlay_files(dest, {
@@ -1837,12 +1837,17 @@ def framework_overlay_booleans(serial=False):
     return {**FRAMEWORK_OVERLAY_BOOLEANS, **(SERIAL_OVERLAY_BOOLEANS if serial else {})}
 
 
+def framework_overlay_strings(serial=False):
+    """The strings the framework overlay sets."""
+    return {**FRAMEWORK_OVERLAY_STRINGS, **(SERIAL_OVERLAY_STRINGS if serial else {})}
+
+
 def framework_overlaid(serial=False):
     """Every framework resource the framework overlay replaces, by name: it has no resource
     map, so the framework matches its resources to its own by name."""
     return ([f"integer/{name}" for name in FRAMEWORK_OVERLAY_INTEGERS]
             + [f"bool/{name}" for name in framework_overlay_booleans(serial)]
-            + [f"string/{name}" for name in FRAMEWORK_OVERLAY_STRINGS]
+            + [f"string/{name}" for name in framework_overlay_strings(serial)]
             + [f"dimen/{name}" for name in STATUS_BAR_DIMENS]
             + [f"dimen/{name}" for name in NAVIGATION_BAR_DIMENS]
             + FRAMEWORK_DESIGN_OVERLAID)
@@ -7387,7 +7392,13 @@ SERIAL_OVERLAY_BOOLEANS = {NATIVE_SERIAL_SERVICE: True}
 # times in about ten minutes, each a run of the Play services process. Without Google Play
 # no package has this name, and the framework takes the configurator to be absent, as before.
 GAPPS_CONFIGURATOR = "com.google.android.gms"
+# What asks the user whether an app may use a device on USB. Android has SystemUI ask, which the guest has not;
+# the agent has the host ask.
+DEVICE_QUESTIONS = "io.github.thisisthepy.dsa.agent/.platform.DeviceAccessActivity"
+# And whether it may use a serial port, which Android asks with the service alone.
+SERIAL_OVERLAY_STRINGS = {"config_portAccessDialogComponent": DEVICE_QUESTIONS}
 FRAMEWORK_OVERLAY_STRINGS = {
+    "config_usbPermissionActivity": DEVICE_QUESTIONS,
     "config_deviceConfiguratorPackageName": GAPPS_CONFIGURATOR,
     "config_networkLocationProviderPackageName": "io.github.thisisthepy.dsa.agent",
     "config_geocoderProviderPackageName": "io.github.thisisthepy.dsa.agent",

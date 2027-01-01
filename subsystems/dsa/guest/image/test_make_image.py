@@ -11571,6 +11571,18 @@ class FrameworkImageTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "serialservice is built for ELF machine 183"):
                 make_image.checked_framework(self._with_serial(Path(tmp), machine=183), "16373615", 17, "x86_64")
 
+    def test_fr26_usb_device_questions_go_to_the_agent_which_declares_what_takes_them(self):
+        usb, serial = "string/config_usbPermissionActivity", "string/config_portAccessDialogComponent"
+        self.assertIn(usb, make_image.framework_overlaid())
+        # Android 16 has no such string.
+        self.assertNotIn(serial, make_image.framework_overlaid())
+        self.assertIn(serial, make_image.framework_overlaid(serial=True))
+        package, activity = make_image.DEVICE_QUESTIONS.split("/")
+        manifest = (Path(make_image.__file__).parents[1] / "agent/src/main/AndroidManifest.xml").read_text(
+            encoding="utf-8")
+        self.assertIn(f'package="{package}"', manifest)
+        self.assertIn(f'android:name="{activity}"', manifest)
+
     def test_fr26_usb_device_serial_service_is_asked_only_where_the_image_has_it(self):
         name = make_image.NATIVE_SERIAL_SERVICE
         # Android 16's framework has no such resource, so the overlay names it only with the service.

@@ -99,6 +99,9 @@ import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
 import io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut
 import io.github.thisisthepy.dsa.agent.tasks.PinRequest
+import io.github.thisisthepy.dsa.agent.tasks.DeviceAsker
+import io.github.thisisthepy.dsa.agent.tasks.DeviceQuestions
+import io.github.thisisthepy.dsa.agent.tasks.DeviceRequest
 import io.github.thisisthepy.dsa.agent.tasks.PinRequests
 import io.github.thisisthepy.dsa.agent.tasks.ShortcutReporter
 import io.github.thisisthepy.dsa.agent.tasks.ShortcutSource
@@ -714,6 +717,17 @@ class Agent(
     private val fullScreenHolds = FullScreenHolds()
     private val installed = InstalledAppReporter(ownPackage) { frame -> channel.send(frame) }
     private val shortcutReporter = ShortcutReporter(ownPackage) { frame -> channel.send(frame) }
+    private val deviceQuestions = DeviceQuestions(
+        // The messages come with the protocol's part for Android. Until then nobody can be asked, so
+        // every app is refused, as it was without SystemUI.
+        object : DeviceAsker {
+            override fun ask(id: Int, request: DeviceRequest) = false
+
+            override fun withdraw(id: Int) = Unit
+        },
+        log,
+        post = { work -> scheduler.post(work) },
+    )
     private val pinRequests = PinRequests(
         { frame -> channel.send(frame) },
         log,
@@ -1046,6 +1060,14 @@ class Agent(
         }
     }
 
+    /**
+     * An app asks to use a device on USB or a serial port, as the agent's activity received it: the host
+     * asks the user. Called from any thread.
+     */
+    fun deviceRequested(request: DeviceRequest) {
+        scheduler.post { deviceQuestions.requested(request) }
+    }
+
     private fun requestAppsRefresh(force: Boolean = false) {
         if (force) appsForced = true
         if (appsReading) {
@@ -1214,6 +1236,7 @@ class Agent(
         installed.resend()
         shortcutReporter.resend()
         pinRequests.disconnected()
+        deviceQuestions.disconnected()
         memoryReporter?.connected()
         cachedProcesses?.connected()
         links.connected()
@@ -1869,6 +1892,7 @@ class Agent(
             if (controls.isEmpty()) moved else moved.copy(captionInteractive = controls)
         }
         reporter.update(placedTasks, arranger.display)
+        deviceQuestions.tasks(placedTasks.mapTo(HashSet()) { it.taskId })
         pastFirstScreen = placedTasks.filter { it.canGoBack }.map { it.taskId }.toSet()
         val reported = reporter.reported
         val told = reported.mapNotNull { taskId -> reporter.reportedBounds(taskId)?.let { taskId to it } }.toMap()

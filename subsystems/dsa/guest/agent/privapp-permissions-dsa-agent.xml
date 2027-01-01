@@ -8,6 +8,8 @@
 <permissions>
     <privapp-permissions package="io.github.thisisthepy.dsa.agent">
         <permission name="android.permission.MANAGE_ACTIVITY_TASKS" />
+        <permission name="android.permission.MANAGE_USB" />
+        <permission name="android.permission.MANAGE_SERIAL_PORTS" />
         <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
         <permission name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS" />
         <permission name="android.permission.MANAGE_COMPANION_DEVICES" />

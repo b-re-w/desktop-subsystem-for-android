@@ -29,6 +29,9 @@
     package="io.github.thisisthepy.dsa.agent"
     coreApp="true">
 
+    <!-- Telling Android that the user lets an app use a device on USB, and a serial port (Android 17). -->
+    <uses-permission android:name="android.permission.MANAGE_USB" />
+    <uses-permission android:name="android.permission.MANAGE_SERIAL_PORTS" />
     <!-- Listening to task changes; moving and resizing tasks and setting their density. -->
     <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
     <!-- Seeing every app's tasks, not only its own. -->
@@ -305,6 +308,19 @@
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
             </intent-filter>
         </activity>
+
+        <!--
+          Whether an app may use a device on USB or a serial port: Android puts the question to this
+          activity in place of SystemUI's dialogs, which the guest has not (the framework overlay
+          names it). It shows nothing, hands the question to the agent and finishes at once.
+        -->
+        <activity
+            android:name=".platform.DeviceAccessActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity="io.github.thisisthepy.dsa.agent.deviceaccess"
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!--
           The guest's browser while web links go to the host: it shows nothing, hands each
