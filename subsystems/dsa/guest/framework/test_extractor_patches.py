@@ -14,9 +14,12 @@ MANAGER = "core/java/android/os/IncidentManager.java"
 COMPANION = "services/core/java/com/android/server/incident/IncidentCompanionService.java"
 
 
-def function(text, start):
-    found = text[text.index(start):]
-    return found[:found.index("\n}\n")]
+def function(diff, start):
+    """The function whose first line the diff adds as `start`, as it is after the patch. Its last brace may be a
+    line that the diff leaves as it was, so the lines around those it adds are read too."""
+    after = [line[1:] for line in diff.splitlines() if line[:1] in ("+", " ")]
+    first = next(at for at, line in enumerate(after) if line.startswith(start))
+    return "\n".join(after[first:after.index("}", first) + 1])
 
 
 class ExtractorTests(unittest.TestCase):
@@ -38,7 +41,7 @@ class ExtractorTests(unittest.TestCase):
 
     def test_nfr1_an_answer_counts_only_from_the_process_itself_and_if_nobody_was_given_it_since(self):
         source = self.manager["android17"][SOURCE]
-        ends = function(source, "void ServiceManager::endOneThatIsNotUsed(pid_t pid, int32_t question)")
+        ends = function(patch("android17", "0081"), "void ServiceManager::endOneThatIsNotUsed(pid_t pid, int32_t question)")
         self.assertIn("if (!mDeviceRests) return;", ends)
         self.assertIn("it->second.ctx.debugPid != pid", ends)
         self.assertIn("question <= 0 || service.question != question", ends)
