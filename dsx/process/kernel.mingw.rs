@@ -18,7 +18,7 @@ use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::spaces::Ring;
-use dsx_memory::file::Held;
+use dsx_memory::file::{Held, Shown, POOL};
 use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
@@ -57,12 +57,16 @@ pub struct Guest {
     pool_at: u64,
     /// What it is given at once ([`Start::block`]), to read alone.
     block: std::ops::Range<u64>,
+    /// What of that is the kernel's memory and not its image file: no process holds a page of that alone.
+    shares: std::ops::Range<u64>,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// How much the process had worked ([`Peer::worked`]) before it was last made to hold no page of
     /// the kernel's memory, and once it last held none of the files it reads.
     rested: AtomicU64,
     rested_files: AtomicU64,
+    /// The latter, for the last time that it gave up its compartment as well.
+    rested_whole: AtomicU64,
     /// How much the process had worked before all of its own memory was last put away.
     away: Mutex<Option<u64>>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -604,9 +608,11 @@ impl Waiting {
             own_at: self.start.own_at,
             pool_at: self.start.pool_at,
             block: self.start.block.all.clone(),
+            shares: self.start.block.file_end..self.start.block.all.end,
             pieces: Mutex::new(pieces),
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
+            rested_whole: AtomicU64::new(0),
             waits: Mutex::default(),
             next_made: Condvar::new(),
             away: Mutex::default(),
@@ -806,7 +812,7 @@ impl Guest {
     /// The pages that the process holds of files, by its own handles of them, and of the kernel's
     /// memory. It is asked on its
     /// control channel, which is answered also while its compartment rests.
-    pub fn held(&self) -> Result<Vec<Held>> {
+    pub fn shown(&self) -> Result<Vec<Shown>> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
@@ -817,14 +823,35 @@ impl Guest {
         held::hear(&mut std::fs::File::from(ours))
     }
 
+    /// The pages the process holds now of the parts of files it has `shown`, and of the kernel's memory it
+    /// was given. The process sleeps on: the host says it, and this process knows where it put each piece.
+    pub fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        let at_once = self.shares.clone().step_by(VIEW as usize);
+        let pool = shown.iter().find(|one| one.file == POOL);
+        let mut all: Vec<Shown> = (pool.into_iter())
+            .flat_map(|pool| {
+                let pieces = self.given().into_iter().chain(at_once.clone());
+                pieces.map(|at| Shown {
+                    file: POOL,
+                    len: VIEW as u32,
+                    at,
+                    base: pool.base.wrapping_add(at),
+                })
+            })
+            .collect();
+        all.extend_from_slice(shown);
+        self.peer.held(&all)
+    }
+
     /// Has the process hold no page of the files it only reads, until it touches it again. Returns
-    /// once it is through with them, or gone.
-    pub fn rest_files(&self) -> Result<()> {
+    /// once it is through with them, or gone. With `rests` it gives up its compartment first, unless its code ran
+    /// just now.
+    pub fn rest_files(&self, rests: bool) -> Result<()> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
-        if !self.control.ask(Reply::LetGo(pipe)) {
+        if !self.control.ask(Reply::LetGo { pipe, rests }) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         // It writes nothing: this returns at the end.
@@ -1020,18 +1047,29 @@ impl crate::guests::Process for Guest {
         true
     }
 
-    fn held(&self) -> Result<Vec<Held>> {
-        Guest::held(self)
+    fn shown(&self) -> Result<Vec<Shown>> {
+        Guest::shown(self)
     }
 
-    fn rest_files(&self) -> std::io::Result<()> {
+    fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        Guest::held(self, shown)
+    }
+
+    fn rest_files(&self, rests: bool) -> std::io::Result<()> {
         // One that did not run since holds none, and goes on sleeping.
-        let rested = self.rested_files.load(Ordering::Relaxed);
+        let last = match rests {
+            true => &self.rested_whole,
+            false => &self.rested_files,
+        };
+        let rested = last.load(Ordering::Relaxed);
         if self.peer.worked().is_some_and(|it| it == rested) {
             return Ok(());
         }
-        Guest::rest_files(self)?;
+        Guest::rest_files(self, rests)?;
         let worked = self.peer.worked().unwrap_or(0);
+        if rests {
+            self.rested_whole.store(worked, Ordering::Relaxed);
+        }
         self.rested_files.store(worked, Ordering::Relaxed);
         Ok(())
     }
@@ -1092,6 +1130,31 @@ impl crate::guests::Process for Guest {
 
     fn piece_kept(&self, piece: u64) {
         self.pieces().keep(piece)
+    }
+
+    fn piece_spares(&self, piece: u64) {
+        self.pieces().spares(piece)
+    }
+
+    fn piece_used(&self, piece: u64) {
+        self.pieces().uses(piece)
+    }
+
+    fn piece_spare_gone(&self, piece: u64, made: u64) -> bool {
+        self.pieces().spare_gone(piece, made)
+    }
+
+    fn unused_pieces(&self) -> Vec<(u64, u64)> {
+        if self.pool_at == 0 {
+            return Vec::new();
+        }
+        let mut pieces = self.pieces().spare();
+        // The kernel's code and constants came as a whole, and stay.
+        pieces.retain(|(at, _)| !self.block.contains(at));
+        let places: Vec<u64> = pieces.iter().map(|(at, _)| self.pool_at + at).collect();
+        let mut held = self.peer.holds(&places).into_iter();
+        pieces.retain(|_| held.next() == Some(false));
+        pieces
     }
 
     fn renewed(&self) {

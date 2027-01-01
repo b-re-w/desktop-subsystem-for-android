@@ -978,7 +978,7 @@ pub mod win {
         texts: Texts,
         media_class: Vec<u16>,
         media: HashMap<String, super::media::Controls>,
-        decoder: Option<crate::compositor::png::Decoder>,
+        decoder: crate::compositor::png::Decoder,
         logger: Option<Arc<CompositorLogger>>,
     }
 
@@ -1032,16 +1032,6 @@ pub mod win {
         // SAFETY: changes this thread's DPI awareness only.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let _com = dsx_base::com_apartment::ComApartment::enter();
-        let decoder = match crate::compositor::png::Decoder::new() {
-            Ok(decoder) => Some(decoder),
-            Err(why) => {
-                note(
-                    logger.as_deref(),
-                    &format!("background apps show a plain icon: {why}"),
-                );
-                None
-            }
-        };
         let class = looks.names.class(&format!("WmTray_{}", std::process::id()));
         let media_class = looks
             .names
@@ -1112,7 +1102,7 @@ pub mod win {
                 texts: Texts::of(language),
                 media_class,
                 media: HashMap::new(),
-                decoder,
+                decoder: crate::compositor::png::Decoder::new(),
                 logger,
             })
         });
@@ -1443,13 +1433,7 @@ pub mod win {
             if !png.starts_with(b"\x89PNG") {
                 return None;
             }
-            with_state(|s| {
-                s.decoder
-                    .as_ref()
-                    .map(|decoder| decoder.decode_straight(png, size, size))
-            })
-            .flatten()
-            .and_then(Result::ok)
+            with_state(|s| s.decoder.decode_straight(png, size, size)).and_then(Result::ok)
         };
         let (pixels, themed) = match decode(png) {
             Some(pixels) => (Some(pixels), false),
@@ -1483,10 +1467,9 @@ pub mod win {
     /// is the default one, which the flag says.
     pub fn own_icon(window: HWND, png: &dyn Fn(u32, bool) -> Option<Vec<u8>>) -> (HICON, bool) {
         let size = small_icon_size(window);
-        let pixels = crate::compositor::png::Decoder::new()
-            .ok()
-            .zip(png(size, taskbar_is_light()))
-            .and_then(|(decoder, png)| decoder.decode_straight(&png, size, size).ok());
+        let decoder = crate::compositor::png::Decoder::new();
+        let pixels = png(size, taskbar_is_light())
+            .and_then(|png| decoder.decode_straight(&png, size, size).ok());
         match pixels.and_then(|pixels| icon_from_pixels(&pixels, size)) {
             Some(icon) => (icon, true),
             // SAFETY: a system icon, which is never destroyed.

@@ -78,8 +78,10 @@ impl Level {
         match (state, speed) {
             (State::Cached, _) => Level::Lowest,
             (State::Background | State::Away, _) | (_, Speed::Frugal) => Level::Low,
-            (State::Front | State::Unseen, Speed::Usual) | (State::Noticed, _) => Level::Usual,
-            (State::Front | State::Unseen, Speed::Full) => Level::Raised,
+            (State::Front | State::Unseen | State::Sound, Speed::Usual) | (State::Noticed, _) => {
+                Level::Usual
+            }
+            (State::Front | State::Unseen | State::Sound, Speed::Full) => Level::Raised,
         }
     }
 

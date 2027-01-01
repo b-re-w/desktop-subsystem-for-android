@@ -108,7 +108,8 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 ///   the names and inodes of files that nobody holds and nothing used since the last time, and
 ///   the blocks of its disks that say where files are.
 /// - `hosted_at_hand=`: the programs that carry the guest's sound, the audio service and its HAL. The host
-///   puts away the memory of system programs at rest, and these would be late for an alarm or a call.
+///   puts away the memory of system programs at rest, and that of these only while no sound plays and
+///   none is recorded.
 const MEMORY_WORDS: [&str; 6] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",

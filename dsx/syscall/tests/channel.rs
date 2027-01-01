@@ -154,7 +154,10 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     let there = channel.clone();
     let (told, hears) = std::sync::mpsc::channel();
     let caller = std::thread::spawn(move || {
-        let told = || told.send(there.answered()).unwrap();
+        let told = || {
+            told.send(there.answered()).unwrap();
+            None
+        };
         let quick = Duration::from_secs(60);
         let first = there.request_or_after(Request::Syscall(call(1)), quick, &told);
         assert!(matches!(first, Some(Reply::Return(2))));

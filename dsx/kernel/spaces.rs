@@ -917,6 +917,9 @@ pub enum State {
     /// It has windows, of which the user sees none, and it is not heard. A guest that says nothing else of its
     /// processes says this one.
     Away,
+    /// It is a part of the guest that carries the sound of every program. It goes as fast as one in
+    /// front, and is late for no sound that already plays.
+    Sound,
 }
 
 impl State {
@@ -928,6 +931,7 @@ impl State {
             3 => State::Unseen,
             4 => State::Noticed,
             5 => State::Away,
+            6 => State::Sound,
             _ => State::Cached,
         }
     }

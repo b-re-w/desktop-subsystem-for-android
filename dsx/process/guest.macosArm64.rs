@@ -428,6 +428,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         // Each thread that waits this long comes here once, also when others of the process work.
         crate::stack::give_back();
+        None
     };
     let mut request = Request::Start {
         place: thread.place() as u32,
@@ -597,7 +598,9 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
-            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
+            Reply::LetGo { .. } => {
+                return Err("the kernel asked a thread to let go of files".into())
+            }
             Reply::Again => return Err("the kernel asked a thread to be the next one".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {

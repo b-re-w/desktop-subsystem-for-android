@@ -23,7 +23,7 @@
 
 use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
-use crate::file::Held;
+use crate::file::Shown;
 use crate::file::{View, SHOWN};
 use crate::gone::Gone;
 use crate::own::Own;
@@ -56,7 +56,7 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     })
 }
 
-/// How far [`AddressSpace::rest_files`] or [`AddressSpace::held_files`] came.
+/// How far [`AddressSpace::rest_files`] or [`AddressSpace::shown_files`] came.
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy)]
 pub struct FilesTo(ViewKey);
@@ -116,6 +116,8 @@ pub struct AddressSpace {
     runs: Runs,
     // The views of files that pages are attached from, each with how many.
     views: BTreeMap<ViewKey, (View, u64)>,
+    /// The piece of the process's own memory that has memory ready for pages the kernel's code attaches next.
+    filled: Option<u64>,
     // What was attached went, or may be written no more, and no thread was told yet either.
     left: bool,
     // The host had no memory for a page of the process's own, which was left out.
@@ -187,6 +189,7 @@ impl AddressSpace {
             own,
             runs: Runs::default(),
             views: BTreeMap::new(),
+            filled: None,
             left: false,
             refused: false,
             copied: None,
@@ -455,26 +458,22 @@ impl AddressSpace {
         last
     }
 
-    /// Adds to `held` the pages the process holds of the next few views of files, those after
-    /// `done`, and says how far it came. `None` once there are no more.
+    /// Adds the next few views of files to `shown`, those after `done`, and says how far it came. `None`
+    /// once there are no more. Views come and go only as changes of the kernel's are applied.
     #[cfg(windows)]
-    pub fn held_files(&self, done: Option<FilesTo>, held: &mut Vec<Held>) -> Option<FilesTo> {
-        let few: Vec<(ViewKey, &View)> = self.next_views(done).collect();
-        // No further than each view goes: what lies behind a short one is something else.
-        let (places, bases): (Vec<(u32, u64)>, Vec<*const u8>) = (few.iter())
-            .flat_map(|&((file, at, _), view)| {
-                (0..view.len()).step_by(VIEW as usize).map(move |part| {
-                    let base = view.base().cast_const().wrapping_add(part as usize);
-                    ((file, at + part), base)
-                })
-            })
-            .unzip();
-        for (&(file, at), pages) in places.iter().zip(crate::held::held(&bases)) {
-            if pages != 0 {
-                held.push(Held { file, at, pages });
-            }
+    pub fn shown_files(&self, done: Option<FilesTo>, shown: &mut Vec<Shown>) -> Option<FilesTo> {
+        let mut last = None;
+        for (key, view) in self.next_views(done) {
+            shown.push(Shown {
+                file: key.0,
+                // No further than the view goes: what lies behind a short one is something else.
+                len: view.len() as u32,
+                at: key.1,
+                base: view.base() as u64,
+            });
+            last = Some(FilesTo(key));
         }
-        few.last().map(|&(key, _)| FilesTo(key))
+        last
     }
 
     /// The next few views of files after `done`.
@@ -824,7 +823,10 @@ impl AddressSpace {
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
             match one.whole {
-                Some(fill) if there => to.has_room(one.guest, fill),
+                Some(fill) if there => {
+                    self.fills(one.run.at, fill);
+                    to.has_room(one.guest, fill);
+                }
                 Some(fill) => self.make_whole(to, one.guest, one.run.at, fill)?,
                 None => {}
             }
@@ -1203,8 +1205,55 @@ impl AddressSpace {
             Err(why) if is_refusal(&why) => {}
             done => {
                 done?;
+                self.fills(at, fill);
                 to.has_room(guest, fill);
             }
+        }
+        Ok(())
+    }
+
+    /// The process has memory ready for the pages behind the one at `at` of its own memory, with `fill`.
+    fn fills(&mut self, at: u64, fill: bool) {
+        if fill {
+            self.filled = Some(at - at % WHOLE);
+        }
+    }
+
+    /// Gives the host back what the process has memory ready for and nothing attached from, and has it promise that
+    /// anew: the kernel's code goes on to attach these pages. For a process whose code does not run and cannot begin
+    /// to meanwhile, that applied all `changes`. Those pages are zeros, before and after.
+    ///
+    /// The host could give the promise to somebody else in between, if it has none left. Then this fails, and the
+    /// process cannot go on.
+    #[cfg(windows)]
+    pub fn unfill(&mut self, changes: &Changes) -> std::io::Result<()> {
+        if changes.applied() != changes.written() || changes.fills() {
+            return Ok(());
+        }
+        let (Some(first), Some(own)) = (self.filled.take(), &self.own) else {
+            return Ok(());
+        };
+        let end = (first + WHOLE).min(self.pool.len());
+        if !crate::refusal::has_room(end - first) {
+            return Ok(());
+        }
+        let mut there = [false; (WHOLE / PAGE) as usize];
+        for (_, run) in self.runs.all().filter(|(_, run)| run.from == Source::Own) {
+            for at in (run.at..run.at + run.pages * PAGE).step_by(PAGE as usize) {
+                if (first..end).contains(&at) {
+                    there[((at - first) / PAGE) as usize] = true;
+                }
+            }
+        }
+        let mut unused = Gone::default();
+        for at in (first..end).step_by(PAGE as usize) {
+            if !there[((at - first) / PAGE) as usize] {
+                unused.add(at, PAGE);
+            }
+        }
+        for (at, len) in unused.all() {
+            own.drop_pages(at, len)?;
+            own.have(at, len)?;
         }
         Ok(())
     }
@@ -1326,6 +1375,7 @@ impl AddressSpace {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
         self.in_pieces.clear();
+        self.filled = None;
         self.idle(to, &of_pool)?;
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]

@@ -25,7 +25,8 @@
 #
 # With the input shortage_only there are only windows-lost, which needs no kernel and starts at once, and build ->
 # windows-shortage and windows-told. The first two fill the memory of the computer they run on. With told_only as well
-# there is only the last, on many computers, to say how often something goes wrong.
+# there is only the last, on many computers, to say how often something goes wrong. With the input lost_only there is
+# only windows-lost.
 
 name: Core kernel test
 
@@ -72,6 +73,11 @@ on:
         type: boolean
         required: false
         default: false
+      lost_only:
+        description: "Only look for writes that Windows loses once memory is short, on two computers whose memory is filled"
+        type: boolean
+        required: false
+        default: false
   # Checks (checks.yml) runs it as one of its jobs when asked to.
   workflow_call:
     inputs:
@@ -115,10 +121,16 @@ on:
         type: boolean
         required: false
         default: false
+      lost_only:
+        description: "Only look for writes that Windows loses once memory is short, on two computers whose memory is filled"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
-  group: core-kernel-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # What looks for lost writes alone runs beside the others, which Checks may ask for in the same run.
+  group: core-kernel-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.lost_only && '-lost' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -132,6 +144,7 @@ env:
 jobs:
   build:
     name: Build the core's kernel (x86_64)
+    if: ${{ !inputs.lost_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -304,7 +317,7 @@ jobs:
   # wait for it.
   linux:
     name: Start the core's kernel in a host process (linux, x86_64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -859,7 +872,7 @@ jobs:
   # code, so it is compiled natively there, as the x86-64 one is on x86-64.
   build-arm64:
     name: Build the core's kernel (arm64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -983,7 +996,7 @@ jobs:
   # Mac's runner has no hypervisor to run it with, and a kernel's build needs no Mac.
   build-macos:
     name: Build the core's kernel for macOS (arm64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -1632,7 +1645,7 @@ jobs:
 
   build-tests:
     name: Build the kernel that tests itself (x86_64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1712,7 +1725,7 @@ jobs:
 
   build-locks:
     name: Build the kernel whose waiters for a lock sleep (${{ matrix.arch }})
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -1851,7 +1864,7 @@ jobs:
 
   build-android:
     name: Build the kernel with Android's options (x86_64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1937,7 +1950,7 @@ jobs:
   # The code of the host is made for Windows on ARM64 too. It needs no kernel.
   windows-arm64:
     name: Compile the code for Windows on ARM64 (windows, x64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -1990,7 +2003,7 @@ jobs:
 
   windows:
     name: Start the core's kernel in a host process (windows, x64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 30
@@ -2178,7 +2191,7 @@ jobs:
   # not start, and a program that has no way into it is ended, so each run that passes had it there.
   windows-first:
     name: Run the kernel's first programs (windows, x64)
-    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only && !inputs.lost_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 45
@@ -2521,7 +2534,7 @@ jobs:
   # are left and entered more slowly than a PC's, and it has seen such orders that no PC had.
   windows-spawns:
     name: Start thousands of children one after another (windows, x64, computer ${{ matrix.computer }})
-    if: ${{ !inputs.shortage_only }}
+    if: ${{ !inputs.shortage_only && !inputs.lost_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 60
@@ -2652,10 +2665,11 @@ jobs:
 
   # Whether a write of a guest process's is lost when the kernel's process gave the page back before and memory is
   # really short. All cases go once with memory to spare before that: whether the program itself works. It says what
-  # it finds with memory short, and fails only when it cannot be run.
+  # it finds with memory short. It fails when a write was lost, and when too few pages had left memory for that
+  # to say anything: one that passes is evidence.
   windows-lost:
     name: Look for writes that are lost when memory is short (windows, x64, computer ${{ matrix.computer }})
-    if: ${{ inputs.shortage_only && !inputs.told_only }}
+    if: ${{ inputs.lost_only || (inputs.shortage_only && !inputs.told_only) }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -2698,7 +2712,7 @@ jobs:
         working-directory: dsx
         run: |
           status=0
-          timeout 1500 target/release/examples/lost.exe fill > "$RUNNER_TEMP/lost.txt" 2>&1 || status=$?
+          timeout 1500 target/release/examples/lost.exe fill must > "$RUNNER_TEMP/lost.txt" 2>&1 || status=$?
           echo "it ended with $status" >> "$RUNNER_TEMP/lost.txt"
           cat "$RUNNER_TEMP/lost.txt"
           { echo '```'; cat "$RUNNER_TEMP/lost.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

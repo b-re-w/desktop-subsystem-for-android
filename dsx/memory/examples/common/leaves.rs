@@ -1,5 +1,6 @@
 //! How pages leave the computer's memory, for the examples that ask Windows what becomes of them.
 
+use std::ffi::c_void;
 use std::ptr::null;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Memory::{
@@ -9,6 +10,56 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 
 const PAGE: usize = 4096;
 const PIECE: usize = 64 << 20;
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(what: i32, into: *mut c_void, len: u32, needed: *mut u32) -> i32;
+}
+
+/// How often a touch of this process's had to read from a disk since it started, by Windows' own count. Each time
+/// was for a page that was in memory nowhere. Windows reads some of its neighbours with it, which are then there
+/// without another: at least so many pages had left memory.
+// The example `short` asks for the working set alone.
+#[allow(dead_code)]
+pub fn hard_faults() -> u64 {
+    /// `SystemProcessInformation`, and where its records have what is asked: the next one's distance, the count
+    /// and the process's number. They are 4, 4 and 8 bytes.
+    const PROCESSES: i32 = 5;
+    const COUNT: usize = 0x10;
+    const NUMBER: usize = 0x50;
+    const TOO_SMALL: i32 = 0xC000_0004_u32 as i32;
+    let mut room = vec![0_u64; 1 << 16];
+    loop {
+        let mut needed = 0;
+        // SAFETY: room of the size that is said, which the call fills.
+        let status = unsafe {
+            let len = size_of_val(&room[..]) as u32;
+            NtQuerySystemInformation(PROCESSES, room.as_mut_ptr().cast(), len, &mut needed)
+        };
+        if status != TOO_SMALL {
+            assert!(status >= 0, "the list of processes: {status:#x}");
+            break;
+        }
+        room.resize(room.len() * 2, 0);
+    }
+    let (list, mut at) = (room.as_ptr().cast::<u8>(), 0);
+    loop {
+        // SAFETY: a record of the list, which begins at a multiple of 8 and is longer than what is read of it.
+        let (next, count, number) = unsafe {
+            let record = list.add(at);
+            (
+                record.cast::<u32>().read() as usize,
+                record.add(COUNT).cast::<u32>().read(),
+                record.add(NUMBER).cast::<u64>().read(),
+            )
+        };
+        if number == u64::from(std::process::id()) {
+            return count.into();
+        }
+        assert_ne!(next, 0, "this process is not in the list of processes");
+        at += next;
+    }
+}
 
 pub fn memory() -> MEMORYSTATUSEX {
     // SAFETY: a plain structure of the size it says, which the call fills.

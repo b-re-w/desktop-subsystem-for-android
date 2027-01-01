@@ -7,6 +7,10 @@
 //! Most of them are pieces that the kernel's code uses in the process's compartment: nearly all that
 //! the kernel has in use, once for each process, and they stay whatever the process says. Of those
 //! only the number is kept, side by side for neighbours.
+//!
+//! Each of them costs the host records of a view in that process, and page tables. So as the guest rests, those
+//! that were given for the kernel's code alone and that it did not touch for a while go ([`Pieces::spare`]). It
+//! reaches for one again as it needs it.
 
 use dsx_memory::VIEW;
 use std::collections::BTreeMap;
@@ -21,6 +25,8 @@ struct Given {
     held: u32,
     /// The process said that it is done with the piece, after the change numbered `named`.
     idle: bool,
+    /// It was given for the kernel's code, and nothing else had a use for it since ([`Pieces::spares`]).
+    spare: bool,
 }
 
 impl Given {
@@ -30,6 +36,7 @@ impl Given {
             named: 0,
             held: 0,
             idle: false,
+            spare: false,
         }
     }
 }
@@ -37,10 +44,12 @@ impl Given {
 /// How many neighbours are together in [`Kept`].
 const TOGETHER: u64 = 16;
 
-/// The numbers of the pieces in one [`TOGETHER`] of places, and in which of them there is one.
+/// The numbers of the pieces in one [`TOGETHER`] of places, in which of them there is one, and which of those
+/// are spare ([`Pieces::spares`]).
 #[derive(Default)]
 struct Group {
     has: u16,
+    spare: u16,
     made: [u64; TOGETHER as usize],
 }
 
@@ -66,7 +75,7 @@ impl Kept {
         (group.has >> within & 1 != 0).then(|| group.made[within])
     }
 
-    fn put(&mut self, at: u64, made: u64) {
+    fn put(&mut self, at: u64, made: u64, spare: bool) {
         let (group, within) = Self::place(at);
         let place = self.find(group).unwrap_or_else(|place| {
             self.0.insert(place, (group, Box::default()));
@@ -74,7 +83,35 @@ impl Kept {
         });
         let group = &mut self.0[place].1;
         group.has |= 1 << within;
+        group.spare = group.spare & !(1 << within) | u16::from(spare) << within;
         group.made[within] = made;
+    }
+
+    /// The piece at `at`, if it is one of these, is for more than the kernel's code from here on.
+    fn uses(&mut self, at: u64) {
+        let (group, within) = Self::place(at);
+        if let Ok(place) = self.find(group) {
+            self.0[place].1.spare &= !(1 << within);
+        }
+    }
+
+    fn is_spare(&self, at: u64) -> bool {
+        let (group, within) = Self::place(at);
+        (self.find(group)).is_ok_and(|place| {
+            let group = &self.0[place].1;
+            group.has & group.spare & 1 << within != 0
+        })
+    }
+
+    fn spare(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.0.iter().flat_map(|(number, group)| {
+            (0..TOGETHER)
+                .filter(|within| group.has & group.spare & 1 << within != 0)
+                .map(move |within| {
+                    let at = (number * TOGETHER + within) * VIEW;
+                    (at, group.made[within as usize])
+                })
+        })
     }
 
     fn remove(&mut self, at: u64) {
@@ -84,6 +121,7 @@ impl Kept {
         };
         let group = &mut self.0[place].1;
         group.has &= !(1 << within);
+        group.spare &= !(1 << within);
         if group.has == 0 {
             self.0.remove(place);
         }
@@ -163,8 +201,40 @@ impl Pieces {
     /// who holds it.
     pub(crate) fn keep(&mut self, at: u64) {
         if let Some(given) = self.given.remove(&at) {
-            self.kept.put(at, given.made);
+            self.kept.put(at, given.made, given.spare);
         }
+    }
+
+    /// The piece at `at`, which was given just now, is for the kernel's code and nothing else.
+    pub(crate) fn spares(&mut self, at: u64) {
+        if let Some(given) = self.given.get_mut(&at) {
+            given.spare = true;
+        }
+    }
+
+    /// Something else than the kernel's code has a use for the piece at `at`, as a page of it that the program
+    /// is to have: it stays with the process as long as that code uses it.
+    pub(crate) fn uses(&mut self, at: u64) {
+        match self.given.get_mut(&at) {
+            Some(given) => given.spare = false,
+            None => self.kept.uses(at),
+        }
+    }
+
+    /// The pieces that only the kernel's code uses here, by where each is, with its number. The process loses
+    /// nothing of its program's with them, and that code reaches for one again when it needs it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn spare(&self) -> Vec<(u64, u64)> {
+        self.kept.spare().collect()
+    }
+
+    /// Forgets the piece at `at` if it is the one numbered `made` and still spare, and says whether it was.
+    pub(crate) fn spare_gone(&mut self, at: u64, made: u64) -> bool {
+        let was = self.kept.is_spare(at) && self.kept.get(at) == Some(made);
+        if was {
+            self.kept.remove(at);
+        }
+        was
     }
 
     /// Undoes one [`Pieces::hold`]. Forgets the piece when the process said meanwhile that it is
@@ -205,7 +275,7 @@ impl Pieces {
     pub(crate) fn empty(&mut self, went: &[u64]) {
         went.iter().for_each(|&at| self.forget(at));
         for (at, given) in std::mem::take(&mut self.given) {
-            self.kept.put(at, given.made);
+            self.kept.put(at, given.made, given.spare);
         }
     }
 
@@ -315,6 +385,35 @@ mod tests {
         assert_eq!(pieces.drop_old(now), [2 * VIEW, 3 * VIEW]);
         assert_eq!(pieces.all(), [0, 5 * VIEW]);
         assert_eq!(pieces.drop_old(now), []);
+    }
+
+    #[test]
+    fn x_nfr5_only_what_was_given_for_the_kernels_code_alone_is_spare() {
+        let mut pieces = Pieces::default();
+        for piece in 0..6 {
+            pieces.give(piece * VIEW, 7 + piece);
+        }
+        // Given for that code, all but the last: one that nobody said that of stays.
+        (0..5).for_each(|piece| pieces.spares(piece * VIEW));
+        assert_eq!(pieces.spare(), [], "none is kept for the code yet");
+        // A page of it is the program's, before the code had a use for it and after.
+        pieces.uses(VIEW);
+        (0..6).for_each(|piece| pieces.keep(piece * VIEW));
+        pieces.uses(2 * VIEW);
+        assert_eq!(pieces.spare(), [(0, 7), (3 * VIEW, 10), (4 * VIEW, 11)]);
+        // One that went is spare no more, nor is what comes in its place by itself.
+        assert!(pieces.gone(3 * VIEW, 10));
+        pieces.give(3 * VIEW, 20);
+        pieces.keep(3 * VIEW);
+        assert_eq!(pieces.spare(), [(0, 7), (4 * VIEW, 11)]);
+        // With the next program it is as with this one.
+        pieces.empty(&[4 * VIEW]);
+        assert_eq!(pieces.spare(), [(0, 7)]);
+        // It is looked at once more as it goes: another one, or one with a use, stays.
+        assert!(!pieces.spare_gone(0, 6));
+        assert!(!pieces.spare_gone(VIEW, 8));
+        assert!(pieces.spare_gone(0, 7));
+        assert_eq!((pieces.made(0), pieces.made(VIEW)), (None, Some(8)));
     }
 
     #[test]

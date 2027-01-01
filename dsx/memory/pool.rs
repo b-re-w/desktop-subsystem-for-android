@@ -1224,6 +1224,29 @@ impl Pool {
         Ok(())
     }
 
+    /// [`Pool::rest_file`] for every page of a file that is shown in the room and that this process may only
+    /// read, for a guest that rests: what reads whole pages in order lets go of each as it goes, and what reads
+    /// a few bytes of one here and there does not. What this process may write stays: the host would write
+    /// it to its disk sooner. Returns how many bytes it held.
+    #[cfg(windows)]
+    pub fn rest_shown(&self) -> u64 {
+        let shown: Vec<u64> = self.files().keys().copied().collect();
+        let mut held = 0;
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|piece| self.address(self.len + piece).cast_const())
+                .collect();
+            for (&piece, pages) in few.iter().zip(crate::held::held(&bases)) {
+                // One that went meanwhile holds nothing, and what is shown there now is as good to let go of.
+                if pages != 0 && self.host.is_only_read(self.len + piece) {
+                    self.host.rest_file(self.len + piece, crate::VIEW);
+                    held += u64::from(pages.count_ones()) * PAGE;
+                }
+            }
+        }
+        held
+    }
+
     /// Has the host read the whole pages of files shown in the `len` bytes from `at`, in the pool's room
     /// ([`Pool::show_file`]), into its cache now, those that are not there: they are touched next, one
     /// after the other. Every byte of the range is shown.
@@ -1262,6 +1285,39 @@ impl Pool {
         #[cfg(any(windows, target_os = "linux"))]
         self.host.let_go(at, len);
         Ok(())
+    }
+
+    /// Has the process that made the pool hold no page of it, of the window that lies behind it or of the table
+    /// behind that, for as long as `goes_on` says so: for a guest that rests. The pages keep what is in them,
+    /// and the process has each again as it touches it, so what it holds after this is what the guest's
+    /// kernel works with while nothing goes on. The files shown in the room are left alone.
+    ///
+    /// A page is in use to Windows for as long as a process that touched it once holds it, and it takes none
+    /// away while it has enough memory. So what the kernel noted of a program that sleeps was in
+    /// use for as long as the program lived. What nobody holds stays in the computer's memory until
+    /// something else needs the room, and is written to the paging file before that.
+    ///
+    /// Returns how many bytes fewer the process holds, and whether it came to the end.
+    /// [`ErrorKind::Unsupported`] elsewhere: Linux and macOS find such pages by themselves.
+    pub fn rest_all(&self, goes_on: &dyn Fn() -> bool) -> Result<(u64, bool)> {
+        #[cfg(windows)]
+        {
+            let range = |from: u64, to: u64| {
+                let start = self.address(0) as usize;
+                start + from as usize..start + to as usize
+            };
+            let behind = self.len + self.room;
+            let all = [
+                range(0, self.len),
+                range(behind, self.inside_len().max(behind)),
+            ];
+            Ok(crate::held::rest_views(&all, goes_on))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = goes_on;
+            Err(ErrorKind::Unsupported.into())
+        }
     }
 
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep

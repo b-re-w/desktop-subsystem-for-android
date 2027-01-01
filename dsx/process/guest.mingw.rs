@@ -15,6 +15,7 @@ use super::{cannot_run, end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::ending::host::{all_see, has_ended};
 use crate::ending::{Leaving, Within};
+use crate::pauses::{Pauses, LONG, SOON};
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::for_kernel;
@@ -22,7 +23,7 @@ use crate::Start;
 use crate::{held, names, stack};
 use dsx_base::{heap, wiped_heap};
 use dsx_kernel::spaces::WORD_LOAD;
-use dsx_memory::file::Held;
+use dsx_memory::file::{Shown, POOL};
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::channel::no_way;
 use dsx_syscall::channel::Back;
@@ -49,14 +50,6 @@ const HOST_STACK: usize = 256 << 10;
 
 /// What the process ends with when it was asked to, as when the kernel's process ends it.
 const ENDED: i32 = 1;
-
-/// How long all threads of the process wait before it gives up its compartment, a few MiB of
-/// the computer's memory. It maps only the pieces of the pool it was given, which cost the
-/// host page tables for those pieces alone, and keeps them. To make it again takes about
-/// 10 ms, so a process that works every few seconds keeps them. That a wait is a long one is
-/// nothing that happens: only the time says it, so the wait itself ends once for this, and then
-/// goes on for as long as it takes.
-const LONG: Duration = Duration::from_secs(30);
 
 /// How long nobody ran the process's code when it gives up a compartment with many processors that nobody uses,
 /// while some of its threads go on working. What a user sees move or hears has a thread run more often.
@@ -299,6 +292,8 @@ struct Process {
     memory: Aside<(AddressSpace, Arc<Changes>)>,
     /// The same queue, for a thread that only asks whether there is anything to apply.
     queue: RwLock<Arc<Changes>>,
+    /// How long it keeps its compartment while its threads wait.
+    pauses: Pauses,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -541,16 +536,21 @@ impl Process {
         }
     }
 
-    /// The pages of files and of the kernel's memory that the process holds.
-    fn held(&self) -> Vec<Held> {
-        let mut held = self.pool.held_pieces();
+    /// Where the process has the kernel's memory, and which parts of files it shows where.
+    fn shown(&self) -> Vec<Shown> {
+        let mut shown = vec![Shown {
+            file: POOL,
+            len: 0,
+            at: 0,
+            base: self.pool.address(0) as u64,
+        }];
         let mut done = None;
         loop {
             // Whoever applies changes waits for a few views at most.
             let memory = self.memory.last();
-            done = memory.0.held_files(done, &mut held);
+            done = memory.0.shown_files(done, &mut shown);
             if done.is_none() {
-                return held;
+                return shown;
             }
         }
     }
@@ -601,6 +601,34 @@ impl Process {
     /// Whether something that the kernel queued is to be applied by this thread, or it can go on without.
     fn is_behind(&self) -> bool {
         (self.queue.read().unwrap_or_else(|held| held.into_inner())).behind()
+    }
+
+    /// Gives back the memory that the process has ready for pages that its program did not come to, as long as nothing
+    /// of the program runs.
+    #[cfg(target_arch = "x86_64")]
+    fn unfill(&self) -> Result<(), Failure> {
+        // What the kernel's code attached by itself is not to go.
+        self.apply_as_it_is(None)?;
+        let mut memory = self.memory.last();
+        let (space, changes) = &mut *memory;
+        let done = self.compartment.as_it_rests(|| space.unfill(changes));
+        Ok(done.unwrap_or(Ok(()))?)
+    }
+
+    /// Gives up the compartment, and with it what the process has ready for a program that runs, unless a thread ran
+    /// within `quiet`. Whether it did: not where the compartment rests already.
+    fn gives_up(&self, quiet: Duration) -> Result<bool, dsx_syscall::Error> {
+        let rests = self.compartment.rest(quiet)?;
+        if rests {
+            #[cfg(target_arch = "x86_64")]
+            if let Err(error) = self.unfill() {
+                cannot_run(&error);
+                crate::crash::leave(FAILED)
+            }
+            // The partition's blocks are free now.
+            heap::give_back();
+        }
+        Ok(rests)
     }
 
     /// Whether pages of the process's own that the program has no more are yet to go back to the host.
@@ -948,6 +976,7 @@ fn run(
     let changes = Arc::new(changes);
     let process = Arc::new(Process {
         compartment,
+        pauses: Pauses::default(),
         memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes.clone(),
@@ -1080,11 +1109,11 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {
-                tell_held(starts, pipe);
+                tell_shown(starts, pipe);
                 Ok(())
             }
-            Some(Reply::LetGo(pipe)) => {
-                let_go(starts, pipe);
+            Some(Reply::LetGo { pipe, rests }) => {
+                let_go(starts, pipe, rests);
                 Ok(())
             }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
@@ -1097,10 +1126,9 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
     }
 }
 
-/// Says over `pipe` which pages of files and of the kernel's memory the process holds, on a thread
-/// that ends with it: the kernel may want the control's meanwhile. The kernel's side sees the end
-/// at once when there is no such thread.
-fn tell_held(process: &Arc<Process>, pipe: usize) {
+/// Says over `pipe` which parts of files the process shows and where, on a thread that ends with it: the kernel
+/// may want the control's meanwhile. The kernel's side sees the end at once when there is no such thread.
+fn tell_shown(process: &Arc<Process>, pipe: usize) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let mut pipe = unsafe { names::open(pipe) };
     let process = process.clone();
@@ -1108,7 +1136,7 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
         .name("files".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
-            let told = held::tell(&process.held(), &mut pipe);
+            let told = held::tell(&process.shown(), &mut pipe);
             // Whoever asked has the answer by the end of the pipe, and does not wait for this.
             drop(pipe);
             #[cfg(feature = "settle-dump")]
@@ -1120,7 +1148,11 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
 /// Has the process hold no page of the files it only reads, on a thread that ends with it: the
 /// kernel may want the control's meanwhile. The end of `pipe` says that it is through. Without such a
 /// thread the end comes at once, and the process keeps the pages until it rests.
-fn let_go(process: &Arc<Process>, pipe: usize) {
+///
+/// Where the guest `rests`, the process does now what it else does once its threads waited for [`LONG`]. The host
+/// puts away right after this what the process has of its own, and to go through its heap later would have all of
+/// that in memory again. A process whose code ran within [`STILL`] keeps its compartment.
+fn let_go(process: &Arc<Process>, pipe: usize, rests: bool) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let pipe = unsafe { names::open(pipe) };
     let process = process.clone();
@@ -1128,6 +1160,14 @@ fn let_go(process: &Arc<Process>, pipe: usize) {
         .name("files let go".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
+            if rests {
+                process.pauses.rests();
+                if let Err(error) = process.gives_up(STILL) {
+                    eprintln!(
+                        "the guest process keeps its compartment as the guest rests: {error}"
+                    );
+                }
+            }
             process.rest_files(|| true);
             drop(pipe);
         });
@@ -1286,14 +1326,27 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
     let compartment: &Compartment = &process.compartment;
     let (waits, withdrew) = (Cell::new(std::mem::take(waits)), Cell::new(false));
 
+    // How long the wait that goes on may take before the next is called.
+    let keeps = Cell::new(LONG);
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
     let rest = || {
-        match compartment.rest(LONG * 9 / 10) {
-            // The partition's blocks are free now, and no thread of the process works.
+        let waited = keeps.get();
+        // Nobody else says so to a process that waits: what the user works with is not behind other programs.
+        if waited == SOON && !crate::priority::low() {
+            process.pauses.is_worked_with();
+            keeps.set(LONG);
+            return Some(LONG - SOON);
+        }
+        match process.gives_up(waited * 9 / 10) {
+            // No thread of the process works.
             Ok(true) => {
-                heap::give_back();
                 process.rest_files(|| compartment.rests() && !channel.answered());
+            }
+            // Others worked meanwhile, and the last of them comes here too.
+            Ok(false) if waited == SOON && !compartment.rests() => {
+                keeps.set(LONG);
+                return Some(LONG - SOON);
             }
             // Others work, on fewer processors than there were at once some time.
             Ok(false) => {
@@ -1310,6 +1363,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         if waits.get() {
             withdrew.set(channel.withdraws());
         }
+        None
     };
     let mut inside = Inside::default();
     // What the thread waits on in its processor's place, for the request it is about to say.
@@ -1319,13 +1373,16 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         let kind = Asked::of(&request);
         let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
+        let long = (process.pauses).until_given_up(|| compartment.last_pause());
+        keeps.set(long);
         let reply = match near.take() {
-            None => channel.request_or_after(request, LONG, &rest),
-            Some(event) => match channel.request_near(request, (LONG, &rest), event) {
+            None => channel.request_or_after(request, long, &rest),
+            Some(event) => match channel.request_near(request, (long, &rest), event) {
                 Ok(reply) => reply,
                 // The kernel's memory has all of what it was at until it runs, whoever ends it.
                 Err(Back) if !process.leaving.enters(&place.within) => {
-                    channel.request_or_after(Request::Outside, LONG, &rest)
+                    keeps.set(long);
+                    channel.request_or_after(Request::Outside, long, &rest)
                 }
                 Err(Back) => {
                     if !running.as_mut().is_some_and(registers::goes_on) {
@@ -1551,7 +1608,9 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
-            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
+            Reply::LetGo { .. } => {
+                return Err("the kernel asked a thread to let go of files".into())
+            }
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())

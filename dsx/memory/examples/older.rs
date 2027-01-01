@@ -17,7 +17,8 @@
 //! It takes them out of its working set, at the lowest priority that memory has, and waits so many minutes, each of
 //! the two times, for Windows to put them away by itself. Windows does not say where a page of a section is that is in
 //! no working set, so each is timed as it is touched again: one that takes longer than 99 of 100 did that were in memory
-//! for certain was put away. Where memory is plentiful few or none are, and then what is read says nothing.
+//! for certain was put away. Windows counts for a process how often it had to read from a disk, which is said too and is
+//! no guess. Where memory is plentiful few or none are, and then what is read says nothing.
 //!
 //! Two cases write again after the pages were discarded, once through the view that discarded them and once through
 //! another that kept them: the kernel's memory is written so by the guest processes that have it. A page of those
@@ -41,7 +42,7 @@ mod leaves;
 
 #[cfg(windows)]
 mod probe {
-    use super::leaves::{fill, in_memory, touches};
+    use super::leaves::{fill, hard_faults, in_memory, touches};
     use std::ptr::{null, null_mut};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
@@ -168,11 +169,14 @@ mod probe {
         }
     }
 
-    /// Touches each page of `case`, which begins at `view`, and says how many had left memory.
+    /// Touches each page of `case`, which begins at `view`, and says how many had left memory: by Windows' own count
+    /// of what was read from a disk, and by how long each took, which also tells of one that came with a neighbour.
     fn say_away(case: Case, view: *const u8, most: Duration) {
+        let before = hard_faults();
         let took = touches(view, PAGES);
+        let read = hard_faults() - before;
         let away = took.iter().filter(|&&took| took > most).count();
-        println!("{case:?}: {away} of {PAGES} pages took longer than {most:?}, as one in memory does at most");
+        println!("{case:?}: {read} times a page was read from the disk, each with neighbours or without; {away} of {PAGES} pages took longer than {most:?}, as one in memory does at most");
     }
 
     pub fn main() {

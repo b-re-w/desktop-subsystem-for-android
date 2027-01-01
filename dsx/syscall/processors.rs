@@ -508,8 +508,13 @@ impl Processors {
 
     /// Whether no thread used a processor for this long.
     pub fn unused_for(&self, long: Duration) -> bool {
+        self.unused() >= long
+    }
+
+    /// For how long no thread has used a processor.
+    pub fn unused(&self) -> Duration {
         let last = self.all().map(|one| one.since.load(Ordering::Relaxed));
-        self.now().saturating_sub(last.max().unwrap_or(0)) >= long.as_nanos() as u64
+        Duration::from_nanos(self.now().saturating_sub(last.max().unwrap_or(0)))
     }
 
     /// Has every thread keep its registers itself, so that the partition can go. No thread uses

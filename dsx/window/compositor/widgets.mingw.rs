@@ -635,7 +635,7 @@ mod win {
         class: Vec<u16>,
         taskbar_created: u32,
         logger: Option<Arc<CompositorLogger>>,
-        decoder: Option<super::png::Decoder>,
+        decoder: super::png::Decoder,
         /// The theme a widget being edited is drawn in.
         theme: Theme,
         /// Where the widgets' accessibility trees are watched; None reads none.
@@ -1051,13 +1051,6 @@ mod win {
         // SAFETY: changes this thread's DPI awareness only.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let _com = dsx_base::com_apartment::ComApartment::enter();
-        let decoder = match super::png::Decoder::new() {
-            Ok(decoder) => Some(decoder),
-            Err(why) => {
-                note(logger.as_deref(), &format!("widgets show no image: {why}"));
-                None
-            }
-        };
         let controller_class = looks
             .names
             .class(&format!("WmWidgets_{}", std::process::id()));
@@ -1104,7 +1097,7 @@ mod win {
                 class,
                 taskbar_created,
                 logger,
-                decoder,
+                decoder: super::png::Decoder::new(),
                 theme: read_theme(),
                 trees,
                 dots: HashMap::new(),
@@ -2053,11 +2046,10 @@ mod win {
     /// height; None until the first one comes.
     fn frame_pixels(
         window: &mut Window,
-        decoder: Option<&super::png::Decoder>,
+        decoder: &super::png::Decoder,
         logger: Option<&CompositorLogger>,
     ) -> Option<(usize, usize, Vec<u8>)> {
         let decode = |frame: &WidgetFrame| {
-            let decoder = decoder?;
             // Decoded at the size it was drawn at: never scaled to the window.
             let (w, h) = super::png::size(&frame.png).unwrap_or((frame.width, frame.height));
             let (w, h) = (w.max(1), h.max(1));
@@ -2129,7 +2121,7 @@ mod win {
                 (width as usize, height as usize)
             };
             if window.base.is_none() {
-                let (decoder, logger) = (decoder.as_ref(), logger.as_deref());
+                let (decoder, logger) = (&*decoder, logger.as_deref());
                 window.base = frame_pixels(window, decoder, logger)
                     .map(|(w, h, pixels)| (w as i32, h as i32, pixels));
             }

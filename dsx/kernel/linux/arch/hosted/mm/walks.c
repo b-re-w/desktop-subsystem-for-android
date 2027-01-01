@@ -875,20 +875,22 @@ void __wrap_zap_page_range_single_batched(struct mmu_gather *tlb, struct vm_area
 	left_behind(tlb, left, count);
 }
 
-/* How many pages of its walks the process of `mm` may not have used, at most. */
+/* How many pages of its walks and of its piece the process of `mm` may not have used, at most. */
 static unsigned long not_known(struct mm_struct *mm)
 {
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
+	/* The host has memory for what is left of a piece where the process used up one before (mm/own.c). */
+	unsigned long room = READ_ONCE(mm->context.room_used) ? READ_ONCE(mm->context.room_left) : 0;
 	unsigned long bytes = 0;
 	unsigned int at;
 
 	if (!walks)
-		return 0;
+		return room;
 	spin_lock(&walks->lock);
 	for (at = 0; at < ARRAY_SIZE(walks->walks); at++)
 		bytes += walks->walks[at].next - walks->walks[at].unused;
 	spin_unlock(&walks->lock);
-	return bytes >> PAGE_SHIFT;
+	return (bytes >> PAGE_SHIFT) + room;
 }
 
 /* Calls `act` for the address space of each process of the guest that has walks, and adds what it says. */

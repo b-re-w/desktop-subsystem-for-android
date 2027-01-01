@@ -1304,6 +1304,21 @@ impl Section {
         Ok(())
     }
 
+    /// Whether what is shown at `at` of the room is there and may only be read.
+    pub(crate) fn is_only_read(&self, at: u64) -> bool {
+        // SAFETY: zeros are a value of the type, and the call fills it.
+        let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the call only asks about an address, whatever is there.
+        let told = unsafe {
+            VirtualQuery(
+                self.base.wrapping_add(at as usize).cast(),
+                &mut about,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        told != 0 && about.State == MEM_COMMIT && about.Protect == PAGE_READONLY
+    }
+
     /// Has this process hold no pages of what is shown in the `len` bytes from `at` in the room:
     /// they are the host's cache of the file, which has them without this process.
     pub(crate) fn rest_file(&self, at: u64, len: u64) {

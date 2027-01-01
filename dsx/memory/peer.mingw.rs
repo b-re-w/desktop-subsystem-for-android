@@ -1,7 +1,8 @@
 //! Handing a handle to another process on Windows: a duplicate made straight into the other
 //! process's handle table.
 
-use crate::PAGE;
+use crate::file::{Held, Shown};
+use crate::{PAGE, VIEW};
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
@@ -286,6 +287,33 @@ impl Peer {
         unsafe { VirtualUnlockEx(self.process, address as *const c_void, len) };
     }
 
+    pub(crate) fn holds(&self, places: &[u64]) -> Vec<bool> {
+        const PAGES: usize = (VIEW / PAGE) as usize;
+        let mut looks = vec![PSAPI_WORKING_SET_EX_INFORMATION::default(); LOOKS];
+        let mut held = Vec::with_capacity(places.len());
+        for few in places.chunks(LOOKS / PAGES) {
+            let looks = &mut looks[..few.len() * PAGES];
+            for (page, look) in looks.iter_mut().enumerate() {
+                let at = few[page / PAGES] + (page % PAGES) as u64 * PAGE;
+                look.VirtualAddress = at as *mut c_void;
+            }
+            // SAFETY: the call reads and writes these structures alone.
+            let said = unsafe {
+                K32QueryWorkingSetEx(
+                    self.process,
+                    looks.as_mut_ptr().cast(),
+                    size_of_val(looks) as u32,
+                )
+            };
+            held.extend(looks.chunks(PAGES).map(|piece| {
+                // SAFETY: the call filled the words. The lowest bit says that the page is in the working set.
+                said == 0
+                    || (piece.iter()).any(|look| unsafe { look.VirtualAttributes.Flags } & 1 != 0)
+            }));
+        }
+        held
+    }
+
     pub(crate) fn put_away(&self, from: u64, most: u64) -> Result<(u64, Option<u64>)> {
         let mut looks = vec![PSAPI_WORKING_SET_EX_INFORMATION::default(); LOOKS];
         let (mut at, mut gone) = (from, 0);
@@ -355,6 +383,30 @@ impl Peer {
             }
         }
         Ok((gone, false))
+    }
+
+    pub(crate) fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        let parts: Vec<(u32, u64, *const u8)> = (shown.iter())
+            .flat_map(|one| {
+                (0..u64::from(one.len)).step_by(VIEW as usize).map(|part| {
+                    // The peer says what it likes: past the last address there is nothing.
+                    let base = one.base.wrapping_add(part) as *const u8;
+                    (one.file, one.at.wrapping_add(part), base)
+                })
+            })
+            .collect();
+        let mut held = Vec::new();
+        for few in parts.chunks(crate::held::FEW) {
+            let bases: Vec<_> = few.iter().map(|&(_, _, base)| base).collect();
+            for (&(file, at, _), pages) in
+                (few.iter()).zip(crate::held::held_by(self.process, &bases))
+            {
+                if pages != 0 {
+                    held.push(Held { file, at, pages });
+                }
+            }
+        }
+        held
     }
 
     pub(crate) fn worked(&self) -> Option<u64> {

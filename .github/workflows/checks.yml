@@ -95,6 +95,11 @@ on:
         type: boolean
         required: false
         default: false
+      core_kernel_lost:
+        description: "Core kernel test: also look for writes that Windows loses once memory is short, on two computers whose memory is filled"
+        type: boolean
+        required: false
+        default: false
       wasm:
         description: "WebAssembly test: build the core's kernel for a browser and boot it there"
         type: boolean
@@ -194,6 +199,16 @@ jobs:
       spawns_only: ${{ inputs.core_kernel_spawn }}
       shortage_only: ${{ inputs.core_kernel_shortage || inputs.core_kernel_told }}
       told_only: ${{ inputs.core_kernel_told }}
+
+  # Beside that one and not in place of it, as it needs no kernel.
+  core-kernel-lost:
+    name: Look for writes that are lost when memory is short
+    if: inputs.core_kernel_lost
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-kernel-core.yml
+    with:
+      lost_only: true
 
   wasm:
     name: Run the WebAssembly test

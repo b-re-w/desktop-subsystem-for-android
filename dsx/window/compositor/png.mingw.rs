@@ -1,5 +1,7 @@
 //! PNG images decoded by the Windows Imaging Component, as premultiplied or straight BGRA rows.
 
+use std::cell::OnceCell;
+
 use windows::core::GUID;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA,
@@ -8,8 +10,11 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+/// Decodes on the thread that has it. The imaging component is loaded with the first image: a program
+/// that may show one but has none yet does without it.
+#[derive(Default)]
 pub struct Decoder {
-    factory: IWICImagingFactory,
+    factory: OnceCell<IWICImagingFactory>,
 }
 
 /// Runs `f` with COM entered on this thread, as the imaging component needs, and leaves
@@ -29,12 +34,19 @@ pub fn with_com<T>(f: impl FnOnce() -> T) -> T {
 pub use dsx_base::png::size;
 
 impl Decoder {
-    pub fn new() -> Result<Decoder, String> {
-        // SAFETY: COM is entered on this thread.
-        let factory: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|e| format!("the imaging component is not there: {e}"))?;
-        Ok(Decoder { factory })
+    pub fn new() -> Decoder {
+        Decoder::default()
+    }
+
+    fn factory(&self) -> Result<&IWICImagingFactory, String> {
+        if self.factory.get().is_none() {
+            // SAFETY: COM is entered on this thread.
+            let made: IWICImagingFactory =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .map_err(|e| format!("the imaging component is not there: {e}"))?;
+            let _ = self.factory.set(made);
+        }
+        Ok(self.factory.get().expect("made above"))
     }
 
     /// The PNG image `png`, scaled to `width` by `height`, as premultiplied BGRA rows.
@@ -54,25 +66,23 @@ impl Decoder {
         height: u32,
         format: &GUID,
     ) -> Result<Vec<u8>, String> {
+        let factory = self.factory()?;
         let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
         // SAFETY: COM calls on interfaces this thread made, with buffers that outlive them.
         unsafe {
-            let stream = self
-                .factory
+            let stream = factory
                 .CreateStream()
                 .map_err(|e| fail("reading the image", e))?;
             stream
                 .InitializeFromMemory(png)
                 .map_err(|e| fail("reading the image", e))?;
-            let decoder = self
-                .factory
+            let decoder = factory
                 .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
                 .map_err(|e| fail("the image is not a PNG", e))?;
             let frame = decoder
                 .GetFrame(0)
                 .map_err(|e| fail("the image has no frame", e))?;
-            let converter = self
-                .factory
+            let converter = factory
                 .CreateFormatConverter()
                 .map_err(|e| fail("converting the image", e))?;
             converter
@@ -85,8 +95,7 @@ impl Decoder {
                     WICBitmapPaletteTypeCustom,
                 )
                 .map_err(|e| fail("converting the image", e))?;
-            let scaler = self
-                .factory
+            let scaler = factory
                 .CreateBitmapScaler()
                 .map_err(|e| fail("scaling the image", e))?;
             scaler

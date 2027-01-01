@@ -365,7 +365,10 @@ struct Acts(Arc<Manner>, Arc<Channel>);
 impl Acts {
     fn request(&self, request: Request) -> Option<Reply> {
         // Said once it waits, by when the request is there.
-        let waits = || self.0.hear();
+        let waits = || {
+            self.0.hear();
+            None
+        };
         self.1.request_or_after(request, Duration::ZERO, &waits)
     }
 }

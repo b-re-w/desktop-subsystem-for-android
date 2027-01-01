@@ -85,7 +85,7 @@ pub fn default_note() -> Option<PathBuf> {
 pub const NOTE_NAME: &str = "start-menu.json";
 
 /// What a shortcut holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortcut {
     /// The program it runs.
     pub target: PathBuf,
@@ -838,7 +838,11 @@ pub fn keep(
         while let Ok(newer) = installed.try_recv() {
             apps = newer;
         }
-        let mut problems = setup.sync(&apps, &ShellLinks);
+        // The shell is asked only about the files that changed since they were last read.
+        let kept = crate::paths::UserRoot::current().map(|root| root.shortcut_files_note());
+        let links = crate::remembered_links::RememberedLinks::open(&ShellLinks, kept);
+        let mut problems = setup.sync(&apps, &links);
+        problems.extend(links.save().err());
         // After the Start menu, whose programs the jump lists' tasks run.
         problems.extend(
             crate::jump_list::sync_apps(

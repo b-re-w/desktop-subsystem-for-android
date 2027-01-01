@@ -226,6 +226,13 @@ impl Host for ThisHost {
         if let Err(why) = pool.rest_code() {
             eprintln!("the kernel's process keeps the pages of its image: {why}");
         }
+        let began = std::time::Instant::now();
+        let files = pool.rest_shown();
+        eprintln!(
+            "memory: the kernel's process let go of {} KiB of files' pages that it had read, in {} us",
+            files >> 10,
+            began.elapsed().as_micros()
+        );
         let before = heap::committed();
         heap::give_back();
         eprintln!(

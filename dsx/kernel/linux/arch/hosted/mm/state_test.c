@@ -96,9 +96,10 @@ static const struct {
 	const char *program;
 	unsigned long told;
 } programs[] __initconst = {
-	/* Those in front were so before, and nothing is told. */
-	{ "sounds", NOTHING },		{ LONG_NAME, NOTHING },
-	{ "last", NOTHING },		{ "sound", HOSTED_STATE_UNSEEN },
+	{ "sounds", HOSTED_STATE_SOUND },
+	{ LONG_NAME, HOSTED_STATE_SOUND },
+	{ "last", HOSTED_STATE_SOUND },
+	{ "sound", HOSTED_STATE_UNSEEN },
 	{ "sounds2", HOSTED_STATE_UNSEEN },
 	{ "org.example.har", HOSTED_STATE_UNSEEN },
 	{ LONG_NAME "2", HOSTED_STATE_UNSEEN },
@@ -123,7 +124,7 @@ static const char *__init of_values(struct mm_struct *mm)
 		if (!told(programs[at].told))
 			return "a program of the sound was taken for another, or another for it";
 		write_adj(0);
-		if (!told(programs[at].told == NOTHING ? NOTHING : HOSTED_STATE_FRONT))
+		if (!told(HOSTED_STATE_FRONT))
 			return "a process that came in front was not told of";
 	}
 	return NULL;
@@ -156,7 +157,7 @@ static const char *__init of_a_child(struct mm_struct *mm, struct mm_struct *chi
 	told(heard);
 	WRITE_ONCE(space, child->context.space);
 	hosted_state_tell(current, child);
-	if (!told(NOTHING))
+	if (!told(HOSTED_STATE_SOUND))
 		return "what the sound's program makes is not as its maker";
 	if (runs(mm, "server"))
 		return "no file";
