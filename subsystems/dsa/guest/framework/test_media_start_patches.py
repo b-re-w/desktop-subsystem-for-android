@@ -66,6 +66,9 @@ class MediaStartTests(unittest.TestCase):
             self.assertEqual(files[SESSION].count(CALL), 6, android)
             for kind in ("MEDIA_PLAYBACK", "PHONE_CALL"):
                 self.assertIn(f"FOREGROUND_SERVICE_TYPE_{kind}", files[SERVICES], android)
+            # The alarms are linked into services.jar, which the image takes.
+            sources = framework_lock.FRAMEWORKS_BASE_SOURCES[framework_lock.SERVICES_JAR]
+            self.assertTrue(any(files_of in ALARMS for files_of in sources[1:]), android)
             # Before the alarm's app is told.
             text = patch(android, "0082", "frameworks/base")
             self.assertLess(text.index("alarm.alarmClock != null"), text.index("if (alarm.wakeup) {"), android)

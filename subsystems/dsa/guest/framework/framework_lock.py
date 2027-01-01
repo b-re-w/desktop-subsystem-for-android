@@ -179,7 +179,9 @@ JAVA_FILES = list(JAVA_OUTPUTS) + list(APEX_JAVA_OUTPUTS)
 FRAMEWORKS_BASE_SOURCES = {
     "SYSTEM/lib64/libhwui.so": ["libs/hwui"],
     "SYSTEM/lib64/libandroid_runtime.so": ["core/jni"],
-    SERVICES_JAR: ["services"],
+    # The alarms and jobs are under apex/, and are in no APEX: services.jar is linked with service-jobscheduler
+    # on both versions (static_libs of services.impl in services/Android.bp).
+    SERVICES_JAR: ["services", "apex/jobscheduler/service/java"],
     FRAMEWORK_JAR: ["core/java", "graphics/java", "identity/java",
                     "keystore/java"],
 }
