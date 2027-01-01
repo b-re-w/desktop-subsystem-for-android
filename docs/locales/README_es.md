@@ -38,8 +38,12 @@ modo que cualquiera puede continuarlo.
 **Estado.** DSA funciona en Windows 11, en equipos x64 y ARM64. Otros hosts están en
 desarrollo (consulte [Plataformas compatibles](#plataformas-compatibles)).
 
-**Ya está aquí DSA 1.0.** La primera versión estable devuelve las aplicaciones de Android al
-escritorio de Windows. [Vea el vídeo de lanzamiento](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**Ya está aquí DSA 2.0.** Tiene una arquitectura nueva sin máquina virtual: las aplicaciones se ejecutan como
+procesos normales del host sobre el kernel Linux real y usan la memoria, los archivos y los dispositivos del
+host. El artículo sobre la arquitectura se publicará en arXiv.
+
+**DSA 1.0 termina con la 1.2.** A partir de ahí solo recibe versiones de corrección de errores, hasta que DSA
+deje de admitir las versiones actuales de Android. [Vea el vídeo de lanzamiento de la 1.0](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Plataformas compatibles
 
@@ -522,6 +526,8 @@ corrección preparada.
   Indique lo que hizo y lo que ocurrió, con su compilación de Windows (`winver`) y las
   versiones de DSA y de Android (`dsa status`). Un paquete de diagnóstico de
   `dsa logs collect -o diag.zip` hace que un error sea mucho más fácil de localizar.
+- **Mencione a la persona responsable.** Al informar de un error, mencione a quien se ocupa de esa parte:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **¿Prefiere preguntar antes o simplemente comentarlo?** Venga al
   [Discord de DSA](https://discord.gg/MtpQnR4eQQ). Allí son bienvenidas las preguntas, lo que
   intenta ejecutar y las primeras impresiones.

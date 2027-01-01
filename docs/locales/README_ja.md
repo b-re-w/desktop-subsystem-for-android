@@ -36,8 +36,9 @@ DSA はすべての部分がオープンソースなので、誰でも開発を�
 
 **現在の状況。** DSA は Windows 11 の x64 PC と ARM64 PC で動作します。ほかのホストは開発中です ([対応プラットフォーム](#対応プラットフォーム) を参照)。
 
-**DSA 1.0 が登場しました。** 最初の安定版リリースで、Android アプリが Windows のデスクトップに戻ってきます。
-[発表映像を見る](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
+**DSA 2.0 が登場しました。** 仮想マシンを使わない新しいアーキテクチャを採用しました。アプリは本物の Linux カーネルの上で通常のホストプロセスとして動作し、ホストのメモリ、ファイル、デバイスをそのまま使います。アーキテクチャに関する論文は arXiv で公開予定です。
+
+**DSA 1.0 は 1.2 が最後です。** その後は、現在の Android バージョンに対する DSA のサポートが終わるまで、バグ修正のリリースのみを行います。[1.0 の発表映像を見る](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 対応プラットフォーム
 
@@ -426,6 +427,7 @@ DSA はまだ若く、安定化を進めている段階です。
 - **バグを見つけた、またはアイデアがある場合。** [issue を作成](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new) してください。
   行った操作と起きたことを、Windows のビルド (`winver`) と DSA と Android のバージョン (`dsa status`) とともに書いてください。
   `dsa logs collect -o diag.zip` で作る診断用のまとめがあると、バグをずっと突き止めやすくなります。
+- **担当者をタグ付けしてください。** バグを報告するときは、該当する部分の担当者をメンションしてください: [@b-re-w](https://github.com/b-re-w) (DSX Core、DSA)、[@sung0911](https://github.com/sung0911) (DSA)、[@nrono](https://github.com/nrono) (DSW)、[@jookite](https://github.com/jookite) (DSG)。
 - **まず質問したい、または話し合いたい場合。** [DSA Discord](https://discord.gg/MtpQnR4eQQ) に来てください。
   質問、動かそうとしているもの、早い段階でのフィードバックなど、何でも歓迎します。
 - **変更を送る場合。** 作業は `develop` ブランチで行われ、リリースは `preview` で準備され、`main` は公開されたコードを示します。
