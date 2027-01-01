@@ -1,27 +1,29 @@
 package io.github.thisisthepy.dsa.agent
 
 import android.view.MotionEvent
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.tasks.ScreenDp
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
 import io.github.thisisthepy.dsa.agent.tasks.TaskKind
 import io.github.thisisthepy.dsa.agent.tasks.TaskSource
 import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.agent.windowing.WINDOWING_MODE_FREEFORM
-import io.github.thisisthepy.dsa.control.v1.CloseTask
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ImeCommit
-import io.github.thisisthepy.dsa.control.v1.ImeComposition
-import io.github.thisisthepy.dsa.control.v1.ImeInputKind
-import io.github.thisisthepy.dsa.control.v1.KeyAction
-import io.github.thisisthepy.dsa.control.v1.KeyEvent
+import io.github.thisisthepy.dsx.control.v1.CloseGuestWindow
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ImeCommit
+import io.github.thisisthepy.dsx.control.v1.ImeComposition
+import io.github.thisisthepy.dsx.control.v1.ImeInputKind
+import io.github.thisisthepy.dsx.control.v1.KeyAction
+import io.github.thisisthepy.dsx.control.v1.KeyEvent
 import io.github.thisisthepy.dsa.control.v1.LaunchApp
 import io.github.thisisthepy.dsa.control.v1.ResizeTask
 import io.github.thisisthepy.dsa.control.v1.SetTaskDensity
-import io.github.thisisthepy.dsa.control.v1.TaskUpdated
+import io.github.thisisthepy.dsx.control.v1.GuestWindowUpdated
 import io.github.thisisthepy.dsa.agent.requests.ResizeOutcome
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
-import io.github.thisisthepy.dsa.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,7 +63,7 @@ class AgentTest {
      * voices), which these tests are not about.
      */
     private fun taskUpdates(endpoint: FakeEndpoint = daemon) =
-        endpoint.sentMessages().filter { it.hasTaskUpdated() }.map { it.taskUpdated }
+        endpoint.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated }
 
     @Test
     fun fr2_the_agent_tells_the_daemon_it_is_there_each_time_it_connects() {
@@ -98,7 +100,7 @@ class AgentTest {
             lockSettings = locked, userStorage = storage,
         ).start()
         scheduler.runDue()
-        fun questions() = daemon.sentMessages().filter { it.hasHostLockRequest() }.map { it.hostLockRequest.requestId }
+        fun questions() = daemon.sentMessages().filter { it.system.hasHostLockRequest() }.map { it.system.hostLockRequest.requestId }
         assertEquals(1, questions().size)
 
         // The first answer was lost on the way.
@@ -106,19 +108,19 @@ class AgentTest {
         scheduler.runDue()
         assertEquals(2, questions().size)
         daemon.deliver(
-            Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail")).build().toByteArray(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail"))).build().toByteArray(),
         )
         scheduler.runDue()
         assertEquals(3, questions().size)
 
         // The answer comes on the agent's thread, and Android's lock opens off it.
         daemon.deliver(
-            Envelope.newBuilder().setHostLock(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostLock(
                 io.github.thisisthepy.dsa.control.v1.HostLock.newBuilder()
                     .setRequestId(questions().last())
                     .setSecured(true)
                     .setCredential(com.google.protobuf.ByteString.copyFrom(ByteArray(32))),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
         scheduler.runDue()
         assertTrue(unlocked.await(10, java.util.concurrent.TimeUnit.SECONDS))
@@ -143,7 +145,7 @@ class AgentTest {
         // What waits for the storage besides launches, such as the shared folders.
         val others = opened.size
         fun launch(app: String) {
-            daemon.deliver(Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(app)).build().toByteArray())
+            daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(app))).build().toByteArray())
             scheduler.runDue()
         }
 
@@ -187,11 +189,11 @@ class AgentTest {
         tasks.running = listOf(appTask(6))
         started()
         for (task in listOf(4, 6)) {
-            daemon.deliver(Envelope.newBuilder().setTaskUpdated(TaskUpdated.newBuilder().setTaskId(task)).build().toByteArray())
+            daemon.deliver(Envelope.newBuilder().setGuestWindowUpdated(GuestWindowUpdated.newBuilder().setTaskId(task)).build().toByteArray())
         }
         scheduler.runDue()
 
-        val ended = daemon.sentMessages().filter { it.hasTaskRemoved() }.map { it.taskRemoved.taskId }
+        val ended = daemon.sentMessages().filter { it.hasGuestWindowRemoved() }.map { it.guestWindowRemoved.taskId }
         assertEquals(listOf(4), ended)
         assertEquals(listOf(6), taskUpdates().map { it.taskId })
     }
@@ -202,7 +204,7 @@ class AgentTest {
         actions.launchable = setOf("org.example.mail")
 
         daemon.deliver(
-            Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail")).build().toByteArray(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail"))).build().toByteArray(),
         )
         scheduler.runDue()
         assertEquals(listOf("org.example.mail"), actions.launched)
@@ -223,13 +225,13 @@ class AgentTest {
         started()
         actions.closable = setOf(4)
 
-        daemon.deliver(Envelope.newBuilder().setCloseTask(CloseTask.newBuilder().setTaskId(4)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(4)).build().toByteArray())
         scheduler.runDue()
         assertEquals(listOf(4), actions.closed)
 
         tasks.change(emptyList())
         scheduler.runDue()
-        assertEquals(4, daemon.sentMessages().last().taskRemoved.taskId)
+        assertEquals(4, daemon.sentMessages().last().guestWindowRemoved.taskId)
     }
 
     @Test
@@ -275,7 +277,7 @@ class AgentTest {
         Agent(AGENT, tasks, actions, locator, windowing, injector, scheduler, log, appMemory = memory).start()
         scheduler.runDue()
         val waits = io.github.thisisthepy.dsa.control.v1.GraphicsWaits.newBuilder().addProcessIds(40).addProcessIds(41)
-        daemon.deliver(Envelope.newBuilder().setGraphicsWaits(waits).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setGraphicsWaits(waits)).build().toByteArray())
         scheduler.runDue()
         assertEquals(listOf(setOf(40, 41)), told)
     }
@@ -292,7 +294,7 @@ class AgentTest {
     }
 
     private fun listed(endpoint: FakeEndpoint) =
-        endpoint.sentMessages().filter { it.hasInstalledApps() }.map { it.installedApps.packageNamesList }
+        endpoint.sentMessages().filter { it.system.hasInstalledApps() }.map { it.system.installedApps.packageNamesList }
 
     @Test
     fun fr7_the_installed_apps_go_to_the_host_when_the_channel_connects() {
@@ -300,7 +302,7 @@ class AgentTest {
 
         startedWithApps(apps)
 
-        assertEquals(listOf("org.example.clock"), daemon.sentMessages().filter { it.hasInstalledApp() }.map { it.installedApp.packageName })
+        assertEquals(listOf("org.example.clock"), daemon.sentMessages().filter { it.system.hasInstalledApp() }.map { it.system.installedApp.packageName })
         assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
     }
 
@@ -332,7 +334,7 @@ class AgentTest {
         // The host asks for the list meanwhile: it is read again once the first read is sent.
         daemon.deliver(
             Envelope.newBuilder()
-                .setRefreshApps(io.github.thisisthepy.dsa.control.v1.RefreshApps.getDefaultInstance())
+                .setSystem(SystemMessage.newBuilder().setRefreshApps(io.github.thisisthepy.dsa.control.v1.RefreshApps.getDefaultInstance()))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -344,7 +346,7 @@ class AgentTest {
         assertEquals(listOf("org.example.keyboard"), apps.drawn)
         scheduler.runDue()
         assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
-        assertEquals("org.example.clock", daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts.packageName)
+        assertEquals("org.example.clock", daemon.sentMessages().single { it.system.hasAppShortcuts() }.system.appShortcuts.packageName)
         assertEquals(1, reads.size)
         reads.removeAt(0)()
         scheduler.runDue()
@@ -386,7 +388,7 @@ class AgentTest {
         locator.up = restarted
         scheduler.advance(1000)
 
-        assertTrue(restarted.sentMessages().any { it.hasInstalledApp() })
+        assertTrue(restarted.sentMessages().any { it.system.hasInstalledApp() })
         assertEquals(listOf(listOf("org.example.clock")), listed(restarted))
     }
 
@@ -405,22 +407,22 @@ class AgentTest {
         scheduler.runDue()
 
         // The app's shortcuts follow the list of apps, so the host builds its jump list.
-        val bodies = daemon.sentMessages().map { it.bodyCase }
-        assertTrue(bodies.indexOf(Envelope.BodyCase.APP_SHORTCUTS) > bodies.indexOf(Envelope.BodyCase.INSTALLED_APPS))
-        val reported = daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts
+        val bodies = daemon.sentMessages().map { it.saidCase }
+        assertTrue(bodies.indexOf(SystemMessage.BodyCase.APP_SHORTCUTS) > bodies.indexOf(SystemMessage.BodyCase.INSTALLED_APPS))
+        val reported = daemon.sentMessages().single { it.system.hasAppShortcuts() }.system.appShortcuts
         assertEquals("org.example.chat", reported.packageName)
         assertEquals(listOf("New chat"), reported.shortcutsList.map { it.shortLabel })
 
         // The app publishes another; the host hears of it.
         shortcuts.change("org.example.chat", listOf(newChat, io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("ana", "Ana", dynamic = true, rank = 1)))
         scheduler.runDue()
-        assertEquals(listOf("new-chat", "ana"), daemon.sentMessages().last { it.hasAppShortcuts() }.appShortcuts.shortcutsList.map { it.id })
+        assertEquals(listOf("new-chat", "ana"), daemon.sentMessages().last { it.system.hasAppShortcuts() }.system.appShortcuts.shortcutsList.map { it.id })
 
         // A jump list task starts its shortcut.
         actions.startableShortcuts = setOf("org.example.chat" to "ana")
         daemon.deliver(
             Envelope.newBuilder()
-                .setLaunchShortcut(io.github.thisisthepy.dsa.control.v1.LaunchShortcut.newBuilder().setPackageName("org.example.chat").setShortcutId("ana"))
+                .setSystem(SystemMessage.newBuilder().setLaunchShortcut(io.github.thisisthepy.dsa.control.v1.LaunchShortcut.newBuilder().setPackageName("org.example.chat").setShortcutId("ana")))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -430,12 +432,12 @@ class AgentTest {
         val pin = FakePinRequest("org.example.chat", io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("ana", "Ana", pinned = true), appLabel = "Chat")
         agent.pinRequested(pin)
         scheduler.runDue()
-        val asked = daemon.sentMessages().single { it.hasPinShortcutRequest() }.pinShortcutRequest
+        val asked = daemon.sentMessages().single { it.system.hasPinShortcutRequest() }.system.pinShortcutRequest
         assertEquals("Chat", asked.appLabel)
         assertEquals("ana", asked.shortcut.id)
         daemon.deliver(
             Envelope.newBuilder()
-                .setPinShortcutAnswer(io.github.thisisthepy.dsa.control.v1.PinShortcutAnswer.newBuilder().setRequestId(asked.requestId).setAccepted(true))
+                .setSystem(SystemMessage.newBuilder().setPinShortcutAnswer(io.github.thisisthepy.dsa.control.v1.PinShortcutAnswer.newBuilder().setRequestId(asked.requestId).setAccepted(true)))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -483,7 +485,7 @@ class AgentTest {
         scheduler.advance(5000)
 
         assertEquals(1, actions.moved.size)
-        val last = daemon.sentMessages().last().taskUpdated
+        val last = daemon.sentMessages().last().guestWindowUpdated
         assertEquals(5, last.taskId)
         assertEquals(686, last.bounds.left)
         assertTrue(log.lines.any { it.startsWith("warn: task 5 did not move") })
@@ -535,13 +537,13 @@ class AgentTest {
         actions.closable = setOf(3, 4)
         started()
 
-        daemon.deliver(Envelope.newBuilder().setCloseTask(CloseTask.newBuilder().setTaskId(3)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(3)).build().toByteArray())
         resize(3, 800, 600)
         density(3, 320)
         scheduler.runDue()
 
-        assertEquals(listOf(4), daemon.sentMessages().filter { it.hasTaskUpdated() }.map { it.taskUpdated.taskId })
-        assertTrue(daemon.sentMessages().none { it.hasAppInfo() && it.appInfo.packageName == AGENT })
+        assertEquals(listOf(4), daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated.taskId })
+        assertTrue(daemon.sentMessages().none { it.system.hasAppInfo() && it.system.appInfo.packageName == AGENT })
         assertTrue(actions.closed.isEmpty())
         assertTrue(actions.moved.isEmpty())
         assertTrue(actions.resized.isEmpty())
@@ -549,13 +551,13 @@ class AgentTest {
 
     private fun resize(taskId: Int, width: Int, height: Int, live: Boolean = false) = daemon.deliver(
         Envelope.newBuilder()
-            .setResizeTask(ResizeTask.newBuilder().setTaskId(taskId).setWidth(width).setHeight(height).setLive(live))
+            .setSystem(SystemMessage.newBuilder().setResizeTask(ResizeTask.newBuilder().setTaskId(taskId).setWidth(width).setHeight(height).setLive(live)))
             .build().toByteArray(),
     )
 
     private fun density(taskId: Int, densityDpi: Int, forced: Boolean = false) = daemon.deliver(
         Envelope.newBuilder()
-            .setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(taskId).setDensityDpi(densityDpi).setForced(forced))
+            .setSystem(SystemMessage.newBuilder().setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(taskId).setDensityDpi(densityDpi).setForced(forced)))
             .build().toByteArray(),
     )
 
@@ -625,9 +627,9 @@ class AgentTest {
 
     private fun overlayDensity(overlayId: Int, densityDpi: Int) = daemon.deliver(
         Envelope.newBuilder()
-            .setSetOverlayDensity(
+            .setSystem(SystemMessage.newBuilder().setSetOverlayDensity(
                 io.github.thisisthepy.dsa.control.v1.SetOverlayDensity.newBuilder().setOverlayId(overlayId).setDensityDpi(densityDpi),
-            )
+            ))
             .build().toByteArray(),
     )
 
@@ -690,7 +692,7 @@ class AgentTest {
         tasks.running = listOf(appTask(1, bounds = TaskBounds(0, 0, 400, 300)))
         started()
 
-        val update = daemon.sentMessages().last { it.hasTaskUpdated() }.taskUpdated
+        val update = daemon.sentMessages().last { it.hasGuestWindowUpdated() }.guestWindowUpdated
         assertTrue(update.forcedDensityAvailable)
     }
 
@@ -705,7 +707,7 @@ class AgentTest {
         val target = TaskBounds(100, 100, 700, 600)
         assertEquals(listOf(Triple(1, target, null as Int?)), actions.resized)
         // Reported at the size it is taking, before the window manager applies it.
-        val reported = daemon.sentMessages().last().taskUpdated
+        val reported = daemon.sentMessages().last().guestWindowUpdated
         assertEquals(1, reported.taskId)
         assertEquals(700, reported.bounds.right)
         assertEquals(600, reported.bounds.bottom)
@@ -853,7 +855,7 @@ class AgentTest {
         scheduler.advance(3000)
 
         assertTrue(log.lines.any { it.startsWith("warn: task 1 did not take [0,0][500,300]") })
-        assertEquals(400, daemon.sentMessages().last().taskUpdated.bounds.right)
+        assertEquals(400, daemon.sentMessages().last().guestWindowUpdated.bounds.right)
     }
 
     @Test
@@ -922,7 +924,7 @@ class AgentTest {
         assertTrue(actions.resized.isEmpty())
         assertTrue(actions.endedLive.isEmpty())
         // Reported at the size it is taking, as any resize is.
-        assertEquals(600, daemon.sentMessages().last().taskUpdated.bounds.right)
+        assertEquals(600, daemon.sentMessages().last().guestWindowUpdated.bounds.right)
     }
 
     @Test
@@ -1043,7 +1045,7 @@ class AgentTest {
         scheduler.runDue()
 
         assertEquals(TaskBounds(0, 0, 300, 250), actions.resizedLive.single().second)
-        val reported = daemon.sentMessages().filter { it.hasTaskUpdated() }.last { it.taskUpdated.taskId == 1 }.taskUpdated
+        val reported = daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.last { it.guestWindowUpdated.taskId == 1 }.guestWindowUpdated
         assertEquals(300, reported.bounds.right)
         assertEquals(250, reported.bounds.bottom)
     }
@@ -1097,7 +1099,7 @@ class AgentTest {
 
         assertEquals(TaskBounds(0, 0, 700, 400), actions.resizedLive.single().second)
         assertEquals(listOf(2 to TaskBounds(700, 0, 1100, 400)), actions.moved)
-        val reported = daemon.sentMessages().filter { it.hasTaskUpdated() }.map { it.taskUpdated }
+        val reported = daemon.sentMessages().filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated }
         assertEquals(700, reported.last { it.taskId == 1 }.bounds.right)
         assertEquals(700, reported.last { it.taskId == 2 }.bounds.left)
     }
@@ -1144,7 +1146,7 @@ class AgentTest {
         tasks.change(listOf(appTask(1).copy(minWidth = 800, minHeight = 500)))
         scheduler.runDue()
 
-        assertEquals(800, daemon.sentMessages().last().taskUpdated.minWidth)
+        assertEquals(800, daemon.sentMessages().last().guestWindowUpdated.minWidth)
     }
 
     @Test
@@ -1161,7 +1163,7 @@ class AgentTest {
         // A new density is news.
         tasks.change(listOf(appTask(1, densityDpi = 320)))
         scheduler.runDue()
-        assertEquals(320, daemon.sentMessages().last().taskUpdated.densityDpi)
+        assertEquals(320, daemon.sentMessages().last().guestWindowUpdated.densityDpi)
     }
 
     @Test
@@ -1179,7 +1181,7 @@ class AgentTest {
         windowing.resize(Size(4096, 4096))
         scheduler.runDue()
 
-        val again = daemon.sentMessages().drop(before).filter { it.hasTaskUpdated() }.map { it.taskUpdated }
+        val again = daemon.sentMessages().drop(before).filter { it.hasGuestWindowUpdated() }.map { it.guestWindowUpdated }
         assertEquals(setOf(1, 2), again.map { it.taskId }.toSet())
         assertTrue(again.all { it.maxWidth == 4095 && it.maxHeight == 4095 })
     }
@@ -1447,7 +1449,7 @@ class AgentTest {
     fun fr6_the_focused_editors_cursor_goes_to_the_host_in_its_tasks_pixels() {
         tasks.running = listOf(appTask(4, focused = true))
         val agent = started()
-        val bounds = daemon.sentMessages().last { it.hasTaskUpdated() }.taskUpdated.bounds
+        val bounds = daemon.sentMessages().last { it.hasGuestWindowUpdated() }.guestWindowUpdated.bounds
 
         agent.cursorMoved(bounds.left + 30f, bounds.top + 40f, bounds.left + 32f, bounds.top + 70f)
         scheduler.runDue()
@@ -1463,7 +1465,7 @@ class AgentTest {
         // while the app's search field has the agent's input method.
         tasks.running = listOf(appTask(3), appTask(4, packageName = "com.spotify.music"))
         val agent = started()
-        val bounds = daemon.sentMessages().last { it.hasTaskUpdated() && it.taskUpdated.taskId == 4 }.taskUpdated.bounds
+        val bounds = daemon.sentMessages().last { it.hasGuestWindowUpdated() && it.guestWindowUpdated.taskId == 4 }.guestWindowUpdated.bounds
         val focusedBefore = actions.focused.size
 
         agent.editorChanged(
@@ -1493,9 +1495,9 @@ class AgentTest {
     }
 
     private fun captionCompat(vararg packages: String) = Envelope.newBuilder()
-        .setCaptionCompat(
+        .setSystem(SystemMessage.newBuilder().setCaptionCompat(
             io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder().addAllBelowTitleBar(packages.toList()),
-        )
+        ))
         .build().toByteArray()
 
     @Test
@@ -1571,12 +1573,12 @@ class AgentTest {
         drawIn: List<String> = emptyList(),
         desktop: List<String> = emptyList(),
     ) = Envelope.newBuilder()
-        .setCaptionCompat(
+        .setSystem(SystemMessage.newBuilder().setCaptionCompat(
             io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
                 .addAllBelowTitleBar(below)
                 .addAllTitleBarContract(drawIn)
                 .addAllDesktopCaption(desktop),
-        )
+        ))
         .build().toByteArray()
 
     /**
@@ -1587,7 +1589,7 @@ class AgentTest {
         vararg bands: Pair<Int, Triple<Int, Int, Int>>,
         appDrawn: Map<Int, Int> = emptyMap(),
     ) = Envelope.newBuilder()
-        .setCaptionGeometry(
+        .setSystem(SystemMessage.newBuilder().setCaptionGeometry(
             io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder().addAllCaption(
                 bands.map { (density, band) ->
                     io.github.thisisthepy.dsa.control.v1.DensityCaption.newBuilder()
@@ -1599,7 +1601,7 @@ class AgentTest {
                         .build()
                 },
             ),
-        )
+        ))
         .build().toByteArray()
 
     /**
@@ -1608,14 +1610,14 @@ class AgentTest {
      */
     private fun titleBar(taskId: Int, height: Int, startWidth: Int, endWidth: Int, appDrawnHeight: Int = 0) =
         Envelope.newBuilder()
-            .setSetTaskCaption(
+            .setSystem(SystemMessage.newBuilder().setSetTaskCaption(
                 io.github.thisisthepy.dsa.control.v1.SetTaskCaption.newBuilder()
                     .setTaskId(taskId)
                     .setHeight(height)
                     .setStartWidth(startWidth)
                     .setEndWidth(endWidth)
                     .setAppDrawnHeight(appDrawnHeight),
-            )
+            ))
             .build().toByteArray()
 
     @Test

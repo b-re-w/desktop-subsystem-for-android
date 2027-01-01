@@ -17,8 +17,8 @@ use dsa_host_core::location::{
 };
 use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
-use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::local;
+use dsx_protocol::control::{self, envelope::Body};
 
 const WAIT: Duration = Duration::from_secs(10);
 

@@ -10,8 +10,9 @@ use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
+use dsa_protocol::control::{self, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
 use dsa_transport::memory;
 use dsa_transport::{Connection, Connector, TransportError};
@@ -84,10 +85,10 @@ fn setup(trace_on: bool) -> Setup {
     .expect("the host accepts the daemon");
     guest
         .send(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::GuestBoot(control::GuestBoot {
+            body: Some(android!(GuestBoot(control::GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
-            })),
+            }))),
         }))
         .unwrap();
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -104,7 +105,9 @@ fn next_probe(guest: &mut Box<dyn Connection>, within: Duration) -> Option<contr
     while Instant::now() < deadline {
         match guest.recv(Some(deadline.saturating_duration_since(Instant::now()))) {
             Ok(frame) => {
-                if let Some(Body::ClockProbe(probe)) = dsa_protocol::decode(&frame).unwrap().body {
+                if let Some(android!(ClockProbe(probe))) =
+                    dsa_protocol::decode(&frame).unwrap().body
+                {
                     return Some(probe);
                 }
             }
@@ -123,10 +126,10 @@ fn fr5_while_the_trace_is_on_the_session_probes_the_guests_clock_and_logs_each_a
     setup
         .guest
         .send(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::ClockAnswer(control::ClockAnswer {
+            body: Some(android!(ClockAnswer(control::ClockAnswer {
                 host_sent_ns: probe.host_sent_ns,
                 guest_mono_ns: 500_000_000,
-            })),
+            }))),
         }))
         .unwrap();
     let line = setup

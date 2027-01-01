@@ -1,6 +1,6 @@
 package io.github.thisisthepy.dsa.agent.input
 
-import io.github.thisisthepy.dsa.control.v1.ImeInputKind
+import io.github.thisisthepy.dsx.control.v1.ImeInputKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

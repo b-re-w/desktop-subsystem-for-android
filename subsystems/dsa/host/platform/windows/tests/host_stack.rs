@@ -112,12 +112,12 @@ fn guest(bindings: &Bindings, vm: u32) -> Box<dyn Connection> {
             .unwrap();
             connection
                 .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-                    body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+                    body: Some(dsa_protocol::android!(GuestBoot(
                         dsa_protocol::control::GuestBoot {
                             boot_completed: true,
                             agent_connected: true,
                         },
-                    )),
+                    ))),
                 }))
                 .unwrap();
             return connection;

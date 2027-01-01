@@ -900,7 +900,7 @@ pub trait GuestApi<U: ?Sized + UserGuest + 'static>: Send + Sync {
 
     /// The guest's versions as `peer` would be told them now, for the watch of the status to
     /// tell when they change; `None` where the guest keeps no versions to choose from.
-    fn versions_now(&self, service: &ApiService<U>, peer: &Peer) -> Option<types::AndroidVersions> {
+    fn versions_now(&self, service: &ApiService<U>, peer: &Peer) -> Option<types::GuestVersions> {
         let _ = (service, peer);
         None
     }
@@ -2024,9 +2024,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 }
                 let versions = self.guest.versions_now(self, peer);
                 if versions != versions_told {
-                    if !out.send(Body::AndroidVersionsChanged(
-                        types::AndroidVersionsChanged {},
-                    )) {
+                    if !out.send(Body::GuestVersionsChanged(types::GuestVersionsChanged {})) {
                         return false;
                     }
                     versions_told = versions;
@@ -3230,7 +3228,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 };
                 self.open_app_settings(peer, &open.package_name, page)
             }
-            Some(request::Body::CloseTask(close)) => self.request(
+            Some(request::Body::CloseGuestWindow(close)) => self.request(
                 peer,
                 TaskRequest::Close {
                     task_id: close.task_id,
@@ -3366,7 +3364,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     height: size.height,
                 },
             ),
-            Some(request::Body::RequestTaskFrame(frame)) => self.request(
+            Some(request::Body::RequestGuestWindowFrame(frame)) => self.request(
                 peer,
                 TaskRequest::RequestFrame {
                     task_id: frame.task_id,

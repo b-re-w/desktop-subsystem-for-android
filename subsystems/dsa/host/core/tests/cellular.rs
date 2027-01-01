@@ -16,6 +16,7 @@ use dsa_host_core::notifications::NotificationEvent;
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::settings::MemorySettings;
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::encode;
@@ -98,10 +99,10 @@ impl Computer {
         .expect("the host accepts the guest");
         say(
             &mut guest,
-            Body::GuestBoot(control::GuestBoot {
+            android!(GuestBoot(control::GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
-            }),
+            })),
         );
         assert!(self.session.wait_for(SessionState::Active, WAIT));
         (bootconfig, guest)
@@ -126,6 +127,12 @@ fn listen(guest: &mut Box<dyn Connection>) {
     );
 }
 
+/// Whether `body` is a message only the host's modem sends.
+fn of_the_modem(body: &Body) -> bool {
+    dsx_protocol::control::envelope::Body::try_from(body.clone())
+        .is_ok_and(|body| dsa_host_core::cellular::is_host_message(&body))
+}
+
 /// The next message of the modem's to the guest, past any other.
 fn hears(guest: &mut Box<dyn Connection>) -> Body {
     let deadline = Instant::now() + WAIT;
@@ -133,7 +140,7 @@ fn hears(guest: &mut Box<dyn Connection>) -> Body {
         assert!(Instant::now() < deadline, "the guest was never told");
         let frame = guest.recv(Some(WAIT)).expect("a message for the guest");
         let body = dsa_protocol::decode(&frame).expect("well formed").body;
-        if let Some(body) = body.filter(dsa_host_core::cellular::is_host_message) {
+        if let Some(body) = body.filter(of_the_modem) {
             return body;
         }
     }
@@ -295,9 +302,7 @@ fn fr62_a_guest_without_a_sim_is_told_nothing_of_the_modem() {
     while let Ok(frame) = guest.recv(Some(WAIT)) {
         assert!(Instant::now() < stopped, "the guest was never stopped");
         let body = dsa_protocol::decode(&frame).expect("well formed").body;
-        assert!(!body
-            .as_ref()
-            .is_some_and(dsa_host_core::cellular::is_host_message));
+        assert!(!body.as_ref().is_some_and(of_the_modem));
     }
     assert_eq!(modem.asked(), [Asked::Adapter]);
 }

@@ -10,8 +10,9 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.QueryPackage
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,13 +47,13 @@ class PackageQueriesTest {
 
     private fun ask(id: Int, name: String) {
         daemon.deliver(
-            Envelope.newBuilder().setQueryPackage(QueryPackage.newBuilder().setRequestId(id).setPackageName(name))
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setQueryPackage(QueryPackage.newBuilder().setRequestId(id).setPackageName(name)))
                 .build().toByteArray(),
         )
         scheduler.runDue()
     }
 
-    private fun answers() = daemon.sentMessages().filter { it.hasPackageState() }.map { it.packageState }
+    private fun answers() = daemon.sentMessages().filter { it.system.hasPackageState() }.map { it.system.packageState }
 
     @Test
     fun fr11_the_host_learns_the_installed_version_and_signer_of_a_package() {

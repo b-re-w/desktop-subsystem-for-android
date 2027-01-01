@@ -3,9 +3,13 @@
 //! the connection between the window manager and the app window hosts, and [`renderer`] for
 //! the connection between the window manager and the graphics renderer process.
 //!
-//! The message types come from `dsx/protocol/control.proto` through
+//! The message types come from `dsx/protocol/control.proto` and `envelope.proto` through
 //! `dsx-protocol-codegen`; nothing in [`control`] is written by hand. Every frame on the
 //! control channel is one [`control::Envelope`].
+//!
+//! What only one guest system says is not here. That system's own protocol crate has it, with an
+//! envelope of the same definition whose place for a system holds its messages. The envelope here
+//! reads such a frame as [`control::envelope::Body::System`] with nothing in it.
 //!
 //! [`queue`] is a queue whose waiting reader a [`dsx_transport::Closer`] ends at once, for
 //! the threads that serve a connection.
@@ -15,7 +19,7 @@ use std::fmt;
 /// The generated message types.
 #[allow(clippy::all)]
 pub mod control {
-    include!("generated/dsa.control.v1.rs");
+    include!("generated/dsx.control.v1.rs");
 }
 
 #[allow(clippy::all)]
@@ -37,7 +41,8 @@ pub use schema::{SCHEMA_HASH, SCHEMA_HASH_HEX};
 
 use control::Envelope;
 use prost::bytes::{Buf, BufMut, Bytes};
-use prost::Message;
+/// What every frame is: a generated message that encodes and decodes itself.
+pub use prost::Message;
 
 /// The protocol version of this build, from the definition's `ProtocolVersion` enum.
 pub const PROTOCOL_VERSION: u32 = control::ProtocolVersion::Current as u32;
@@ -62,14 +67,20 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-/// Encodes one envelope as one frame.
-pub fn encode(envelope: &Envelope) -> Vec<u8> {
+/// Encodes one envelope, the core's or a system's, as one frame.
+pub fn encode<E: Message>(envelope: &E) -> Vec<u8> {
     envelope.encode_to_vec()
 }
 
 /// Decodes one frame. Malformed input is an error, never a panic.
 pub fn decode(frame: &[u8]) -> Result<Envelope, DecodeError> {
     Envelope::decode(frame).map_err(|error| DecodeError(error.to_string()))
+}
+
+/// Decodes one frame as the envelope of a system, for the code of the core that carries a system's
+/// messages without reading them.
+pub fn decode_as<E: Message + Default>(frame: &[u8]) -> Result<E, DecodeError> {
+    E::decode(frame).map_err(|error| DecodeError(error.to_string()))
 }
 
 /// Decodes one frame held as shared bytes ([`dsx_transport::Connection::recv_bytes`]). The
@@ -157,7 +168,7 @@ unsafe impl BufMut for PartsWriter {
 /// straight where the frame goes ([`dsx_transport::Connection::send_parts`]): the encoder is the
 /// generated one, and the devices' large data stays where the sender has it, so it is copied
 /// once, by the transport. Their concatenation is what [`encode`] gives.
-pub fn encode_parts(envelope: &Envelope) -> Parts {
+pub fn encode_parts<E: Message>(envelope: &E) -> Parts {
     let mut writer = PartsWriter::default();
     envelope.encode_raw(&mut writer);
     writer.flush();

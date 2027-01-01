@@ -14,6 +14,7 @@ use std::time::Duration;
 use dsa_guest_channeld::shell_host::Terminals;
 use dsa_guest_channeld::to_host::{self, FromGuest};
 use dsa_host_core::terminal::{pass, ShellLink};
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, ShellClose, ShellInput, ShellOpen, ShellResize};
 use dsa_protocol::SHELL_INPUT_WINDOW;
@@ -38,9 +39,9 @@ fn to_its_end(shell: &mut dyn Connection) -> (Vec<u8>, i32) {
     let mut wrote = Vec::new();
     loop {
         match next(shell) {
-            Body::ShellOutput(output) => wrote.extend(output.data),
-            Body::ShellInputTaken(_) => {}
-            Body::ShellExited(exited) => return (wrote, exited.exit_code),
+            android!(ShellOutput(output)) => wrote.extend(output.data),
+            android!(ShellInputTaken(_)) => {}
+            android!(ShellExited(exited)) => return (wrote, exited.exit_code),
             other => panic!("a shell said {other:?}"),
         }
     }
@@ -114,13 +115,13 @@ fn rig(host_listens: bool) -> Rig {
 
 impl Rig {
     fn open(&self, shell_id: u64, command: &[&str], pty: bool) -> Box<dyn Connection> {
-        let asked = Body::ShellOpen(ShellOpen {
+        let asked = android!(ShellOpen(ShellOpen {
             shell_id,
             command: command.iter().map(|word| word.to_string()).collect(),
             rows: 24,
             cols: 80,
             pty,
-        });
+        }));
         assert!(self.terminals.from_host(&asked));
         let mut shell = framed(self.shells.recv_timeout(WAIT).unwrap());
         // Its first word says which shell the connection is for.
@@ -273,12 +274,12 @@ fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
     // One that never reads its input has as much of it waiting as the host may send.
     let mut deaf = rig.open(1, &["sleep", "1000"], false);
     let data = vec![b'a'; SHELL_INPUT_WINDOW];
-    let input = frame(Body::ShellInput(ShellInput { shell_id: 1, data }));
+    let input = frame(android!(ShellInput(ShellInput { shell_id: 1, data })));
     deaf.send(&input).unwrap();
     let mut taken = 0;
     while taken < SHELL_INPUT_WINDOW {
         match next(&mut *deaf) {
-            Body::ShellInputTaken(part) => taken += part.count as usize,
+            android!(ShellInputTaken(part)) => taken += part.count as usize,
             other => panic!("a shell said {other:?}"),
         }
     }
@@ -290,12 +291,15 @@ fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
 
     let mut cat = rig.open(3, &["cat"], false);
     let data = b"\x00\xff\r\n".to_vec();
-    cat.send(&frame(Body::ShellInput(ShellInput { shell_id: 3, data })))
-        .unwrap();
-    cat.send(&frame(Body::ShellClose(ShellClose {
+    cat.send(&frame(android!(ShellInput(ShellInput {
+        shell_id: 3,
+        data
+    }))))
+    .unwrap();
+    cat.send(&frame(android!(ShellClose(ShellClose {
         shell_id: 3,
         hang_up: false,
-    })))
+    }))))
     .unwrap();
     assert_eq!(to_its_end(&mut *cat), (b"\x00\xff\r\n".to_vec(), 0));
     drop(cat);
@@ -305,16 +309,16 @@ fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
     let mut wrote = Vec::new();
     while !String::from_utf8_lossy(&wrote).contains("ready") {
         match next(&mut *terminal) {
-            Body::ShellOutput(output) => wrote.extend(output.data),
+            android!(ShellOutput(output)) => wrote.extend(output.data),
             other => panic!("the shell said {other:?}"),
         }
     }
     terminal
-        .send(&frame(Body::ShellResize(ShellResize {
+        .send(&frame(android!(ShellResize(ShellResize {
             shell_id: 4,
             rows: 50,
             cols: 132,
-        })))
+        }))))
         .unwrap();
     let (wrote, code) = to_its_end(&mut *terminal);
     assert!(String::from_utf8_lossy(&wrote).contains("50 132"));
@@ -332,29 +336,32 @@ fn fr46_each_shell_has_a_connection_of_its_own_and_none_holds_another_up() {
     // A host that sends more than it may is hung up on.
     let mut rude = rig.open(6, &["sleep", "1000"], false);
     let data = vec![b'a'; 3 * SHELL_INPUT_WINDOW];
-    rude.send(&frame(Body::ShellInput(ShellInput { shell_id: 6, data })))
-        .unwrap();
+    rude.send(&frame(android!(ShellInput(ShellInput {
+        shell_id: 6,
+        data
+    }))))
+    .unwrap();
     assert_eq!(rude.recv(Some(WAIT)), Err(TransportError::Closed));
 }
 
 #[test]
 fn fr46_a_shell_without_a_connection_is_refused_over_the_control_channel() {
     let rig = rig(false);
-    let asked = Body::ShellOpen(ShellOpen {
+    let asked = android!(ShellOpen(ShellOpen {
         shell_id: 7,
         ..ShellOpen::default()
-    });
+    }));
     assert!(rig.terminals.from_host(&asked));
     let frame = rig.control.recv_timeout(WAIT).unwrap();
     let said = dsa_protocol::decode(&frame).unwrap().body;
-    let Some(Body::ShellExited(exited)) = said else {
+    let Some(android!(ShellExited(exited))) = said else {
         panic!("the daemon said {said:?}");
     };
     assert_eq!((exited.shell_id, exited.exit_code), (7, 127));
     assert!(exited.error.contains("nobody listens"));
     assert!(rig.switched.lock().unwrap().is_empty());
     // What is no request for a shell is somebody else's.
-    let other = Body::ShellInput(ShellInput::default());
+    let other = android!(ShellInput(ShellInput::default()));
     assert!(!rig.terminals.from_host(&other));
     assert_eq!(rig.shells.try_recv().ok().map(drop), None);
 }

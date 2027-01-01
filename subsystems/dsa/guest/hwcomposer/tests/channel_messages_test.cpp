@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The hwcomposer's channel messages against the checked-in protocol vectors, so its reading
-// of TaskUpdated and TaskRemoved and its TaskFrames stay in step with the Rust and Kotlin
+// of GuestWindowUpdated and GuestWindowRemoved and its GuestWindowFrames stay in step with the Rust and Kotlin
 // sides. The protocol folder is the only argument.
 
 #include <fstream>
@@ -21,7 +21,9 @@ namespace {
 std::string gProtocolDir;
 
 std::vector<uint8_t> vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::stringstream in;
+    in << std::ifstream(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors").rdbuf()
+       << std::ifstream(gProtocolDir + "/vectors/android.vectors").rdbuf();
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);
@@ -43,11 +45,11 @@ std::vector<uint8_t> vector(const std::string& name) {
 }  // namespace
 
 TEST(fr3_task_frames_encode_as_the_protocol_vector) {
-    EXPECT_EQ(encodeTaskFrames(42, 3), vector("task_frames"));
+    EXPECT_EQ(encodeTaskFrames(42, 3), vector("guest_window_frames"));
 }
 
 TEST(fr3_task_updated_gives_the_task_and_its_bounds) {
-    const std::vector<uint8_t> bytes = vector("task_updated");
+    const std::vector<uint8_t> bytes = vector("guest_window_updated");
     const ChannelEvent event = decodeChannelFrame(bytes.data(), bytes.size());
     const TaskUpdate* update = std::get_if<TaskUpdate>(&event);
     EXPECT_TRUE(update != nullptr);
@@ -79,14 +81,14 @@ TEST(fr41_task_updated_says_when_it_is_an_app_overlay_window) {
         EXPECT_TRUE(update->overlay);
     }
     // An app task is none.
-    const std::vector<uint8_t> task = vector("task_updated");
+    const std::vector<uint8_t> task = vector("guest_window_updated");
     const ChannelEvent plain = decodeChannelFrame(task.data(), task.size());
     const TaskUpdate* taskUpdate = std::get_if<TaskUpdate>(&plain);
     EXPECT_TRUE(taskUpdate != nullptr && !taskUpdate->overlay);
 }
 
 TEST(fr3_task_removed_ends_the_task) {
-    const std::vector<uint8_t> bytes = vector("task_removed");
+    const std::vector<uint8_t> bytes = vector("guest_window_removed");
     const ChannelEvent event = decodeChannelFrame(bytes.data(), bytes.size());
     const TaskEnd* end = std::get_if<TaskEnd>(&event);
     EXPECT_TRUE(end != nullptr);
@@ -96,7 +98,7 @@ TEST(fr3_task_removed_ends_the_task) {
 }
 
 TEST(fr3_request_task_frame_asks_for_the_tasks_frame) {
-    const std::vector<uint8_t> bytes = vector("request_task_frame");
+    const std::vector<uint8_t> bytes = vector("request_guest_window_frame");
     const ChannelEvent event = decodeChannelFrame(bytes.data(), bytes.size());
     const FrameRequest* request = std::get_if<FrameRequest>(&event);
     EXPECT_TRUE(request != nullptr);
@@ -117,7 +119,7 @@ TEST(fr4_display_size_asks_for_the_display_to_grow) {
 }
 
 TEST(fr3_other_messages_mean_nothing_to_the_hwcomposer) {
-    for (const char* name : {"close_task", "launch_app", "task_frames", "hello_guest",
+    for (const char* name : {"close_guest_window", "launch_app", "guest_window_frames", "hello_guest",
                              "pointer_event_mouse_secondary_down", "resize_task",
                              "set_task_density"}) {
         const std::vector<uint8_t> bytes = vector(name);

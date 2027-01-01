@@ -5,11 +5,12 @@
 
 #include <string>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 
 namespace dsa::power {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
+namespace dsa_v1 = ::dsx::control::v1;
 
 namespace {
 
@@ -38,8 +39,8 @@ std::optional<HostPower> decodeHostPower(const uint8_t* data, size_t size) {
 
 std::vector<uint8_t> encodeModeHint(int32_t mode, bool enabled) {
     v1::Envelope envelope;
-    v1::PowerHint* hint = envelope.mutable_power_hint();
-    hint->set_kind(v1::POWER_HINT_KIND_MODE);
+    dsa_v1::PowerHint* hint = envelope.mutable_system()->mutable_power_hint();
+    hint->set_kind(dsa_v1::POWER_HINT_KIND_MODE);
     hint->set_id(mode);
     hint->set_enabled(enabled);
     return bytesOf(envelope);
@@ -47,8 +48,8 @@ std::vector<uint8_t> encodeModeHint(int32_t mode, bool enabled) {
 
 std::vector<uint8_t> encodeBoostHint(int32_t boost, int32_t durationMs) {
     v1::Envelope envelope;
-    v1::PowerHint* hint = envelope.mutable_power_hint();
-    hint->set_kind(v1::POWER_HINT_KIND_BOOST);
+    dsa_v1::PowerHint* hint = envelope.mutable_system()->mutable_power_hint();
+    hint->set_kind(dsa_v1::POWER_HINT_KIND_BOOST);
     hint->set_id(boost);
     hint->set_duration_ms(durationMs);
     return bytesOf(envelope);

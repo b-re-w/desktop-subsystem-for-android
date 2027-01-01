@@ -8,13 +8,13 @@
 #   subsystems/dsa/guest/audio/test.sh
 #
 # Needs a C++17 compiler on Linux and the protobuf-lite headers and library of the same
-# version as the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
+# version as the protoc that generated subsystems/dsa/protocol/cpp/generated (Debian: libprotobuf-dev).
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
 # to the ignored build/ folder beside this script.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../protocol" && pwd)"
 runner="$(cd "$here/../hwcomposer/tests" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
@@ -54,21 +54,23 @@ mkdir -p "$out"
 "$out/shared_frames_test"
 
 # The generated codec is not ours to warn about.
-"$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
-    "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
+for part in control envelope system android; do
+    "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
+        "$protocol/cpp/generated/$part.pb.cc" -o "$out/$part.pb.o"
+done
 "$cxx" "${flags[@]}" -I"$protocol/cpp/generated" "${protobuf[@]}" \
-    "$here/src/audio_messages.cpp" "$here/tests/audio_messages_test.cpp" "$out/control.pb.o" \
+    "$here/src/audio_messages.cpp" "$here/tests/audio_messages_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -pthread -o "$out/audio_messages_test"
 "$out/audio_messages_test"
 
 "$cxx" "${flags[@]}" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/audio_messages.cpp" "$here/src/socket_io.cpp" "$here/src/capture_queue.cpp" \
-    "$here/src/input_link.cpp" "$here/tests/input_link_test.cpp" "$out/control.pb.o" \
+    "$here/src/input_link.cpp" "$here/tests/input_link_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -pthread -o "$out/input_link_test"
 "$out/input_link_test"
 
 "$cxx" "${flags[@]}" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/audio_messages.cpp" "$here/src/socket_io.cpp" "$here/src/layout_watch.cpp" \
-    "$here/tests/layout_watch_test.cpp" "$out/control.pb.o" \
+    "$here/tests/layout_watch_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -pthread -o "$out/layout_watch_test"
 "$out/layout_watch_test"

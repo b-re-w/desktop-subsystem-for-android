@@ -15,8 +15,9 @@ use dsa_host_core::host_certificates::{
 };
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
+use dsa_protocol::control::{self, Envelope, Role};
 use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello};
 use dsa_transport::memory::{self, MemoryConnector};
@@ -254,10 +255,10 @@ fn connect_guest(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Bo
 fn agent_connected(guest: &mut Box<dyn Connection>) {
     guest
         .send(&encode(&Envelope {
-            body: Some(Body::GuestBoot(control::GuestBoot {
+            body: Some(android!(GuestBoot(control::GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
-            })),
+            }))),
         }))
         .expect("the daemon sends");
 }
@@ -275,7 +276,7 @@ fn next_certificates(guest: &mut Box<dyn Connection>) -> control::HostCertificat
             .expect("well formed")
             .body
             .expect("a body");
-        if let Body::HostCertificates(message) = body {
+        if let android!(HostCertificates(message)) = body {
             return message;
         }
     }

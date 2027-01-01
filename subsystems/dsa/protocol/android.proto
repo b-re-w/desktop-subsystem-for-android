@@ -1,0 +1,2606 @@
+// What only Android's guest and its host tell each other on the control channel.
+//
+// The messages every guest has are the shared core's (dsx/protocol/control.proto). These travel in
+// the envelope's place for a system (system.proto). A message that a layer of the core needs, or
+// that a second system needs, moves to the core under a name that fits every guest.
+//
+// The rules of the core's definitions hold here too: no map fields, no google.protobuf.Any, no
+// extensions, and nothing that relies on unknown fields.
+
+syntax = "proto3";
+
+package dsa.control.v1;
+
+import "control.proto";
+
+option java_package = "io.github.thisisthepy.dsa.control.v1";
+option java_multiple_files = true;
+option optimize_for = LITE_RUNTIME;
+
+// Host to guest: the apps whose tasks start below the title bar, as the user chose for each
+// (the per-app window setting). A task of one of these packages gets no status bar inset,
+// and its caption bar inset is consumed by the framework for the app (the caption source
+// carries InsetsSource.FLAG_FORCE_CONSUMING_OPAQUE_CAPTION_BAR), as Android's own desktop
+// windows do for an app that asked for no transparent caption. The list replaces the one
+// before. It counts when a task starts: a task that runs already keeps what it started
+// with, because an app may read its insets once per screen. The host sends it when it
+// connects and whenever the list changes.
+//
+// title_bar_contract: the apps whose tasks are treated as if they had asked for a transparent
+// caption bar background (WindowInsetsController's
+// APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND), as the user chose for each or the host's
+// built-in list says: the app's top bar, such as a browser's tab strip, is drawn under the
+// host's title bar. A task of one of these packages gets no top inset at all (no status bar
+// and no caption bar source), because an app that does not draw its own title bar pads its top
+// bar by its system bar insets, the caption bar's among them, and Android gives a caption bar
+// source's whole height as a top inset. The agent reports the task with `transparent_caption`
+// set, and its `caption_interactive` are the parts of the band its views can be pressed in,
+// which its windows find themselves once the framework tells them the band's height, since
+// such an app marks no controls of its own there. No accessibility service is turned on for
+// it. A task in
+// `below_title_bar` too starts below the title bar, and an app that asks for a transparent
+// caption itself keeps what it asked for. Like `below_title_bar`, it counts when a task starts.
+//
+// desktop_caption: the apps whose tasks get the caption bar insets Android's own desktop
+// windows give, as the host's built-in list says for apps that put their controls in the title
+// bar themselves once they have them (Chrome), with the user's choice over it: a caption bar
+// source over the band carrying the host's icon cell and caption buttons as its bounding rects
+// (WindowInsets.getBoundingRects), and no status bar source, which a freeform window on
+// Android's desktop never has. Such an app decides from those insets whether it is in a
+// desktop window: Chrome counts a status bar inset as occupying the caption bar, and a caption
+// bar without bounding rects as having no room, so with the inset every task otherwise gets it
+// keeps its tab strip in a row below the title bar. When it then asks for a transparent caption
+// bar background itself, the task is reported with `transparent_caption` set and the controls
+// it marks (View.setSystemGestureExclusionRects) as its `caption_interactive`, as for any app
+// that asks; nothing is forced and no nodes are read. A package in `title_bar_contract` too is
+// forced instead, and one in `below_title_bar` starts below the title bar. It counts when a
+// task starts.
+//
+// keep_focus: the apps the user set to keep game focus. While a task of one of these
+// packages stays resumed (its window is visible), its app is not told that it lost the focus
+// to another app's window: no onTopResumedActivityChanged(false) and no
+// onWindowFocusChanged(false), so a game that pauses on either keeps running. Keys and IME
+// text still go only to the window that has the focus. The agent gives the list to the
+// framework (the window manager's shell command dsa-keep-focus), where it counts at once; an
+// image whose framework lacks that change ignores it. Empty, the default, keeps every app as
+// before.
+message CaptionCompat {
+  repeated string below_title_bar = 1;
+  repeated string keep_focus = 2;
+  repeated string title_bar_contract = 3;
+  repeated string desktop_caption = 4;
+}
+
+// Host to guest: the title bar band the host's task windows draw at each density a task can
+// draw at on the host's monitors, so a task is given its band before its window opens and
+// says it (SetTaskCaption). An app that draws in the title bar by Android's desktop caption
+// contract (CaptionCompat's `desktop_caption`, Chrome) decides from its first insets whether
+// it has room there, and the icon cell and caption buttons are what tells it where; without
+// them the first window at a density would start with its tab strip below the band and move up
+// once its window said. The host sends it when the agent connects and whenever its monitors
+// or their scales change, and the list replaces the one before. Each entry is the band a
+// window shows at `density_dpi` (the density the host gives a task on a monitor of that scale),
+// in that density's pixels: its height, how far the icon cell reaches in from the band's left
+// end (`start_width`), how far the caption buttons reach in from its right end (`end_width`),
+// and the height of the band of a window whose app draws its own title bar
+// (`app_drawn_height`), as SetTaskCaption says them for a window.
+message CaptionGeometry {
+  repeated DensityCaption caption = 1;
+}
+
+// One density's title bar band (CaptionGeometry).
+message DensityCaption {
+  uint32 density_dpi = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
+  // See SetTaskCaption's `app_drawn_height`; 0 means the same as `height`.
+  uint32 app_drawn_height = 5;
+}
+
+// Host to guest: start the app's launcher activity as a new task in its own window. The
+// agent answers with GuestWindowUpdated once the task is there.
+message LaunchApp {
+  string package_name = 1;
+  // Start another task of the app even when it has one, in a window of its own, as the
+  // system menu's New window does. Only for an app that supports several windows
+  // (AppInfo.multiple_windows); otherwise the app's task comes to the front.
+  bool new_window = 2;
+}
+
+// Host to guest: the user's Stop. The agent ends every process of the app, even one a
+// placed widget or a foreground service keeps running, and the guest gives the memory back.
+message StopApp {
+  string package_name = 1;
+}
+
+// Host to guest: the user resized the task's window; the task takes the window's client
+// size, in guest display pixels. Only the latest size counts: during a live resize the host
+// sends the size it has now, not every size it passed through. The agent keeps the task
+// clear of other tasks, moving it if the new size would overlap one, and reports the
+// result with GuestWindowUpdated.
+//
+// `live` is true while the user is still dragging the window's edge. The task then takes
+// the new size in pixels but keeps the configuration (screen size in dp, smallest width,
+// orientation) it had when the drag began, so its activities lay out again in the same
+// frame instead of being recreated for every step. The first ResizeTask with `live`
+// false, sent when the drag ends even if the size did not change, gives the task the
+// configuration of its final size.
+message ResizeTask {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  bool live = 4;
+}
+
+// Host to guest: the task's window is on a monitor of another scale; the task's app draws
+// at `density_dpi` (130 at a scale of 100%). The host sends the matching ResizeTask right
+// after it, and the agent applies both together, so the app relays out once.
+//
+// `recreate` is set when the window's move has ended (the user let go of it, or a move the
+// desktop made is complete): once the task draws at the new density, the agent has Android
+// recreate the task's top activity, which restores its saved state, even when the app says
+// it handles a change of density itself. Some apps that say so lay out only part of their
+// screen again and leave the rest at the old density. An activity that does not say so is
+// recreated by Android anyway, so the agent asks for nothing more.
+//
+// `forced` is set when the user set the task's app to System (forced) scaling, and the task
+// said `forced_density_available`: the agent first marks the task so that Android gives it the
+// density without relaunching its activity, whether or not the activity says it handles a
+// change of density, and only then gives it the density. If the task cannot be marked, the
+// agent gives it no density, so the app is never restarted for it. Without `forced`, the agent
+// takes away a mark it gave the task before, so that Android handles the density as it would.
+message SetTaskDensity {
+  int32 task_id = 1;
+  uint32 density_dpi = 2;
+  bool recreate = 3;
+  bool forced = 4;
+}
+
+// Host to guest: the window of an app overlay window (see OverlayWindow) is on a monitor whose
+// density differs from the one its app draws at; the app is to draw that window alone at
+// `density_dpi` (130 at a scale of 100%). 0 has the app draw it at its own density again, when
+// the window is back on a monitor of that density.
+//
+// The host asks it only for an app the user set to System (forced) scaling, whose process draws
+// at the density of the monitor its task's window is on, overlays included: such an overlay on
+// another monitor would otherwise be shown stretched. The other windows of the app's process,
+// its tasks among them, keep their density. The agent gives the window the density through the
+// framework (the window manager's shell command dsa-overlay-density, which converts that
+// window's views in the app's process); an image whose framework lacks that change ignores it.
+// Once the app has laid the window out again, the agent reports the overlay with
+// OverlayWindow.density_dpi set, and the host shows it 1:1 on that monitor from then on.
+message SetOverlayDensity {
+  int32 overlay_id = 1;
+  uint32 density_dpi = 2;
+}
+
+// Host to guest: the monitor the window of the next task opens on, so that the task starts at
+// that monitor's density and its size there from its first frame, and its app is never
+// relaunched for a new density right after it opens. The host sends it before each request
+// that starts a task (LaunchApp, LaunchShortcut, OpenAppSettings) and whenever the monitor new
+// windows open on changes; the latest one counts.
+//
+// The agent gives every task it starts on the host's behalf from then on, a notification's tap
+// and a file the host opens included, `density_dpi`, and the size Android picks for the task
+// in density-independent pixels at that density, kept within `width` by `height`. An activity
+// that asks for the whole screen gets `monitor_width` by `monitor_height`. It does so in one
+// change as soon as the framework has created the task, before the app's activity exists when
+// the app's process has to start. A task an app starts by itself in a new task gets the density
+// of the task that had focus, whose window it opens from, at the size Android picks.
+//
+// A `density_dpi` of 0 sends no monitor: tasks start at Android's own density and size.
+message LaunchPlacement {
+  // The density apps draw at on the monitor (130 at a scale of 100%).
+  uint32 density_dpi = 1;
+  // The largest client area a window has on the monitor: its work area less the window's
+  // frame, in pixels, which are the guest's display pixels.
+  uint32 width = 2;
+  uint32 height = 3;
+  // The whole monitor, in pixels, for an app that fills it.
+  uint32 monitor_width = 4;
+  uint32 monitor_height = 5;
+}
+
+// Host to guest: the task's window draws its title bar over the top `height` pixels of the
+// task (guest display pixels, which are the window's). The agent gives the task a top system
+// bar inset of that height (status bars, system bars and caption bar), so the app keeps its
+// toolbar below the caption buttons and draws its status bar background behind them. The
+// host sends it when the window opens and whenever the height changes, as on a move to a
+// monitor of another scale. 0 removes the inset.
+//
+// `start_width` and `end_width` are how far the parts the host draws over the band reach in
+// from its left end (the app's icon) and from its right end (the caption buttons), in guest
+// display pixels. An app that draws its own title bar (GuestWindowUpdated.transparent_caption)
+// receives them as the bounding rectangles of its caption bar inset
+// (WindowInsets.getBoundingRects), so it keeps its controls out of them. A window whose task
+// has the title bar contract forced (GuestWindowUpdated.title_bar_contract_forced) draws no icon cell
+// and says `start_width` 0.
+//
+// `app_drawn_height` is the band's height while the task's app draws its own title bar: at
+// least `height`, and at least as high as Chrome's tab strip (40 dp and its 2 dp top padding
+// at the task's density), which Chrome never lays out lower, so the window's icon and caption
+// buttons stand in the middle of the tabs' row. The agent gives it to the tasks it treats as
+// drawing their own title bar (an app that asked for the transparent caption, a task given the
+// desktop caption insets, a task with the contract forced) and `height` to the others, so the
+// band such a task gets does not change when its app's request reaches the host. 0 means the
+// same as `height`.
+message SetTaskCaption {
+  int32 task_id = 1;
+  uint32 height = 2;
+  uint32 start_width = 3;
+  uint32 end_width = 4;
+  uint32 app_drawn_height = 5;
+}
+
+// Host to guest: where the task's window shows a clear request of its app to fill the screen,
+// as the user's setting for the app says. With `in_window`, a task whose app leaves the
+// freeform windowing mode for fullscreen is put back in freeform at the bounds it had, so it
+// keeps its window's size, and it is still reported as asking for full screen until another
+// activity is on top; without it, such a task fills the screen as it asked, and one put back
+// before goes to fullscreen again. The host sends it when the window opens and whenever the
+// setting changes.
+message SetTaskFullScreen {
+  int32 task_id = 1;
+  bool in_window = 2;
+}
+
+// Host to guest: the size the task returns to when the activity on top of it now finishes, in
+// guest display pixels, so that the activity below comes back at the size it had and is not
+// relaunched. The host gives it when the window took another size for that activity: the
+// window's size before the activity's clear request to fill the screen, or before the window
+// turned to the fixed orientation the activity declares. A size of 0 by 0 takes it away.
+//
+// The agent ties the size to the task's top activity when the message arrives, and gives it to
+// the framework (the window manager's shell command dsa-return-size), which gives the task that
+// size while the activity finishes, in whatever way it finishes, before the activity below
+// resumes. Only on an image whose framework lacks that change does the agent give the task the
+// size itself, as soon as it reads that the activity has gone.
+message SetTaskReturnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+// Host to guest: the size the task takes when an activity that declares a fixed orientation the
+// task's size does not have starts on top of it, in guest display pixels: the window's client
+// area turned on its side, within what the guest can draw and within its monitor's work area.
+// The host gives it while the window may turn (it is not maximised, snapped, full screen,
+// dragged or in picture-in-picture, and its app does not ask to fill the screen) and takes it
+// away (0 by 0) otherwise.
+//
+// The agent gives it to the framework (the window manager's shell command dsa-turn-size), which
+// gives the task that size when such an activity starts in it, before the activity is first
+// laid out, so the activity starts at that size and is not relaunched when the window turns.
+// The host then turns the window to the size the guest reports. On an image whose framework
+// lacks that change the host turns the window when the guest reports the activity, and the
+// task takes the turned size after the activity has started.
+message SetTaskTurnSize {
+  int32 task_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+// Guest to host, from the agent: the name and launcher icon of an app the host shows a task
+// of. The host's window for the app carries them, in the taskbar and the task list. The
+// agent sends it before the first GuestWindowUpdated of the app's package on each connection, or
+// soon after it when the icon has to be drawn first, and again with the next task once the app
+// has had none, which is how an updated app's new name and icon arrive.
+message AppInfo {
+  string package_name = 1;
+  // The app's own name, as a launcher shows it.
+  string label = 2;
+  // The app's launcher icon, as a square PNG image of at most 256 pixels on a side. Empty
+  // when the app has no icon the agent could draw.
+  bytes icon_png = 3;
+  // The icon a window's title bar shows: an adaptive icon's foreground layer alone, without
+  // its background plate, as a square PNG image of the same size as `icon_png`. Empty for an
+  // app whose icon is not adaptive, which shows `icon_png` there too.
+  bytes caption_icon_png = 4;
+  // Whether the app supports several windows at once (its launcher activity or the app
+  // declares android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI), so the window's
+  // system menu offers New window.
+  bool multiple_windows = 5;
+}
+
+// Guest to host, from the agent: an app a launcher lists is installed in the guest, or
+// something about it changed: its name, icon, version or size. The host shows it in its own
+// start menu and its list of installed apps. The agent sends it on each connection for every
+// such app, and again whenever the app is installed again or updated, or the host asks
+// (RefreshApps) and the app's sizes changed; the InstalledApps that follows says which apps
+// are still there.
+message InstalledApp {
+  string package_name = 1;
+  // The app's own name, as a launcher shows it.
+  string label = 2;
+  // The app's launcher icon, as a square PNG image of at most 256 pixels on a side. Empty
+  // when the app has no icon the agent could draw.
+  bytes icon_png = 3;
+  // The installed version, as the package manager reports it.
+  string version_name = 4;
+  int64 version_code = 5;
+  // When the app was first installed and last updated, in milliseconds since the Unix epoch.
+  uint64 first_install_time_ms = 6;
+  uint64 last_update_time_ms = 7;
+  // True for an app that is part of the Android image, which cannot be uninstalled.
+  bool system_app = 8;
+  // The storage the app takes, in bytes: its code, its data and its cache. Zero when the
+  // agent could not read them.
+  uint64 app_bytes = 9;
+  uint64 data_bytes = 10;
+  uint64 cache_bytes = 11;
+  // The ABI the app's native code runs as (the package manager's primary CPU ABI), such as
+  // "x86_64" or "arm64-v8a". Empty for an app without native code.
+  string primary_abi = 12;
+  // The native libraries the app's APKs on the device hold, base and splits together, by
+  // ABI, in ABI order. Empty for an app without native code.
+  repeated NativeLibraries native_libraries = 13;
+  // The user ID the app shares with other apps (its manifest's `android:sharedUserId`), such
+  // as "com.example.shared". Apps with the same value run under one Android uid, so the host
+  // treats them as one group wherever only the uid tells them apart, as root elevation does.
+  // Empty for an app with a user ID of its own.
+  string shared_user_id = 14;
+  // Whether the app says it is a game: its ApplicationInfo.category is CATEGORY_GAME, or it
+  // sets the older android:isGame. The host lists games first where it offers settings for
+  // games.
+  bool game = 15;
+  // The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+  // host tells by it which app a port of the guest is, as an app may name its processes as it
+  // likes. 0 when the agent cannot read it.
+  uint32 uid = 16;
+}
+
+// An installed app that no launcher lists. Its icon comes in a message of its own
+// (UnlistedAppIcon), as those of the others do.
+message UnlistedApp {
+  string package_name = 1;
+  // The app's own name; its package name when it has none.
+  string label = 2;
+  // As InstalledApp's.
+  uint32 uid = 3;
+}
+
+// Guest to host, from the agent: the icon of an app that no launcher lists, whose processes the
+// host shows by it. The agent sends it on each connection for every such app, and again when the
+// app is updated, before the InstalledApps that names the app.
+message UnlistedAppIcon {
+  string package_name = 1;
+  // As InstalledApp's.
+  bytes icon_png = 2;
+  // When the app was last updated, in milliseconds since the Unix epoch: the host keeps what it
+  // made for an app until this changes.
+  uint64 last_update_time_ms = 3;
+}
+
+// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
+// and its splits together.
+message NativeLibraries {
+  // Such as "x86_64" or "arm64-v8a".
+  string abi = 1;
+  // The library file names, such as "libmain.so", in name order, each once.
+  repeated string names = 2;
+}
+
+// Host to guest: install an app again from the APKs it has on the device (base and splits),
+// with its native code for `abi`, as the "Run as ARM" switch of the host's settings does. The
+// agent replaces the installed app, which keeps its data. When Android will not replace it
+// with the other ABI, the agent answers REINSTALL_STATUS_DATA_WOULD_BE_ERASED and changes
+// nothing, unless `erase_data` is set: then it keeps a copy of the APKs, uninstalls the app
+// (its data goes) and installs the copy. Answered with ReinstallResult of the same
+// `request_id`.
+message ReinstallApp {
+  uint32 request_id = 1;
+  string package_name = 2;
+  // "arm64-v8a" or "x86_64".
+  string abi = 3;
+  bool erase_data = 4;
+}
+
+// How an install with another ABI went. The reasons are stable, so the host can say in the
+// user's language what went wrong; the message beside them gives the guest's own words.
+enum ReinstallStatus {
+  REINSTALL_STATUS_UNSPECIFIED = 0;
+  // The app is installed again, with its native code for the ABI asked for.
+  REINSTALL_STATUS_SUCCESS = 1;
+  // Android will not replace the app with the other ABI while it keeps its data; nothing
+  // changed. Asking again with `erase_data` reinstalls it and erases its data.
+  REINSTALL_STATUS_DATA_WOULD_BE_ERASED = 2;
+  // No app of that package is installed.
+  REINSTALL_STATUS_NOT_INSTALLED = 3;
+  // The app is part of the Android image, which is not installed again.
+  REINSTALL_STATUS_SYSTEM_APP = 4;
+  // The app's APKs on the device hold no native libraries for that ABI.
+  REINSTALL_STATUS_NO_LIBRARIES = 5;
+  // Anything else. The message says what.
+  REINSTALL_STATUS_OTHER = 6;
+}
+
+// Guest to host, from the agent: how a ReinstallApp went.
+message ReinstallResult {
+  uint32 request_id = 1;
+  string package_name = 2;
+  ReinstallStatus status = 3;
+  // The guest's own words, for the log and a bug report.
+  string message = 4;
+  // The ABI the app's native code runs as now; empty when it has none or is not installed.
+  string primary_abi = 5;
+}
+
+// Guest to host, from the agent: an app ended because it could not load one of its native
+// libraries (an UnsatisfiedLinkError, or "dlopen failed"), as the system's crash record
+// says. The host offers to install the app again as arm64-v8a when it can. The agent sends
+// one for an app at most every few minutes.
+message NativeLibraryCrash {
+  string package_name = 1;
+  // The line of the crash record that names the library, for the log; at most 512
+  // characters.
+  string detail = 2;
+  // Whether the guest's ABI list holds arm64-v8a this boot (a translator is in place), so
+  // the app could run as ARM.
+  bool arm64_supported = 3;
+}
+
+// Host to guest: read the installed apps again, sizes included, and send the InstalledApp of
+// each one that changed, then InstalledApps, even when nothing changed, so the host knows its
+// list is fresh.
+message RefreshApps {}
+
+// Host to guest: open Android's own settings for an app (its permissions, storage and
+// notifications) as a new task in its own window. An empty `package_name` opens the list of
+// every installed app instead.
+message OpenAppSettings {
+  string package_name = 1;
+  // Which of Android's pages for the app. Ignored without a package.
+  AppSettingsPage page = 2;
+}
+
+// One of Android's settings pages for an app.
+enum AppSettingsPage {
+  // The app's info: its permissions, storage and notifications.
+  APP_SETTINGS_PAGE_DETAILS = 0;
+  // The app's aspect ratio, which the user may override
+  // (Settings.ACTION_MANAGE_USER_ASPECT_RATIO_SETTINGS).
+  APP_SETTINGS_PAGE_ASPECT_RATIO = 1;
+  // Whether the links the app supports open in the app or in the browser
+  // (Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS).
+  APP_SETTINGS_PAGE_OPEN_BY_DEFAULT = 2;
+  // The app's notifications: which it may post, and how each kind sounds and shows.
+  APP_SETTINGS_PAGE_NOTIFICATIONS = 3;
+}
+
+// Whether an app was uninstalled, and if not, why. The reasons are stable, so the host can say
+// in the user's language what went wrong; the message beside them gives the guest's own words.
+enum UninstallStatus {
+  UNINSTALL_STATUS_UNSPECIFIED = 0;
+  // The app is gone.
+  UNINSTALL_STATUS_SUCCESS = 1;
+  // No app of that package is installed.
+  UNINSTALL_STATUS_NOT_INSTALLED = 2;
+  // The app is part of the Android image; only apps the user installed can be uninstalled.
+  UNINSTALL_STATUS_SYSTEM_APP = 3;
+  // Android refused: the app is a device administrator, or a policy keeps it.
+  UNINSTALL_STATUS_BLOCKED = 4;
+  // Anything else. The message says what.
+  UNINSTALL_STATUS_OTHER = 5;
+}
+
+// Host to guest: uninstall a user app. The agent does it through the package installer and
+// answers with UninstallResult of the same `request_id`.
+message UninstallApp {
+  uint32 request_id = 1;
+  string package_name = 2;
+}
+
+// Guest to host, from the agent: how an UninstallApp went.
+message UninstallResult {
+  uint32 request_id = 1;
+  string package_name = 2;
+  UninstallStatus status = 3;
+  // The guest's own words, for the log and a bug report.
+  string message = 4;
+}
+
+// Guest to host, from the agent: every app a launcher lists, by package, in package order.
+// It follows the InstalledApp of each app it names that the host has not been told about on
+// this connection. The agent sends it on each connection and whenever an app is installed,
+// updated or removed; an app it no longer names has been removed. Each app goes in a message
+// of its own, so no message has to carry every icon at once.
+message InstalledApps {
+  repeated string package_names = 1;
+  // The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+  // part of the system that runs as an app does. The host shows them only where it names whose a
+  // process or a port of the guest is.
+  repeated UnlistedApp unlisted_apps = 2;
+  // Whether that is every app: false while the user's storage is locked, when only the apps
+  // that run that early can be read. An app that a complete list lacks is not installed any
+  // more, and the host forgets what the user chose for it.
+  bool complete = 3;
+}
+
+// One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one
+// from the app's manifest, a dynamic one the app published, or one pinned at the app's
+// request. The host shows the static and dynamic ones as tasks of the app's jump list (or
+// Dock menu, or desktop entry actions), and a pinned one as a desktop shortcut.
+message AppShortcut {
+  // The shortcut's ID, unique within its app.
+  string id = 1;
+  // The shortcut's name, as a launcher shows it.
+  string short_label = 2;
+  // The longer name a launcher shows when it has room. Empty when the app gave none.
+  string long_label = 3;
+  // The shortcut's icon, as a square PNG image of at most 256 pixels on a side. Empty when
+  // the shortcut has none the agent could draw; the host shows the app's icon then.
+  bytes icon_png = 4;
+  // The shortcut's place among the app's shortcuts, lowest first, as the app ranks them.
+  uint32 rank = 5;
+  // From the app's manifest.
+  bool manifest = 6;
+  // Published by the app while it runs.
+  bool dynamic = 7;
+  // Pinned at the app's request (requestPinShortcut), after the user agreed.
+  bool pinned = 8;
+}
+
+// Guest to host, from the agent: every launcher shortcut of one app, the static and dynamic
+// ones in rank order and then the pinned ones. It replaces what the host had for the app.
+// The agent sends it on each connection for every app InstalledApps names that has any, and
+// again whenever an app's shortcuts change (LauncherApps.Callback.onShortcutsChanged), with
+// an empty list once an app has none left.
+message AppShortcuts {
+  string package_name = 1;
+  repeated AppShortcut shortcuts = 2;
+}
+
+// Host to guest: start one of an app's shortcuts (LauncherApps.startShortcut) as a task in
+// its own window, as a jump list task or a desktop shortcut does. The agent answers with
+// GuestWindowUpdated once the task is there; a shortcut that is gone or turned off starts the app
+// instead.
+message LaunchShortcut {
+  string package_name = 1;
+  string shortcut_id = 2;
+}
+
+// Guest to host, from the agent, which as the guest's default launcher receives the app's
+// requestPinShortcut (LauncherApps.PinItemRequest): an app asks for one of its shortcuts on
+// the desktop. The host asks the user and answers with PinShortcutAnswer of the same
+// `request_id`; on yes it makes a desktop shortcut that starts it.
+message PinShortcutRequest {
+  uint32 request_id = 1;
+  string package_name = 2;
+  // The app's own name, for the question.
+  string app_label = 3;
+  AppShortcut shortcut = 4;
+}
+
+// Host to guest: the user's answer to a PinShortcutRequest. The agent accepts the request
+// when `accepted`, which pins the shortcut in Android, and lets it go otherwise.
+message PinShortcutAnswer {
+  uint32 request_id = 1;
+  bool accepted = 2;
+}
+
+// Host to guest, to the control daemon: the tasks whose window the host shows now, open and
+// not minimized; every other task's window is minimized. Sent after the connection opens and
+// on each change. The daemon keeps less page cache for a minimized task's app than for a shown
+// one, since it draws nothing and reads few files; until it is told, every task counts as
+// shown.
+message TasksShown {
+  repeated int32 task_ids = 1;
+}
+
+// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+// While the guest rests with no window shown the host ends its renderer to give its memory
+// back, but never while an app holds pictures that exist only there. These processes hold some
+// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+// leaves the others (one that plays, or runs a foreground service); for its own process it
+// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+// the last back. The agent takes nothing to be waited for until it is told.
+message GraphicsWaits {
+  // The processes' IDs in the guest.
+  repeated uint32 process_ids = 1;
+}
+
+// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
+// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60
+// while the host's battery saver is on (a monitor at 60 Hz or slower is never changed). The
+// agent holds the display at this rate, which takes effect at once, without restarting
+// Android. Sent when the agent connects, once the host knows the monitors, and on each change.
+message DisplayRefresh {
+  uint32 hz = 1;
+}
+
+message DisplaySize {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+// Guest to host, from the control daemon: how much memory the guest has and how hard it
+// works to find more. The host grows the VM's memory by hot-adding it when the guest runs
+// short, and gives it back when the guest no longer needs it. Sent when the
+// daemon starts, when tasks begin to wait on memory and while they do, when they cease to, and
+// when memory came free (MemoryReportReason).
+message GuestMemoryPressure {
+  uint64 mem_total_kb = 1;
+  uint64 mem_available_kb = 2;
+  // The share of the last 10 seconds some task waited for memory (PSI "some avg10"), in
+  // hundredths of a percent.
+  uint32 stall_centipercent = 3;
+  // Why the guest reports its memory now.
+  MemoryReportReason reason = 4;
+  // How much of the guest's memory came free from what `reason` names, in KiB, as the guest
+  // counts its own pages. Zero when nothing did, and for every reason that gives none back.
+  // Pages the host took out of its own RAM are still the guest's, so neither taking them nor
+  // reading them back shows here.
+  uint64 given_back_kb = 5;
+  // Tasks wait on memory: the kernel said so, and a report with
+  // MEMORY_REPORT_REASON_STALL_ENDED follows once they no longer do.
+  bool stalled = 6;
+}
+
+// Why the guest reports its memory (GuestMemoryPressure).
+enum MemoryReportReason {
+  MEMORY_REPORT_REASON_UNSPECIFIED = 0;
+  // The control daemon started.
+  MEMORY_REPORT_REASON_STARTED = 1;
+  // Tasks began to wait on memory, or still do.
+  MEMORY_REPORT_REASON_STALL = 2;
+  // Tasks no longer wait on memory.
+  MEMORY_REPORT_REASON_STALL_ENDED = 3;
+  // An app's processes ended.
+  MEMORY_REPORT_REASON_APP_EXIT = 5;
+  // The guest's own reclaim, pageout and zram writeback, which it no longer runs.
+  reserved 4, 6, 7;
+  reserved "MEMORY_REPORT_REASON_RECLAIM", "MEMORY_REPORT_REASON_PAGEOUT", "MEMORY_REPORT_REASON_WRITEBACK";
+}
+
+// Host to guest: whether the host computer is short of memory. While it is, the guest gives
+// memory back the way a phone's low memory killer would, cheapest first: the agent ends the
+// cached app processes (apps the user is not using), and the control daemon then has the
+// guest drop its clean caches, so free page reporting returns the pages to the host. Sent
+// when it changes, and once after the agent connects while the host is short.
+message HostMemory {
+  bool low = 1;
+}
+
+// Host to guest: the host computer is about to sleep (sleep, hibernate or modern standby) or
+// has just woken. Before it sleeps the host turns the guest's screen off (ScreenState), then
+// sends this with `asleep` set; the control daemon writes every file's pending data to disk
+// and answers with GuestSleepReady. The host waits for that answer for at most two seconds.
+// When the host wakes it sends this with `asleep` clear and its wall clock, which the agent
+// sets as the guest's time, since the guest's clock stood still or drifted while the host
+// slept. A guest frozen or not connected when the host wakes is sent it once it can hear.
+message HostSleep {
+  bool asleep = 1;
+  // On waking: the host's wall clock, in milliseconds since the Unix epoch (UTC). Zero when
+  // `asleep` is set.
+  uint64 host_unix_time_ms = 2;
+}
+
+// Host to guest: Android stops now, and powers itself off as an Android device does, which puts
+// what was written on the disk and unmounts /data. The host then waits for the VM to end;
+// there is no answer. The host sends it once for each way it asks:
+//
+// - With `at_once` clear, the agent has Android shut down: apps and the system's services are
+//   told and save what they hold, then init ends every process, unmounts /data and powers the
+//   VM off. The control daemon passes it on to the agent; while no agent is connected, and
+//   when the agent goes away before the VM has ended, the daemon does what `at_once` says.
+// - With `at_once` set, the daemon has init do its part alone: what Android's services held in
+//   memory is lost, what any process wrote is not. The host sends this when the first way took
+//   too long, or when the daemon connects to a host that is already stopping Android.
+//
+// Asked again, a guest that is already powering off goes on as it was.
+message PowerOff {
+  bool at_once = 1;
+}
+
+// Guest to host, from the control daemon: the answer to HostSleep with `asleep` set, sent
+// once the guest's pending file data is on its disk.
+message GuestSleepReady {}
+
+// Host to guest, to the control daemon: asks how full /data is now, answered with
+// GuestDiskSpace. Android sees /data as large as the host volume that holds the guest's disk
+// file, and the guest may write only what that volume still has free; the host asks when its
+// volume's free space has moved since the last answer, and once after the daemon connects.
+message GuestDiskSpaceQuery {}
+
+// Guest to host, from the control daemon: how /data stands, the answer to GuestDiskSpaceQuery.
+// The sizes are the file system's own, from its sysfs files, not statfs's, which shows the host
+// volume's once the host has given its room.
+message GuestDiskSpace {
+  // The file system's size: what it has in use, its own metadata included, and free
+  // (used_bytes plus fs_free_bytes in /sys/fs/ext4/<device>/). It grows as /data fills.
+  uint64 total_bytes = 1;
+  // Its free space no write has claimed yet (fs_free_bytes). total_bytes less this is what it
+  // has in use, which the room in GuestDiskRoom is counted from.
+  uint64 free_bytes = 2;
+  // Was the reserve file's size, which /data no longer has.
+  reserved 3;
+  // Data the guest has written that is not on its disk yet (Dirty and Writeback in
+  // /proc/meminfo). Once it lands it takes room on the host volume.
+  uint64 unwritten_bytes = 4;
+  // Why /data could not be read, when it could not; the other fields are zero then.
+  string error = 5;
+  // The ext4 blocks in use on /data and /metadata that the disk file holds: what the guest's
+  // disk file must hold at least. Each file system's own metadata (bitmaps, journal, the inode
+  // table blocks ext4 wrote) counts as well as the files.
+  uint64 used_bytes = 6;
+}
+
+// Host to guest, to the control daemon: the host volume's size and the room it still has for
+// /data, which the daemon hands /data's ext4 (sysfs host_volume_bytes, use_limit_bytes,
+// grow_below_bytes and grow_step_bytes in /sys/fs/ext4/<device>/). The kernel then shows the
+// volume's size and the room as /data's size and free space, refuses an allocation past the
+// room, and grows the file system as it fills. Sent after a GuestDiskSpace, when the room moved.
+message GuestDiskRoom {
+  // The host volume's size, which Android sees as /data's.
+  uint64 volume_bytes = 1;
+  // What /data may take beyond what it had in use at the guest's last GuestDiskSpace
+  // (total_bytes less free_bytes): the host volume's free space less a margin the host keeps
+  // and less the data not on the disk yet. The guest's limit is that use plus this.
+  uint64 room_bytes = 2;
+  // The file system grows when fewer bytes than this are free.
+  uint64 grow_below_bytes = 3;
+  // By how much it grows each time.
+  uint64 grow_step_bytes = 4;
+}
+
+// What a PowerHint is about.
+enum PowerHintKind {
+  POWER_HINT_KIND_UNSPECIFIED = 0;
+  // A power mode, which stays on until the guest turns it off.
+  POWER_HINT_KIND_MODE = 1;
+  // A boost, which lasts for a while and then ends by itself.
+  POWER_HINT_KIND_BOOST = 2;
+}
+
+// Guest to host, from the guest's power HAL: the framework turned a power mode on or off, or
+// asked for a boost. The host runs the guest's processors faster or more frugally to match.
+// The HAL sends every mode that is on each time it subscribes to the channel, and the
+// channel daemon each time the host connects, so a host that connects again learns them.
+message PowerHint {
+  PowerHintKind kind = 1;
+  // The mode or the boost, by its value in android.hardware.power's Mode or Boost.
+  int32 id = 2;
+  // A mode: whether it is now on.
+  bool enabled = 3;
+  // A boost: how long it lasts, in milliseconds. 0 asks for the host's usual length; a
+  // negative value ends the boost now.
+  int32 duration_ms = 4;
+}
+
+// Guest to host, from the agent's "Share on PC" target: an app shared text, links or files
+// with the host. The host shows its own share UI with the same content. Each file is read
+// with DragRead, as a drag's files are, with `share_id` as the drag's ID, and the share ends
+// with DragEnd, which gives back the guest's access to the files. The host answers with
+// ShareResult.
+message ShareToHost {
+  // Unique among the shares and drags of one connection.
+  uint32 share_id = 1;
+  // The subject or title the app gave; empty when none.
+  string title = 2;
+  // The app that shared, and its name as the guest shows it; empty when unknown.
+  string package_name = 3;
+  string app_label = 4;
+  // The text and links (`is_text`) and the files, in the order the app gave them.
+  repeated dsx.control.v1.DragItem items = 5;
+}
+
+// What became of a share.
+enum ShareOutcome {
+  SHARE_OUTCOME_UNSPECIFIED = 0;
+  // The host's share UI took the content.
+  SHARE_OUTCOME_SHARED = 1;
+  // The user closed the host's share UI without sharing.
+  SHARE_OUTCOME_CANCELED = 2;
+  // It could not be shared; the message says why.
+  SHARE_OUTCOME_FAILED = 3;
+}
+
+// Host to guest, to the agent: what became of a ShareToHost.
+message ShareResult {
+  uint32 share_id = 1;
+  ShareOutcome outcome = 2;
+  string message = 3;
+}
+
+// Guest to host, from the agent: whether the guest's device is in Doze (the device idle
+// controller's deep idle state). The host takes the device not to be in Doze when the agent
+// connects; the agent sends this on each change after that.
+message DeviceIdle {
+  bool idle = 1;
+}
+
+// Guest to host, from the agent: a wake that began while the guest's device was in Doze has
+// ended, and the device is still in Doze. An alarm or a push woke the guest; the power manager
+// has just let go of the last wake lock that kept its CPU up. The work may have read back memory
+// the host had taken, so while no app window is open the host takes this as the guest having
+// settled again. Sent once per such wake, at its end, and never while the guest sleeps. A wake
+// that began outside Doze, or that ends in a Doze maintenance window, is not sent: the window's
+// end is a DeviceIdle.
+message DozeWakeEnded {}
+
+// Host to guest, for the control daemon alone: the host has just started listening on one of
+// the guest's device ports (sound, video decoding, sensors, cameras). The host sends it each
+// time it starts listening on one, as when its window manager or device lender starts or binds
+// the ports of a new VM, and, when the daemon connects, once for each port it started
+// listening on during this boot. The daemon counts these in a system property; a HAL that
+// could not reach its port waits for the count to change instead of trying again on a timer.
+message DevicePortListening {
+  uint32 port = 1;
+}
+
+// Text on a clipboard, in either direction. Host to guest: the user's host clipboard got new
+// text, which becomes the guest's primary clip. Guest to host: the guest's primary clip changed
+// to text, which becomes the user's host clipboard. Neither side sends back what it was just
+// given. A sender drops text longer than 256 KiB of UTF-8 instead of cutting it, so a paste is
+// either the whole text or nothing.
+message ClipboardText {
+  string text = 1;
+}
+
+// An image on a clipboard, in either direction, as PNG, in the same way as ClipboardText: it
+// becomes the other side's clipboard, and neither side sends back what it was just given. The
+// image goes in pieces of at most 256 KiB, in order, so other messages pass between them; every
+// piece names the clip and its whole length. A clip is whole once `offset` plus the length of
+// `data` reaches `size`. A piece of a new `clip_id` drops a clip that was not whole. A sender
+// drops an image whose PNG is longer than 12 MiB instead of sending part of it, and a receiver
+// drops a clip that says it is longer.
+message ClipboardImage {
+  // Unique among the images one side sends on one connection.
+  uint32 clip_id = 1;
+  // The PNG's whole length in bytes.
+  uint64 size = 2;
+  // Where `data` starts in the PNG.
+  uint64 offset = 3;
+  bytes data = 4;
+}
+
+// Host to guest: whether the clipboards are shared. The agent takes them to be shared when it
+// connects; the host says so when they are not, and on every change after that. While they
+// are not, the agent sends no ClipboardText or ClipboardImage and ignores the host's.
+message ClipboardSharing {
+  bool on = 1;
+}
+
+// Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
+// listens on vsock port 5555, which the host bridges to a port on its loopback address;
+// while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
+// or was, each time the agent connects, and on every change after that. The control daemon has
+// init start or stop adbd; the agent then sets Android's own adb setting to the same.
+message DeveloperMode {
+  bool on = 1;
+}
+
+// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+// reads it from the user's own folder and sends it each time a program connects to developer
+// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+// runs, which may be after Android started. The daemon has init write it, in place of the one
+// before, and answers with AdbKeyInPlace once adbd finds it.
+message AdbKey {
+  // The base64 of adbkey.pub, without the user and host after it.
+  string public_key = 1;
+}
+
+// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+// it does not.
+message AdbKeyInPlace {
+  // The key it answers.
+  string public_key = 1;
+  // Why the key is not in place. Empty when it is.
+  string error = 2;
+}
+
+// Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
+// from before the add-on disk left on the user's disk (/data/vendor/dsa/arm-translation). The
+// host keeps an installed package on the add-on disk, which only the host writes; this removes
+// the old copy once the host has moved it there, or once the user removed the package. The
+// guest goes on using an image it has mounted until it restarts. Answered with
+// ArmTranslationState.
+message ArmTranslationRemove {}
+
+// Host to guest, to the control daemon: asks for ArmTranslationState.
+message ArmTranslationQuery {}
+
+// Guest to host, from the control daemon: where ARM translation stands in the guest. It
+// answers ArmTranslationRemove and ArmTranslationQuery.
+message ArmTranslationState {
+  // The removal this answers is done.
+  bool done = 3;
+  // Non-empty when the removal failed: why, in words a person can act on.
+  string error = 4;
+  // A package image a DSA from before the add-on disk sent is still on the user's disk
+  // (/data), for the host to move onto the add-on disk and then remove.
+  bool installed = 5;
+  // This boot runs with a package laid over the system: the bridge library is in place.
+  bool active = 6;
+  // The ABIs the package manager installs apps for (ro.product.cpu.abilist).
+  string abilist = 7;
+}
+
+// Host to guest, to the control daemon: remove the Google apps image that a DSA from before
+// the add-on disk left on the user's disk (/data/vendor/dsa/gapps). The host keeps installed
+// Google apps on the add-on disk, which only the host writes; this removes the old copy once
+// the host has moved it there, or once the user removed Google Play. The guest goes on using an
+// image it has mounted until it restarts. Answered with GappsState.
+message GappsRemove {}
+
+// Host to guest, to the control daemon: asks for GappsState.
+message GappsQuery {}
+
+// Guest to host, from the control daemon: where the Google apps stand in the guest. It answers
+// GappsRemove and GappsQuery.
+message GappsState {
+  // The removal this answers is done.
+  bool done = 3;
+  // Non-empty when the removal failed: why, in words a person can act on.
+  string error = 4;
+  // A Google apps image a DSA from before the add-on disk sent is still on the user's disk
+  // (/data), for the host to move onto the add-on disk and then remove.
+  bool installed = 5;
+  // This boot runs with the image laid over the system.
+  bool active = 6;
+  // The guest's API level (ro.build.version.sdk), which the image must be built for.
+  uint32 sdk = 7;
+  // The guest's primary ABI (ro.product.cpu.abi), which the image must be built for.
+  string abi = 8;
+  // The ABIs the package manager installs apps for, in the order it prefers them
+  // (ro.product.cpu.abilist).
+  string abilist = 9;
+}
+
+// The add-on images a DSA from before the add-on disk kept on the user's disk (/data).
+enum AddonImage {
+  ADDON_IMAGE_UNSPECIFIED = 0;
+  // The Google apps' system image, /data/vendor/dsa/gapps/system.img.
+  ADDON_IMAGE_GAPPS = 1;
+  // The ARM translation package's system image, /data/vendor/dsa/arm-translation/system.img.
+  ADDON_IMAGE_ARM_TRANSLATION = 2;
+}
+
+// Host to guest, to the control daemon: asks for part of an add-on image that a DSA from before
+// the add-on disk left on the user's disk, so the host can move it onto the add-on disk, which
+// the guest mounts it from at its next boot. The host reads the image from its start to its
+// end, then removes it (GappsRemove, ArmTranslationRemove). Answered with AddonImagePart.
+message AddonImageRead {
+  AddonImage image = 1;
+  // Where the part starts in the image.
+  uint64 offset = 2;
+  // How many bytes the host asks for. The daemon sends at most this many and at most 1 MiB,
+  // fewer at the end of the image.
+  uint32 length = 3;
+}
+
+// Guest to host, from the control daemon: part of an add-on image, answering AddonImageRead.
+message AddonImagePart {
+  AddonImage image = 1;
+  // Where `data` starts in the image.
+  uint64 offset = 2;
+  bytes data = 3;
+  // The size of the whole image; 0 when there is none.
+  uint64 size = 4;
+  // Non-empty when the image cannot be read: why, in words a person can act on.
+  string error = 5;
+}
+
+// Host to guest, to the agent: asks for GoogleDeviceId.
+message GoogleDeviceIdQuery {}
+
+// Guest to host, from the agent: the Google Services Framework Android ID, which Google's page
+// for uncertified devices asks for, in decimal; empty while Google's apps are not installed or
+// have not made one yet. It answers GoogleDeviceIdQuery.
+message GoogleDeviceId {
+  string id = 1;
+}
+
+// Host to guest, to the agent: asks for DataChecked. The host asks once Android has booted, and
+// only until Android has opened its data once.
+message CheckData {}
+
+// Guest to host, from the agent: whether Android can use the data it runs on. It answers
+// CheckData once the user's storage is unlocked and the agent has read the start of each
+// installed app's APK from /data.
+message DataChecked {
+  // The ID of the file system /data is on (f_fsid of statvfs).
+  fixed64 file_system = 1;
+  // How many installed apps' files were read.
+  uint32 apps = 2;
+  // Empty when all of them were read; otherwise what could not be, in words.
+  string problem = 3;
+}
+
+// How far an app may elevate to root, as the user set it on the host.
+enum RootLevel {
+  // The app cannot ask: su does not exist for it.
+  ROOT_LEVEL_OFF = 0;
+  // The app may ask; each su call waits for the host's administrator approval.
+  ROOT_LEVEL_ASK = 1;
+  // The host approves the app's su calls without asking, within the grace.
+  ROOT_LEVEL_REMEMBER = 2;
+}
+
+// One app's root elevation level, with the Android uid the kernel keys su visibility on.
+message RootApp {
+  string package = 1;
+  uint32 uid = 2;
+  RootLevel level = 3;
+}
+
+// Host to guest, to the control daemon: the whole root elevation state for this boot. The
+// host sends it once the agent has connected (so uids are known) and whenever the feature or
+// an app's level changes. The daemon tells the kernel which uids may see su (the ask and
+// remember apps) while `enabled`; with `enabled` false the daemon clears the kernel allowlist
+// and stops the su relay, so su exists for no app. The whole feature applies from a boot: the
+// host does not send this with `enabled` true unless the boot was started with it on.
+message RootElevationConfig {
+  bool enabled = 1;
+  repeated RootApp apps = 2;
+}
+
+// Guest to host, from the control daemon's su relay: an app called su and wants to run a
+// command as uid 0. The host decides by the app's level: a remember app within its grace is
+// approved at once, an ask app (or a remember app past its grace) brings up the host's
+// administrator approval under that app's window program. Answered with SuDecision.
+message SuRequest {
+  // Pairs the request with its SuDecision; unique while the daemon runs.
+  uint64 request_id = 1;
+  // The calling app's package, which the host shows in the approval and writes to the log.
+  string package = 2;
+  // The calling app's Android uid.
+  uint32 uid = 3;
+  // The command after `su -c`, or after a `su` with a command on standard input, split as a
+  // shell would; empty for an interactive shell (`su` with a pty).
+  repeated string command = 4;
+  // True when su has a controlling terminal (an interactive shell or `su -` with a pty).
+  bool interactive = 5;
+}
+
+// Host to guest, to the control daemon's su relay: whether a SuRequest may run as uid 0.
+message SuDecision {
+  uint64 request_id = 1;
+  bool approved = 2;
+  // Why it was refused, in words the person can act on, for su to print and the log to keep;
+  // empty when approved.
+  string reason = 3;
+}
+
+// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+// the shell writes, and one ShellExited when it ends (or could not start).
+message ShellOpen {
+  // Chosen by the host, unique among the shells it has open in this guest.
+  uint64 shell_id = 1;
+  // The program and its arguments, run as they are without a shell in between; empty for
+  // the user's interactive shell.
+  repeated string command = 2;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 3;
+  uint32 cols = 4;
+  // True for a terminal (an interactive session); false for plain pipes, so a command's
+  // standard output and standard error stay apart and its bytes pass unchanged.
+  bool pty = 5;
+}
+
+// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+// control characters included, which the terminal turns into signals as it would locally.
+message ShellInput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+}
+
+// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+message ShellResize {
+  uint64 shell_id = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+}
+
+// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+// and the shell is hung up (`hang_up`).
+message ShellClose {
+  uint64 shell_id = 1;
+  bool hang_up = 2;
+}
+
+// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+// shell without a terminal has apart.
+message ShellOutput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+  bool stderr = 3;
+}
+
+// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+// ended), or could not start (`error` says why, and the code is 127).
+message ShellExited {
+  uint64 shell_id = 1;
+  int32 exit_code = 2;
+  string error = 3;
+}
+
+// Guest to host: a shell took this many more bytes of its ShellInput. The host has at most
+// SHELL_INPUT_WINDOW bytes on the way that no such message has answered yet; the guest hangs a
+// shell up whose host sends more.
+message ShellInputTaken {
+  uint64 shell_id = 1;
+  uint32 count = 2;
+}
+
+// Guest to host, from the agent, which is Android's required package verifier: an install
+// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
+// an InstallVerdict with the same request_id. The host decides it by the computer's install
+// policy. Android refuses the install when the answer does not come in time.
+message InstallCheck {
+  // Pairs the check with its InstallVerdict; unique while the agent runs.
+  uint64 request_id = 1;
+  // The package being installed or updated, and its version code.
+  string package_name = 2;
+  int64 version_code = 3;
+  // The app's name as the APK gives it; empty when it gives none.
+  string label = 4;
+  // The SHA-256 of the APK's signing certificates, as lower-case hex.
+  repeated string signers = 5;
+  // The package that made the install (Android's initiating installer); empty when Android
+  // names none, as for adb run as root.
+  string installer_package = 6;
+  // Whether that package is a system app.
+  bool installer_system = 7;
+  // The SHA-256 of that package's signing certificates, as lower-case hex.
+  repeated string installer_signers = 8;
+}
+
+// Host to guest, to the agent: whether the install of an InstallCheck may go on.
+message InstallVerdict {
+  uint64 request_id = 1;
+  bool allowed = 2;
+  // Why it was refused, in words a person can act on, for the guest's log; empty when
+  // allowed.
+  string reason = 3;
+}
+
+// Host to guest, to the agent: whether any install is restricted now. The host sends it once
+// the agent has connected and whenever the policy changes. The agent keeps it, so an install
+// asked about while the host cannot be reached is refused while installs are restricted, and
+// it has Android verify every install, adb's included, and refuse one the verifier does not
+// answer in time.
+message InstallPolicyState {
+  bool restricted = 1;
+}
+
+// Guest to host, from the agent: a notification an app posted, or a new version of one it
+// posted before under the same key, which replaces it. Only notifications a person would see
+// come: not the ongoing notice of a foreground service, and not a group's summary, whose
+// members come one by one. The icon is a PNG image of at most 96 pixels on a side and 64 KiB;
+// a larger one is left out. The text is what Android's shade shows expanded: the big text,
+// an inbox's lines, or a conversation's latest messages with their senders.
+message GuestNotification {
+  // Android's key of the notification: unique in the guest while it is posted.
+  string key = 1;
+  // The package that posted it.
+  string package_name = 2;
+  // The posting app's name, as the guest shows it.
+  string app_label = 3;
+  string title = 4;
+  string text = 5;
+  // The notification's large icon (a contact's picture, an album's cover), or the latest
+  // sender's picture in a conversation, as a PNG image; empty for none.
+  bytes icon_png = 6;
+  // The importance of its channel, as Android numbers it (NotificationManager.IMPORTANCE_*):
+  // 1 minimum, 2 low, 3 default, 4 high.
+  int32 importance = 7;
+  // Whether the app asked for it to interrupt: a high importance channel or a high
+  // priority. Such a notification reaches the host while the guest is in Doze too.
+  bool high_priority = 8;
+  // Whether the user may dismiss it. A notification that is not stays until the app removes
+  // it, and the host does not ask the guest to remove it.
+  bool clearable = 9;
+  // When it was posted, in milliseconds since the Unix epoch, as the app gave it.
+  int64 when_millis = 10;
+  // Its action buttons ("Reply", "Mark as read"), in the app's order, at most 5. The host
+  // shows them on its own notification, so a person can act from the notification centre.
+  repeated NotificationButton buttons = 11;
+  // How far its work has come (Notification.EXTRA_PROGRESS and EXTRA_PROGRESS_MAX): `progress`
+  // of `progress_max`. A `progress_max` of 0 means it shows no progress, unless
+  // `progress_indeterminate` says the work goes on with no known end.
+  int32 progress = 12;
+  int32 progress_max = 13;
+  bool progress_indeterminate = 14;
+  // The app's own icon, as a PNG image of at most 96 pixels on a side and 64 KiB, drawn from
+  // its adaptive icon with the launcher's mask, for the host to show the app by; empty for
+  // none. `icon_png` is the notification's own large icon only.
+  bytes app_icon_png = 15;
+  // The line Android shows beside the app's name (Notification.EXTRA_SUB_TEXT, such as an
+  // account); empty for none.
+  string sub_text = 16;
+  // Whether the app asked for it to sound and pop up only the first time
+  // (FLAG_ONLY_ALERT_ONCE): a new version of it replaces the old one quietly.
+  bool alert_once = 17;
+  // The app's group of notifications (Notification.getGroup()), and the group's title, from
+  // its summary or its conversation; empty for none.
+  string group = 18;
+  string group_title = 19;
+  // The big picture of a BigPictureStyle notification, as a JPEG image of at most 720 by 720
+  // pixels and 512 KiB; empty for none.
+  bytes picture_jpeg = 20;
+  // Whether `icon_png` is a person (the sender of a message), which the host shows round.
+  bool icon_is_person = 21;
+  // Whether the app keeps it until its work ends (FLAG_ONGOING_EVENT).
+  bool ongoing = 22;
+  // Whether Android's Do Not Disturb holds it back: it is kept, but makes no sound and does not
+  // pop up.
+  bool silenced = 23;
+  // What it is about, as Android names it (Notification.category: "call", "alarm", "msg",
+  // ...); empty for none.
+  string category = 24;
+}
+
+// One action button of a notification (Notification.Action).
+message NotificationButton {
+  // The button's words, at most 256 characters.
+  string title = 1;
+  // Whether the button takes a reply the person writes (the action has a RemoteInput that
+  // takes text or offers choices). The host shows a text field, or the choices, beside it.
+  bool reply = 2;
+  // The words the reply field shows while it is empty ("Reply to Ann"); empty for none.
+  string reply_label = 3;
+  // The replies the app offers to pick from ("Yes", "No"), at most 5; empty for none.
+  repeated string reply_choices = 4;
+  // True when the reply must be one of `reply_choices`: the app takes no other text.
+  bool reply_choices_only = 5;
+  // What the action does, as Android numbers it (Notification.Action.SEMANTIC_ACTION_*):
+  // 0 none, 1 reply, 2 mark as read, 3 mark as unread, 4 delete, 5 archive, 6 mute,
+  // 7 unmute, 8 thumbs up, 9 thumbs down, 10 call.
+  int32 semantic_action = 6;
+}
+
+// Guest to host, from the agent: the notification with this key is gone from the guest,
+// because the app removed it, the user opened it, or the host asked.
+message NotificationRemoved {
+  string key = 1;
+}
+
+// Host to guest: the user clicked the notification with this key on the host. The agent runs
+// the notification's content intent, as clicking it in the guest would. A key the guest does
+// not have is answered with NotificationRemoved.
+message NotificationClicked {
+  string key = 1;
+}
+
+// Host to guest: the user dismissed the notification with this key on the host. The agent
+// cancels it in the guest. A key the guest does not have is answered with NotificationRemoved.
+message NotificationDismissed {
+  string key = 1;
+}
+
+// Host to guest: the user chose an action button of the notification with this key on the
+// host, with the reply they wrote when the button takes one. The agent runs the action's
+// intent, as pressing the button in the guest would, with the reply filled into its
+// RemoteInput. The button is found by `button`, its place in GuestNotification.buttons, and
+// checked by its title; when the app changed its buttons since, the one with that title is
+// run, and none when no button has it. A key the guest does not have is answered with
+// NotificationRemoved.
+message NotificationButtonClicked {
+  string key = 1;
+  uint32 button = 2;
+  string title = 3;
+  // What the user wrote or picked; empty for a button that takes no reply.
+  string reply_text = 4;
+}
+
+// Guest to host, from the agent: an app runs a foreground service, so it keeps running with
+// no window. Sent when the service's ongoing notification is posted and each time it
+// changes; the latest one replaces the earlier ones of the package. The icon is the app's,
+// a PNG image of at most 96 pixels on a side and 64 KiB; a larger one is left out.
+message BackgroundApp {
+  string package_name = 1;
+  // The app's name, as the guest shows it.
+  string app_label = 2;
+  bytes icon_png = 3;
+  // The ongoing notification's title and text ("Playing", "Downloading 3 files").
+  string title = 4;
+  string text = 5;
+  // The titles of the ongoing notification's actions, in its order ("Pause", "Next"). The
+  // host names one by its index in BackgroundAppAction. At most 8.
+  repeated string actions = 6;
+}
+
+// Guest to host, from the agent: the package runs no foreground service any more, because the
+// service ended, the app was stopped, or its process died.
+message BackgroundAppGone {
+  string package_name = 1;
+}
+
+// What the user did with an app that runs in the background, on the host.
+enum BackgroundAppCommand {
+  BACKGROUND_APP_COMMAND_UNSPECIFIED = 0;
+  // Opens the app: the agent runs the ongoing notification's content intent, else the app's
+  // launcher activity.
+  BACKGROUND_APP_COMMAND_OPEN = 1;
+  // Runs the ongoing notification's action with the index in `action`.
+  BACKGROUND_APP_COMMAND_ACTION = 2;
+  // Stops the app: the agent force-stops its package, which ends its services and processes,
+  // and answers with BackgroundAppGone (and MediaSessionGone when it had a session).
+  BACKGROUND_APP_COMMAND_STOP = 3;
+}
+
+// Host to guest: the user acted on an app that runs in the background. A package the guest
+// does not run in the background is answered with BackgroundAppGone, except a stop, which
+// the agent carries out for any package but its own and the system's.
+message BackgroundAppAction {
+  string package_name = 1;
+  BackgroundAppCommand command = 2;
+  int32 action = 3;
+}
+
+// The state of a media session's playback, as Android's PlaybackState reports it, folded to
+// what a host's media controls show.
+enum MediaPlayback {
+  MEDIA_PLAYBACK_UNSPECIFIED = 0;
+  MEDIA_PLAYBACK_STOPPED = 1;
+  MEDIA_PLAYBACK_PLAYING = 2;
+  MEDIA_PLAYBACK_PAUSED = 3;
+}
+
+// Guest to host, from the agent: an app's active media session, sent when it becomes active
+// and each time its metadata or playback state changes. One per package: the latest replaces
+// the earlier one. The art is a PNG image of at most 256 pixels on a side and 256 KiB; a
+// larger one is left out.
+message MediaSession {
+  string package_name = 1;
+  string app_label = 2;
+  string title = 3;
+  string artist = 4;
+  string album = 5;
+  bytes art_png = 6;
+  MediaPlayback playback = 7;
+  // Which commands the session takes now.
+  bool can_play = 8;
+  bool can_pause = 9;
+  bool can_next = 10;
+  bool can_previous = 11;
+}
+
+// Guest to host, from the agent: the package has no active media session any more.
+message MediaSessionGone {
+  string package_name = 1;
+}
+
+// Host to guest: runs the command on the package's media session, through its transport
+// controls. A package with no active session is answered with MediaSessionGone.
+message MediaControl {
+  string package_name = 1;
+  dsx.control.v1.MediaCommand command = 2;
+}
+
+// Host to guest: asks the agent for a GuestMemory report now, instead of at its next
+// periodic one.
+message RequestGuestMemory {}
+
+// One guest process's share of the guest's memory.
+message ProcessMemory {
+  int32 pid = 1;
+  // The process name, as the guest's process list shows it.
+  string name = 2;
+  // Its proportional set size in KiB: its private pages plus its share of the pages it
+  // shares with other processes.
+  uint64 pss_kb = 3;
+  // How much of it is swapped out to compressed memory, proportionally, in KiB. This is the
+  // size the pages had before zram compressed them, not the memory they take in zram, and it
+  // is counted in pss_kb.
+  uint64 swap_pss_kb = 4;
+  // The process belongs to Google Play services: one of the Google apps the user installed
+  // (Google Play services, the Play Store, the services framework and the other system apps
+  // the Google apps image brings).
+  bool google_play = 5;
+  // How much of pss_kb is files on a disk the guest maps in place (DAX, the system disk), in
+  // KiB: the host's file cache, not memory the VM holds. The agent leaves it 0; the guest's
+  // control daemon fills it in from the process's /proc/<pid>/smaps as the report passes. 0
+  // when the daemon could not read it.
+  uint64 dax_pss_kb = 6;
+}
+
+// Guest to host, from the agent: how the guest uses its memory. Sent once after each
+// connection, once boot has settled, when the agent changes how much memory the guest uses
+// (a closed app or cached apps ended), and in answer to RequestGuestMemory; never on a
+// timer. Sizes are in KiB, as the guest kernel counts them, and 0 when the guest cannot
+// read the value.
+message GuestMemory {
+  uint64 mem_total_kb = 1;
+  uint64 mem_free_kb = 2;
+  uint64 mem_available_kb = 3;
+  uint64 buffers_kb = 4;
+  // The page cache: file contents kept in memory, which the guest can drop when clean.
+  uint64 cached_kb = 5;
+  // Process memory that no file backs.
+  uint64 anon_pages_kb = 6;
+  uint64 shmem_kb = 7;
+  // Kernel caches the kernel can free on demand.
+  uint64 slab_reclaimable_kb = 8;
+  uint64 swap_total_kb = 9;
+  uint64 swap_free_kb = 10;
+  // Compressed swap (zram): the size of the pages stored in it, and the memory it takes to
+  // hold them compressed.
+  uint64 zram_original_kb = 11;
+  uint64 zram_used_kb = 12;
+  // The proportional set size of the processes the guest's activity manager runs (the apps
+  // and the system server) together. Native daemons are not counted.
+  uint64 total_pss_kb = 13;
+  // The processes with the largest proportional set size, largest first, at most 10.
+  repeated ProcessMemory top_processes = 14;
+  // What the kernel itself holds, from /proc/meminfo: slab it cannot free (SUnreclaim),
+  // kernel stacks, page tables, vmalloc, per-CPU areas, and the contiguous memory area (CMA)
+  // set aside for drivers.
+  uint64 slab_unreclaimable_kb = 15;
+  uint64 kernel_stack_kb = 16;
+  uint64 page_tables_kb = 17;
+  uint64 vmalloc_used_kb = 18;
+  uint64 percpu_kb = 19;
+  uint64 cma_total_kb = 20;
+  // Huge pages reserved (HugePages_Total times Hugepagesize).
+  uint64 hugetlb_kb = 21;
+  // The memory the kernel was given, counted from its online memory blocks; what it gave to
+  // MemTotal is this less what it reserved at boot (its own code, page structures, swiotlb,
+  // pstore). 0 when the guest cannot read it.
+  uint64 mem_online_kb = 22;
+  // How much of total_pss_kb is swapped out to zram, at the size the pages had before they
+  // were compressed, for every process total_pss_kb counts.
+  uint64 swap_pss_kb = 23;
+  // The processes of Google Play services (ProcessMemory.google_play), all of them and not
+  // only those among top_processes: how many run, their proportional set size, and how much
+  // of it is swapped out to zram, at the size before compression.
+  uint32 google_play_processes = 24;
+  uint64 google_play_pss_kb = 25;
+  uint64 google_play_swap_pss_kb = 26;
+  // Free page reporting, as the guest's kernel counts it: the free memory marked reported
+  // now, which the host has taken back (mem_free_kb less it is free memory the VM still
+  // holds); the memory reported to the host since boot, whose growth between two reports is
+  // how fast freed memory goes back; and the reported free memory the host took back in again
+  // since boot because a page beside it in the host's fault cluster was used, which the guest
+  // then reported again. All 0 when the guest cannot read them (reported_total_kb is never 0
+  // once reporting runs, since the first pass after boot reports every free page).
+  uint64 free_reported_kb = 27;
+  uint64 reported_total_kb = 28;
+  uint64 refaulted_total_kb = 29;
+  // The swap cache (SwapCached in /proc/meminfo): pages read back from zram that zram still
+  // holds, kept until one of them is written to. Cached leaves them out; those a process maps
+  // are in anon_pages_kb as well, the rest in no other field. 0 when the guest cannot read it.
+  uint64 swap_cached_kb = 30;
+  // The page structures the kernel made after boot, in KiB (nr_memmap_pages in /proc/vmstat
+  // times the page size): those of the persistent memory the guest maps directly (the disks
+  // it reads in place) and of memory hot-added while it ran. They come out of MemTotal, and
+  // /proc/meminfo counts them in no field. 0 when the kernel does not say (before Linux 6.11).
+  uint64 memmap_kb = 31;
+  // The page structures the kernel made at boot, in KiB (nr_memmap_boot_pages): part of what
+  // it reserved before MemTotal (mem_online_kb less mem_total_kb). 0 when the kernel does not
+  // say.
+  uint64 memmap_boot_kb = 32;
+}
+
+// From the agent to the guest's control daemon, on each connection to it: the agent has
+// subscribed and takes the host's frames. It stops at the daemon, which tells the host with
+// GuestBoot and notices when the agent's process dies.
+message AgentConnected {}
+
+// Guest to host, from the control daemon: how far the guest has got. The daemon connects long
+// before Android has finished starting, so a connection says only that the kernel and init
+// run. Sent on each connection and on each change.
+message GuestBoot {
+  // Android has finished booting (sys.boot_completed).
+  bool boot_completed = 1;
+  // The agent is connected to the daemon, so the host's requests reach it.
+  bool agent_connected = 2;
+}
+
+// Whether an APK was installed, and if not, why. The reasons are stable, so the host can say
+// in the user's language what went wrong; the message beside them gives the guest's own words.
+enum InstallStatus {
+  INSTALL_STATUS_UNSPECIFIED = 0;
+  // The app is installed.
+  INSTALL_STATUS_SUCCESS = 1;
+  // The app does not run on this device: its ABI, its minimum Android version or a feature it
+  // requires is not there.
+  INSTALL_STATUS_INCOMPATIBLE = 2;
+  // An app of the same package is installed, signed with another key. Uninstall it first.
+  INSTALL_STATUS_CONFLICTING_SIGNATURE = 3;
+  // The file is not an APK the guest can read, or it is not signed.
+  INSTALL_STATUS_INVALID_APK = 4;
+  // The guest has no room for the app.
+  INSTALL_STATUS_INSUFFICIENT_STORAGE = 5;
+  // A newer version of the app is installed.
+  INSTALL_STATUS_DOWNGRADE = 6;
+  // A policy of the guest does not allow the app.
+  INSTALL_STATUS_BLOCKED = 7;
+  // Anything else, including a transfer that did not arrive whole. The message says what.
+  INSTALL_STATUS_OTHER = 8;
+}
+
+// One file of an install made of several: an APK of an app that comes as a base APK and
+// split APKs, or an expansion (OBB) file of that app.
+message InstallPart {
+  // The file's name, without any folder, such as "base.apk", "split_config.x86_64.apk" or
+  // "main.42.com.example.game.obb". No two parts of an install have the same name.
+  string name = 1;
+  // The file's length in bytes.
+  uint64 size = 2;
+  // True for an expansion file. The agent copies it into the app's folder under Android/obb/
+  // once the app is installed, rather than writing it into the install session.
+  bool obb = 3;
+}
+
+// Host to guest: install an APK, whose content follows in ApkChunk messages of the same
+// `transfer_id`, in order. The agent writes them into an install session as they come and
+// commits it once it has all `size` bytes. The host sends at most a few chunks ahead of the
+// agent's InstallProgress, and one install at a time.
+message InstallApk {
+  // Unique among the installs of one connection.
+  uint32 transfer_id = 1;
+  // The file's name on the host, for the guest's log.
+  string name = 2;
+  // The APK's length in bytes.
+  uint64 size = 3;
+  // The ABI to install the app's native code for, which the agent gives the package
+  // installer as its ABI override: "x86_64" or "arm64-v8a". Empty lets the package manager
+  // take the first ABI of the guest's list the APK has code for. The host chooses arm64-v8a
+  // only while translation is on and the APK's x86_64 libraries leave out some of its arm64
+  // ones.
+  string abi = 4;
+  // Empty for one APK. Otherwise the files of the install, in the order their bytes follow one
+  // another in the chunks: the APKs first, which the agent writes into one install session,
+  // then any expansion files. `size` is then the sum of their sizes.
+  repeated InstallPart parts = 5;
+}
+
+// Host to guest: part of the APK an InstallApk announced.
+message ApkChunk {
+  uint32 transfer_id = 1;
+  // Where `data` starts in the APK.
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+// Host to guest: asks whether a package is installed, and at which version and with which
+// signing certificates, so the host can tell a new install from an update, a downgrade or an
+// APK signed with another key before it sends the APK. The agent answers with PackageState of
+// the same `request_id`.
+message QueryPackage {
+  uint32 request_id = 1;
+  string package_name = 2;
+}
+
+// Guest to host, from the agent: the answer to QueryPackage.
+message PackageState {
+  uint32 request_id = 1;
+  // False when the package is not installed for the guest's user; the fields below are then
+  // empty.
+  bool installed = 2;
+  // The installed version, as PackageInfo.getLongVersionCode says.
+  int64 version_code = 3;
+  string version_name = 4;
+  // The SHA-256 digest of each certificate the installed package is signed with now, in
+  // the order the package manager lists them.
+  repeated bytes signer_sha256 = 5;
+}
+
+// Guest to host, from the agent: an app in the guest opened a web link, which the host opens
+// in the user's default browser. Only http and https links are sent; the host checks the link
+// again and drops anything else, so an app in the guest can never make the host run a
+// program. The agent sends none while links open in the guest (LinkHandling).
+message OpenLink {
+  string url = 1;
+}
+
+// Host to guest: where the web links that apps in the guest open go. The agent takes them to
+// go to the host when it connects; the host says so when they do not, and on every change
+// after that. While they go to the host, the agent is the guest's browser. A link that an
+// installed app has verified as its own (an Android App Link) still opens in that app, which
+// the guest decides by itself.
+message LinkHandling {
+  // True when links open in an app in the guest, as on a phone.
+  bool in_guest = 1;
+}
+
+// What the user wants done with a file the host sends.
+enum FileAction {
+  FILE_ACTION_UNSPECIFIED = 0;
+  // Open it in an app the user picks.
+  FILE_ACTION_VIEW = 1;
+  // Share it with an app the user picks.
+  FILE_ACTION_SEND = 2;
+}
+
+// Host to guest: a file from the host, whose content follows in FileChunk messages of the
+// same `transfer_id`, in order. Once the agent has all `size` bytes, it asks the user which
+// app opens (or takes) the file, and that app shows as a task window. The host sends at most
+// a few chunks ahead of the agent's FileProgress, so the guest is never handed more than it
+// has taken.
+message OpenFile {
+  // Unique among the transfers of one connection.
+  uint32 transfer_id = 1;
+  // The file's name, without any folder. Its extension gives its type.
+  string name = 2;
+  // The file's length in bytes.
+  uint64 size = 3;
+  FileAction action = 4;
+  // The app to share the file with, when the user dropped it on that app's window: the agent
+  // sends it to that app (ACTION_SEND with the package set), and asks the user to pick one
+  // only when that app does not take it. Empty to let the user pick.
+  string package = 5;
+}
+
+// Host to guest: part of the content of a file an OpenFile announced.
+message FileChunk {
+  uint32 transfer_id = 1;
+  // Where `data` starts in the file.
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+// Host to guest: stop an install whose APK will not arrive whole. The agent abandons its
+// install session and answers with InstallResult.
+message CancelInstall {
+  uint32 transfer_id = 1;
+}
+
+// Guest to host, from the agent: how many bytes of an APK the agent has written. Sent after
+// each chunk, which is what lets the host send the next ones.
+message InstallProgress {
+  uint32 transfer_id = 1;
+  uint64 received = 2;
+}
+
+// Guest to host, from the agent: the end of an install, whichever way it went. It may come at
+// any point of the transfer, as when the agent cannot open an install session.
+message InstallResult {
+  uint32 transfer_id = 1;
+  InstallStatus status = 2;
+  // The package that was installed, or that the APK is, when the guest says.
+  string package_name = 3;
+  // The guest's own words on what happened; empty when it gave none.
+  string message = 4;
+}
+
+// Guest to host, from the agent: how far a transfer has got. Sent after each chunk the agent
+// has stored. When `received` is the file's whole size, the agent has asked the user which
+// app takes it. A non-empty `error` ends the transfer: it says, in words a person can act on,
+// why the agent could not take the file.
+message FileProgress {
+  uint32 transfer_id = 1;
+  uint64 received = 2;
+  string error = 3;
+}
+
+// Host to guest: which of the user's host folders their Android shows in its shared storage.
+// The control daemon has the guest mount each one at `<location>/<folder>` under shared
+// storage (/storage/emulated/0), over a file server (9P2000.L) on the host's vsock `port`; it
+// takes them all away when `on` is false, or a folder when it is no longer named. The agent
+// gets it too, and has the media scanner look at the folders once they are there. The host
+// sends it each time the agent connects, and on every change after that. A guest boots with
+// no folders shared.
+//
+// Each connection to `port` starts with the host's 32-byte nonce; the guest answers with the
+// 32-byte HMAC-SHA256 of "file-share:" and the nonce, keyed with the boot's secret, so only the
+// guest's own daemon reaches the user's files. The 9P conversation follows on the same stream,
+// and its attach names the folder (`aname`).
+message FileSharing {
+  bool on = 1;
+  uint32 port = 2;
+  // The folder in shared storage the host's folders go under, such as "Windows".
+  string location = 3;
+  // The folders, by the names the host gives them: "Documents", "Downloads", "Pictures",
+  // "Music", "Videos", "Desktop".
+  repeated string folders = 4;
+}
+
+// Host to guest, to the agent: the pointer left task `task_id`'s window with a button held,
+// at (`x`, `y`) relative to the task, the last place inside it. If an app is dragging with
+// DRAG_FLAG_GLOBAL, the agent ends the drag in the guest on a window of its own, takes read
+// access to what it carries, and answers DragOffer with its items; otherwise DragOffer with
+// none, and the guest's pointer is left as it was.
+message DragOut {
+  uint32 request_id = 1;
+  int32 task_id = 2;
+  float x = 3;
+  float y = 4;
+  dsx.control.v1.PointerTool tool = 5;
+  uint32 pointer_id = 6;
+}
+
+// Guest to host, from the agent: what the drag a DragOut asked about carries. No items means
+// no app was dragging anything the host can take; a non-empty `error` says why, in words a
+// person can act on. The drag stays open in the guest until DragEnd.
+message DragOffer {
+  uint32 request_id = 1;
+  // Names the drag in DragRead and DragEnd. Unique among the drags of one connection.
+  uint32 drag_id = 2;
+  repeated dsx.control.v1.DragItem items = 3;
+  string error = 4;
+}
+
+// Host to guest, to the agent: up to `length` bytes of item `item` of drag `drag_id`, from
+// `offset`. The host reads each file in order, as the host app it was dropped on copies it,
+// so the guest never holds more than one read's worth.
+message DragRead {
+  uint32 request_id = 1;
+  uint32 drag_id = 2;
+  uint32 item = 3;
+  uint64 offset = 4;
+  uint32 length = 5;
+}
+
+// Guest to host, from the agent: the answer to a DragRead. `end` says the file ends after
+// `data`. A non-empty `error` ends the read: the file cannot be read further.
+message DragData {
+  uint32 request_id = 1;
+  bytes data = 2;
+  bool end = 3;
+  string error = 4;
+}
+
+// Host to guest, to the agent: the drag is over on the host, dropped or cancelled. The agent
+// closes what it read and gives back its access to the drag's content, so nothing stays open.
+message DragEnd {
+  uint32 drag_id = 1;
+  bool dropped = 2;
+}
+
+// Host to guest, to the control daemon: a probe that pairs the host's clock with the guest's,
+// so trace lines from both can be put on one time line. The daemon answers at once with
+// ClockAnswer and passes the probe to no one else. Sent only while the host traces input.
+message ClockProbe {
+  // When the host sent the probe, in nanoseconds on its monotonic clock, which every host
+  // process shares.
+  uint64 host_sent_ns = 1;
+}
+
+// Host to the guest's control daemon, after the handshake: a region of host memory the VM
+// sees as its own physical memory, which host and guest share without copying. The guest
+// kernel maps it for the guest's users of it; the host writes it, and the guest only reads.
+// `name` says what it is for ("video_pictures": decoded video pictures, see VideoFrame.slot).
+// A host that has no such region sends none. The "video_pictures" region starts with a
+// header the host writes: the eight bytes "DSAVPIC1", then the region's id and its length in
+// bytes, each eight bytes little endian (the id is what VideoDecoderOpen.picture_region_id
+// names). Its slots start 64 KiB in. The graphics memory comes as two regions, "graphics_grants"
+// (which the guest only reads: the renderer's table of which part of the other each guest process
+// may map) and "graphics_memory" (which the guest writes: apps' host-visible memory and staging
+// copies); the guest hands the kernel both at once. "print_documents" is memory the guest's
+// agent writes and the host reads: the PDFs apps print (PrintLayout.slot_offset). It starts with
+// the same kind of header, its first eight bytes "DSAPDOC1", and its slots start 64 KiB in.
+message GuestSharedMemory {
+  string name = 1;
+  uint64 guest_physical_address = 2;
+  uint64 length = 3;
+}
+
+// Guest to host, from the control daemon: the answer to a ClockProbe, sent as soon as the
+// probe is read.
+message ClockAnswer {
+  // The probe's host_sent_ns, unchanged.
+  uint64 host_sent_ns = 1;
+  // When the daemon read the probe, in nanoseconds on the guest's CLOCK_MONOTONIC, the clock
+  // the guest's trace lines use.
+  uint64 guest_mono_ns = 2;
+}
+
+// Host to guest: asks the agent for the widgets the apps in the guest offer. The agent
+// answers with one or more WidgetProviders of the same `request_id`, the last one marked
+// `complete`.
+message ListWidgetProviders {
+  uint32 request_id = 1;
+  // Whether the previews are left out: each widget's `preview_png` is empty, and each app's
+  // icon comes once, in `app_icons`, instead. A gallery that shows only the widgets of the
+  // apps the user opens asks so, and asks for those widgets' previews with
+  // GetWidgetPreviews: an app may offer hundreds of widgets, and drawing every preview up
+  // front would take seconds and hold hundreds of images.
+  bool lazy_previews = 2;
+}
+
+// Host to guest: asks the agent for the previews of some widgets on offer, as a gallery
+// shows them when the user opens their app. The agent answers with one or more
+// WidgetPreviews of the same `request_id`, the last one marked `complete`. At most 64
+// providers are asked for at once; the agent leaves out the rest.
+message GetWidgetPreviews {
+  uint32 request_id = 1;
+  // The providers' components, as `package/class`.
+  repeated string providers = 2;
+}
+
+// Guest to host, from the agent: part of the answer to GetWidgetPreviews. Each message is
+// kept under 256 KiB, so the previews come in several; `complete` marks the last.
+message WidgetPreviews {
+  uint32 request_id = 1;
+  repeated dsx.control.v1.WidgetPreview previews = 2;
+  bool complete = 3;
+}
+
+// Guest to host, from the agent: part of the answer to ListWidgetProviders. Each message is
+// kept under 256 KiB, so a long list comes in several; `complete` marks the last.
+message WidgetProviders {
+  uint32 request_id = 1;
+  repeated dsx.control.v1.WidgetProvider providers = 2;
+  bool complete = 3;
+  // With `lazy_previews`: the icons of the apps whose widgets this message holds, each app
+  // once in the whole answer.
+  repeated dsx.control.v1.WidgetAppIcon app_icons = 4;
+}
+
+// Host to guest: place a new widget of `provider`. The agent allocates a widget ID, binds it
+// to the provider, runs the provider's configuration activity when it has one (which shows
+// as a task window), and answers with WidgetAdded.
+message AddWidget {
+  uint32 request_id = 1;
+  string provider = 2;
+}
+
+// Guest to host, from the agent: the answer to AddWidget. A `widget_id` above 0 is the new
+// widget, which a WidgetUpdated describes before this; else `error` says, in words a person
+// can act on, why it was not placed.
+message WidgetAdded {
+  uint32 request_id = 1;
+  int32 widget_id = 2;
+  string error = 3;
+}
+
+// Guest to host, from the agent: a placed widget, sent when it is placed and for each one on
+// every connection. Every field is sent each time.
+message WidgetUpdated {
+  int32 widget_id = 1;
+  dsx.control.v1.WidgetProvider provider = 2;
+}
+
+// Guest to host, from the agent: every placed widget, in ID order. Sent on each connection
+// after the WidgetUpdated of each, and whenever one is removed; a widget it no longer names
+// is gone, as when its app was uninstalled.
+message WidgetList {
+  repeated int32 widget_ids = 1;
+}
+
+// Host to guest: the user removed the widget. The agent deletes its widget ID and answers
+// with WidgetList.
+message RemoveWidget {
+  int32 widget_id = 1;
+}
+
+// Host to guest: the user chose the settings of a placed widget. The agent runs the widget's
+// configuration activity again for the same widget ID, as AddWidget does for a new one (it
+// shows as the app's task window), and answers with WidgetReconfigured once the user is done.
+// When they finish it, the agent describes the widget again (WidgetUpdated) and draws it anew,
+// so the widget shows what they chose.
+message ReconfigureWidget {
+  uint32 request_id = 1;
+  int32 widget_id = 2;
+}
+
+// Guest to host, from the agent: the answer to ReconfigureWidget. `finished` says the user
+// finished the setup; otherwise they canceled it, or it could not start, and `error` says, in
+// words a person can act on, which. The widget stays placed either way.
+message WidgetReconfigured {
+  uint32 request_id = 1;
+  int32 widget_id = 2;
+  bool finished = 3;
+  string error = 4;
+}
+
+// Host to guest, to the agent: whether a screen reader (or another assistive technology that
+// follows focus) listens for the events of a watched task. While one does, the agent sends a
+// focus change at once, as a change that holds only the nodes it touches, and other changes
+// after a short wait (25 ms, at most one tree every 50 ms), reading only the part of the
+// task that changed. While none does (the default for every watch), the agent keeps its
+// usual waits (100 ms, at most one tree every 250 ms), so a user with no screen reader pays
+// nothing more. The host says it again after every AccessibilityWatch `on`.
+message AccessibilityListening {
+  int32 task_id = 1;
+  bool listening = 2;
+}
+
+// The guest's log, as logd keeps it in memory. A record's buffer is logd's log ID plus one,
+// so 0 stays "unspecified".
+enum LogBuffer {
+  LOG_BUFFER_UNSPECIFIED = 0;
+  LOG_BUFFER_MAIN = 1;
+  LOG_BUFFER_RADIO = 2;
+  LOG_BUFFER_EVENTS = 3;
+  LOG_BUFFER_SYSTEM = 4;
+  LOG_BUFFER_CRASH = 5;
+  LOG_BUFFER_STATS = 6;
+  LOG_BUFFER_SECURITY = 7;
+  LOG_BUFFER_KERNEL = 8;
+}
+
+// Host to guest, to the channel daemon: what the guest's log stream carries from now on.
+// While `on`, the daemon reads logd and sends the records that pass on the log port (a
+// vsock port of its own, so a busy log never delays input or window messages). With `on`
+// false the daemon closes its logd reader and sends nothing, so a guest whose log nobody
+// reads pays nothing for it. The host says this again each time the daemon connects.
+message LogStream {
+  bool on = 1;
+  // Bit (1 << LogBuffer) for each buffer to read.
+  uint32 buffers = 2;
+  // The least Android priority to send (2 verbose to 7 fatal); 0 sends every record.
+  uint32 min_priority = 3;
+  // How many of the newest records logd holds to send first when the stream starts.
+  uint32 tail = 4;
+}
+
+// Host to guest, to the channel daemon: sends what logd holds now, once, on the log port, as
+// LogRecords carrying this request_id, the last of them with `end` set.
+message LogDump {
+  uint32 request_id = 1;
+  uint32 buffers = 2;
+  uint32 min_priority = 3;
+}
+
+// One record of the guest's log.
+message LogRecord {
+  LogBuffer buffer = 1;
+  // Android's priority: 2 verbose, 3 debug, 4 info, 5 warning, 6 error, 7 fatal.
+  uint32 priority = 2;
+  // When it was logged, by the guest's wall clock, in nanoseconds since the Unix epoch.
+  uint64 time_ns = 3;
+  int32 pid = 4;
+  int32 tid = 5;
+  uint32 uid = 6;
+  string tag = 7;
+  string message = 8;
+  // Not 0: this record stands for that many records the guest dropped, because they came
+  // faster than the host read them.
+  uint64 dropped = 9;
+}
+
+// Guest to host, on the log port: records of the stream (request_id 0) or of a dump.
+message LogRecords {
+  uint32 request_id = 1;
+  repeated LogRecord records = 2;
+  // The last frame of a dump.
+  bool end = 3;
+  // Why a dump ended early, or why the stream could not read logd.
+  string error = 4;
+}
+
+// Host to guest, to the channel daemon and the agent: gathers the guest's diagnostics now.
+// Both send what they gather as DiagnosticsFile on the log port (the agent through the
+// daemon), and the daemon ends it with DiagnosticsDone. Nothing is written to the guest's
+// disk for it.
+message CollectDiagnostics {
+  uint32 request_id = 1;
+}
+
+// Guest to host, on the log port: one piece of one file of the diagnostics.
+message DiagnosticsFile {
+  uint32 request_id = 1;
+  // The file's path in the archive, such as "android/pstore/console-ramoops-0".
+  string name = 2;
+  bytes data = 3;
+  // The file's last piece.
+  bool last = 4;
+}
+
+// Guest to host, on the log port: the diagnostics are complete. `error` names what could not
+// be gathered, if anything; the rest was sent.
+message DiagnosticsDone {
+  uint32 request_id = 1;
+  string error = 2;
+}
+
+// Guest to host: the job was canceled in Android, by the app or the user, or the app went
+// away. The host closes its print dialog, or stops printing, and sends no result for it. The
+// agent also sends it once a job the host answered has ended with the app. Either way it says
+// the agent writes no slot of the job any more.
+message PrintJobCancel {
+  uint32 job_id = 1;
+}
+
+// Host to guest: the host's system settings, which the agent makes the guest's. Sent once
+// after the agent connects, when the host knows them, and on each change. Every field is sent
+// each time. The user does not change these in the guest: the host's are the guest's.
+message SystemSettings {
+  // The host's time zone as an IANA name, such as "Asia/Seoul". Empty when the host cannot
+  // name it; the guest's then stays as it is.
+  string time_zone = 1;
+  // The host's display languages as BCP 47 tags, preferred first, such as "ko-KR". The guest's
+  // system languages become these. Empty leaves the guest's as they are.
+  repeated string locales = 2;
+  // The locale the host formats dates, times and numbers by, as a BCP 47 tag. Empty when it
+  // is the first of `locales`.
+  string regional_format = 3;
+  // Whether the host shows times on a 24-hour clock.
+  bool time_24_hour = 4;
+  // The first day of the week in the host's regional format: 1 is Monday through 7, Sunday.
+  // 0 when the host does not say.
+  uint32 first_day_of_week = 5;
+  // Whether the host's apps use the dark theme. The guest's night mode follows it.
+  bool dark_mode = 6;
+  // The host's accent color as 0xAARRGGBB, which becomes the seed of the guest's dynamic
+  // colors. 0 when the host has none.
+  fixed32 accent_color = 7;
+  // The guest's font scale (Settings.System.FONT_SCALE): the host's text size setting, 1 at
+  // a text size of 100% and 1.5 at 150%. Android draws at 130 dpi at a host scale of 100%,
+  // where a dp is 0.819 of a host pixel, and text follows the same ratio as everything else.
+  // 0 leaves the guest's as it is.
+  float font_scale = 8;
+}
+
+// Host to guest: the computer's name, which the agent makes the guest's device name: the name
+// Settings shows, and the one Bluetooth and Wi-Fi Direct show other devices when the guest has
+// them. Sent each time the agent connects. Empty leaves the guest's as it is.
+message DeviceName {
+  string name = 1;
+}
+
+// The bits of GamepadState.buttons.
+enum GamepadButton {
+  GAMEPAD_BUTTON_NONE = 0;
+  GAMEPAD_BUTTON_A = 1;
+  GAMEPAD_BUTTON_B = 2;
+  GAMEPAD_BUTTON_X = 4;
+  GAMEPAD_BUTTON_Y = 8;
+  GAMEPAD_BUTTON_LEFT_SHOULDER = 16;
+  GAMEPAD_BUTTON_RIGHT_SHOULDER = 32;
+  GAMEPAD_BUTTON_BACK = 64;
+  GAMEPAD_BUTTON_START = 128;
+  GAMEPAD_BUTTON_GUIDE = 256;
+  GAMEPAD_BUTTON_LEFT_THUMB = 512;
+  GAMEPAD_BUTTON_RIGHT_THUMB = 1024;
+  GAMEPAD_BUTTON_DPAD_UP = 2048;
+  GAMEPAD_BUTTON_DPAD_DOWN = 4096;
+  GAMEPAD_BUTTON_DPAD_LEFT = 8192;
+  GAMEPAD_BUTTON_DPAD_RIGHT = 16384;
+}
+
+// What the host says of a request of the agent's backup transport.
+enum BackupStatus {
+  BACKUP_STATUS_UNSPECIFIED = 0;
+  BACKUP_STATUS_OK = 1;
+  // The host could not store or read it; the message says why.
+  BACKUP_STATUS_ERROR = 2;
+  // The package's data is larger than the host keeps for one app.
+  BACKUP_STATUS_QUOTA_EXCEEDED = 3;
+  // The host keeps no backup now: it has no credential store for the key, or the folder was
+  // made with another key. The message says which, and what to do.
+  BACKUP_STATUS_NOT_AVAILABLE = 4;
+  // The backup holds nothing of that kind for the package.
+  BACKUP_STATUS_NOT_FOUND = 5;
+}
+
+// The kinds of data a package's backup holds.
+enum BackupDataKind {
+  BACKUP_DATA_KIND_UNSPECIFIED = 0;
+  // A key-value backup: records, each a key and its value or its deletion. A record is a
+  // 32-bit big-endian key length, the key in UTF-8, a 32-bit big-endian value length (-1 for
+  // a deleted key) and the value.
+  BACKUP_DATA_KIND_KEY_VALUE = 1;
+  // A full backup: the tar stream Android's backup manager writes for the package.
+  BACKUP_DATA_KIND_FULL = 2;
+  // One APK file of the package, so a restore after a data reset can install the app first.
+  BACKUP_DATA_KIND_APK = 3;
+}
+
+// Guest to host, from the agent's backup transport: one piece of an upload, at most 256 KiB,
+// in order from offset 0. Each piece is answered with BackupAnswer before the next is sent.
+message BackupUpload {
+  // The upload's number, the agent's own, unique while the agent runs.
+  uint64 request_id = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+}
+
+// Guest to host: the upload `request_id` is whole. The host keeps it as the package's data of
+// that kind, encrypted, and answers BackupAnswer. An upload of size 0 needs no BackupUpload.
+message BackupCommit {
+  uint64 request_id = 1;
+  string package = 2;
+  BackupDataKind kind = 3;
+  uint64 size = 4;
+  // KEY_VALUE only: the records change what the host keeps for the package, rather than
+  // replace it.
+  bool incremental = 5;
+  // The package's version code when it was backed up.
+  int64 version_code = 6;
+  // APK only: the file's name in the package's install, such as base.apk or
+  // split_config.en.apk.
+  string apk_name = 7;
+  // APK only: every APK name of the package at this version, so the host drops the files of
+  // an older version that this one no longer has.
+  repeated string apk_names = 8;
+}
+
+// Guest to host: drops the upload or the read `request_id` under way, and keeps nothing of it.
+message BackupDiscard {
+  uint64 request_id = 1;
+}
+
+// Guest to host: removes everything the backup holds for a package (the backup manager's
+// clearBackupData). Answered with BackupAnswer.
+message BackupClear {
+  uint64 request_id = 1;
+  string package = 2;
+}
+
+// Host to guest: the answer to BackupUpload, BackupCommit and BackupClear.
+message BackupAnswer {
+  uint64 request_id = 1;
+  BackupStatus status = 2;
+  // Why it failed, in words a person can act on; empty when it did not.
+  string message = 3;
+  // BackupCommit of KEY_VALUE or FULL only: the host holds no APKs of the package at this
+  // version, so the agent sends them.
+  bool apks_wanted = 4;
+}
+
+// Guest to host: what the backup holds, for a restore. Answered with BackupContents.
+message BackupQuery {
+  uint64 request_id = 1;
+}
+
+// One package in the backup.
+message BackupPackage {
+  string package = 1;
+  bool key_value = 2;
+  bool full = 3;
+  int64 version_code = 4;
+  // The APK files the backup holds for the package at version_code; empty when it holds none.
+  repeated string apk_names = 5;
+  // When its data was last backed up, in milliseconds since the Unix epoch.
+  int64 backed_up_unix_ms = 6;
+  // The bytes its data and APKs take, before encryption.
+  uint64 size = 7;
+}
+
+// Host to guest: what the backup holds. There is one restore set, the user's backup folder.
+message BackupContents {
+  uint64 request_id = 1;
+  BackupStatus status = 2;
+  string message = 3;
+  // The restore set's token: the same for the folder wherever it is moved.
+  uint64 token = 4;
+  // The restore set's name, as Android shows it: the computer it was made on.
+  string name = 5;
+  repeated BackupPackage packages = 6;
+}
+
+// Guest to host: the next piece of a package's data, from `offset`. Answered with
+// BackupFetchData. The agent asks for each piece after the last one came, so the host never
+// sends faster than the agent reads.
+message BackupFetch {
+  uint64 request_id = 1;
+  uint64 token = 2;
+  string package = 3;
+  BackupDataKind kind = 4;
+  // APK only: which file.
+  string apk_name = 5;
+  uint64 offset = 6;
+}
+
+// Host to guest: one piece of the data asked for, at most 256 KiB, or why there is none.
+message BackupFetchData {
+  uint64 request_id = 1;
+  BackupStatus status = 2;
+  string message = 3;
+  // The whole data's size.
+  uint64 size = 4;
+  uint64 offset = 5;
+  bytes data = 6;
+  // This piece reaches the end of the data.
+  bool last = 7;
+}
+
+// Host to guest, to the agent: back up every app now, as `bmgr backupnow --all` does.
+// Answered with BackupRunResult once the backup manager has finished.
+message BackupRun {
+  uint64 request_id = 1;
+}
+
+// Host to guest, to the agent: restore the packages from the restore set `token`. The host
+// has installed the apps the backup holds APKs of first. Answered with BackupRunResult.
+message BackupRestore {
+  uint64 request_id = 1;
+  uint64 token = 2;
+  repeated string packages = 3;
+}
+
+// Guest to host: how a BackupRun or a BackupRestore ended.
+message BackupRunResult {
+  uint64 request_id = 1;
+  BackupStatus status = 2;
+  string message = 3;
+  // The packages backed up or restored, and those that failed.
+  uint32 succeeded = 4;
+  uint32 failed = 5;
+}
+
+// Host to guest, to the agent: whether the user turned backup to the host on. Sent each time
+// the agent connects and whenever the user changes it. Until the agent hears it is on, it keeps
+// Android's backup manager from backing up to the host (backup off, automatic restore off),
+// so a user who never turned backup on has nothing backed up and nothing scheduled.
+message BackupSetting {
+  bool enabled = 1;
+}
+
+// Host to guest, to the control daemon: the root certificates a user or an administrator added
+// to the host's trust store (the host leaves out those its operating system ships), which
+// Android trusts as system certificates beside its own. Internet filters and company proxies
+// that inspect HTTPS install such a root on the computer, and apps reach the internet there only
+// if Android trusts it too. The daemon adds them to Android's system certificate folders without
+// a restart and takes away those it added before that are no longer named; Android's own
+// certificates are never touched. With `enabled` false it takes away every one it added. The
+// agent hears it too, once the folders are in step, and has every running app forget the trust
+// anchors it has looked up, so a root taken away stops being trusted at once. The host sends
+// it each time the daemon connects, again when the agent connects, and whenever the host's
+// store or the user's setting changes. A guest boots trusting none of them.
+message HostCertificates {
+  bool enabled = 1;
+  // Each certificate, DER-encoded X.509. Empty while `enabled` is false.
+  repeated bytes certificates = 2;
+}
+
+// Which passkey ceremony an app asks for.
+enum PasskeyOperation {
+  PASSKEY_OPERATION_UNSPECIFIED = 0;
+  // Make a new passkey (navigator.credentials.create).
+  PASSKEY_OPERATION_CREATE = 1;
+  // Sign in with a passkey (navigator.credentials.get).
+  PASSKEY_OPERATION_GET = 2;
+}
+
+// How a passkey request ended.
+enum PasskeyStatus {
+  PASSKEY_STATUS_UNSPECIFIED = 0;
+  PASSKEY_STATUS_OK = 1;
+  // The app may not use passkeys of that relying party: its signature is not in the
+  // relying party's Digital Asset Links, or the origin a browser gave does not belong to it.
+  PASSKEY_STATUS_REJECTED = 2;
+  // The person canceled the host's prompt.
+  PASSKEY_STATUS_CANCELED = 3;
+  // This computer has no passkeys, or they are turned off.
+  PASSKEY_STATUS_UNAVAILABLE = 4;
+  // The host's authenticator failed; the message says why.
+  PASSKEY_STATUS_ERROR = 5;
+  // The authenticator holds no passkey the request allows, or already holds one it excludes.
+  PASSKEY_STATUS_NOT_ALLOWED = 6;
+}
+
+// Guest to host, from the agent's credential provider: an app asks to make or use a passkey.
+// What names the app comes from Android's credential manager (CallingAppInfo), never from the
+// app itself. Answered with PasskeyResponse.
+message PasskeyRequest {
+  uint64 request_id = 1;
+  PasskeyOperation operation = 2;
+  // The app's request: WebAuthn's PublicKeyCredentialCreationOptionsJSON or
+  // PublicKeyCredentialRequestOptionsJSON, as Android's credential manager passes it.
+  string request_json = 3;
+  // The calling app's package.
+  string package = 4;
+  // The SHA-256 of each certificate the calling app is signed with now (its signing
+  // certificate, or every signer of an app with several).
+  repeated bytes signer_sha256 = 5;
+  // The web origin the credential manager reports, only for a browser the agent recognises
+  // by its package and signing certificate (a privileged browser, or one the image
+  // carries); empty for any other app, whose request is checked as an app's.
+  string origin = 6;
+  // The hash of the client data a browser made itself; empty when it gave none.
+  bytes client_data_hash = 7;
+  // The app's name, for the host's prompt.
+  string app_label = 8;
+}
+
+// Host to guest: what became of a PasskeyRequest.
+message PasskeyResponse {
+  uint64 request_id = 1;
+  PasskeyStatus status = 2;
+  // OK only: WebAuthn's RegistrationResponseJSON or AuthenticationResponseJSON.
+  string response_json = 3;
+  // Why it did not succeed, in words a person can act on.
+  string message = 4;
+}
+
+// Guest to host, on the KeyMint port, from the control daemon after the handshake: the root
+// key the guest's KeyMint wraps its keys with. Asked once each boot, before Android's storage
+// is unlocked. Answered with KeyMintRootKey.
+message KeyMintRootKeyRequest {}
+
+// Host to guest: the KeyMint root key, which the host keeps sealed by the user's credential
+// store (and the computer's TPM where it has one), so the guest's disk alone never holds it.
+message KeyMintRootKey {
+  // 32 bytes; empty when the host has no root key to give, and KeyMint then keeps the keys
+  // it made without one.
+  bytes key = 1;
+  // Why it is empty.
+  string message = 2;
+}
+
+// Guest to host, from the agent each time it connects: how Android's lock is to be set for
+// this boot. The host's sign-in is Android's lock: Android shows no lock screen of its own.
+// Answered with HostLock.
+message HostLockRequest {
+  // Pairs the request with its HostLock; unique while the agent runs.
+  uint64 request_id = 1;
+}
+
+// Host to guest, to the agent: whether the host account has a sign-in lock (a password, a PIN,
+// Windows Hello, Touch ID), and the credential Android's lock is set with. With a lock, the
+// agent sets the credential where Android has none and unlocks the user's credential
+// encrypted storage with it at boot; without one, it removes the lock it set. Only the agent
+// knows the credential: the host keeps it in the user's credential store.
+message HostLock {
+  uint64 request_id = 1;
+  // True when the host account has a sign-in lock, so Android is a secured device.
+  bool secured = 2;
+  // 32 random bytes; empty when the host cannot give it, with the reason in message.
+  bytes credential = 3;
+  string message = 4;
+}
+
+// What an app asked Android to confirm.
+enum UserAuthKind {
+  USER_AUTH_KIND_UNSPECIFIED = 0;
+  // The device credential (BiometricPrompt with DEVICE_CREDENTIAL, KeyguardManager's confirm
+  // credential).
+  USER_AUTH_KIND_CREDENTIAL = 1;
+  // A biometric (fingerprint, face).
+  USER_AUTH_KIND_BIOMETRIC = 2;
+}
+
+// Guest to host, from the agent: an app asked Android to confirm the user is there. The host
+// asks the account's owner through its own authenticator (Windows Hello, Touch ID or the
+// login password, polkit), the same owner check root requests use, and answers with
+// UserAuthResult.
+message UserAuthRequest {
+  // Pairs the request with its UserAuthResult; unique while the agent runs.
+  uint64 request_id = 1;
+  // The app that asked, from Android's own record of the call.
+  string package = 2;
+  uint32 uid = 3;
+  // The title and the description the app gave its prompt; empty when it gave none.
+  string title = 4;
+  string description = 5;
+  UserAuthKind kind = 6;
+}
+
+// Host to guest, to the agent: whether the account's owner confirmed it is them.
+message UserAuthResult {
+  uint64 request_id = 1;
+  bool approved = 2;
+  // Why not, in words a person can act on; empty when approved.
+  string reason = 3;
+}
+
+// Host to guest, to the fingerprint HAL (every listener hears it, only the HAL acts on it): the
+// account's owner confirmed it is them for a UserAuthRequest of kind BIOMETRIC, so the guest's
+// fingerprint sensor reports its one enrolled finger as touched. The HAL answers the
+// authentication it is running, signing the token with KeyMint's shared HMAC key; with none
+// running it does nothing. Only the host sends it: the daemon never passes a guest's copy on.
+message FingerprintTouch {
+  // The UserAuthRequest it answers.
+  uint64 request_id = 1;
+}
+
+// Guest to host, on the DNS port, from the control daemon after the handshake: one DNS query
+// that a program in the guest made, as a whole DNS message (RFC 1035) with one question. The
+// host answers it with its operating system's resolver, so the host's hosts file, its name
+// resolution policy, a VPN's split DNS and a DNS filter apply to Android's apps as they do to
+// the host's own programs. Answered with the DnsAnswer that carries the same id; the queries
+// on one connection are answered in any order.
+message DnsQuery {
+  // The daemon's number for this query, unique among its unanswered queries.
+  uint32 id = 1;
+  // The DNS message as the program sent it.
+  bytes message = 2;
+  // Whether the program asked over TCP, so the answer may be as large as a DNS message can
+  // be. Over UDP, an answer larger than the program's buffer comes truncated (TC set), and the
+  // program asks again over TCP.
+  bool tcp = 3;
+}
+
+// Host to guest, on the DNS port: the answer to the DnsQuery with the same id, a whole DNS
+// message with the query's ID and question. When the host's resolver fails or takes too long
+// the answer says SERVFAIL, so a program in the guest never waits for an answer that does not
+// come.
+message DnsAnswer {
+  uint32 id = 1;
+  bytes message = 2;
+}
+
+// Speech and spelling from the host. The agent's text-to-speech engine, speech recognition
+// service and spell checker answer apps with the host's own: the host's voices speak, the
+// host's speech recognition listens, and the host's spell checker checks. The guest keeps no
+// engine or dictionary of its own. Each request carries the agent's number for it, unique
+// among the agent's requests of its kind while its connection lasts, and every answer names
+// it. A host that cannot serve a request answers it at once with the failure, so an app never
+// waits for nothing.
+
+// Guest to host: asks for the host's voices. The host answers with SpeechVoices.
+message ListSpeechVoices {}
+
+// One of the host's voices.
+message SpeechVoice {
+  // The host's name for the voice, which SpeakText gives back. Opaque to the guest.
+  string id = 1;
+  // The voice's name as the host shows it, such as "Microsoft Heami".
+  string name = 2;
+  // The voice's language as a BCP 47 tag, such as "ko-KR".
+  string language_tag = 3;
+  // A neural voice that sounds natural, such as Windows' natural voices.
+  bool natural = 4;
+  // The voice needs the network to speak.
+  bool needs_network = 5;
+}
+
+// Host to guest: the host's voices, in answer to ListSpeechVoices, and again whenever the
+// host's speech service comes or goes. At most 512.
+message SpeechVoices {
+  repeated SpeechVoice voices = 1;
+  // The voice the host speaks with when none is named; empty when it has none.
+  string default_voice_id = 2;
+  // Whether the host can speak at all. False when it has no speech synthesis, or no session
+  // of the user's is open to run it in.
+  bool available = 3;
+}
+
+// Guest to host: speaks `text`. The host answers with SpeechAudio pieces, then SpeechDone.
+message SpeakText {
+  uint32 request_id = 1;
+  // At most 4000 characters, as Android's TextToSpeech takes.
+  string text = 2;
+  // The voice to speak with, from SpeechVoices; empty for the host's voice for the language.
+  string voice_id = 3;
+  // The language to speak in as a BCP 47 tag; empty for the host's own.
+  string language_tag = 4;
+  // How fast and how high, where 1 is the voice's own. The host keeps them in the range its
+  // voices can take.
+  float rate = 5;
+  float pitch = 6;
+}
+
+// Host to guest: a piece of the spoken text's sound, as 16-bit signed little-endian PCM,
+// channels interleaved, at most 64 KiB. Every piece of a request has the same format. A host
+// whose speech service plays the sound itself and gives programs none sends no piece, only
+// SpeechDone once the sound has played.
+message SpeechAudio {
+  uint32 request_id = 1;
+  uint32 sample_rate_hz = 2;
+  uint32 channel_count = 3;
+  bytes pcm = 4;
+}
+
+// How a SpeakText ended.
+enum SpeechOutcome {
+  SPEECH_OUTCOME_UNSPECIFIED = 0;
+  // Every piece of the sound was sent.
+  SPEECH_OUTCOME_DONE = 1;
+  // StopSpeaking stopped it.
+  SPEECH_OUTCOME_STOPPED = 2;
+  // The host has no voice for the language, or no speech synthesis.
+  SPEECH_OUTCOME_UNAVAILABLE = 3;
+  // The host's speech service failed; the message says why.
+  SPEECH_OUTCOME_FAILED = 4;
+}
+
+// Host to guest: a SpeakText is over. No SpeechAudio of it follows.
+message SpeechDone {
+  uint32 request_id = 1;
+  SpeechOutcome outcome = 2;
+  string message = 3;
+}
+
+// Guest to host: stops a SpeakText. The host answers with SpeechDone (STOPPED), unless the
+// request was already over.
+message StopSpeaking {
+  uint32 request_id = 1;
+}
+
+// Guest to host: listens to the host's microphone and recognises what is said. The host
+// answers with RecognitionEvent messages until one of kind FINAL or ERROR. The guest sends it
+// only for an app that holds Android's microphone permission; the host's own microphone
+// privacy settings apply as well.
+message StartRecognition {
+  uint32 request_id = 1;
+  // The language to recognise as a BCP 47 tag; empty for the host's own.
+  string language_tag = 2;
+  // Whether the app wants what is recognised while the user still speaks (PARTIAL events).
+  bool partial_results = 3;
+  // The most alternatives a FINAL event carries; 0 is 1.
+  uint32 max_results = 4;
+  // Whether the app prefers recognition that stays on the computer.
+  bool prefer_offline = 5;
+}
+
+// Guest to host: the user has stopped speaking; the host stops listening and sends what it
+// recognised as the FINAL event.
+message StopRecognition {
+  uint32 request_id = 1;
+}
+
+// Guest to host: drops a recognition. The host stops listening and sends nothing more for it.
+message CancelRecognition {
+  uint32 request_id = 1;
+}
+
+// What a RecognitionEvent says.
+enum RecognitionEventKind {
+  RECOGNITION_EVENT_KIND_UNSPECIFIED = 0;
+  // The host listens: the user may speak.
+  RECOGNITION_EVENT_KIND_READY = 1;
+  // The host hears speech.
+  RECOGNITION_EVENT_KIND_SPEECH_BEGAN = 2;
+  // The speech has stopped.
+  RECOGNITION_EVENT_KIND_SPEECH_ENDED = 3;
+  // What is recognised so far, while the user still speaks.
+  RECOGNITION_EVENT_KIND_PARTIAL = 4;
+  // What was recognised, best first. The recognition is over.
+  RECOGNITION_EVENT_KIND_FINAL = 5;
+  // The recognition failed, for `error`. It is over.
+  RECOGNITION_EVENT_KIND_ERROR = 6;
+}
+
+// Why a recognition failed.
+enum RecognitionError {
+  RECOGNITION_ERROR_UNSPECIFIED = 0;
+  // Nothing that was said was recognised.
+  RECOGNITION_ERROR_NO_MATCH = 1;
+  // Nobody spoke before the host stopped waiting.
+  RECOGNITION_ERROR_SPEECH_TIMEOUT = 2;
+  // The host's privacy settings keep DSA from the microphone, or from speech recognition.
+  RECOGNITION_ERROR_DENIED = 3;
+  // The host has no microphone, or it could not be opened.
+  RECOGNITION_ERROR_NO_MICROPHONE = 4;
+  // The host does not recognise the language.
+  RECOGNITION_ERROR_LANGUAGE_UNSUPPORTED = 5;
+  // The host has no speech recognition, or no session of the user's is open to run it in.
+  RECOGNITION_ERROR_UNAVAILABLE = 6;
+  // The host's recognition needs the network, which failed.
+  RECOGNITION_ERROR_NETWORK = 7;
+  // The host is already recognising for another request.
+  RECOGNITION_ERROR_BUSY = 8;
+  // Anything else; the message says what.
+  RECOGNITION_ERROR_OTHER = 9;
+}
+
+// Host to guest: what became of a StartRecognition so far.
+message RecognitionEvent {
+  uint32 request_id = 1;
+  RecognitionEventKind kind = 2;
+  // For PARTIAL, the text so far; for FINAL, the alternatives, best first.
+  repeated string texts = 3;
+  // For FINAL, how sure the host is of each alternative, from 0 to 1, in the same order;
+  // empty when the host does not say.
+  repeated float confidences = 4;
+  // For ERROR.
+  RecognitionError error = 5;
+  string message = 6;
+}
+
+// Guest to host: checks the spelling of each of `texts`, at most 64 of at most 4096
+// characters each. The host answers with SpellingResult.
+message CheckSpelling {
+  uint32 request_id = 1;
+  // The language as a BCP 47 tag, such as "en-US".
+  string language_tag = 2;
+  repeated string texts = 3;
+  // The most suggestions for each mistake; 0 is 5.
+  uint32 max_suggestions = 4;
+}
+
+// A word the host's spell checker finds wrong.
+message SpellingMistake {
+  // Where the word is in its text, in UTF-16 code units, as Android counts.
+  uint32 start = 1;
+  uint32 length = 2;
+  // What to write instead, best first. An empty suggestion means the word is to be deleted,
+  // as a word written twice.
+  repeated string suggestions = 3;
+  // The host is sure of its first suggestion, as when it would correct the word itself.
+  bool recommended = 4;
+}
+
+// The mistakes in one text, in order.
+message SpellingText {
+  repeated SpellingMistake mistakes = 1;
+}
+
+// Host to guest: the mistakes in each text of a CheckSpelling, one SpellingText each, in the
+// same order.
+message SpellingResult {
+  uint32 request_id = 1;
+  repeated SpellingText texts = 2;
+  // False when the host has no spell checker for the language; `texts` is empty then.
+  bool supported = 3;
+}

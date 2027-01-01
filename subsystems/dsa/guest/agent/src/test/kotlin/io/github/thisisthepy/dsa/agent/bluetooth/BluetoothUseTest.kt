@@ -2,10 +2,10 @@ package io.github.thisisthepy.dsa.agent.bluetooth
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.BluetoothRadio
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.HostBluetoothAdapter
-import io.github.thisisthepy.dsa.control.v1.HostBluetoothDevice
+import io.github.thisisthepy.dsx.control.v1.BluetoothRadio
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.HostBluetoothAdapter
+import io.github.thisisthepy.dsx.control.v1.HostBluetoothDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -324,7 +324,7 @@ class BluetoothUseTest {
     private fun stackHolds(busy: Boolean) {
         use.handle(
             Envelope.newBuilder().setBluetoothUse(
-                io.github.thisisthepy.dsa.control.v1.BluetoothUse.newBuilder()
+                io.github.thisisthepy.dsx.control.v1.BluetoothUse.newBuilder()
                     .setRadio(true).setHal(true).setBusy(busy),
             ).build(),
         )

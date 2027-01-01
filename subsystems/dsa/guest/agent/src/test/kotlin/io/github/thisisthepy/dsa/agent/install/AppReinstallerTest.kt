@@ -11,10 +11,11 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.ReinstallApp
 import io.github.thisisthepy.dsa.control.v1.ReinstallResult
 import io.github.thisisthepy.dsa.control.v1.ReinstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,14 +93,14 @@ class AppReinstallerTest {
 
     private fun reinstall(id: Int, name: String, abi: String, eraseData: Boolean = false) {
         daemon.deliver(
-            Envelope.newBuilder().setReinstallApp(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setReinstallApp(
                 ReinstallApp.newBuilder().setRequestId(id).setPackageName(name).setAbi(abi).setEraseData(eraseData),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
         scheduler.runDue()
     }
 
-    private fun results(): List<ReinstallResult> = daemon.sentMessages().filter { it.hasReinstallResult() }.map { it.reinstallResult }
+    private fun results(): List<ReinstallResult> = daemon.sentMessages().filter { it.system.hasReinstallResult() }.map { it.system.reinstallResult }
 
     @Test
     fun fr25_switching_an_app_to_arm_replaces_it_from_its_apks_and_keeps_its_data() {
@@ -182,12 +183,12 @@ class AppReinstallerTest {
         val direct = AppReinstaller(AGENT, keeps, { sent += it; true }, log, post = { it() })
 
         direct.handle(
-            Envelope.newBuilder().setReinstallApp(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setReinstallApp(
                 ReinstallApp.newBuilder().setRequestId(9).setPackageName("com.example.game").setAbi("arm64-v8a"),
-            ).build(),
+            )).build(),
         )
 
-        val result = Envelope.parseFrom(sent.single()).reinstallResult
+        val result = Envelope.parseFrom(sent.single()).system.reinstallResult
         assertEquals(ReinstallStatus.REINSTALL_STATUS_OTHER, result.status)
         assertEquals("x86_64", result.primaryAbi)
     }

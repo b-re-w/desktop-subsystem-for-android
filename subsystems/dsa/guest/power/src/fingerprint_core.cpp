@@ -17,7 +17,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 
 namespace dsa::fingerprint {
 
@@ -268,12 +268,12 @@ Token touchToken(const Enrollment& enrollment, int64_t operationId, int64_t nowM
 }
 
 std::optional<uint64_t> decodeFingerprintTouch(const uint8_t* frame, size_t size) {
-    ::dsa::control::v1::Envelope envelope;
+    ::dsx::control::v1::Envelope envelope;
     if (!envelope.ParseFromArray(frame, static_cast<int>(size)) ||
-        envelope.body_case() != ::dsa::control::v1::Envelope::kFingerprintTouch) {
+        !envelope.system().has_fingerprint_touch()) {
         return std::nullopt;
     }
-    return envelope.fingerprint_touch().request_id();
+    return envelope.system().fingerprint_touch().request_id();
 }
 
 }  // namespace dsa::fingerprint

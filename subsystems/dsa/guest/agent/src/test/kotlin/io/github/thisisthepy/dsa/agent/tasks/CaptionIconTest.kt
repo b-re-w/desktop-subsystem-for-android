@@ -2,8 +2,10 @@ package io.github.thisisthepy.dsa.agent.tasks
 
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.appTask
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +22,7 @@ class CaptionIconTest {
             true
         }
         reporter.update(listOf(appTask(1, packageName = "org.example.mail")))
-        return sent.first { it.bodyCase == Envelope.BodyCase.APP_INFO }
+        return sent.first { it.saidCase == SystemMessage.BodyCase.APP_INFO }
     }
 
     @Test
@@ -28,12 +30,12 @@ class CaptionIconTest {
         // An adaptive icon: the taskbar's icon keeps its plate, the title bar's is the
         // foreground alone.
         val adaptive = announce(AppDetails("Mail", byteArrayOf(1, 2, 3), byteArrayOf(4, 5)))
-        assertArrayEquals(byteArrayOf(1, 2, 3), adaptive.appInfo.iconPng.toByteArray())
-        assertArrayEquals(byteArrayOf(4, 5), adaptive.appInfo.captionIconPng.toByteArray())
+        assertArrayEquals(byteArrayOf(1, 2, 3), adaptive.system.appInfo.iconPng.toByteArray())
+        assertArrayEquals(byteArrayOf(4, 5), adaptive.system.appInfo.captionIconPng.toByteArray())
         // An icon that is not adaptive has no foreground: the title bar shows the whole icon.
         val plain = announce(AppDetails("Mail", byteArrayOf(1, 2, 3)))
-        assertTrue(plain.appInfo.captionIconPng.isEmpty)
-        assertArrayEquals(byteArrayOf(1, 2, 3), plain.appInfo.iconPng.toByteArray())
+        assertTrue(plain.system.appInfo.captionIconPng.isEmpty)
+        assertArrayEquals(byteArrayOf(1, 2, 3), plain.system.appInfo.iconPng.toByteArray())
     }
 
     @Test
@@ -47,7 +49,7 @@ class CaptionIconTest {
 
     @Test
     fun fr22_an_app_that_supports_several_windows_says_so() {
-        assertTrue(announce(AppDetails("Mail", byteArrayOf(1), multipleWindows = true)).appInfo.multipleWindows)
-        assertFalse(announce(AppDetails("Mail", byteArrayOf(1))).appInfo.multipleWindows)
+        assertTrue(announce(AppDetails("Mail", byteArrayOf(1), multipleWindows = true)).system.appInfo.multipleWindows)
+        assertFalse(announce(AppDetails("Mail", byteArrayOf(1))).system.appInfo.multipleWindows)
     }
 }

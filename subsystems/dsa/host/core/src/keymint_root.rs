@@ -29,8 +29,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{self, envelope::Body, Envelope};
+use dsa_protocol::control::{self, Envelope};
 use dsa_transport::Connection;
 
 use crate::host_keys::{load_or_create, HostKeyStore, KeyError, KeyPurpose, Secret};
@@ -71,7 +72,7 @@ pub fn serve_root_key(connection: &mut dyn Connection, key: &RootKey) -> Result<
         .map_err(|e| format!("no request came: {e}"))?;
     match dsa_protocol::decode(&frame) {
         Ok(Envelope {
-            body: Some(Body::KeymintRootKeyRequest(_)),
+            body: Some(android!(KeymintRootKeyRequest(_))),
         }) => {}
         Ok(_) => return Err("it sent something other than a request for the root key".into()),
         Err(e) => return Err(format!("it sent an unreadable frame ({e})")),
@@ -87,7 +88,7 @@ pub fn serve_root_key(connection: &mut dyn Connection, key: &RootKey) -> Result<
         },
     };
     let frame = dsa_protocol::encode(&Envelope {
-        body: Some(Body::KeymintRootKey(answer)),
+        body: Some(android!(KeymintRootKey(answer))),
     });
     connection
         .send(&frame)
@@ -106,9 +107,9 @@ pub fn ask_root_key(
     dsa_protocol::handshake::guest_connect(connection, hello, secret, KEYMINT_WAIT)
         .map_err(|e| format!("the host refused the handshake: {e}"))?;
     let request = dsa_protocol::encode(&Envelope {
-        body: Some(Body::KeymintRootKeyRequest(
+        body: Some(android!(KeymintRootKeyRequest(
             control::KeyMintRootKeyRequest {},
-        )),
+        ))),
     });
     connection
         .send(&request)
@@ -118,10 +119,10 @@ pub fn ask_root_key(
         .map_err(|e| format!("the host did not answer: {e}"))?;
     match dsa_protocol::decode(&frame) {
         Ok(Envelope {
-            body: Some(Body::KeymintRootKey(answer)),
+            body: Some(android!(KeymintRootKey(answer))),
         }) if answer.key.len() == crate::host_keys::SECRET_LEN => Ok(Ok(answer.key)),
         Ok(Envelope {
-            body: Some(Body::KeymintRootKey(answer)),
+            body: Some(android!(KeymintRootKey(answer))),
         }) if answer.key.is_empty() => Ok(Err(answer.message)),
         Ok(_) => Err("the host answered with something other than the root key".into()),
         Err(e) => Err(format!("the host's answer cannot be read ({e})")),

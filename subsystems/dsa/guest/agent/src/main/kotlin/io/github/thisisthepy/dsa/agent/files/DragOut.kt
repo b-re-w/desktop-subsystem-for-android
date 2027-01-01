@@ -2,15 +2,17 @@ package io.github.thisisthepy.dsa.agent.files
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.DragData
-import io.github.thisisthepy.dsa.control.v1.DragItem
+import io.github.thisisthepy.dsx.control.v1.DragItem
 import io.github.thisisthepy.dsa.control.v1.DragOffer
 import io.github.thisisthepy.dsa.control.v1.DragOut as DragOutRequest
 import io.github.thisisthepy.dsa.control.v1.DragRead
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.PointerTool
 import io.github.thisisthepy.dsa.control.v1.ShareOutcome
 import io.github.thisisthepy.dsa.control.v1.ShareToHost
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.InputStream
 
 /** One thing an app drags: a file (a content URI it lets the drop target read) or text. */
@@ -97,21 +99,21 @@ class DragOut(
 
     /** Takes a DragOut, DragRead or DragEnd frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.DRAG_OUT -> {
-                val request = envelope.dragOut
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.DRAG_OUT -> {
+                val request = envelope.system.dragOut
                 run(Runnable { offer(request) })
             }
-            Envelope.BodyCase.DRAG_READ -> {
-                val read = envelope.dragRead
+            SystemMessage.BodyCase.DRAG_READ -> {
+                val read = envelope.system.dragRead
                 run(Runnable { read(read) })
             }
-            Envelope.BodyCase.DRAG_END -> {
-                val dragId = envelope.dragEnd.dragId
+            SystemMessage.BodyCase.DRAG_END -> {
+                val dragId = envelope.system.dragEnd.dragId
                 run(Runnable { end(dragId) })
             }
-            Envelope.BodyCase.SHARE_RESULT -> {
-                val result = envelope.shareResult
+            SystemMessage.BodyCase.SHARE_RESULT -> {
+                val result = envelope.system.shareResult
                 when (result.outcome) {
                     ShareOutcome.SHARE_OUTCOME_SHARED -> log.info("share ${result.shareId}: shared on the PC")
                     ShareOutcome.SHARE_OUTCOME_CANCELED -> log.info("share ${result.shareId}: the user closed the PC's share window")
@@ -161,7 +163,7 @@ class DragOut(
             .setAppLabel(appLabel)
         items.forEach { share.addItems(toWire(it)) }
         log.info("share $id: ${items.size} item(s) from ${packageName.ifEmpty { "an app" }} for the PC")
-        if (!send(Envelope.newBuilder().setShareToHost(share).build().toByteArray())) {
+        if (!send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setShareToHost(share)).build().toByteArray())) {
             shares.remove(id)?.let { close(it) }
             notify("")
         }
@@ -200,7 +202,7 @@ class DragOut(
                 log.info("drag out of task ${request.taskId}: ${items.size} item(s) for the host")
             }
         }
-        send(Envelope.newBuilder().setDragOffer(answer).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDragOffer(answer)).build().toByteArray())
     }
 
     private fun toWire(item: DraggedItem): DragItem {
@@ -248,7 +250,7 @@ class DragOut(
             log.warn("could not read a dragged file for the host", e)
             answer.setError("the dragged file could not be read: ${e.message ?: e.javaClass.simpleName}")
         }
-        send(Envelope.newBuilder().setDragData(answer).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDragData(answer)).build().toByteArray())
     }
 
     private fun skip(stream: InputStream, count: Long) {

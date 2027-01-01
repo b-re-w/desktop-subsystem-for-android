@@ -4,8 +4,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import io.github.thisisthepy.dsa.agent.FakeMouseChannel
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.CapturedPointer
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.CapturedPointer
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

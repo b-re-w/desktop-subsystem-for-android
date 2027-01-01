@@ -9,13 +9,13 @@
 #include <variant>
 
 #include "audio_messages.h"
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "control_schema.h"
 #include "speaker_layout.h"
 #include "test_main.h"
 
 using namespace dsa::audio;
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 

@@ -3,10 +3,11 @@ package io.github.thisisthepy.dsa.agent.passkeys
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.PasskeyOperation
 import io.github.thisisthepy.dsa.control.v1.PasskeyRequest
 import io.github.thisisthepy.dsa.control.v1.PasskeyStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.security.MessageDigest
 
 /**
@@ -131,8 +132,8 @@ class HostPasskeys(
             .setOrigin(origin.orEmpty())
             .setAppLabel(caller.appLabel)
         if (hash != null) message.setClientDataHash(ByteString.copyFrom(hash))
-        val answer = calls.call(id, Envelope.newBuilder().setPasskeyRequest(message).build(), waitMillis)
-            ?.takeIf { it.hasPasskeyResponse() }?.passkeyResponse
+        val answer = calls.call(id, Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setPasskeyRequest(message)).build(), waitMillis)
+            ?.takeIf { it.system.hasPasskeyResponse() }?.system?.passkeyResponse
             ?: return PasskeyResult.Failed(PasskeyFailure.ERROR, "this computer did not answer the passkey request")
         val why = answer.message.ifEmpty { "this computer could not complete the passkey request" }
         return when (answer.status) {

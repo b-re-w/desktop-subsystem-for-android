@@ -39,7 +39,7 @@ mod tests {
     use crate::compositor::window_mode::WindowMode;
     use crate::compositor::window_monitor::ClosedSize;
     use crate::compositor::window_sizing::{Scale, SETTLE};
-    use crate::tasks::{Bounds, DensityCaption, TaskEvent, TaskOrientation, TaskRequest};
+    use crate::tasks::{Bounds, DensityCaption, GuestWindowOrientation, TaskEvent, TaskRequest};
 
     fn task(task_id: i32, label: &str, width: i32, height: i32) -> Task {
         Task {
@@ -721,10 +721,10 @@ mod tests {
 
     #[test]
     fn fr22_a_window_follows_its_apps_status_bar_tone() {
-        use crate::tasks::StatusBarAppearance;
+        use crate::tasks::TopBarAppearance;
         let mut windows = TaskWindows::new();
         let mut dark = task(1, "Clock", 720, 1280);
-        dark.status_bar = StatusBarAppearance::Dark;
+        dark.status_bar = TopBarAppearance::Dark;
         assert_eq!(
             windows.apply(&TaskEvent::Updated(dark.clone())),
             vec![
@@ -738,7 +738,7 @@ mod tests {
         assert!(windows.apply(&TaskEvent::Updated(dark.clone())).is_empty());
         // The app switches to a light theme.
         let mut light = dark.clone();
-        light.status_bar = StatusBarAppearance::Light;
+        light.status_bar = TopBarAppearance::Light;
         assert_eq!(
             windows.apply(&TaskEvent::Updated(light.clone())),
             vec![WindowChange::CaptionTone {
@@ -757,7 +757,7 @@ mod tests {
         // changes nothing else (the task's description, its label and its bounds stay), and
         // the window is told at once. An appearance the app withdraws hands the window back
         // to its pixels.
-        use crate::tasks::StatusBarAppearance;
+        use crate::tasks::TopBarAppearance;
         let mut windows = TaskWindows::new();
         let plain = task(1, "Store", 720, 1280);
         assert_eq!(
@@ -765,10 +765,10 @@ mod tests {
             vec![opened(1, "Store"), dark_glyphs(1)]
         );
         for (appearance, tone) in [
-            (StatusBarAppearance::Light, Some(CaptionTone::DarkGlyphs)),
-            (StatusBarAppearance::Dark, Some(CaptionTone::LightGlyphs)),
-            (StatusBarAppearance::Light, Some(CaptionTone::DarkGlyphs)),
-            (StatusBarAppearance::Unspecified, None),
+            (TopBarAppearance::Light, Some(CaptionTone::DarkGlyphs)),
+            (TopBarAppearance::Dark, Some(CaptionTone::LightGlyphs)),
+            (TopBarAppearance::Light, Some(CaptionTone::DarkGlyphs)),
+            (TopBarAppearance::Unspecified, None),
         ] {
             let mut now = plain.clone();
             now.status_bar = appearance;
@@ -2172,7 +2172,7 @@ mod tests {
 
     fn portrait_app(task_id: i32, width: i32, height: i32) -> Task {
         Task {
-            orientation: TaskOrientation::Portrait,
+            orientation: GuestWindowOrientation::Portrait,
             density_dpi: 130,
             max_width: 1920,
             max_height: 1080,
@@ -2530,7 +2530,7 @@ mod tests {
     fn dmark(
         width: i32,
         height: i32,
-        orientation: TaskOrientation,
+        orientation: GuestWindowOrientation,
         request: crate::tasks::FullScreenRequest,
     ) -> TaskEvent {
         TaskEvent::Updated(Task {
@@ -2578,7 +2578,7 @@ mod tests {
     #[test]
     fn fr57_turning_the_window_turns_its_ratio() {
         use dsx_window::compositor::aspect::Aspect;
-        use TaskOrientation::{Landscape, Unspecified};
+        use GuestWindowOrientation::{Landscape, Unspecified};
         let now = Instant::now();
         let portrait = Aspect::of((720, 1280));
         let landscape = portrait.map(Aspect::turned);
@@ -2652,7 +2652,7 @@ mod tests {
     #[test]
     fn fr30_an_activity_with_another_fixed_orientation_turns_the_window() {
         use crate::tasks::FullScreenRequest::None as Asks;
-        use TaskOrientation::{Landscape, Unspecified};
+        use GuestWindowOrientation::{Landscape, Unspecified};
         let now = Instant::now();
         let mut windows = TaskWindows::new();
         // The portrait first screen opens a portrait window.
@@ -2768,7 +2768,7 @@ mod tests {
     #[test]
     fn fr30_a_launcher_of_another_orientation_is_not_relaunched_when_the_window_turns() {
         use crate::tasks::FullScreenRequest::{Explicit, None as Asks};
-        use TaskOrientation::{Landscape, Unspecified};
+        use GuestWindowOrientation::{Landscape, Unspecified};
         let now = Instant::now();
         let mut windows = TaskWindows::new();
         // The portrait first screen opens a portrait window. The guest hears in advance the
@@ -2891,7 +2891,7 @@ mod tests {
     #[test]
     fn fr30_a_finished_full_screen_activity_returns_the_task_before_the_one_below_shows() {
         use crate::tasks::FullScreenRequest::{Explicit, None as Asks};
-        use TaskOrientation::{Landscape, Unspecified};
+        use GuestWindowOrientation::{Landscape, Unspecified};
         let now = Instant::now();
         let mut windows = TaskWindows::new();
         windows.apply(&dmark(671, 1197, Unspecified, Asks));

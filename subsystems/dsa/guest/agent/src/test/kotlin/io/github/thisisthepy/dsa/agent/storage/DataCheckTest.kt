@@ -12,7 +12,8 @@ import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.CheckData
 import io.github.thisisthepy.dsa.control.v1.DataChecked
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,13 +56,13 @@ class DataCheckTest {
         agent.start()
         scheduler.runDue()
         daemon.deliver(
-            Envelope.newBuilder().setCheckData(CheckData.getDefaultInstance()).build().toByteArray(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCheckData(CheckData.getDefaultInstance())).build().toByteArray(),
         )
         scheduler.runDue()
     }
 
     private fun answers(): List<DataChecked> =
-        daemon.sentMessages().filter { it.hasDataChecked() }.map { it.dataChecked }
+        daemon.sentMessages().filter { it.system.hasDataChecked() }.map { it.system.dataChecked }
 
     @Test
     fun fr56_the_data_counts_as_opened_once_it_is_unlocked_and_every_app_was_read() {

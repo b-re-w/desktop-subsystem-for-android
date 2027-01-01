@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use dsa_guest_channeld::arm_translation::{ArmTranslation, BootFacts, IMAGE};
 use dsa_guest_channeld::router::Router;
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AddonImage, AddonImageRead, ArmTranslationQuery, ArmTranslationRemove, ArmTranslationState,
@@ -37,7 +38,7 @@ fn send(router: &Router, body: Body) {
 fn answer(from_guest: &dsa_guest_channeld::to_host::FromGuest) -> ArmTranslationState {
     let frame = from_guest.try_recv().expect("the daemon answers");
     match dsa_protocol::decode(&frame).unwrap().body {
-        Some(Body::ArmTranslationState(state)) => state,
+        Some(android!(ArmTranslationState(state))) => state,
         other => panic!("expected ArmTranslationState, got {other:?}"),
     }
 }
@@ -52,26 +53,32 @@ fn left(dir: &Path, image: &[u8]) {
 fn fr25_an_image_left_on_data_is_reported_and_read_in_parts() {
     let dir = scratch("read");
     let (router, from_guest) = router(&dir);
-    send(&router, Body::ArmTranslationQuery(ArmTranslationQuery {}));
+    send(
+        &router,
+        android!(ArmTranslationQuery(ArmTranslationQuery {})),
+    );
     let before = answer(&from_guest);
     assert!(!before.installed);
     assert_eq!(before.abilist, "x86_64");
 
     let image: Vec<u8> = (0..10_000u32).map(|i| (i * 7) as u8).collect();
     left(&dir, &image);
-    send(&router, Body::ArmTranslationQuery(ArmTranslationQuery {}));
+    send(
+        &router,
+        android!(ArmTranslationQuery(ArmTranslationQuery {})),
+    );
     assert!(answer(&from_guest).installed);
     send(
         &router,
-        Body::AddonImageRead(AddonImageRead {
+        android!(AddonImageRead(AddonImageRead {
             image: AddonImage::ArmTranslation as i32,
             offset: 4096,
             length: 100,
-        }),
+        })),
     );
     let frame = from_guest.try_recv().unwrap();
     let part = match dsa_protocol::decode(&frame).unwrap().body {
-        Some(Body::AddonImagePart(part)) => part,
+        Some(android!(AddonImagePart(part))) => part,
         other => panic!("expected AddonImagePart, got {other:?}"),
     };
     assert!(part.error.is_empty(), "{}", part.error);
@@ -86,13 +93,19 @@ fn fr25_removing_the_package_deletes_the_image_left_on_data() {
     let dir = scratch("remove");
     let (router, from_guest) = router(&dir);
     left(&dir, b"image");
-    send(&router, Body::ArmTranslationRemove(ArmTranslationRemove {}));
+    send(
+        &router,
+        android!(ArmTranslationRemove(ArmTranslationRemove {})),
+    );
     let removed = answer(&from_guest);
     assert!(removed.done, "{}", removed.error);
     assert!(!removed.installed);
     assert!(!dir.join(IMAGE).exists());
     // Removing what is not there is done too.
-    send(&router, Body::ArmTranslationRemove(ArmTranslationRemove {}));
+    send(
+        &router,
+        android!(ArmTranslationRemove(ArmTranslationRemove {})),
+    );
     assert!(answer(&from_guest).done);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -101,17 +114,20 @@ fn fr25_removing_the_package_deletes_the_image_left_on_data() {
 fn fr25_the_package_messages_never_reach_the_guest_clients() {
     let dir = scratch("clients");
     let (router, from_guest) = router(&dir);
-    send(&router, Body::ArmTranslationQuery(ArmTranslationQuery {}));
+    send(
+        &router,
+        android!(ArmTranslationQuery(ArmTranslationQuery {})),
+    );
     // Only the daemon's own answer comes out; no listener is handed the frame.
     assert!(matches!(
         dsa_protocol::decode(&from_guest.try_recv().unwrap())
             .unwrap()
             .body,
-        Some(Body::ArmTranslationState(_))
+        Some(android!(ArmTranslationState(_)))
     ));
     assert!(from_guest.try_recv().is_err());
     let peer = dsa_guest_channeld::router::Peer(1234);
-    let state = Body::ArmTranslationState(ArmTranslationState::default());
+    let state = android!(ArmTranslationState(ArmTranslationState::default()));
     assert!(router
         .from_guest(peer, dsa_protocol::encode(&Envelope { body: Some(state) }))
         .is_err());

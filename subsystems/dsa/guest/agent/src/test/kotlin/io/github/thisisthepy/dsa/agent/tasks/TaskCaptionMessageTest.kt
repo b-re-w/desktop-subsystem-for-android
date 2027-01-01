@@ -2,7 +2,7 @@ package io.github.thisisthepy.dsa.agent.tasks
 
 import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +15,7 @@ class TaskCaptionMessageTest {
             transparentCaption = true,
             captionInteractive = listOf(TaskBounds(40, 0, 400, 31)),
         )
-        val update = decode(Messages.taskUpdated(task)).taskUpdated
+        val update = decode(Messages.guestWindowUpdated(task)).guestWindowUpdated
 
         assertTrue(update.transparentCaption)
         assertEquals(
@@ -23,15 +23,15 @@ class TaskCaptionMessageTest {
             update.captionInteractiveList,
         )
         // Withdrawn, the controls no longer go with it.
-        val withdrawn = decode(Messages.taskUpdated(task.copy(transparentCaption = false))).taskUpdated
+        val withdrawn = decode(Messages.guestWindowUpdated(task.copy(transparentCaption = false))).guestWindowUpdated
         assertFalse(withdrawn.transparentCaption)
         assertTrue(withdrawn.captionInteractiveList.isEmpty())
     }
 
     @Test
     fun fr22_a_task_says_that_it_starts_below_the_title_bar() {
-        assertTrue(decode(Messages.taskUpdated(appTask(1).copy(belowTitleBar = true))).taskUpdated.belowTitleBar)
-        assertFalse(decode(Messages.taskUpdated(appTask(1))).taskUpdated.belowTitleBar)
+        assertTrue(decode(Messages.guestWindowUpdated(appTask(1).copy(belowTitleBar = true))).guestWindowUpdated.belowTitleBar)
+        assertFalse(decode(Messages.guestWindowUpdated(appTask(1))).guestWindowUpdated.belowTitleBar)
     }
 
     @Test
@@ -40,22 +40,22 @@ class TaskCaptionMessageTest {
         assertTrue(handlesDensityChange(0x1000 or 0x80 or 0x400))
         assertFalse(handlesDensityChange(0x80 or 0x400 or 0x20))
         assertTrue(
-            decode(Messages.taskUpdated(appTask(1).copy(handlesDensityChange = true))).taskUpdated.handlesDensityChange,
+            decode(Messages.guestWindowUpdated(appTask(1).copy(handlesDensityChange = true))).guestWindowUpdated.handlesDensityChange,
         )
-        assertFalse(decode(Messages.taskUpdated(appTask(1))).taskUpdated.handlesDensityChange)
+        assertFalse(decode(Messages.guestWindowUpdated(appTask(1))).guestWindowUpdated.handlesDensityChange)
     }
 
     @Test
     fun fr4_a_task_says_whether_it_can_take_a_new_density_without_a_relaunch() {
         assertTrue(
-            decode(Messages.taskUpdated(appTask(1).copy(forcedDensityAvailable = true))).taskUpdated.forcedDensityAvailable,
+            decode(Messages.guestWindowUpdated(appTask(1).copy(forcedDensityAvailable = true))).guestWindowUpdated.forcedDensityAvailable,
         )
-        assertFalse(decode(Messages.taskUpdated(appTask(1))).taskUpdated.forcedDensityAvailable)
+        assertFalse(decode(Messages.guestWindowUpdated(appTask(1))).guestWindowUpdated.forcedDensityAvailable)
     }
 
     @Test
     fun fr22_the_icon_becomes_a_back_button_when_the_task_can_go_back() {
-        assertTrue(decode(Messages.taskUpdated(appTask(1).copy(canGoBack = true))).taskUpdated.canGoBack)
-        assertFalse(decode(Messages.taskUpdated(appTask(1))).taskUpdated.canGoBack)
+        assertTrue(decode(Messages.guestWindowUpdated(appTask(1).copy(canGoBack = true))).guestWindowUpdated.canGoBack)
+        assertFalse(decode(Messages.guestWindowUpdated(appTask(1))).guestWindowUpdated.canGoBack)
     }
 }

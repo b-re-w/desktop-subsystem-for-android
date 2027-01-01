@@ -1,7 +1,8 @@
 package io.github.thisisthepy.dsa.agent.channel
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -70,13 +71,13 @@ class HostCalls(
 
     /** Hands an answer to the request that waits for it. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        val id = when (envelope.bodyCase) {
-            Envelope.BodyCase.BACKUP_ANSWER -> envelope.backupAnswer.requestId
-            Envelope.BodyCase.BACKUP_CONTENTS -> envelope.backupContents.requestId
-            Envelope.BodyCase.BACKUP_FETCH_DATA -> envelope.backupFetchData.requestId
-            Envelope.BodyCase.PASSKEY_RESPONSE -> envelope.passkeyResponse.requestId
-            Envelope.BodyCase.HOST_LOCK -> envelope.hostLock.requestId
-            Envelope.BodyCase.USER_AUTH_RESULT -> envelope.userAuthResult.requestId
+        val id = when (envelope.saidCase) {
+            SystemMessage.BodyCase.BACKUP_ANSWER -> envelope.system.backupAnswer.requestId
+            SystemMessage.BodyCase.BACKUP_CONTENTS -> envelope.system.backupContents.requestId
+            SystemMessage.BodyCase.BACKUP_FETCH_DATA -> envelope.system.backupFetchData.requestId
+            SystemMessage.BodyCase.PASSKEY_RESPONSE -> envelope.system.passkeyResponse.requestId
+            SystemMessage.BodyCase.HOST_LOCK -> envelope.system.hostLock.requestId
+            SystemMessage.BodyCase.USER_AUTH_RESULT -> envelope.system.userAuthResult.requestId
             else -> return false
         }
         val waiter = waiting.remove(id)

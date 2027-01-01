@@ -1,10 +1,10 @@
 package io.github.thisisthepy.dsa.agent.bluetooth
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.BluetoothRadio
-import io.github.thisisthepy.dsa.control.v1.BluetoothUse as BluetoothUseMessage
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.HostBluetoothAdapter
+import io.github.thisisthepy.dsx.control.v1.BluetoothRadio
+import io.github.thisisthepy.dsx.control.v1.BluetoothUse as BluetoothUseMessage
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.HostBluetoothAdapter
 
 /** A device the host has paired, as Android names it. */
 data class HostPaired(val address: String, val le: Boolean)

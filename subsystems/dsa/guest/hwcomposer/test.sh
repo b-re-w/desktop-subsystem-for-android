@@ -5,13 +5,13 @@
 #   subsystems/dsa/guest/hwcomposer/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
-# the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
+# the protoc that generated subsystems/dsa/protocol/cpp/generated (Debian: libprotobuf-dev).
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
 # to the ignored build/ folder beside this script.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
@@ -70,10 +70,12 @@ mkdir -p "$out"
 "$out/task_composer_test"
 
 # The generated codec is not ours to warn about.
-"$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
-    "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
+for part in control envelope system android; do
+    "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
+        "$protocol/cpp/generated/$part.pb.cc" -o "$out/$part.pb.o"
+done
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     -I"$here/../../../../dsx/hal/graphics/include" "$here/src/task_layout.cpp" "$here/src/channel_messages.cpp" \
-    "$here/tests/channel_messages_test.cpp" "$out/control.pb.o" \
+    "$here/tests/channel_messages_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -pthread -o "$out/channel_messages_test"
 "$out/channel_messages_test" "$protocol"

@@ -1,9 +1,9 @@
 package io.github.thisisthepy.dsa.agent.input
 
 import io.github.thisisthepy.dsa.agent.FakeScheduler
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
-import io.github.thisisthepy.dsa.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerTool
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

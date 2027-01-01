@@ -1,9 +1,11 @@
 package io.github.thisisthepy.dsa.agent.diagnostics
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.CollectDiagnostics
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -36,7 +38,7 @@ class DiagnosticsCollectorTest {
         val sent = mutableListOf<ByteArray>()
         val collector = DiagnosticsCollector(source, { sent += it }, RecordingLog(), run = { it.run() })
         val frame = Envelope.newBuilder()
-            .setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(requestId))
+            .setSystem(SystemMessage.newBuilder().setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(requestId)))
             .build()
             .toByteArray()
         assertTrue(collector.handle(frame))
@@ -57,7 +59,7 @@ class DiagnosticsCollectorTest {
         )
         val sent = collect(source)
         assertTrue(source.asked.containsAll(listOf("activity activities", "window windows", "meminfo")))
-        val files = sent.filter { it.bodyCase == Envelope.BodyCase.DIAGNOSTICS_FILE }.map { it.diagnosticsFile }
+        val files = sent.filter { it.saidCase == SystemMessage.BodyCase.DIAGNOSTICS_FILE }.map { it.system.diagnosticsFile }
         assertTrue(files.all { it.requestId == 7 && it.last })
         assertEquals(
             listOf(
@@ -73,10 +75,10 @@ class DiagnosticsCollectorTest {
         val summary = files[0].data.toStringUtf8()
         assertTrue(summary, summary.contains("-------- dumpsys activity activities\nACTIVITY MANAGER"))
         val done = sent.last()
-        assertEquals(Envelope.BodyCase.DIAGNOSTICS_DONE, done.bodyCase)
-        assertEquals(7, done.diagnosticsDone.requestId)
-        assertTrue(done.diagnosticsDone.error, done.diagnosticsDone.error.contains("dumpsys cpuinfo: no DUMP"))
-        assertTrue(done.diagnosticsDone.error, done.diagnosticsDone.error.contains("dumpsys window windows: no such service"))
+        assertEquals(SystemMessage.BodyCase.DIAGNOSTICS_DONE, done.saidCase)
+        assertEquals(7, done.system.diagnosticsDone.requestId)
+        assertTrue(done.system.diagnosticsDone.error, done.system.diagnosticsDone.error.contains("dumpsys cpuinfo: no DUMP"))
+        assertTrue(done.system.diagnosticsDone.error, done.system.diagnosticsDone.error.contains("dumpsys window windows: no such service"))
     }
 
     @Test
@@ -93,7 +95,7 @@ class DiagnosticsCollectorTest {
             shownPackages = { listOf("com.android.settings", "com.android.deskclock", "com.android.settings") },
         )
         val frame = Envelope.newBuilder()
-            .setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(3))
+            .setSystem(SystemMessage.newBuilder().setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(3)))
             .build()
             .toByteArray()
         assertTrue(collector.handle(frame))
@@ -109,7 +111,7 @@ class DiagnosticsCollectorTest {
         )) {
             assertEquals(asked, 1, source.asked.count { it == asked })
         }
-        val files = sent.map { Envelope.parseFrom(it) }.filter { it.hasDiagnosticsFile() }.map { it.diagnosticsFile }
+        val files = sent.map { Envelope.parseFrom(it) }.filter { it.system.hasDiagnosticsFile() }.map { it.system.diagnosticsFile }
         val byName = files.associate { it.name to it.data.toStringUtf8() }
         assertTrue(byName.keys.toString(), byName.keys.containsAll(
             listOf("android/meminfo-detail.txt", "android/gfxinfo.txt", "android/getprop.txt"),
@@ -123,12 +125,12 @@ class DiagnosticsCollectorTest {
     @Test
     fun nfr1_without_shown_apps_or_properties_the_snapshot_says_what_it_could_not_gather() {
         val sent = collect(FakeDiagnostics(dumps = mapOf("meminfo" to "x")))
-        val names = sent.filter { it.hasDiagnosticsFile() }.map { it.diagnosticsFile.name }
+        val names = sent.filter { it.system.hasDiagnosticsFile() }.map { it.system.diagnosticsFile.name }
         // No shown app: no gfxinfo file, but system_server and Play services still have theirs.
         assertTrue(names.toString(), "android/meminfo-detail.txt" in names)
         assertFalse(names.toString(), "android/gfxinfo.txt" in names)
         assertFalse(names.toString(), "android/getprop.txt" in names)
-        val done = sent.last().diagnosticsDone
+        val done = sent.last().system.diagnosticsDone
         assertTrue(done.error, done.error.contains("getprop: could not be read"))
     }
 
@@ -136,8 +138,8 @@ class DiagnosticsCollectorTest {
     fun fr21_a_large_file_goes_in_pieces_the_last_marked() {
         val big = ByteArray(DiagnosticsCollector.PIECE * 2 + 10) { 'x'.code.toByte() }
         val sent = collect(FakeDiagnostics(entries = listOf(DropboxEntry("big", 1, big))))
-        val pieces = sent.filter { it.hasDiagnosticsFile() && it.diagnosticsFile.name.startsWith("android/dropbox/") }
-            .map { it.diagnosticsFile }
+        val pieces = sent.filter { it.system.hasDiagnosticsFile() && it.system.diagnosticsFile.name.startsWith("android/dropbox/") }
+            .map { it.system.diagnosticsFile }
         assertEquals(3, pieces.size)
         assertEquals(listOf(false, false, true), pieces.map { it.last })
         assertEquals(big.size, pieces.sumOf { it.data.size() })
@@ -184,7 +186,7 @@ class DiagnosticsCollectorTest {
             val sent = mutableListOf<ByteArray>()
             DiagnosticsCollector(DiagnosticsSource.NONE, { sent += it }, RecordingLog(), run = { it.run() }, focusTrace = trace::text)
                 .collect(1)
-            return sent.map { Envelope.parseFrom(it) }.filter { it.hasDiagnosticsFile() }.map { it.diagnosticsFile.name }
+            return sent.map { Envelope.parseFrom(it) }.filter { it.system.hasDiagnosticsFile() }.map { it.system.diagnosticsFile.name }
         }
         assertEquals(listOf("android/dumpsys.txt"), names())
         trace.add("accessibility focus trace: task 1: focus 2, accessibility focus none, the agent sent it at 1 ms")

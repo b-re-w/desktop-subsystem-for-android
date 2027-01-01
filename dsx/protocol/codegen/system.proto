@@ -1,0 +1,13 @@
+// The place a system's own messages have in the envelope, for a build without a system: the core
+// itself. A system gives its own file of this name instead (see envelope.proto).
+
+syntax = "proto3";
+
+package dsx.control.v1;
+
+option java_package = "io.github.thisisthepy.dsx.control.v1";
+option java_multiple_files = true;
+option optimize_for = LITE_RUNTIME;
+
+// Empty: the core reads no system's messages. One it receives is skipped.
+message SystemMessage {}

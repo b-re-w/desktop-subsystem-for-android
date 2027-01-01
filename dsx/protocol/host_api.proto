@@ -25,9 +25,9 @@
 
 syntax = "proto3";
 
-package dsa.hostapi.v1;
+package dsx.hostapi.v1;
 
-option java_package = "io.github.thisisthepy.dsa.hostapi.v1";
+option java_package = "io.github.thisisthepy.dsx.hostapi.v1";
 option java_multiple_files = true;
 option optimize_for = LITE_RUNTIME;
 
@@ -114,7 +114,7 @@ message GetVmId {}
 // sends nothing while none of it changes. It also sends SettingsChanged each time settings
 // are saved that the caller follows (its settings, the machine's, or its window settings for
 // apps) and each time where adb auto-connect stands changes, so the client reads them again
-// then, and AndroidVersionsChanged each time what GetAndroidVersions answers changes (an
+// then, and GuestVersionsChanged each time what GetGuestVersions answers changes (an
 // image downloaded or put in place, a trial boot ended, a restart that waits). From the
 // answer on, the connection carries only these frames from the service; a client that sends
 // anything more on it is disconnected.
@@ -139,9 +139,9 @@ message StatusChange {
 // ones it uses again (GetSettings, ListAppWindowSettings).
 message SettingsChanged {}
 
-// What GetAndroidVersions answers changed, on a WatchStatus connection: the caller asks for
+// What GetGuestVersions answers changed, on a WatchStatus connection: the caller asks for
 // it again.
-message AndroidVersionsChanged {}
+message GuestVersionsChanged {}
 
 // Asks for the app tasks of the caller's Android, each of which the compositor shows as one
 // window.
@@ -215,7 +215,7 @@ message UninstallResult {
 }
 
 // The user closed a task's window: asks the caller's Android to end the task.
-message CloseTask {
+message CloseGuestWindow {
   int32 task_id = 1;
 }
 
@@ -372,7 +372,7 @@ message SetTaskTurnSize {
 
 // Asks the caller's Android for the current frame of a task whose window has none yet, as a
 // window reopened after the agent restarted: the frame is sent even when nothing changed.
-message RequestTaskFrame {
+message RequestGuestWindowFrame {
   int32 task_id = 1;
 }
 
@@ -588,12 +588,12 @@ message OpenFile {
 }
 
 // Asks where the host's programs open the caller's Android's whole file tree. The service
-// starts the caller's Android when it is not running, and answers with AndroidFilesLocation.
-message GetAndroidFiles {}
+// starts the caller's Android when it is not running, and answers with GuestFilesLocation.
+message GetGuestFiles {}
 
 // The path every program of the caller opens their Android's files at, such as
 // \\dsx\Android on Windows. It does not change.
-message AndroidFilesLocation {
+message GuestFilesLocation {
   string location = 1;
 }
 
@@ -854,7 +854,7 @@ message LocationFix {
 // lasts across restarts of the Android.
 message ServeLanguageServices {}
 
-// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
+// One message of control.proto (an encoded Envelope of dsx.control.v1), on a connection that
 // serves speech and spelling. The service checks each one the client sends is an answer and
 // passes it on unchanged, so the messages are defined once, where the Android reads them.
 message LanguageServiceFrame {
@@ -1029,7 +1029,7 @@ message SetSensorBufferRate {
   uint32 interval_us = 1;
 }
 
-// One message of control.proto (an encoded Envelope of dsa.control.v1), on a connection that
+// One message of control.proto (an encoded Envelope of dsx.control.v1), on a connection that
 // serves Bluetooth. The service checks each one the client sends is a message the host sends
 // and passes it on unchanged, so the messages are defined once, where the Android reads them.
 message BluetoothServiceFrame {
@@ -2036,7 +2036,7 @@ message Task {
   uint32 min_height = 10;
   // Whether the task's app asked for a light status bar (dark icons) or a dark one, which
   // the window's caption buttons follow.
-  StatusBarAppearance status_bar_appearance = 11;
+  TopBarAppearance top_bar_appearance = 11;
   // The status bar color the app set, as 0xAARRGGBB; 0 when none. Used only while the
   // appearance is unspecified.
   fixed32 status_bar_color = 12;
@@ -2044,7 +2044,7 @@ message Task {
   // 0xAARRGGBB, which the title bar's key map accent follows. 0 when the app has none.
   fixed32 primary_color = 30;
   // The orientation the task's top activity is locked to, if any.
-  TaskOrientation orientation = 20;
+  GuestWindowOrientation orientation = 20;
   // Whether the task's app asked to fill the screen, in either way.
   bool fullscreen = 21;
   // Whether the task's app went into picture-in-picture.
@@ -2064,7 +2064,7 @@ message Task {
   bool handles_density_change = 26;
   // Whether the caller's Android can give the task a new density without relaunching its
   // activity although the activity does not say it handles one (see the control protocol's
-  // TaskUpdated.forced_density_available). False on an image without it.
+  // GuestWindowUpdated.forced_density_available). False on an image without it.
   bool forced_density_available = 29;
   // Which kind of full screen the task's app asks for, if any.
   FullScreenRequest fullscreen_request = 27;
@@ -2078,15 +2078,15 @@ message Task {
   // content begins under it.
   bool below_title_bar = 40;
   // Whether the task's app has the title bar contract forced on it, as Android settled it when
-  // the task started (see the control protocol's TaskUpdated.title_bar_contract_forced): the
+  // the task started (see the control protocol's GuestWindowUpdated.title_bar_contract_forced): the
   // window draws no icon cell, and that place is the app's controls or the drag area.
   bool title_bar_contract_forced = 41;
   // Whether the task's top activity cannot be resized (see the control protocol's
-  // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
+  // GuestWindowUpdated.non_resizeable): its window changes size only from its corners, keeping its
   // shape, and turns between portrait and landscape.
   bool non_resizeable = 42;
   // The user ID the task's app runs as in Android (see the control protocol's
-  // TaskUpdated.uid); 0 when not known.
+  // GuestWindowUpdated.uid); 0 when not known.
   uint32 uid = 43;
 }
 
@@ -2128,26 +2128,26 @@ enum FullScreenRequest {
 }
 
 // The orientation a task's top activity asks for.
-enum TaskOrientation {
-  TASK_ORIENTATION_UNSPECIFIED = 0;
-  TASK_ORIENTATION_PORTRAIT = 1;
-  TASK_ORIENTATION_LANDSCAPE = 2;
+enum GuestWindowOrientation {
+  GUEST_WINDOW_ORIENTATION_UNSPECIFIED = 0;
+  GUEST_WINDOW_ORIENTATION_PORTRAIT = 1;
+  GUEST_WINDOW_ORIENTATION_LANDSCAPE = 2;
 }
 
 // Whether an app asked for dark status bar icons (a light status bar) or light ones.
-enum StatusBarAppearance {
-  STATUS_BAR_APPEARANCE_UNSPECIFIED = 0;
-  STATUS_BAR_APPEARANCE_LIGHT = 1;
-  STATUS_BAR_APPEARANCE_DARK = 2;
+enum TopBarAppearance {
+  TOP_BAR_APPEARANCE_UNSPECIFIED = 0;
+  TOP_BAR_APPEARANCE_LIGHT = 1;
+  TOP_BAR_APPEARANCE_DARK = 2;
 }
 
 // The task ended.
-message TaskRemoved {
+message GuestWindowRemoved {
   int32 task_id = 1;
 }
 
 // The frames of the task now arrive on the graphics stream as posts to `display_id`.
-message TaskFrames {
+message GuestWindowFrames {
   int32 task_id = 1;
   uint32 display_id = 2;
 }
@@ -2366,8 +2366,8 @@ message InstalledApps {
 message TaskEvent {
   oneof body {
     Task updated = 1;
-    TaskRemoved removed = 2;
-    TaskFrames frames = 3;
+    GuestWindowRemoved removed = 2;
+    GuestWindowFrames frames = 3;
     AppInfo app = 4;
     ImeCursor ime_cursor = 5;
     // The editor focused in the task changed, as the input method reads it.
@@ -2397,7 +2397,7 @@ message Tasks {
   repeated Task tasks = 1;
   // The display of each task whose frames have been placed, in task ID order. A task may
   // appear here before it appears in `tasks`.
-  repeated TaskFrames frames = 2;
+  repeated GuestWindowFrames frames = 2;
   // The name and icon of each app that has a task, in package order.
   repeated AppInfo apps = 3;
   // The apps installed in the caller's Android. Unset until it has said which apps it has.
@@ -2789,7 +2789,7 @@ enum ProgramUpdatePhase {
   // The new version's setup file is being downloaded.
   PROGRAM_UPDATE_PHASE_DOWNLOADING = 1;
   // Every user's Android is being stopped so setup can run.
-  PROGRAM_UPDATE_PHASE_STOPPING_ANDROID = 2;
+  PROGRAM_UPDATE_PHASE_STOPPING_GUEST = 2;
   // Setup is installing the new version. It stops this service and starts the new one.
   PROGRAM_UPDATE_PHASE_INSTALLING = 3;
   // Setup has installed the new version and this service is restarting into it.
@@ -3439,23 +3439,23 @@ message ReportPasskeyCeremony {
 }
 
 // Asks which Android version runs and which can be chosen. The service answers
-// AndroidVersions.
-message GetAndroidVersions {}
+// GuestVersions.
+message GetGuestVersions {}
 
 // Chooses the Android version this computer follows. Where every user boots the same image,
 // only an administrator may choose (ERROR_CODE_NOT_ALLOWED otherwise). A major that is not
 // supported is ERROR_CODE_INVALID_SETTING. A major older than the running one erases every
 // user's Android data, since Android cannot read data a newer version wrote, so it needs
-// erase_data (ERROR_CODE_DATA_WOULD_BE_LOST otherwise). The service answers AndroidVersions
+// erase_data (ERROR_CODE_DATA_WOULD_BE_LOST otherwise). The service answers GuestVersions
 // and downloads the image at once; it is used from the next start.
-message UseAndroidVersion {
+message UseGuestVersion {
   // The major version to follow; 0 follows the newest supported one.
   uint32 major = 1;
   bool erase_data = 2;
 }
 
 // The Android version: what runs, what is chosen, and what can be.
-message AndroidVersions {
+message GuestVersions {
   // The image Android starts from.
   string version = 1;
   uint32 android_major = 2;
@@ -3481,7 +3481,7 @@ message AndroidVersions {
 }
 
 // Restarts the caller's Android now into the Android image that waits for it
-// (AndroidVersions.restart_pending), as the [Restart now] of the desktop's question and of
+// (GuestVersions.restart_pending), as the [Restart now] of the desktop's question and of
 // the settings app do. The service answers UpdateRestart at once; the restart then happens on
 // its own, with the new image's trial boot and, when it fails, the rollback to the previous
 // image.
@@ -4008,7 +4008,7 @@ message AccessibilityActionResult {
 // The size a picture of an app's window comes in.
 enum ScreenshotSize {
   // The guest's pixels as they are.
-  SCREENSHOT_SIZE_ANDROID = 0;
+  SCREENSHOT_SIZE_GUEST = 0;
   // Fitted to the size the window shows the app at.
   SCREENSHOT_SIZE_WINDOW = 1;
 }
@@ -4218,7 +4218,7 @@ enum GamepadLink {
 // One controller the host sees, whether Android has it or not, as the Games page lists it.
 message GamepadReport {
   // Names the controller while it stays connected to the computer, and keeps the user's
-  // choice (SetGamepadAndroid) after that: the platform's own stable name for it, such as
+  // choice (GiveGamepad) after that: the platform's own stable name for it, such as
   // "xinput:1" or a device's identifier.
   string key = 1;
   string name = 2;
@@ -4230,7 +4230,7 @@ message GamepadReport {
   sint32 battery_percent = 5;
   // Whether it can rumble.
   bool rumble = 6;
-  // Whether the user gives it to Android (SetGamepadAndroid). On by default.
+  // Whether the user gives it to Android (GiveGamepad). On by default.
   bool android = 7;
   // The pad ID Android knows it by.
   uint32 pad_id = 8;
@@ -4263,7 +4263,7 @@ message ListGamepads {}
 
 // Gives Android a controller, or takes it away, and keeps the choice. The service answers
 // Gamepads, with the choice made.
-message SetGamepadAndroid {
+message GiveGamepad {
   string key = 1;
   bool android = 2;
 }
@@ -4286,7 +4286,7 @@ message TestGamepadRumble {
 // nothing more; closing the connection ends the watch.
 message WatchGamepadList {}
 
-// The answer to ListGamepads, SetGamepadAndroid and WatchGamepadList.
+// The answer to ListGamepads, GiveGamepad and WatchGamepadList.
 message Gamepads {
   repeated GamepadReport controllers = 1;
   // Whether a window manager of the caller's reads the controllers now. False when none
@@ -4660,7 +4660,7 @@ message Request {
     GetVmId get_vm_id = 6;
     ListTasks list_tasks = 7;
     WatchTasks watch_tasks = 8;
-    CloseTask close_task = 9;
+    CloseGuestWindow close_guest_window = 9;
     LaunchApp launch_app = 10;
     StreamInput stream_input = 11;
     ResizeTask resize_task = 12;
@@ -4697,7 +4697,7 @@ message Request {
     SetTaskFullScreen set_task_full_screen = 48;
     SetTaskReturnSize set_task_return_size = 822;
     SetTaskTurnSize set_task_turn_size = 824;
-    RequestTaskFrame request_task_frame = 716;
+    RequestGuestWindowFrame request_guest_window_frame = 716;
     WatchLog watch_log = 70;
     CollectDiagnostics collect_diagnostics = 71;
     OpenLogReader open_log_reader = 75;
@@ -4720,13 +4720,13 @@ message Request {
     WatchGamepads watch_gamepads = 301;
     ListAppWindowSettings list_app_window_settings = 302;
     SetAppWindowSettings set_app_window_settings = 303;
-    GetAndroidFiles get_android_files = 90;
+    GetGuestFiles get_guest_files = 90;
     ResetData reset_data = 310;
     DragOut drag_out = 320;
     ReadDrag read_drag = 321;
     EndDrag end_drag = 322;
-    GetAndroidVersions get_android_versions = 330;
-    UseAndroidVersion use_android_version = 331;
+    GetGuestVersions get_guest_versions = 330;
+    UseGuestVersion use_guest_version = 331;
     RestartForUpdate restart_for_update = 332;
     InstallGapps install_gapps = 400;
     GetGapps get_gapps = 401;
@@ -4766,7 +4766,7 @@ message Request {
     GetWidgetPreviews get_widget_previews = 740;
     ArrangeWidgetStack arrange_widget_stack = 741;
     ListGamepads list_gamepads = 760;
-    SetGamepadAndroid set_gamepad_android = 761;
+    GiveGamepad give_gamepad = 761;
     TestGamepadRumble test_gamepad_rumble = 762;
     ListKeyMaps list_key_maps = 763;
     SetKeyMap set_key_map = 764;
@@ -4822,10 +4822,10 @@ message Response {
     UninstallResult uninstall_result = 17;
     BackgroundApps background_apps = 18;
     AppWindowSettingsList app_window_settings = 300;
-    AndroidFilesLocation android_files = 90;
+    GuestFilesLocation guest_files = 90;
     DragOffer drag_offer = 320;
     DragData drag_data = 321;
-    AndroidVersions android_versions = 330;
+    GuestVersions guest_versions = 330;
     UpdateRestart update_restart = 332;
     Gapps gapps = 400;
     GappsProgress gapps_progress = 401;
@@ -4910,7 +4910,7 @@ message Envelope {
     SetSensorBufferRate set_sensor_buffer_rate = 823;
     StatusChange status_change = 830;
     SettingsChanged settings_changed = 831;
-    AndroidVersionsChanged android_versions_changed = 832;
+    GuestVersionsChanged guest_versions_changed = 832;
     MemoryChanged memory_changed = 833;
     KernelMemoryQuery kernel_memory_query = 850;
     KernelMemory kernel_memory = 851;

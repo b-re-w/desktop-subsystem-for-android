@@ -3,8 +3,8 @@ package io.github.thisisthepy.dsa.agent.input
 import android.view.KeyEvent
 import android.view.MotionEvent
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.CapturedPointer
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.CapturedPointer
+import io.github.thisisthepy.dsx.control.v1.Envelope
 
 /**
  * The framework's pointer capture, as the agent hears of it and asks of it.
@@ -226,7 +226,7 @@ class PointerCapture(
         send(
             Envelope.newBuilder()
                 .setPointerCapture(
-                    io.github.thisisthepy.dsa.control.v1.PointerCapture.newBuilder()
+                    io.github.thisisthepy.dsx.control.v1.PointerCapture.newBuilder()
                         .setTaskId(taskId)
                         .setCaptured(captured),
                 )

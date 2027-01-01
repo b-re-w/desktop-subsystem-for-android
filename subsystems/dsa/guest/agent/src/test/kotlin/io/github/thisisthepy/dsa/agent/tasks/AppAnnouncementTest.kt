@@ -2,8 +2,10 @@ package io.github.thisisthepy.dsa.agent.tasks
 
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.appTask
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -21,14 +23,14 @@ class AppAnnouncementTest {
         channelUp
     }
 
-    private fun kinds() = sent.map { it.bodyCase }
+    private fun kinds() = sent.map { it.saidCase }
 
     @Test
     fun fr3_an_apps_name_and_icon_go_before_its_first_task() {
         reporter.update(listOf(appTask(1, packageName = "org.example.mail")))
 
-        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
-        val info = sent[0].appInfo
+        assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
+        val info = sent[0].system.appInfo
         assertEquals("org.example.mail", info.packageName)
         assertEquals("Name of org.example.mail", info.label)
         assertArrayEquals(byteArrayOf(1, 2, 3), info.iconPng.toByteArray())
@@ -44,7 +46,7 @@ class AppAnnouncementTest {
             ),
         )
 
-        assertEquals(1, sent.count { it.bodyCase == Envelope.BodyCase.APP_INFO })
+        assertEquals(1, sent.count { it.saidCase == SystemMessage.BodyCase.APP_INFO })
         assertEquals(listOf("org.example.mail"), lookups)
     }
 
@@ -56,7 +58,7 @@ class AppAnnouncementTest {
 
         reporter.update(listOf(appTask(5, packageName = "org.example.mail")))
 
-        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
     }
 
     @Test
@@ -67,7 +69,7 @@ class AppAnnouncementTest {
         reporter.resend()
         reporter.update(listOf(appTask(1, packageName = "org.example.mail")))
 
-        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
     }
 
     @Test
@@ -78,14 +80,14 @@ class AppAnnouncementTest {
 
         reporter.update(listOf(appTask(1, packageName = "org.example.mail")))
 
-        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
     }
 
     @Test
     fun fr3_an_app_the_agent_cannot_describe_still_gets_its_window() {
         reporter.update(listOf(appTask(1, packageName = "org.example.gone")))
 
-        assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertEquals(listOf(Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
     }
 
     /** Reads that wait for the test, as on another thread. */
@@ -98,7 +100,7 @@ class AppAnnouncementTest {
     @Test
     fun nfr4_a_window_does_not_wait_until_its_apps_icon_is_drawn() {
         patient.update(listOf(appTask(1, packageName = "org.example.mail")))
-        assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertEquals(listOf(Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
 
         // One reading, however often the tasks are read meanwhile.
         patient.update(listOf(appTask(1, packageName = "org.example.mail", label = "Inbox")))
@@ -106,7 +108,7 @@ class AppAnnouncementTest {
         patient.update(listOf(appTask(1, packageName = "org.example.mail", label = "Inbox")))
 
         assertEquals(
-            listOf(Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.APP_INFO),
+            listOf(Envelope.BodyCase.GUEST_WINDOW_UPDATED, Envelope.BodyCase.GUEST_WINDOW_UPDATED, SystemMessage.BodyCase.APP_INFO),
             kinds(),
         )
         assertEquals(1, waiting.size)
@@ -122,8 +124,8 @@ class AppAnnouncementTest {
         TaskReporter(AGENT, kept) { sent += decode(it); true }
             .update(listOf(appTask(1, packageName = "org.example.mail")))
 
-        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
-        assertArrayEquals(byteArrayOf(7), sent[0].appInfo.iconPng.toByteArray())
+        assertEquals(listOf(SystemMessage.BodyCase.APP_INFO, Envelope.BodyCase.GUEST_WINDOW_UPDATED), kinds())
+        assertArrayEquals(byteArrayOf(7), sent[0].system.appInfo.iconPng.toByteArray())
     }
 
     @Test
@@ -138,7 +140,7 @@ class AppAnnouncementTest {
         patient.update(listOf(appTask(1, packageName = "org.example.mail")))
         waiting.removeAt(0)()
 
-        assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.APP_INFO), kinds())
+        assertEquals(listOf(Envelope.BodyCase.GUEST_WINDOW_UPDATED, SystemMessage.BodyCase.APP_INFO), kinds())
         sent.clear()
         patient.update(listOf(appTask(1, packageName = "org.example.mail")))
         assertEquals(emptyList<Envelope.BodyCase>(), kinds())
@@ -155,6 +157,6 @@ class AppAnnouncementTest {
         patient.update(listOf(appTask(1, packageName = "org.example.mail")))
         waiting.removeAt(0)()
 
-        assertEquals(1, sent.count { it.bodyCase == Envelope.BodyCase.APP_INFO })
+        assertEquals(1, sent.count { it.saidCase == SystemMessage.BodyCase.APP_INFO })
     }
 }

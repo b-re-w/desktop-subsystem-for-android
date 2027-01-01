@@ -2,7 +2,7 @@ package io.github.thisisthepy.dsa.agent.settings
 
 import com.google.protobuf.InvalidProtocolBufferException
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 
 /**
  * Where the agent puts the guest's device name. The platform's is
@@ -46,8 +46,8 @@ class DeviceNameSync(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (!envelope.hasDeviceName()) return false
-        apply(envelope.deviceName.name)
+        if (!envelope.system.hasDeviceName()) return false
+        apply(envelope.system.deviceName.name)
         return true
     }
 

@@ -23,6 +23,7 @@ dsx-hal.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
+dsx-protocol.workspace = true
 # What keeps the hypervisor off, and turning it on.
 dsx-setup.workspace = true
 dsx-window.workspace = true

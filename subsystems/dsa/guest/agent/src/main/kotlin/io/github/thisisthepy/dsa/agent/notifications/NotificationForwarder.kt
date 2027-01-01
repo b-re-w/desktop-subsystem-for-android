@@ -2,10 +2,12 @@ package io.github.thisisthepy.dsa.agent.notifications
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GuestNotification
 import io.github.thisisthepy.dsa.control.v1.NotificationButton
 import io.github.thisisthepy.dsa.control.v1.NotificationRemoved
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** One action button of a notification (Notification.Action), as the agent reads it. */
 data class NoticeAction(
@@ -302,7 +304,7 @@ class NotificationForwarder(
                     .setSemanticAction(action.semanticAction),
             )
         }
-        if (send(Envelope.newBuilder().setNotification(message).build().toByteArray())) forwarded += notice.key
+        if (send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotification(message)).build().toByteArray())) forwarded += notice.key
     }
 
     /** The notification is gone from the guest; it goes from the host too. */
@@ -312,16 +314,16 @@ class NotificationForwarder(
     }
 
     private fun sendRemoved(key: String) {
-        send(Envelope.newBuilder().setNotificationRemoved(NotificationRemoved.newBuilder().setKey(key)).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationRemoved(NotificationRemoved.newBuilder().setKey(key))).build().toByteArray())
     }
 
     /** Acts on the frame if it is the user's click, dismissal or chosen button on the host. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.NOTIFICATION_CLICKED -> act(envelope.notificationClicked.key, "open") { source.open(it) }
-            Envelope.BodyCase.NOTIFICATION_DISMISSED -> act(envelope.notificationDismissed.key, "cancel") { source.cancel(it) }
-            Envelope.BodyCase.NOTIFICATION_BUTTON_CLICKED -> {
-                val chosen = envelope.notificationButtonClicked
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.NOTIFICATION_CLICKED -> act(envelope.system.notificationClicked.key, "open") { source.open(it) }
+            SystemMessage.BodyCase.NOTIFICATION_DISMISSED -> act(envelope.system.notificationDismissed.key, "cancel") { source.cancel(it) }
+            SystemMessage.BodyCase.NOTIFICATION_BUTTON_CLICKED -> {
+                val chosen = envelope.system.notificationButtonClicked
                 act(chosen.key, "run an action of") {
                     source.runButton(it, chosen.button, chosen.title, chosen.replyText.take(MAX_TEXT_CHARS))
                 }

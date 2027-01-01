@@ -6,24 +6,25 @@ import io.github.thisisthepy.dsa.control.v1.AppInfo
 import io.github.thisisthepy.dsa.control.v1.AppShortcut
 import io.github.thisisthepy.dsa.control.v1.AppShortcuts
 import io.github.thisisthepy.dsa.control.v1.PinShortcutRequest
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstalledApp
 import io.github.thisisthepy.dsa.control.v1.InstalledApps
-import io.github.thisisthepy.dsa.control.v1.Rect
-import io.github.thisisthepy.dsa.control.v1.TaskRemoved
-import io.github.thisisthepy.dsa.control.v1.TaskUpdated
+import io.github.thisisthepy.dsx.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.GuestWindowRemoved
+import io.github.thisisthepy.dsx.control.v1.GuestWindowUpdated
 import io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** The control frames the agent sends, each one encoded Envelope. */
 object Messages {
     /** [task], with [display] as the largest size the guest can give it, when known. */
-    fun taskUpdated(task: TaskSnapshot, display: Size? = null): ByteArray {
+    fun guestWindowUpdated(task: TaskSnapshot, display: Size? = null): ByteArray {
         val bounds = Rect.newBuilder()
             .setLeft(task.bounds.left)
             .setTop(task.bounds.top)
             .setRight(task.bounds.right)
             .setBottom(task.bounds.bottom)
-        val update = TaskUpdated.newBuilder()
+        val update = GuestWindowUpdated.newBuilder()
             .setTaskId(task.taskId)
             .setBounds(bounds)
             .setPackageName(task.packageName.orEmpty())
@@ -34,28 +35,28 @@ object Messages {
             update.setMaxWidth(display.width).setMaxHeight(display.height)
         }
         update.setMinWidth(maxOf(0, task.minWidth)).setMinHeight(maxOf(0, task.minHeight))
-        update.setStatusBarAppearance(
+        update.setTopBarAppearance(
             when (task.statusBar) {
-                StatusBarAppearance.LIGHT -> io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_LIGHT
-                StatusBarAppearance.DARK -> io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_DARK
-                StatusBarAppearance.UNKNOWN -> io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_UNSPECIFIED
+                StatusBarAppearance.LIGHT -> io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_LIGHT
+                StatusBarAppearance.DARK -> io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_DARK
+                StatusBarAppearance.UNKNOWN -> io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_UNSPECIFIED
             },
         )
         update.setStatusBarColor(task.statusBarColor)
         update.setPrimaryColor(task.primaryColor)
         update.setOrientation(
             when (task.orientation) {
-                TaskOrientation.PORTRAIT -> io.github.thisisthepy.dsa.control.v1.TaskOrientation.TASK_ORIENTATION_PORTRAIT
-                TaskOrientation.LANDSCAPE -> io.github.thisisthepy.dsa.control.v1.TaskOrientation.TASK_ORIENTATION_LANDSCAPE
-                TaskOrientation.UNSPECIFIED -> io.github.thisisthepy.dsa.control.v1.TaskOrientation.TASK_ORIENTATION_UNSPECIFIED
+                TaskOrientation.PORTRAIT -> io.github.thisisthepy.dsx.control.v1.GuestWindowOrientation.GUEST_WINDOW_ORIENTATION_PORTRAIT
+                TaskOrientation.LANDSCAPE -> io.github.thisisthepy.dsx.control.v1.GuestWindowOrientation.GUEST_WINDOW_ORIENTATION_LANDSCAPE
+                TaskOrientation.UNSPECIFIED -> io.github.thisisthepy.dsx.control.v1.GuestWindowOrientation.GUEST_WINDOW_ORIENTATION_UNSPECIFIED
             },
         )
         update.setFullscreen(task.fullscreen)
         update.setFullscreenRequest(
             when (task.fullscreenRequest) {
-                FullScreenRequest.EXPLICIT -> io.github.thisisthepy.dsa.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_EXPLICIT
-                FullScreenRequest.BARS_HIDDEN -> io.github.thisisthepy.dsa.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_BARS_HIDDEN
-                FullScreenRequest.NONE -> io.github.thisisthepy.dsa.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_NONE
+                FullScreenRequest.EXPLICIT -> io.github.thisisthepy.dsx.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_EXPLICIT
+                FullScreenRequest.BARS_HIDDEN -> io.github.thisisthepy.dsx.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_BARS_HIDDEN
+                FullScreenRequest.NONE -> io.github.thisisthepy.dsx.control.v1.FullScreenRequest.FULL_SCREEN_REQUEST_NONE
             },
         )
         update.setPictureInPicture(task.pictureInPicture)
@@ -74,7 +75,7 @@ object Messages {
         update.setForcedDensityAvailable(task.forcedDensityAvailable)
         update.setBelowTitleBar(task.belowTitleBar)
         update.setUid(maxOf(0, task.uid))
-        return Envelope.newBuilder().setTaskUpdated(update).build().toByteArray()
+        return Envelope.newBuilder().setGuestWindowUpdated(update).build().toByteArray()
     }
 
     fun appInfo(packageName: String, details: AppDetails): ByteArray {
@@ -84,7 +85,7 @@ object Messages {
             .setIconPng(ByteString.copyFrom(details.iconPng))
             .setCaptionIconPng(ByteString.copyFrom(details.captionIconPng))
             .setMultipleWindows(details.multipleWindows)
-        return Envelope.newBuilder().setAppInfo(info).build().toByteArray()
+        return Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setAppInfo(info)).build().toByteArray()
     }
 
     fun installedApp(app: LauncherApp): ByteArray {
@@ -105,7 +106,7 @@ object Messages {
             .setSharedUserId(app.sharedUserId)
             .setGame(app.game)
             .setUid(maxOf(0, app.uid))
-        return Envelope.newBuilder().setInstalledApp(info).build().toByteArray()
+        return Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstalledApp(info)).build().toByteArray()
     }
 
     fun installedApps(packageNames: List<String>, unlisted: List<UnlistedApp>, complete: Boolean): ByteArray {
@@ -118,17 +119,17 @@ object Messages {
                     .setUid(maxOf(0, app.uid)),
             )
         }
-        return Envelope.newBuilder().setInstalledApps(list).build().toByteArray()
+        return Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstalledApps(list)).build().toByteArray()
     }
 
     /** The icon of an app that no launcher lists; [iconPng] is empty when it has none. */
     fun unlistedAppIcon(packageName: String, iconPng: ByteArray, lastUpdateTimeMs: Long): ByteArray =
-        Envelope.newBuilder().setUnlistedAppIcon(
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setUnlistedAppIcon(
             UnlistedAppIcon.newBuilder()
                 .setPackageName(packageName)
                 .setIconPng(ByteString.copyFrom(iconPng))
                 .setLastUpdateTimeMs(maxOf(0L, lastUpdateTimeMs)),
-        ).build().toByteArray()
+        )).build().toByteArray()
 
     /** [shortcut] as the host reads it. */
     fun shortcut(shortcut: LauncherShortcut): AppShortcut =
@@ -145,26 +146,26 @@ object Messages {
 
     fun appShortcuts(packageName: String, shortcuts: List<LauncherShortcut>): ByteArray =
         Envelope.newBuilder()
-            .setAppShortcuts(
+            .setSystem(SystemMessage.newBuilder().setAppShortcuts(
                 AppShortcuts.newBuilder()
                     .setPackageName(packageName)
                     .addAllShortcuts(shortcuts.map { shortcut(it) }),
-            )
+            ))
             .build()
             .toByteArray()
 
     fun pinShortcutRequest(requestId: Int, packageName: String, appLabel: String, pinned: LauncherShortcut): ByteArray =
         Envelope.newBuilder()
-            .setPinShortcutRequest(
+            .setSystem(SystemMessage.newBuilder().setPinShortcutRequest(
                 PinShortcutRequest.newBuilder()
                     .setRequestId(requestId)
                     .setPackageName(packageName)
                     .setAppLabel(appLabel)
                     .setShortcut(shortcut(pinned)),
-            )
+            ))
             .build()
             .toByteArray()
 
-    fun taskRemoved(taskId: Int): ByteArray =
-        Envelope.newBuilder().setTaskRemoved(TaskRemoved.newBuilder().setTaskId(taskId)).build().toByteArray()
+    fun guestWindowRemoved(taskId: Int): ByteArray =
+        Envelope.newBuilder().setGuestWindowRemoved(GuestWindowRemoved.newBuilder().setTaskId(taskId)).build().toByteArray()
 }

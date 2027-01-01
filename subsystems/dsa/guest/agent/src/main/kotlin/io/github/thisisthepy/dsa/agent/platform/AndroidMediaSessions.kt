@@ -17,7 +17,7 @@ import io.github.thisisthepy.dsa.agent.background.MediaListener
 import io.github.thisisthepy.dsa.agent.background.MediaSource
 import io.github.thisisthepy.dsa.agent.background.MediaState
 import io.github.thisisthepy.dsa.agent.background.Playback
-import io.github.thisisthepy.dsa.control.v1.MediaCommand
+import io.github.thisisthepy.dsx.control.v1.MediaCommand
 import java.io.ByteArrayOutputStream
 
 /**

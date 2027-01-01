@@ -1,8 +1,9 @@
 package io.github.thisisthepy.dsa.agent.diagnostics
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.NativeLibraryCrash
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** The system's crash records as they are written, which the agent reads with READ_LOGS. */
 fun interface CrashRecordSource {
@@ -58,7 +59,7 @@ class NativeLibraryCrashes(
             .setPackageName(crash.packageName)
             .setDetail(crash.detail)
             .setArm64Supported(arm64Supported())
-        if (send(Envelope.newBuilder().setNativeLibraryCrash(message).build().toByteArray())) {
+        if (send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNativeLibraryCrash(message)).build().toByteArray())) {
             reported[crash.packageName] = now
         }
     }

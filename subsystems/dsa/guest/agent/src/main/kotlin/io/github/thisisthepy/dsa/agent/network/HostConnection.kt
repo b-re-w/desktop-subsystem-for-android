@@ -1,8 +1,8 @@
 package io.github.thisisthepy.dsa.agent.network
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.ConnectionCarrier
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ConnectionCarrier
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import java.net.InetAddress
 
 /** What carries the device's network. */
@@ -178,7 +178,7 @@ class HostConnection(private val device: DeviceNetworkPort, private val log: Log
         shown = network
     }
 
-    private fun read(connection: io.github.thisisthepy.dsa.control.v1.HostConnection): DeviceNetwork? {
+    private fun read(connection: io.github.thisisthepy.dsx.control.v1.HostConnection): DeviceNetwork? {
         val carrier = when (connection.carrier) {
             ConnectionCarrier.CONNECTION_CARRIER_WIRED -> Carrier.WIRED
             ConnectionCarrier.CONNECTION_CARRIER_WIFI -> Carrier.WIFI

@@ -2,8 +2,9 @@ package io.github.thisisthepy.dsa.agent.settings
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.DeviceName
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,7 +30,7 @@ class DeviceNameSyncTest {
 
     private fun named(name: String): ByteArray =
         Envelope.newBuilder()
-            .setDeviceName(DeviceName.newBuilder().setName(name))
+            .setSystem(SystemMessage.newBuilder().setDeviceName(DeviceName.newBuilder().setName(name)))
             .build()
             .toByteArray()
 

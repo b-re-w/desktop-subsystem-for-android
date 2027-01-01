@@ -1,8 +1,10 @@
 package io.github.thisisthepy.dsa.agent.storage
 
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.DataChecked
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** The data Android is running on, as the agent looks at it. */
 interface AppData {
@@ -44,7 +46,7 @@ class DataCheck(
 ) {
     /** Takes a CheckData frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.CHECK_DATA) return false
+        if (envelope.saidCase != SystemMessage.BodyCase.CHECK_DATA) return false
         try {
             data.whenUnlocked(::answer)
         } catch (e: Exception) {
@@ -72,6 +74,6 @@ class DataCheck(
             log.warn("the data could not be read", e)
             checked.problem = e.message ?: e.javaClass.simpleName
         }
-        send(Envelope.newBuilder().setDataChecked(checked).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDataChecked(checked)).build().toByteArray())
     }
 }
