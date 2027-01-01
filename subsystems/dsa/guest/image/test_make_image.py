@@ -14295,7 +14295,7 @@ class HostProgramDeviceTests(unittest.TestCase):
     def test_fr52_an_app_reaches_the_renderer_and_no_other_program_of_the_host(self):
         contexts = make_image.update_vendor_file_contexts("").splitlines()
         rules = make_image.add_host_program_ueventd_rules("/dev/host-audio 0666 root root\n").splitlines()
-        self.assertEqual(len(rules), len(make_image.HOST_PROGRAM_DEVICES))
+        self.assertEqual(len(rules), len(make_image.HOST_PROGRAM_DEVICES) + len(make_image.SERIAL_PORT_RULES))
         for name in make_image.HOST_PROGRAM_DEVICES:
             [context] = [line for line in contexts if line.split()[0] == f"/dev/host-{name}"]
             [rule] = [line for line in rules if line.split()[0] == f"/dev/host-{name}"]
@@ -14304,6 +14304,13 @@ class HostProgramDeviceTests(unittest.TestCase):
             # The agent runs as an app's user of its own: the print node is open to every user,
             # and the policy keeps it to the agent's domain alone.
             self.assertEqual(rule.split()[1], "0666" if drawing or name == "print" else "0600", name)
+
+    def test_fr26_usb_device_with_a_serial_port_is_androids_to_open(self):
+        # Android's own rules name neither kind, so ueventd would leave both to root alone. An app is handed
+        # the open port by the system, and opens none itself.
+        rules = make_image.add_host_program_ueventd_rules("").splitlines()
+        for node in ("/dev/ttyUSB*", "/dev/ttyACM*"):
+            self.assertEqual([rule for rule in rules if rule.split()[0] == node], [f"{node} 0660 system system"])
 
     def test_fr26_pr7_only_the_agent_reaches_the_print_documents_link(self):
         policy = (self.SEPOLICY / "memory.cil").read_text()
