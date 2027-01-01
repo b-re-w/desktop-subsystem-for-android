@@ -11730,7 +11730,7 @@ def apk_native_libraries(infos):
 
 
 def with_published_native_libraries(built, published, name):
-    """The APK `built` from dsa/apps with the native libraries of `published`, the APK it takes
+    """The APK `built` from subsystems/dsa/apps with the native libraries of `published`, the APK it takes
     the place of (`name` in the image).
 
     The Framework build makes each app once, in the x86_64 tree, for the images of every
@@ -11749,7 +11749,7 @@ def with_published_native_libraries(built, published, name):
             missing = sorted(set.union(*wanted.values())
                              - (set.intersection(*have.values()) if have else set()))
             if missing:
-                raise ValueError(f"{name} built from dsa/apps has {', '.join(missing)} for "
+                raise ValueError(f"{name} built from subsystems/dsa/apps has {', '.join(missing)} for "
                                  f"{', '.join(sorted(wanted))}, which the published app does not have, "
                                  "so there is none for the image's own processor")
             out = io.BytesIO()

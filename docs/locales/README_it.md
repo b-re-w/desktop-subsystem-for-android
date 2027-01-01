@@ -118,9 +118,9 @@ Le altre parti hanno una propria build, descritta accanto a esse:
 
 - il programma di installazione: `subsystems/dsa/host/platform/windows/installer/README.md`
 - l'host Windows: `subsystems/dsa/host/platform/windows/README.md`
-- il kernel guest: `dsa/kernel/`
+- il kernel guest: `subsystems/dsa/kernel/`
 - l'immagine Android e i componenti guest: `subsystems/dsa/guest/`
-- il percorso grafico: `dsa/graphics/`
+- il percorso grafico: `subsystems/dsa/graphics/`
 
 I progetti upstream (AOSP, gfxstream, il kernel) non sono inclusi nel repository: degli script
 scaricano una revisione fissata e applicano le patch conservate qui. Gli strumenti Python si
@@ -489,9 +489,9 @@ sentito e che cosa si aspettava. Un pacchetto di diagnostica creato con
 | `subsystems/dsa/host/cli/` | Il comando `dsa` |
 | `subsystems/dsa/host/platform/windows/` | L'host Windows, il window manager, il programma di installazione e DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Gli host Linux e macOS e ciò che hanno in comune |
-| `dsa/graphics/` | Il remoting Vulkan, a partire da gfxstream |
+| `subsystems/dsa/graphics/` | Il remoting Vulkan, a partire da gfxstream |
 | `subsystems/dsa/guest/` | L'agente, l'hwcomposer, i servizi HAL e la configurazione dell'immagine |
-| `dsa/kernel/` | La configurazione e la build del kernel guest |
+| `subsystems/dsa/kernel/` | La configurazione e la build del kernel guest |
 | `scripts/tests/` | I controlli del repository |
 | `.github/` | Workflow di CI, script di rilascio e risorse del README |
 

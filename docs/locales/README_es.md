@@ -120,9 +120,9 @@ Las demás partes tienen su propia compilación, descrita junto a ellas:
 
 - el instalador: `subsystems/dsa/host/platform/windows/installer/README.md`
 - el host de Windows: `subsystems/dsa/host/platform/windows/README.md`
-- el kernel del invitado: `dsa/kernel/`
+- el kernel del invitado: `subsystems/dsa/kernel/`
 - la imagen de Android y los componentes del invitado: `subsystems/dsa/guest/`
-- la ruta de gráficos: `dsa/graphics/`
+- la ruta de gráficos: `subsystems/dsa/graphics/`
 
 Los proyectos upstream (AOSP, gfxstream, el kernel) no se incluyen en el repositorio: unos
 scripts descargan una revisión fijada y aplican los parches que se mantienen aquí. Las
@@ -506,9 +506,9 @@ Un paquete de diagnóstico de `dsa logs collect -o diag.zip` ayuda. El
 | `subsystems/dsa/host/cli/` | El comando `dsa` |
 | `subsystems/dsa/host/platform/windows/` | El host de Windows, el gestor de ventanas, el instalador y DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Los hosts de Linux y macOS, y lo que comparten |
-| `dsa/graphics/` | Vulkan remoto, a partir de gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan remoto, a partir de gfxstream |
 | `subsystems/dsa/guest/` | El agente, el hwcomposer, los servicios HAL y la configuración de la imagen |
-| `dsa/kernel/` | La configuración y la compilación del kernel del invitado |
+| `subsystems/dsa/kernel/` | La configuración y la compilación del kernel del invitado |
 | `scripts/tests/` | Comprobaciones del repositorio |
 | `.github/` | Flujos de trabajo de CI, scripts de publicación y los recursos del README |
 

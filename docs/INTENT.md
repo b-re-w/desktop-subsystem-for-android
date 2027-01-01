@@ -396,7 +396,7 @@ Apple Silicon과 Windows on ARM에서는 대부분의 안드로이드 앱이 번
 
 ### D15. 이름
 
-정식 이름은 **Desktop Subsystem for Android™**, 약칭 DSA다. 저장소는 `desktop-subsystem-for-android`, 코드 폴더는 `dsa/`다.
+정식 이름은 **Desktop Subsystem for Android™**, 약칭 DSA다. 저장소는 `desktop-subsystem-for-android`, 코드 폴더는 `subsystems/dsa/`다.
 
 - "Windows"를 넣지 않는다. Microsoft 상표 가이드라인은 자사 상표를 제3자 제품 이름에 넣거나 변형하는 것을 금지한다.
 - Google의 Android 브랜드 가이드라인이 권하는 "for Android" 형태다. 처음 나올 때 "for Android™"로 쓰고 "Android is a trademark of Google LLC." 문구를 붙인다.

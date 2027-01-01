@@ -15,7 +15,7 @@
 #                 fetched, with no build output
 #   dsx-kernel/   dsx/kernel/linux: the architecture (arch/hosted), build.sh, the revision and,
 #                 for macOS, its patches and options (macos/)
-#   android-options.config  what Android adds to the core's options (dsa/kernel/hosted.config)
+#   android-options.config  what Android adds to the core's options (subsystems/dsa/kernel/hosted.config)
 #   config        the merged .config the kernel was built with
 #   README        how to build the shipped vmlinux again from the above
 set -euo pipefail
@@ -63,7 +63,7 @@ dsx-kernel/$host/
   cat dsx-kernel/$host/$host.config >> out/.config"
     host_build=" DSX_KERNEL_HOST=$host,"
 fi
-cp "$repo/dsa/kernel/hosted.config" "$stage/android-options.config"
+cp "$repo/subsystems/dsa/kernel/hosted.config" "$stage/android-options.config"
 cp "$config" "$stage/config"
 
 cat > "$stage/README" <<README

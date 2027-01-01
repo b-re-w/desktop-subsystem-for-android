@@ -116,9 +116,9 @@ cargo build -p dsa-host-windows --release
 
 - 安装程序：`subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows 主机：`subsystems/dsa/host/platform/windows/README.md`
-- 客户机内核：`dsa/kernel/`
+- 客户机内核：`subsystems/dsa/kernel/`
 - Android 映像和客户机组件：`subsystems/dsa/guest/`
-- 图形路径：`dsa/graphics/`
+- 图形路径：`subsystems/dsa/graphics/`
 
 上游项目（AOSP、gfxstream、内核）不会被直接收录到本仓库中：
 脚本会获取固定的修订版本，并应用这里保存的补丁。
@@ -460,9 +460,9 @@ Linux 版本尚未发布。macOS 主机目前还不导出应用树。
 | `subsystems/dsa/host/cli/` | `dsa` 命令 |
 | `subsystems/dsa/host/platform/windows/` | Windows 主机、窗口管理器、安装程序和 DSA Settings |
 | `subsystems/dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 和 macOS 主机及其共享部分 |
-| `dsa/graphics/` | Vulkan 远程调用，以 gfxstream 为基础 |
+| `subsystems/dsa/graphics/` | Vulkan 远程调用，以 gfxstream 为基础 |
 | `subsystems/dsa/guest/` | 代理、hwcomposer、HAL 服务和映像配置 |
-| `dsa/kernel/` | 客户机内核配置和构建 |
+| `subsystems/dsa/kernel/` | 客户机内核配置和构建 |
 | `scripts/tests/` | 仓库检查 |
 | `.github/` | CI 工作流、发布脚本和 README 使用的资源 |
 
