@@ -1,6 +1,2 @@
 # Files of a subsystem that are still copies of shared ones (core-layout.test.sh). Each goes when the
-# subsystem uses the shared one. No line is added.
-
-# DSA's first setup came before the shared guide, and shows downloads with their sizes and progress, which that
-# one does not have. One window for both needs these in the shared one.
-subsystems/dsa/host/platform/windows/settings/DsaSettings/GuideWindow.xaml
+# subsystem uses the shared one. No line is added, and there is none now.
