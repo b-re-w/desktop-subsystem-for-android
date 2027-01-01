@@ -49,6 +49,8 @@ pub struct Names {
     pub told_of_ends: Option<String>,
     /// This process hears of them for the one it starts in the container.
     pub hears_ends: bool,
+    /// The process outside the container that lends it the host's devices ([`crate::lent_devices`]).
+    pub lent_by: Option<String>,
     /// The user whose program the service at those pipes is; `None` for the host's own service.
     pub service_user: Option<String>,
 }
@@ -118,7 +120,7 @@ pub(super) fn serve(
             let cameras = Arc::new(cameras);
             dsx_hal::camera::serve(Box::new(listener), cameras, build, &names.guest, stop, log);
         }
-        serial::LINK => serve_ports(listener, &stop, log),
+        serial::LINK => serve_ports(listener, &stop, log, names.lent_by),
         _ => {
             let sensors = WindowsSensors::hearing_display_changes("Host");
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
@@ -126,16 +128,36 @@ pub(super) fn serve(
     }
 }
 
-/// Serves the serial ports. Windows tells of those that come and go for as long as this lasts.
-fn serve_ports(listener: ServedListener, stop: &Stop, log: Log) {
-    let ports = Ports::new(serial::host::Computer);
-    let changes = serial::host::Changes::new(ports.teller());
-    if let Err(why) = &changes {
-        log(&format!(
-            "serial: a port that comes later is not seen: {why}"
-        ));
+/// Serves the serial ports. In a container Windows opens none of them, whatever the container is let to,
+/// so the process outside lends them ([`crate::lent_devices`]). One that is said nothing of such a process
+/// has none.
+fn serve_ports(listener: ServedListener, stop: &Stop, log: Log, lent_by: Option<String>) {
+    match (crate::contain::contained(), lent_by) {
+        (true, Some(by)) => {
+            let said = Arc::clone(&log);
+            let serve = move |connection| {
+                if let Err(why) = crate::lent_devices::serve(&by, connection) {
+                    said(&format!("serial: the process outside lends no port: {why}"));
+                }
+            };
+            super::serve_ports(listener, stop, log, Arc::new(serve));
+        }
+        (true, None) => {
+            let none = super::own_ports(Ports::new(serial::Without));
+            super::serve_ports(listener, stop, log, none);
+        }
+        (false, _) => {
+            let ports = Ports::new(serial::host::Computer);
+            // Windows tells of those that come and go for as long as this lasts.
+            let changes = serial::host::Changes::new(ports.teller());
+            if let Err(why) = &changes {
+                log(&format!(
+                    "serial: a port that comes later is not seen: {why}"
+                ));
+            }
+            super::serve_ports(listener, stop, log, super::own_ports(ports));
+        }
     }
-    super::serve_ports(listener, stop, log, ports);
 }
 
 /// When the program is started by a HAL in it to ask a child something: the answer, to print.

@@ -8,10 +8,10 @@
 //! camera. On one that has them, the same are found inside as outside, and each gives a picture
 //! or a decoder.
 //!
-//! The serial ports of adapters on USB are found and opened inside as outside too, which sets their DTR and
-//! RTS for a moment. Only an adapter shows whether the container is let to one: a path with no port behind
-//! it is not found, with the leave and without. With `DSX_TEST_EVERY_PORT` set every port of the computer is
-//! tried inside, and what Windows answers is said and not judged. One over Bluetooth calls its device then.
+//! What Windows opens for no program in a container is lent from outside
+//! ([`dsx_process::lent_devices`]). A device of the test's own stands for one, which is a pipe that answers what it
+//! is told: the program inside is refused it by its path, has it by its number in the list, and then
+//! reads and writes it with calls that overlap, as it does a serial port and a device on USB.
 
 #[cfg(windows)]
 fn main() {
@@ -25,22 +25,30 @@ fn main() {}
 mod inside_and_outside {
     use dsx_hal::camera::host::MediaFoundationCameras;
     use dsx_hal::camera::{list_text, Camera, Cameras};
-    use dsx_hal::serial::host::{paths, Computer};
-    use dsx_hal::serial::{Host, Port};
+    use dsx_hal::serial::{Host, Port, Told, ENODEV};
     use dsx_hal::video::host::MediaFoundationDecoders;
     use dsx_hal::video::{Codec, VideoDecoders, ALL_CODECS};
     use dsx_process::contain::Container;
+    use dsx_process::lent_devices::{self, Lending};
+    use dsx_process::link_listener::{Carries, LinkListener};
+    use dsx_transport::Listener;
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_IO_PENDING};
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::CheckTokenCapability;
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
+    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
     const NAME: &str = "x_fr7_the_kernels_process_finds_and_opens_devices_in_the_container";
     /// Set for the run inside the container, with what was found outside.
     const FOUND: &str = "DSX_TEST_DEVICES_FOUND_OUTSIDE";
-    /// Has the run inside try every port, for whoever runs this by hand.
-    const EVERY_PORT: &str = "DSX_TEST_EVERY_PORT";
+    /// Set for it too, with the number of the process that lends it the test's device.
+    const LENT_BY: &str = "DSX_TEST_DEVICES_LENT_BY";
     /// Has this program fail as a driver may make a child fail.
     const FAIL: &str = "--fail";
     const FAILED: i32 = 7;
@@ -77,6 +85,7 @@ mod inside_and_outside {
             std::process::exit(FAILED);
         }
         if let Some(outside) = std::env::var_os(FOUND) {
+            lent(&std::env::var(LENT_BY).unwrap());
             return inside(outside.to_str().unwrap());
         }
         // The harness's own questions, which this program has no use for.
@@ -90,6 +99,10 @@ mod inside_and_outside {
         let contained = Container::open(&container).unwrap();
         // This program has no other thread now that reads the environment.
         std::env::set_var(FOUND, found);
+        std::env::set_var(LENT_BY, Lending::for_kernel());
+        let device = Played::of(&Lending::for_kernel());
+        device.begin();
+        let _lending = Lending::start_with(&contained, device, |_| Ok(Box::new(()))).unwrap();
         let ended = contained
             .admit(programs)
             .and_then(|()| contained.start(&program, &[])?.wait());
@@ -127,27 +140,163 @@ mod inside_and_outside {
             "the cameras were not listed"
         );
         let names: Vec<_> = formats.iter().map(|codec| codec.name()).collect();
-        let text = format!(
-            "{}\n{}\n{}",
-            names.join(" "),
-            list_text(&cameras),
-            ports().join("\n")
-        );
+        let text = format!("{}\n{}", names.join(" "), list_text(&cameras));
         (formats, cameras, text)
     }
 
-    /// The adapters' ports, each with whether it opens here: another program may have it.
-    fn ports() -> Vec<String> {
-        let ports = Computer.now().unwrap();
-        (ports.iter())
-            .map(|port| format!("{} {}", port.path, opens(port)))
-            .collect()
+    /// The test's device, and where it is.
+    #[derive(Clone)]
+    struct Played(String);
+
+    fn port(path: &str) -> Port {
+        Port {
+            path: path.to_owned(),
+            vendor: 0x0403,
+            product: 0x6001,
+            modem: false,
+            adapter: path.to_owned(),
+            interface: 0,
+            name: "Played".to_owned(),
+            serial: String::new(),
+        }
     }
 
-    fn opens(port: &Port) -> String {
-        match Computer.open(port) {
-            Ok(_) => "opens".to_owned(),
-            Err(why) => why.to_string(),
+    fn opened(path: &str) -> std::io::Result<File> {
+        (OpenOptions::new().read(true).write(true))
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(path)
+    }
+
+    impl Host for Played {
+        type Given = File;
+
+        fn now(&self) -> std::io::Result<Vec<Port>> {
+            Ok(vec![port(&self.0)])
+        }
+
+        fn open(&self, port: &Port) -> std::io::Result<File> {
+            opened(&port.path)
+        }
+    }
+
+    impl Played {
+        fn of(process: &str) -> Played {
+            Played(format!(r"\\.\pipe\dsx-test-device-{process}"))
+        }
+
+        /// Begins to answer. It lasts as long as this process.
+        fn begin(&self) {
+            let mut listener = LinkListener::bind(&self.0, Carries::Bytes, None).unwrap();
+            std::thread::spawn(move || {
+                while let Ok(mut connection) = listener.accept(None) {
+                    while let Ok(bytes) = connection.recv(None) {
+                        if connection.send(&bytes).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// A call that overlaps: what Windows says at once, and what it came to.
+    fn overlapped(
+        file: &File,
+        over: &mut OVERLAPPED,
+        call: impl FnOnce(*mut OVERLAPPED) -> i32,
+    ) -> bool {
+        let done = call(over);
+        let error = std::io::Error::last_os_error().raw_os_error();
+        assert!(
+            done != 0 || error == Some(ERROR_IO_PENDING as i32),
+            "{}: {error:?}",
+            file.as_raw_handle() as usize
+        );
+        done != 0
+    }
+
+    fn came_to(file: &File, over: &OVERLAPPED) -> usize {
+        let mut count = 0;
+        // SAFETY: a call on this file that `over` was given to, which stays until it is done.
+        let done = unsafe { GetOverlappedResult(file.as_raw_handle(), over, &mut count, 1) };
+        assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+        count as usize
+    }
+
+    /// What is lent from outside, in the kernel's process.
+    fn lent(by: &str) {
+        let Played(path) = Played::of(by);
+        let refused = opened(&path).unwrap_err().raw_os_error();
+        assert_eq!(refused, Some(ERROR_ACCESS_DENIED as i32), "by its path");
+
+        let mut lists = Vec::new();
+        lent_devices::follow(by, |list| {
+            lists.push(list.to_vec());
+            false
+        })
+        .unwrap();
+        let shown = dsx_hal::serial::Shown {
+            id: 0,
+            adapter: 0,
+            port: port(&path),
+        };
+        assert_eq!(lists, [Told::Ports(&[shown]).frame()]);
+
+        for id in [1, 7, u32::MAX] {
+            assert_eq!(lent_devices::open(by, id).err(), Some(ENODEV), "{id}");
+        }
+
+        let file = lent_devices::open(by, 0).unwrap();
+        let (mut reading, mut writing) = (OVERLAPPED::default(), OVERLAPPED::default());
+        // Each call has an event of its own, as both wait on one file.
+        let events = [(); 2].map(|()| event());
+        reading.hEvent = events[0].as_raw_handle();
+        writing.hEvent = events[1].as_raw_handle();
+        let mut bytes = [0u8; 16];
+        let told = b"heard";
+        // The read is there first, with nothing to read yet.
+        let at_once = overlapped(&file, &mut reading, |over| {
+            // SAFETY: an open file, and room that stays until the call is done, as below.
+            unsafe {
+                ReadFile(
+                    file.as_raw_handle(),
+                    bytes.as_mut_ptr(),
+                    bytes.len() as u32,
+                    std::ptr::null_mut(),
+                    over,
+                )
+            }
+        });
+        assert!(!at_once, "it read before anything was written");
+        overlapped(&file, &mut writing, |over| {
+            // SAFETY: as above.
+            unsafe {
+                WriteFile(
+                    file.as_raw_handle(),
+                    told.as_ptr(),
+                    told.len() as u32,
+                    std::ptr::null_mut(),
+                    over,
+                )
+            }
+        });
+        assert_eq!(came_to(&file, &writing), told.len());
+        let count = came_to(&file, &reading);
+        assert_eq!(&bytes[..count], told);
+    }
+
+    fn event() -> std::os::windows::io::OwnedHandle {
+        use std::os::windows::io::FromRawHandle;
+        // SAFETY: an event without a name, just made and nobody else's.
+        unsafe {
+            let made = windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                1,
+                0,
+                std::ptr::null(),
+            );
+            assert!(!made.is_null());
+            std::os::windows::io::OwnedHandle::from_raw_handle(made)
         }
     }
 
@@ -160,12 +309,10 @@ mod inside_and_outside {
     }
 
     fn inside(outside: &str) {
-        // The leave to use a camera, by its name and by the kind of the device, and a serial port.
+        // The leave to use a camera, by its name and by the kind of the device.
         for capability in [
             "S-1-15-3-1024-4131216513-4266103714-3944869821-2853506808-3373049249-4035912394-2659877950-3593780078",
             "S-1-15-3-3845273463-1331427702-1186551195-1148109977",
-            // The kind of a serial port.
-            "S-1-15-3-2262880736-298877065-582812-1931423806",
         ] {
             assert!(holds(capability), "the container has no {capability}");
         }
@@ -180,23 +327,6 @@ mod inside_and_outside {
             found, outside,
             "other devices are found inside than outside"
         );
-        if std::env::var_os(EVERY_PORT).is_some() {
-            for path in paths().unwrap() {
-                let port = Port {
-                    path,
-                    vendor: 0,
-                    product: 0,
-                    modem: false,
-                    adapter: String::new(),
-                    interface: 0,
-                    name: String::new(),
-                    serial: String::new(),
-                };
-                println!("inside: {} {}", port.path, opens(&port));
-            }
-        }
-        // Windows tells of ports that come inside too.
-        drop(dsx_hal::serial::host::Changes::new(|| {}).unwrap());
         let lines = Lines::default();
         let decoders = decoders(&lines);
         for codec in formats {

@@ -43,20 +43,28 @@ const MORE: &[&str] = host::MORE;
 #[cfg(feature = "played-serial")]
 const MORE: &[&str] = &[dsx_hal::serial::LINK];
 
-/// Serves the ports `ports` on this thread. What tells of a change is the caller's to keep meanwhile.
+/// What serves one connection of the guest's kernel.
 #[cfg(any(windows, feature = "played-serial"))]
-fn serve_ports(
-    mut listener: ServedListener,
-    stop: &Stop,
-    log: Log,
-    ports: Arc<dsx_hal::serial::Ports>,
-) {
-    // Those there are now, once one that comes is told of.
+type ServePort = Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>;
+
+/// The same of this process's own `ports`, with those there are now: what tells of a change is the caller's
+/// to keep meanwhile.
+#[cfg(any(windows, feature = "played-serial"))]
+fn own_ports<H>(ports: Arc<dsx_hal::serial::Ports<H>>) -> ServePort
+where
+    H: dsx_hal::serial::Host<Given = Arc<dyn dsx_hal::serial::Open>> + 'static,
+{
     ports.changed();
+    Arc::new(move |connection| ports.serve(connection))
+}
+
+/// Serves serial ports on this thread.
+#[cfg(any(windows, feature = "played-serial"))]
+fn serve_ports(mut listener: ServedListener, stop: &Stop, log: Log, serve_port: ServePort) {
     let failed = |why: &TransportError| log(&format!("serial: {why}"));
     let accept = |listener: &mut ServedListener| listener.accept(None);
     let serve = move |hold: dsx_transport::accept_wait::Hold, connection| {
-        ports.serve(hold.with(connection));
+        serve_port(hold.with(connection));
     };
     let done = dsx_transport::accept_wait::serve_each(
         &mut listener,
@@ -76,7 +84,7 @@ fn serve_played(listener: ServedListener, stop: &Stop, log: Log) {
     let played = dsx_hal::serial::played::Played::default();
     let ports = dsx_hal::serial::Ports::new(played.clone());
     played.on_change(ports.teller());
-    serve_ports(listener, stop, log, ports);
+    serve_ports(listener, stop, log, own_ports(ports));
 }
 
 /// Where the devices write what the user should know.

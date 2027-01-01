@@ -231,6 +231,9 @@ pub mod keys;
 pub mod last_lines;
 pub mod layout;
 #[cfg(windows)]
+#[path = "lent_devices.mingw.rs"]
+pub mod lent_devices;
+#[cfg(windows)]
 #[path = "limits.mingw.rs"]
 mod limits;
 #[cfg(any(

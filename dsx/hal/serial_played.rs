@@ -57,6 +57,8 @@ impl Played {
 }
 
 impl Host for Played {
+    type Given = Arc<dyn Open>;
+
     fn now(&self) -> io::Result<Vec<Port>> {
         let first = (!lock(&self.0).left).then(|| port("played", "FIRST"));
         Ok(first.into_iter().chain([port("taken", "SECOND")]).collect())
