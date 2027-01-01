@@ -14,7 +14,7 @@
 #include "control_schema.h"
 
 namespace v1 = dsx::control::v1;
-namespace dsa_v1 = ::dsx::control::v1;
+namespace dsa_v1 = ::dsa::control::v1;
 
 namespace {
 
