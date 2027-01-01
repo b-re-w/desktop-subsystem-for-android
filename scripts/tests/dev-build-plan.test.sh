@@ -21,7 +21,7 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
 [[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
 # The image holds no kernel: the program carries it.
-[[ "$(needs image dsa/kernel/hosted.config)" == false ]] || fail "a kernel change makes the image"
+[[ "$(needs image subsystems/dsa/kernel/hosted.config)" == false ]] || fail "a kernel change makes the image"
 [[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
@@ -34,7 +34,7 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 # The installer carries the kernel dsa-kernel.exe runs, so what it is built from makes the installer.
 [[ "$(needs installer dsx/kernel/linux/arch/hosted/kernel/setup.c)" == true ]] || fail "a change to the core's kernel does not make the installer"
 [[ "$(needs installer dsx/syscall/lib.rs)" == true ]] || fail "a change to the core's system call layer does not make the installer"
-[[ "$(needs installer dsa/kernel/hosted.config)" == true ]] || fail "a change to Android's kernel options does not make the installer"
+[[ "$(needs installer subsystems/dsa/kernel/hosted.config)" == true ]] || fail "a change to Android's kernel options does not make the installer"
 [[ "$(needs installer .github/actions/hosted-kernel/action.yml)" == true ]] || fail "a change to how the installer's kernel is built does not make the installer"
 [[ "$(needs installer subsystems/dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
