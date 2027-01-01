@@ -12,8 +12,8 @@
 //!
 //! `try` goes through all cases once and fills nothing, which takes some seconds: whether this program itself works.
 //! With memory to spare every page reads as written last, and it fails where one does not. `fill` fills the
-//! computer's memory five times: this is for a disposable computer that nobody uses. With `must` a lost write makes
-//! it fail, and so does a run in which no page left memory, which says nothing.
+//! computer's memory five times: this is for a disposable computer that nobody uses. With `must` it ends with 1 when
+//! a write was lost, and with 2 when that says nothing, as too few pages of some case had left memory (`LEAST`).
 //!
 //! What goes wrong with the program itself ends both processes, with the case, the last line that the second one was
 //! told and what became of it.
@@ -413,7 +413,7 @@ unsafe fn write(page: *mut u8, value: u32) {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod kernel {
     use super::both::*;
-    use super::leaves::{fill, in_memory, touches};
+    use super::leaves::{fill, hard_faults, in_memory, touches};
     use dsx_memory::{Pool, Window, PAGE, VIEW};
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::io::AsRawHandle;
@@ -441,6 +441,13 @@ mod kernel {
     const CASES_AT: u64 = 2 * VIEW;
     /// One page of so many is read at once after the last write.
     const LOOKED_AT: u64 = 8;
+
+    /// How many pages of each case have to be read from a disk again, in all three rounds together, for it to say
+    /// that none was lost. With so many that are right, no more than 3 in 150, so 2 in 100, can be wrong, with a
+    /// certainty of 95 in 100. Windows brings neighbours with a page that it reads, by all we know up to 15, which
+    /// are not counted: where all 6144 pages of a case left memory that is at least 384 reads, so a computer whose
+    /// memory was filled is well beyond this.
+    const LEAST: u64 = 150;
 
     /// How long the guest's process and its processor may take for one thing.
     const LIMIT: Duration = Duration::from_secs(60);
@@ -1124,7 +1131,9 @@ mod kernel {
 
     /// With `stores` each page is in the paging file already as it is written and goes. With `asked` the processes'
     /// working sets are emptied, and otherwise Windows takes from them what it wants.
-    fn round(leave: u64, stores: bool, asked: bool) -> (usize, usize) {
+    ///
+    /// Returns how many writes were lost, and adds to `read` how often a page of each case came from the disk.
+    fn round(leave: u64, stores: bool, asked: bool, read: &mut [u64; CASES.len()]) -> usize {
         println!(
             "== the pages were {}put away before; {}",
             if stores { "" } else { "not " },
@@ -1153,20 +1162,22 @@ mod kernel {
         unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) };
         let most = in_memory(round.view(0), PAGES as usize);
         round.leaves(leave, asked);
-        let (mut lost, mut left) = (0, 0);
+        let mut lost = 0;
         for (number, case) in CASES.iter().enumerate() {
             begins("looks at", number);
             let places = round.places(number);
+            let before = hard_faults();
             let took = touches(round.view(number), PAGES as usize);
+            let reads = hard_faults() - before;
+            read[number] += reads;
             let away = took.iter().filter(|&&took| took > most).count();
             let kernel = round.finds(number, 1);
             let guest = (case.1 != Goes::Private).then(|| round.guest_finds(number));
             let bad = PAGES as usize - kernel[0].min(guest.map_or(kernel[0], |guest| guest[0]));
             lost += bad.max(at_once[number]);
-            left += away;
             println!(
-                "{} {}: at least {away} of {PAGES} pages had left memory (slower than {most:?}; in the \
-                 working set and by place {places:?})\n    the kernel's process: {}\n    the guest's code: {}\n    \
+                "{} {}: {reads} times a page was read from the disk; {away} of {PAGES} pages were slower than \
+                 {most:?} (in the working set and by place {places:?})\n    the kernel's process: {}\n    the guest's code: {}\n    \
                  at once after the last write {} of {} were not as written",
                 if bad.max(at_once[number]) == 0 { "kept" } else { "LOST" },
                 case.0,
@@ -1176,7 +1187,7 @@ mod kernel {
                 PAGES / LOOKED_AT
             );
         }
-        (lost, left)
+        lost
     }
 
     fn says_processor() {
@@ -1233,23 +1244,26 @@ mod kernel {
     pub fn main(leave: u64, must: bool) {
         ends_both();
         says_processor();
-        let (mut lost, mut left) = (0, 0);
+        let (mut lost, mut read) = (0, [0; CASES.len()]);
         for (stores, asked) in [(false, true), (true, true), (true, false)] {
-            let (its, went) = round(leave, stores, asked);
-            lost += its;
-            left += went;
+            lost += round(leave, stores, asked, &mut read);
         }
         println!(
-            "lost: {lost} writes; at least {left} of {} pages had left memory{}",
-            3 * CASES.len() as u64 * PAGES,
-            if left == 0 {
-                ", so this says nothing"
-            } else {
-                ""
-            }
+            "== in all three rounds, of {} pages of each case:",
+            3 * PAGES
         );
-        if must && (lost > 0 || left == 0) {
-            std::process::exit(1);
+        for (case, read) in CASES.iter().zip(read) {
+            println!("{}: {read} times a page was read from the disk", case.0);
+        }
+        let few = read.iter().filter(|&&read| read < LEAST).count();
+        let (end, said) = match (lost, few) {
+            (1.., _) => (1, "LOST: a write did not stay"),
+            (0, 1..) => (2, "NO ANSWER: too few pages had left memory"),
+            (0, 0) => (0, "KEPT: every write stayed"),
+        };
+        println!("{said} ({lost} lost; {few} cases with fewer than {LEAST} reads)");
+        if must && end != 0 {
+            std::process::exit(end);
         }
     }
 }
