@@ -17,5 +17,5 @@ rm -rf "$out"
 mkdir -p "$out"
 javac -encoding UTF-8 -cp "$jar" -d "$out" \
     $(find "$java_dir/src/main/java" "$java_dir/src/test/java" -name '*.java')
-java -cp "$out:$jar" io.github.thisisthepy.dsx.control.v1.VectorsTest \
+java -cp "$out:$jar" io.github.thisisthepy.dsa.control.v1.VectorsTest \
     "$protocol_dir" "$protocol_dir/../../../dsx/protocol"

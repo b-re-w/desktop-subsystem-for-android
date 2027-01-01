@@ -144,6 +144,9 @@ pub mod echoes;
 pub mod ended;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ending;
+#[cfg(windows)]
+#[path = "endings.mingw.rs"]
+pub mod endings;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

@@ -2,7 +2,6 @@ package io.github.thisisthepy.dsa.control.v1;
 
 import com.google.protobuf.ByteString;
 import io.github.thisisthepy.dsx.control.v1.*;
-import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
