@@ -619,6 +619,29 @@ static long has_there(const char *at, long pages)
 }
 
 /*
+ * A file of `pieces` pieces that no program had in its memory yet, and whose pages each begin with their number, from 1
+ * on. One that a program had stays shown, and the next one that goes about in it has more of it at once: goes_about().
+ */
+static long numbered(const char *path, long pieces)
+{
+	const long each = PIECE / PAGE;
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), at, page;
+
+	for (at = 0; at < pieces; at++) {
+		for (page = 0; page < each; page++)
+			*(long *)(bytes + page * PAGE) = at * each + page + 1;
+		GIVES(call(PWRITE, file, (long)bytes, PIECE, at * PIECE, 0, 0), PIECE);
+	}
+	return file;
+}
+
+static void no_more(long file, const char *path)
+{
+	close_file(file);
+	MUST(call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0));
+}
+
+/*
  * A program that reads a file in its memory from one end to the other gets more of it at once, the longer it
  * does (arch/hosted/mm/walks.c). One that reads here and there, and one that runs a file, get the 64 KiB
  * around what they touch and no more. All find what the file holds.
@@ -626,16 +649,8 @@ static long has_there(const char *at, long pages)
 static void check_in_order(void)
 {
 	const long all = 16 * MIB, pieces = all / PIECE, each = PIECE / PAGE;
-	long file = MUST(open_file("/data/long", READ_WRITE | MADE)), at, most = 0;
+	long file = numbered("/data/long", pieces), at, most = 0;
 	char *shown;
-
-	for (at = 0; at < pieces; at++) {
-		long page;
-
-		for (page = 0; page < each; page++)
-			*(long *)(bytes + page * PAGE) = at * each + page + 1;
-		GIVES(call(PWRITE, file, (long)bytes, PIECE, at * PIECE, 0, 0), PIECE);
-	}
 
 	shown = map(file, all, PRIVATE);
 	for (at = 0; at < pieces; at += 3)
@@ -643,11 +658,15 @@ static void check_in_order(void)
 	GIVES(has_there(shown, all / PAGE), (pieces + 2) / 3 * each);
 	MUST(call(MUNMAP, (long)shown, all, 0, 0, 0, 0));
 
+	no_more(file, "/data/long");
+	file = numbered("/data/long", pieces);
 	shown = (char *)MUST(call(MMAP, 0, all, 5, PRIVATE, file, 0));
 	for (at = 0; at < pieces / 2; at++)
 		GIVES(*(volatile long *)(shown + at * PIECE), at * each + 1);
 	GIVES(has_there(shown, all / PAGE), pieces / 2 * each);
 	MUST(call(MUNMAP, (long)shown, all, 0, 0, 0, 0));
+	no_more(file, "/data/long");
+	file = numbered("/data/long", pieces);
 
 	shown = map(file, all, PRIVATE);
 	for (at = 0; at < all / PAGE; at++) {
@@ -663,8 +682,7 @@ static void check_in_order(void)
 	say_number("plain: of a file that was read in order at most ", most * 4);
 	say(" KiB came before they were read\n");
 	MUST(call(MUNMAP, (long)shown, all, 0, 0, 0, 0));
-	close_file(file);
-	MUST(call(UNLINKAT, AT_CWD, (long)"/data/long", 0, 0, 0, 0));
+	no_more(file, "/data/long");
 }
 
 /* write() and the pages of a program are the same bytes, and a file is as long as it says. */

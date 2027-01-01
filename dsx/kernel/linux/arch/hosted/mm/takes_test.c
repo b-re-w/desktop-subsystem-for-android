@@ -7,6 +7,11 @@
  * running both often. So the code is here once more with entries that are this test's own, and the host's thread
  * comes in the middle of it each time: one that stays, one that is gone again by the end, and none. Only after
  * none is it noted that the pages are gone.
+ *
+ * x_fr33_a_page_that_makes_way_as_somebody_comes_is_told_of
+ *
+ * One page that makes way for another (hosted_queue_clears()): beside one who came, the process is told to take it
+ * away, and has to do so before the program goes on.
  */
 
 #include <linux/compiler.h>
@@ -95,6 +100,31 @@ static const char *__init takes(enum comes who)
 	return NULL;
 }
 
+static const char *__init clears(enum comes who)
+{
+	unsigned long flags;
+	bool done, taken;
+
+	memset(queue, 0, PAGE_SIZE);
+	queue->open = 1;
+	queue->capacity = 16;
+	queue->entered = 1;
+	memset(hidden, 0, sizeof(hidden));
+	there[2] = true;
+	comes = who;
+	local_irq_save(flags);
+	done = hosted_queue_clears(queue, 2 << PAGE_SHIFT, &taken);
+	local_irq_restore(flags);
+
+	if (!done || queue->written != 1 || queue->changes[0].guest != 2 << PAGE_SHIFT || queue->changes[0].pages != 1)
+		return "the process does not hear of a page that made way";
+	if (who == NOBODY)
+		return taken && !queue->needed && queue->changes[0].flags == HOSTED_CHANGE_NOTED ?
+			       NULL : "a page that made way alone was not noted";
+	return !taken && queue->needed == 1 && queue->changes[0].flags == HOSTED_CHANGE_NOTHING ?
+		       NULL : "the process is not to take a page away that made way as somebody came";
+}
+
 static int __init takes_test(void)
 {
 	const char *wrong;
@@ -102,7 +132,7 @@ static int __init takes_test(void)
 	queue = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!queue)
 		return -ENOMEM;
-	wrong = takes(NOBODY) ?: takes(AND_STAYS) ?: takes(AND_GOES);
+	wrong = takes(NOBODY) ?: takes(AND_STAYS) ?: takes(AND_GOES) ?: clears(NOBODY) ?: clears(AND_STAYS);
 	pr_info("hosted_takes: %s: %s\n", wrong ? "FAILED" : "PASSED",
 		wrong ?: "what somebody came beside was left to the process");
 	kfree(queue);
