@@ -347,6 +347,10 @@ pub struct Compartment<H: Hypervisor> {
     /// Held by whoever makes the partition again. Without it a second one would wait to write
     /// until the first one's code leaves, and nobody could stop that code meanwhile.
     waking: Mutex<()>,
+    /// When its code last ran before the compartment came to rest, and how long it was then until a partition was
+    /// needed again, in nanoseconds ([`Compartment::last_pause`]).
+    used: Mutex<Option<std::time::Instant>>,
+    paused: AtomicU64,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
     /// The page tables, which are folded while the compartment rests. Taken before the
@@ -526,6 +530,8 @@ impl<H: Hypervisor> Compartment<H> {
             trap,
             partition: RwLock::new(partition),
             waking: Mutex::default(),
+            used: Mutex::default(),
+            paused: AtomicU64::new(u64::MAX),
             regions: Mutex::default(),
             ways: Mutex::new(ways),
             on_the_way: Mutex::default(),
@@ -651,6 +657,11 @@ impl<H: Hypervisor> Compartment<H> {
             self.take_up_way(&made, &way);
             let _ways = self.ways();
             *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
+            let used = self.used.lock().unwrap_or_else(|held| held.into_inner());
+            if let Some(used) = *used {
+                let paused = used.elapsed().as_nanos() as u64;
+                self.paused.store(paused, Ordering::Relaxed);
+            }
         }
         Ok(())
     }
@@ -704,9 +715,11 @@ impl<H: Hypervisor> Compartment<H> {
         if kept || !partition.processors.unused_for(quiet) {
             return Ok(false);
         }
+        let used = std::time::Instant::now().checked_sub(partition.processors.unused());
         partition
             .processors
             .clear(&partition.hypervisor, &self.seats)?;
+        *self.used.lock().unwrap_or_else(|held| held.into_inner()) = used;
         for region in self.regions().values_mut() {
             region.there = false;
         }
@@ -759,6 +772,10 @@ impl<H: Hypervisor> Compartment<H> {
             waiting,
             registers,
         }
+    }
+
+    pub fn last_pause(&self) -> Duration {
+        Duration::from_nanos(self.paused.load(Ordering::Relaxed))
     }
 
     pub fn rests(&self) -> bool {
@@ -1952,6 +1969,29 @@ mod tests {
         made.has_room(guest, true);
         made.settle().unwrap();
         assert_eq!(TAKEN_UP.take()[0].0.len(), 1);
+    }
+
+    /// A pause is from the last time that the code ran to when the partition is needed again, and not from when the
+    /// compartment came to rest. Before the first one it is as long as any.
+    #[test]
+    fn x_nfr5_a_pause_is_counted_from_the_last_run() {
+        let (compartment, _page) = with_a_page::<false>();
+        assert_eq!(compartment.last_pause(), Duration::from_nanos(u64::MAX));
+        let began = std::time::Instant::now();
+        drop(compartment.awake().unwrap());
+        let quiet = Duration::from_millis(30);
+        std::thread::sleep(quiet);
+        assert!(compartment.rest(quiet).unwrap());
+        drop(compartment.awake().unwrap());
+        let paused = compartment.last_pause();
+        assert!(
+            paused >= quiet && paused < Duration::from_secs(3600),
+            "{paused:?} of {:?}",
+            began.elapsed()
+        );
+        // One that does not come to rest had no pause.
+        assert!(!compartment.rest(Duration::from_secs(3600)).unwrap());
+        assert_eq!(compartment.last_pause(), paused);
     }
 
     /// What was attached while the compartment rested, or before, is the partition's before the hypervisor

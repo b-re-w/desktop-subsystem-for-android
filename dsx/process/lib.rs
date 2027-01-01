@@ -267,6 +267,8 @@ mod names;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod orders;
 #[cfg(any(windows, test))]
+mod pauses;
+#[cfg(any(windows, test))]
 mod pieces;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "pipe.mingw.rs"]

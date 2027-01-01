@@ -413,6 +413,11 @@ impl Compartment {
         self.host.takes()
     }
 
+    /// How long its code had not run when the partition was made again the last time. As long as any before that.
+    pub fn last_pause(&self) -> std::time::Duration {
+        self.host.last_pause()
+    }
+
     /// Whether the compartment rests ([`Compartment::rest`]).
     pub fn rests(&self) -> bool {
         self.host.rests()

@@ -428,6 +428,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         // Each thread that waits this long comes here once, also when others of the process work.
         crate::stack::give_back();
+        None
     };
     let mut request = Request::Start {
         place: thread.place() as u32,

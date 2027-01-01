@@ -15,6 +15,7 @@ use super::{cannot_run, end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::ending::host::{all_see, has_ended};
 use crate::ending::{Leaving, Within};
+use crate::pauses::{Pauses, LONG, SOON};
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::for_kernel;
@@ -49,14 +50,6 @@ const HOST_STACK: usize = 256 << 10;
 
 /// What the process ends with when it was asked to, as when the kernel's process ends it.
 const ENDED: i32 = 1;
-
-/// How long all threads of the process wait before it gives up its compartment, a few MiB of
-/// the computer's memory. It maps only the pieces of the pool it was given, which cost the
-/// host page tables for those pieces alone, and keeps them. To make it again takes about
-/// 10 ms, so a process that works every few seconds keeps them. That a wait is a long one is
-/// nothing that happens: only the time says it, so the wait itself ends once for this, and then
-/// goes on for as long as it takes.
-const LONG: Duration = Duration::from_secs(30);
 
 /// How long nobody ran the process's code when it gives up a compartment with many processors that nobody uses,
 /// while some of its threads go on working. What a user sees move or hears has a thread run more often.
@@ -299,6 +292,8 @@ struct Process {
     memory: Aside<(AddressSpace, Arc<Changes>)>,
     /// The same queue, for a thread that only asks whether there is anything to apply.
     queue: RwLock<Arc<Changes>>,
+    /// How long it keeps its compartment while its threads wait.
+    pauses: Pauses,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -981,6 +976,7 @@ fn run(
     let changes = Arc::new(changes);
     let process = Arc::new(Process {
         compartment,
+        pauses: Pauses::default(),
         memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes.clone(),
@@ -1165,6 +1161,7 @@ fn let_go(process: &Arc<Process>, pipe: usize, rests: bool) {
         .stack_size(HOST_STACK)
         .spawn(move || {
             if rests {
+                process.pauses.rests();
                 if let Err(error) = process.gives_up(STILL) {
                     eprintln!(
                         "the guest process keeps its compartment as the guest rests: {error}"
@@ -1329,13 +1326,27 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
     let compartment: &Compartment = &process.compartment;
     let (waits, withdrew) = (Cell::new(std::mem::take(waits)), Cell::new(false));
 
+    // How long the wait that goes on may take before the next is called.
+    let keeps = Cell::new(LONG);
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
     let rest = || {
-        match process.gives_up(LONG * 9 / 10) {
+        let waited = keeps.get();
+        // Nobody else says so to a process that waits: what the user works with is not behind other programs.
+        if waited == SOON && !crate::priority::low() {
+            process.pauses.is_worked_with();
+            keeps.set(LONG);
+            return Some(LONG - SOON);
+        }
+        match process.gives_up(waited * 9 / 10) {
             // No thread of the process works.
             Ok(true) => {
                 process.rest_files(|| compartment.rests() && !channel.answered());
+            }
+            // Others worked meanwhile, and the last of them comes here too.
+            Ok(false) if waited == SOON && !compartment.rests() => {
+                keeps.set(LONG);
+                return Some(LONG - SOON);
             }
             // Others work, on fewer processors than there were at once some time.
             Ok(false) => {
@@ -1352,6 +1363,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         if waits.get() {
             withdrew.set(channel.withdraws());
         }
+        None
     };
     let mut inside = Inside::default();
     // What the thread waits on in its processor's place, for the request it is about to say.
@@ -1361,13 +1373,16 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         let kind = Asked::of(&request);
         let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
+        let long = (process.pauses).until_given_up(|| compartment.last_pause());
+        keeps.set(long);
         let reply = match near.take() {
-            None => channel.request_or_after(request, LONG, &rest),
-            Some(event) => match channel.request_near(request, (LONG, &rest), event) {
+            None => channel.request_or_after(request, long, &rest),
+            Some(event) => match channel.request_near(request, (long, &rest), event) {
                 Ok(reply) => reply,
                 // The kernel's memory has all of what it was at until it runs, whoever ends it.
                 Err(Back) if !process.leaving.enters(&place.within) => {
-                    channel.request_or_after(Request::Outside, LONG, &rest)
+                    keeps.set(long);
+                    channel.request_or_after(Request::Outside, long, &rest)
                 }
                 Err(Back) => {
                     if !running.as_mut().is_some_and(registers::goes_on) {

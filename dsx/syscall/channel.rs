@@ -744,6 +744,10 @@ const NEAR: Waits = Waits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Back;
 
+/// How long a side waits before something is done meanwhile, and that. It says after how much longer it is to be done
+/// again, or that it is not.
+type Late<'a> = (Duration, &'a dyn Fn() -> Option<Duration>);
+
 /// What a thread that asks as [`Channel::request_near`] waits for beside its answer.
 struct Beside<'a> {
     event: usize,
@@ -1014,12 +1018,13 @@ impl Channel {
         self.ask(request, None, None)
     }
 
-    /// [`Channel::request`] that calls `meanwhile` once if the answer takes longer than `long`.
+    /// [`Channel::request`] that calls `meanwhile` if the answer takes longer than `long`, and once more for each
+    /// time that it returns, if the answer takes that much longer still.
     pub fn request_or_after(
         &self,
         request: Request,
         long: Duration,
-        meanwhile: &dyn Fn(),
+        meanwhile: &dyn Fn() -> Option<Duration>,
     ) -> Option<Reply> {
         self.ask(request, Some((long, meanwhile)), None)
     }
@@ -1030,7 +1035,7 @@ impl Channel {
     pub fn request_near(
         &self,
         request: Request,
-        (long, meanwhile): (Duration, &dyn Fn()),
+        (long, meanwhile): Late<'_>,
         beside: usize,
     ) -> Result<Option<Reply>, Back> {
         let back = Cell::new(false);
@@ -1062,7 +1067,7 @@ impl Channel {
     fn ask(
         &self,
         request: Request,
-        late: Option<(Duration, &dyn Fn())>,
+        late: Option<Late<'_>>,
         near: Option<Beside<'_>>,
     ) -> Option<Reply> {
         let slot = self.slot();
@@ -1445,11 +1450,11 @@ impl Channel {
         }
     }
 
-    fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
+    fn take(&self, late: Option<Late<'_>>) -> Option<Request> {
         self.take_as(NEAR, late)
     }
 
-    fn take_as(&self, waits: Waits, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
+    fn take_as(&self, waits: Waits, late: Option<Late<'_>>) -> Option<Request> {
         let (_, slept) = self.wait(Side::Kernel, waits, late, |state| {
             state == CALLED || state == CLOSED
         });
@@ -2057,7 +2062,7 @@ impl Channel {
     }
 
     /// Waits as `side` until the state is one `ready` accepts, and returns it, with whether it
-    /// slept for it. `late` is what to do once if that takes longer than the time with it. With
+    /// slept for it. `late` is what to do if that takes longer than the time with it ([`Late`]). With
     /// `waits.twice` the time awake begins again, once, when the kernel's side is seen to have taken
     /// the request.
     ///
@@ -2071,7 +2076,7 @@ impl Channel {
         &self,
         side: Side,
         waits: Waits,
-        mut late: Option<(Duration, &dyn Fn())>,
+        mut late: Option<Late<'_>>,
         ready: impl Fn(u32) -> bool,
     ) -> (u32, bool) {
         let state = &self.slot().state;
@@ -2146,7 +2151,7 @@ impl Channel {
             };
             if !woken {
                 if let Some((_, meanwhile)) = late.take() {
-                    meanwhile();
+                    late = meanwhile().map(|longer| (longer, meanwhile));
                 }
             }
         }
@@ -2623,15 +2628,48 @@ mod tests {
                 taken.recv().unwrap();
                 assert!(!channel.withdraws());
                 channel.reply(Reply::Again);
+                None
             });
             assert_eq!(answered, Some(Reply::Again));
             assert_eq!(kernel.join().unwrap(), Some(start.clone()));
         });
-        let left = channel.request_or_after(start, short, &|| assert!(channel.withdraws()));
+        let left = channel.request_or_after(start, short, &|| {
+            assert!(channel.withdraws());
+            None
+        });
         assert_eq!(left, None);
         assert!(channel.closed());
         assert_eq!(channel.next(), None);
         assert!(!channel.withdraws());
+    }
+
+    /// What is done meanwhile is done again for each time that it asks for, and no more often.
+    #[test]
+    fn x_nfr5_what_is_done_meanwhile_comes_again_when_it_says_so() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let short = Duration::from_millis(1);
+        let times = std::cell::Cell::new(0);
+        std::thread::scope(|scope| {
+            let (says, said) = mpsc::channel();
+            let channel = &channel;
+            scope.spawn(move || {
+                channel.next();
+                said.recv().unwrap();
+                // Long enough for one more, were there one.
+                std::thread::sleep(50 * short);
+                channel.reply(Reply::Resume);
+            });
+            let answered = channel.request_or_after(Request::Outside, short, &|| {
+                times.set(times.get() + 1);
+                if times.get() < 3 {
+                    return Some(short);
+                }
+                says.send(()).unwrap();
+                None
+            });
+            assert_eq!(answered, Some(Reply::Resume));
+        });
+        assert_eq!(times.get(), 3);
     }
 
     /// What a side knows of the last time decides, for each thing that is said on its own.
