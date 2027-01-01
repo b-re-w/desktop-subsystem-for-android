@@ -280,23 +280,33 @@ fn call_with(
             ))
         }
     };
-    let (package, generation, daemon) = {
+    let asked = {
         let state = state.lock().unwrap_or_else(|e| e.into_inner());
         let package = state
             .config
             .as_ref()
-            .and_then(|config| package_for_uid(config, uid))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "this app cannot request root",
-                )
-            })?;
-        let daemon = state
-            .daemon
-            .clone()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "host is disconnected"))?;
-        (package.to_owned(), state.generation, daemon)
+            .and_then(|config| package_for_uid(config, uid));
+        match (package, state.daemon.clone()) {
+            (Some(package), Some(daemon)) => Ok((package, state.generation, daemon)),
+            (None, _) => Err((
+                io::ErrorKind::PermissionDenied,
+                "this app cannot request root",
+            )),
+            (_, None) => Err((io::ErrorKind::NotConnected, "host is disconnected")),
+        }
+    };
+    let (package, generation, daemon) = match asked {
+        Ok(asked) => asked,
+        Err((kind, why)) => {
+            // Who is refused hears why, and not only that the connection ended.
+            reply(
+                &mut stream,
+                su_wire::STDERR,
+                format!("su: {why}\n").as_bytes(),
+            )?;
+            reply(&mut stream, su_wire::EXIT, &1i32.to_be_bytes())?;
+            return Err(io::Error::new(kind, why));
+        }
     };
     let (id, frame, wait) = relay.begin(
         &package,
@@ -730,6 +740,34 @@ mod tests {
             1i32.to_be_bytes()
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn fr35_who_may_not_ask_hears_why() {
+        // No configuration, as when the guard could not be written.
+        let state = Arc::new(Mutex::new(State::default()));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let worker = std::thread::spawn(move || {
+            call_with(server, state, Arc::new(SuRelay::new()), |_, _, _, _, _| {
+                panic!("a refused command was started")
+            })
+        });
+        su_wire::write_frame(
+            &mut client,
+            &Frame {
+                kind: su_wire::START,
+                payload: [vec![0, 1, 0, 0, 0, 0], b"id".to_vec()].concat(),
+            },
+        )
+        .unwrap();
+        let said = su_wire::read_frame(&mut client).unwrap();
+        assert_eq!(said.kind, su_wire::STDERR);
+        assert_eq!(said.payload, b"su: this app cannot request root\n");
+        assert_eq!(
+            su_wire::read_frame(&mut client).unwrap().payload,
+            1i32.to_be_bytes()
+        );
+        assert!(worker.join().unwrap().is_err());
     }
 
     #[test]

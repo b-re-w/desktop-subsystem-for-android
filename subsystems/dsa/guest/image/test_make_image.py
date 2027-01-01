@@ -12617,9 +12617,22 @@ class RootElevationImageTests(unittest.TestCase):
             files = {name: archive.read(name) for name in archive.namelist()}
             self.assertIn("system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
                           files[make_image.SYSTEM_FS_CONFIG].decode().splitlines())
+            unmounted = dict(files)
+            unmounted[make_image.SU_GUARD_RC] = rc.replace("    mount securityfs", "    # mount securityfs").encode()
+            self.assertTrue(any("does not mount securityfs" in problem for problem in
+                                make_image.root_elevation_problems(list(unmounted), unmounted.__getitem__)))
             del files[make_image.SU_GUARD_RC]
             self.assertTrue(any("su is not hidden at boot" in problem for problem in
                                 make_image.root_elevation_problems(list(files), files.__getitem__)))
+
+    def test_fr35_the_guards_file_is_there_on_android_16_too(self):
+        # Android 17's own init.rc mounts securityfs. Android 16 (sdk 36) does not, and without it
+        # the helper cannot write the guard and refuses every su. It comes before the writes.
+        rc = (self.HERE / "dsa-su-guard.rc").read_text()
+        mount = ("on post-fs && property:ro.build.version.sdk=36\n"
+                 "    mount securityfs securityfs /sys/kernel/security rw\n")
+        self.assertEqual(rc.count(mount), 1)
+        self.assertLess(rc.index(mount), rc.index("on post-fs-data\n"))
 
     def test_fr35_the_helper_runs_only_while_root_elevation_is_on(self):
         rc = (self.HERE / "dsa-channeld.rc").read_text()
