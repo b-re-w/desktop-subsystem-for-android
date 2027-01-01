@@ -19,6 +19,8 @@ extern "system" {
 /// How often a touch of this process's had to read from a disk since it started, by Windows' own count. Each time
 /// was for a page that was in memory nowhere. Windows reads some of its neighbours with it, which are then there
 /// without another: at least so many pages had left memory.
+// The example `short` asks for the working set alone.
+#[allow(dead_code)]
 pub fn hard_faults() -> u64 {
     /// `SystemProcessInformation`, and where its records have what is asked: the next one's distance, the count
     /// and the process's number. They are 4, 4 and 8 bytes.
