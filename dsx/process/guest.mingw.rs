@@ -620,6 +620,22 @@ impl Process {
         Ok(done.unwrap_or(Ok(()))?)
     }
 
+    /// Gives up the compartment, and with it what the process has ready for a program that runs, unless a thread ran
+    /// within `quiet`. Whether it did: not where the compartment rests already.
+    fn gives_up(&self, quiet: Duration) -> Result<bool, dsx_syscall::Error> {
+        let rests = self.compartment.rest(quiet)?;
+        if rests {
+            #[cfg(target_arch = "x86_64")]
+            if let Err(error) = self.unfill() {
+                cannot_run(&error);
+                crate::crash::leave(FAILED)
+            }
+            // The partition's blocks are free now.
+            heap::give_back();
+        }
+        Ok(rests)
+    }
+
     /// Whether pages of the process's own that the program has no more are yet to go back to the host.
     fn owes_pages(&self) -> bool {
         !(self.queue.read().unwrap_or_else(|held| held.into_inner())).drops_applied()
@@ -1100,8 +1116,8 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 tell_shown(starts, pipe);
                 Ok(())
             }
-            Some(Reply::LetGo(pipe)) => {
-                let_go(starts, pipe);
+            Some(Reply::LetGo { pipe, rests }) => {
+                let_go(starts, pipe, rests);
                 Ok(())
             }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
@@ -1114,8 +1130,8 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
     }
 }
 
-/// Says over `pipe` which parts of files the process shows and where, on a thread that ends with it: the kernel may want the control's meanwhile. The kernel's side sees the end
-/// at once when there is no such thread.
+/// Says over `pipe` which parts of files the process shows and where, on a thread that ends with it: the kernel
+/// may want the control's meanwhile. The kernel's side sees the end at once when there is no such thread.
 fn tell_shown(process: &Arc<Process>, pipe: usize) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let mut pipe = unsafe { names::open(pipe) };
@@ -1136,7 +1152,11 @@ fn tell_shown(process: &Arc<Process>, pipe: usize) {
 /// Has the process hold no page of the files it only reads, on a thread that ends with it: the
 /// kernel may want the control's meanwhile. The end of `pipe` says that it is through. Without such a
 /// thread the end comes at once, and the process keeps the pages until it rests.
-fn let_go(process: &Arc<Process>, pipe: usize) {
+///
+/// Where the guest `rests`, the process does now what it else does once its threads waited for [`LONG`]. The host
+/// puts away right after this what the process has of its own, and to go through its heap later would have all of
+/// that in memory again. A process whose code ran within [`STILL`] keeps its compartment.
+fn let_go(process: &Arc<Process>, pipe: usize, rests: bool) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let pipe = unsafe { names::open(pipe) };
     let process = process.clone();
@@ -1144,6 +1164,13 @@ fn let_go(process: &Arc<Process>, pipe: usize) {
         .name("files let go".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
+            if rests {
+                if let Err(error) = process.gives_up(STILL) {
+                    eprintln!(
+                        "the guest process keeps its compartment as the guest rests: {error}"
+                    );
+                }
+            }
             process.rest_files(|| true);
             drop(pipe);
         });
@@ -1305,15 +1332,9 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
     let rest = || {
-        match compartment.rest(LONG * 9 / 10) {
-            // The partition's blocks are free now, and no thread of the process works.
+        match process.gives_up(LONG * 9 / 10) {
+            // No thread of the process works.
             Ok(true) => {
-                #[cfg(target_arch = "x86_64")]
-                if let Err(error) = process.unfill() {
-                    cannot_run(&error);
-                    crate::crash::leave(FAILED)
-                }
-                heap::give_back();
                 process.rest_files(|| compartment.rests() && !channel.answered());
             }
             // Others work, on fewer processors than there were at once some time.
@@ -1572,7 +1593,9 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
-            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
+            Reply::LetGo { .. } => {
+                return Err("the kernel asked a thread to let go of files".into())
+            }
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())

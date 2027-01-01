@@ -65,6 +65,8 @@ pub struct Guest {
     /// the kernel's memory, and once it last held none of the files it reads.
     rested: AtomicU64,
     rested_files: AtomicU64,
+    /// The latter, for the last time that it gave up its compartment as well.
+    rested_whole: AtomicU64,
     /// How much the process had worked before all of its own memory was last put away.
     away: Mutex<Option<u64>>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -610,6 +612,7 @@ impl Waiting {
             pieces: Mutex::new(pieces),
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
+            rested_whole: AtomicU64::new(0),
             waits: Mutex::default(),
             next_made: Condvar::new(),
             away: Mutex::default(),
@@ -841,13 +844,14 @@ impl Guest {
     }
 
     /// Has the process hold no page of the files it only reads, until it touches it again. Returns
-    /// once it is through with them, or gone.
-    pub fn rest_files(&self) -> Result<()> {
+    /// once it is through with them, or gone. With `rests` it gives up its compartment first, unless its code ran
+    /// just now.
+    pub fn rest_files(&self, rests: bool) -> Result<()> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
-        if !self.control.ask(Reply::LetGo(pipe)) {
+        if !self.control.ask(Reply::LetGo { pipe, rests }) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         // It writes nothing: this returns at the end.
@@ -1051,14 +1055,21 @@ impl crate::guests::Process for Guest {
         Guest::held(self, shown)
     }
 
-    fn rest_files(&self) -> std::io::Result<()> {
+    fn rest_files(&self, rests: bool) -> std::io::Result<()> {
         // One that did not run since holds none, and goes on sleeping.
-        let rested = self.rested_files.load(Ordering::Relaxed);
+        let last = match rests {
+            true => &self.rested_whole,
+            false => &self.rested_files,
+        };
+        let rested = last.load(Ordering::Relaxed);
         if self.peer.worked().is_some_and(|it| it == rested) {
             return Ok(());
         }
-        Guest::rest_files(self)?;
+        Guest::rest_files(self, rests)?;
         let worked = self.peer.worked().unwrap_or(0);
+        if rests {
+            self.rested_whole.store(worked, Ordering::Relaxed);
+        }
         self.rested_files.store(worked, Ordering::Relaxed);
         Ok(())
     }

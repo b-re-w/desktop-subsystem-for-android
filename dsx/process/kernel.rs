@@ -69,7 +69,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Narrow { .. } => Wait::Call,
         Reply::Spawn(_) => Wait::Thread,
         Reply::Socket(_) => Wait::Socket,
-        Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
+        Reply::Files(_) | Reply::LetGo { .. } => Wait::Files,
         Reply::Enter { .. } | Reply::GoOutside => Wait::Registers,
     }
 }

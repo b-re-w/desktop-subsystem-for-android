@@ -286,9 +286,10 @@ pub enum Reply {
     /// from the host.
     Files(usize),
     /// Hold no page of a file that the process only reads, until its code touches it again, and
-    /// close this pipe, one end of it as a handle of the process, when that is done. Sent on the
+    /// close this pipe, one end of it as a handle of the process, when that is done. Where the guest
+    /// `rests` the process gives up its compartment before, unless its code ran just now. Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again at once.
-    LetGo(usize),
+    LetGo { pipe: usize, rests: bool },
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -401,7 +402,7 @@ impl Reply {
             Self::Spawn(..) => "Spawn",
             Self::Socket(..) => "Socket",
             Self::Files(..) => "Files",
-            Self::LetGo(..) => "LetGo",
+            Self::LetGo { .. } => "LetGo",
             Self::Word { .. } => "Word",
             Self::End => "End",
             Self::Again => "Again",
@@ -1260,7 +1261,10 @@ impl Channel {
                 echoes: self.word(2) != 0,
             }),
             FILES => Reply::Files(self.word(0) as usize),
-            LET_GO => Reply::LetGo(self.word(0) as usize),
+            LET_GO => Reply::LetGo {
+                pipe: self.word(0) as usize,
+                rests: self.word(1) != 0,
+            },
             ENTER => Reply::Enter {
                 stack: self.word(0),
                 door: self.word(1),
@@ -1687,7 +1691,7 @@ impl Channel {
                 self.put(SOCKET, &words);
             }
             Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
-            Reply::LetGo(pipe) => self.put(LET_GO, &[*pipe as u64]),
+            Reply::LetGo { pipe, rests } => self.put(LET_GO, &[*pipe as u64, u64::from(*rests)]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {

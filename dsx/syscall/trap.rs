@@ -114,7 +114,7 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Socket(_)
             | Reply::Spawn(_)
             | Reply::Files(_)
-            | Reply::LetGo(_)
+            | Reply::LetGo { .. }
             // Nor has it a compartment that is emptied, or that the kernel's code could be in.
             | Reply::Empty
             // Its threads are made by the leader of their process, each for one thread of the guest's.

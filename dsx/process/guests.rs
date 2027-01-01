@@ -724,7 +724,11 @@ pub trait Process: Send + Sync + 'static {
     /// Has the process hold no page of the files it only reads, until it touches it again, on a
     /// host that counts such a page as memory in use ([`Host::TELLS_HELD`]). Returns once it is
     /// through with them, or gone.
-    fn rest_files(&self) -> std::io::Result<()> {
+    ///
+    /// Where the guest `rests`, the process gives up its compartment with that, unless its code ran just now, and
+    /// what its own heap does not use. It does so by itself once nothing ran for a while, and would have in memory
+    /// again then what the host put away before.
+    fn rest_files(&self, _rests: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -2872,7 +2876,7 @@ impl<H: Host> Guests<H> {
         if !H::TELLS_HELD {
             return;
         }
-        if let Err(why) = self.rest_one_by_one() {
+        if let Err(why) = self.rest_one_by_one(quiet == Quiet::Rests) {
             eprintln!("the guest's processes keep the pages of files they read: {why}");
         }
     }
@@ -3033,10 +3037,11 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Has each process let go of files' pages, the next when the one before is through. One that
+    /// Has each process let go of files' pages, and of more where the guest `rests` ([`Process::rest_files`]),
+    /// the next when the one before is through. One that
     /// still is not from the time before is not told again: however often this is done, one thread
     /// waits for a process that does not answer.
-    fn rest_one_by_one(&'static self) -> std::io::Result<()> {
+    fn rest_one_by_one(&'static self, rests: bool) -> std::io::Result<()> {
         let spaces: VecDeque<u64> = self.held().spaces.keys().copied().collect();
         let spaces = Arc::new(Mutex::new(spaces));
         loop {
@@ -3051,7 +3056,7 @@ impl<H: Host> Guests<H> {
                 if let Some(guest) = guest {
                     if locked(&self.not_through).insert(number) {
                         // What a process that is gone held is not held any more.
-                        let _ = guest.rest_files();
+                        let _ = guest.rest_files(rests);
                         locked(&self.not_through).remove(&number);
                     }
                 }
@@ -7881,7 +7886,7 @@ mod tests {
             self.holds.clone().unwrap_or_default()
         }
 
-        fn rest_files(&self) -> std::io::Result<()> {
+        fn rest_files(&self, _rests: bool) -> std::io::Result<()> {
             drop(locked(&self.silent));
             {
                 let mut at_once = locked(&self.at_once);

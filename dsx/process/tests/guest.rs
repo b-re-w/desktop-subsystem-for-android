@@ -876,8 +876,12 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     assert_eq!(of_files().collect::<Vec<_>>(), now);
     assert_eq!(guest.worked(), worked);
     // Told so, it holds none once it says that it is through, with its compartment as it was.
-    guest.rest_files().unwrap();
+    guest.rest_files(false).unwrap();
     assert_eq!(of_files().count(), 0);
+    assert_eq!(held(), []);
+    // The same as the guest rests: the compartment goes with that, and is made again as the program goes on.
+    sleeps();
+    guest.rest_files(true).unwrap();
     assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
