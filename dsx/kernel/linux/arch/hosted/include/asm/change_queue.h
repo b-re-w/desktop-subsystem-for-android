@@ -169,10 +169,16 @@ struct hosted_queue {
 	 * How often a thread of the process began to run in the compartment, and how often one was done with that:
 	 * the host counts both. And how often the kernel's code took something from the process's tables there by
 	 * itself, for a thread that was not in there then: its processor forgets the tables before it runs again. The
-	 * host counts nobody where the kernel's code has no way to the tables. The last word is the kernel's: how many
+	 * host counts nobody where the kernel's code has no way to the tables. The next is the kernel's: how many
 	 * pages the process is to give back that no thread leaves the compartment for (hosted_queue_gone()).
 	 */
-	unsigned long entered, left, took, owed;
+	unsigned long entered, left, took;
+	unsigned int owed;
+	/*
+	 * How many calls may have filled a new page in the process that its tables do not have yet: it gives no page
+	 * back meanwhile that it only had memory ready for (HOSTED_CHANGE_FILLED).
+	 */
+	unsigned int fills;
 	/*
 	 * Files of the host's that the process has a handle of, to read them: what the kernel called each as it had
 	 * the host show it (file_show), and the process's handle. A place with no name is free. The host writes them

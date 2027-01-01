@@ -746,6 +746,54 @@ fn nfr4_the_host_is_asked_once_for_all_the_pages_that_come_together() {
 
 /// Another program comes before the process heard of what the kernel's code attached last: that goes with
 /// all the rest.
+/// A process that waits gives back the memory it had ready for pages that its program did not come to, and only
+/// that. The kernel's code goes on to attach these pages, which are zeros.
+#[test]
+fn nfr2_memory_ready_for_pages_nobody_touched_goes_back_as_the_process_waits() {
+    let (pool, mut space, code) = space();
+    pool.commit(0, PAGE).unwrap();
+    let queue = Changes::new(pool, 0, 1).shared();
+    let whole = Change::Whole {
+        guest: AT,
+        at: 16 * PAGE,
+        own: 16 * PAGE,
+        filled: true,
+    };
+    let first = own(AT, 1, 16, Access::READ_WRITE);
+    space.apply(&code, [first, whole]).unwrap();
+    code.write(AT, 7);
+    let place = code.0.borrow()[&AT].0;
+    let noted = Change::Noted {
+        guest: AT + PAGE,
+        pages: 1,
+        at: 17 * PAGE,
+        own: 17 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    // What the kernel's code attached is applied first.
+    code.0
+        .borrow_mut()
+        .insert(AT + PAGE, (place + PAGE as usize, Access::READ_WRITE));
+    code.write(AT + PAGE, 8);
+    assert!(queue.push(noted));
+    space.unfill(&queue).unwrap();
+    // As a page that would have memory ready for it, with something in it to tell what goes.
+    let ready = (place + 5 * PAGE as usize) as *mut u64;
+    // SAFETY: the process has the whole piece, and only this test uses it.
+    unsafe { ready.write_volatile(9) };
+    queue.apply(|taken| space.apply(&code, taken)).unwrap();
+    space.unfill(&queue).unwrap();
+    assert_eq!((code.read(AT), code.read(AT + PAGE)), (7, 8));
+    // SAFETY: as above.
+    assert_eq!(unsafe { ready.read_volatile() }, 0, "it stayed in memory");
+    // Once: there is nothing ready any more.
+    // SAFETY: as above.
+    unsafe { ready.write_volatile(9) };
+    space.unfill(&queue).unwrap();
+    // SAFETY: as above.
+    assert_eq!(unsafe { ready.read_volatile() }, 9);
+}
+
 #[test]
 fn nfr4_what_the_kernels_code_attached_last_is_not_there_for_the_next_program() {
     let (pool, mut space, code) = space();

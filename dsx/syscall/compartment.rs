@@ -389,6 +389,13 @@ impl Compartment {
         }
     }
 
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg(windows)]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        self.host.as_it_rests(work)
+    }
+
     /// Counts at `visits` ([`dsx_memory::Changes::visits`]) who is in the compartment, for the kernel's code there.
     ///
     /// # Safety
