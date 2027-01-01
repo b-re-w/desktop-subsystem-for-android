@@ -10,7 +10,8 @@ use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::guests::{Handing, Process};
 use dsx_process::kernel::{Asked, Ends, Guest, Waiting};
-use dsx_syscall::channel::STATE;
+use dsx_process::priority::Level;
+use dsx_syscall::channel::{Rests, STATE};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -876,18 +877,54 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     assert_eq!(of_files().collect::<Vec<_>>(), now);
     assert_eq!(guest.worked(), worked);
     // Told so, it holds none once it says that it is through, with its compartment as it was.
-    guest.rest_files(false).unwrap();
+    guest.rest_files(Rests::Not).unwrap();
     assert_eq!(of_files().count(), 0);
     assert_eq!(held(), []);
     // The same as the guest rests: the compartment goes with that, and is made again as the program goes on.
     sleeps();
-    guest.rest_files(true).unwrap();
+    guest.rest_files(Rests::Compartment).unwrap();
     assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
     drop((files, on_disk));
     let _ = std::fs::remove_file(path);
+}
+
+/// A process of a guest that rests wakes for a moment. What it touched goes as it sleeps again, where it is told so
+/// and the user does not work with it, and the program goes on as ever.
+#[test]
+fn x_nfr5_what_a_wake_touched_goes_as_the_process_sleeps_again() {
+    if !hypervisor() {
+        return;
+    }
+    let left = |rests: Rests, level: Level| {
+        let (guest, second, _pool) = two_threads();
+        guest.give_level(level).unwrap();
+        // Longer ago than a process counts as at work.
+        std::thread::sleep(Duration::from_millis(300));
+        guest.rest_files(rests).unwrap();
+        guest.put_away(&|| true).unwrap();
+        second.reply(Reply::Return(0));
+        assert_eq!(number_and_first(second.next()).0, EXIT);
+        // Longer than it waits after a wake, and less than it would otherwise.
+        std::thread::sleep(Duration::from_secs(5));
+        let (left, whole) = guest.put_away(&|| true).unwrap();
+        assert!(whole);
+        guest.channel.reply(Reply::Exit(3));
+        assert_eq!(guest.wait().unwrap().code(), Some(3));
+        left
+    };
+    let keeps = left(Rests::Compartment, Level::Low);
+    let goes = left(Rests::Memory, Level::Low);
+    let worked_with = left(Rests::Memory, Level::Usual);
+    println!(
+        "KiB a wake leaves: {} told to keep it, {} to let it go, {} worked with",
+        keeps >> 10,
+        goes >> 10,
+        worked_with >> 10
+    );
+    assert!(goes < keeps && goes < worked_with);
 }
 
 #[test]

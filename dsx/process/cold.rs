@@ -23,6 +23,7 @@
 #[cfg(doc)]
 use crate::orders::Quiet;
 use crate::priority::State;
+use dsx_syscall::channel::Rests;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -46,6 +47,18 @@ pub(crate) fn may_go(known: Known, sounds: bool, in_use: bool) -> bool {
         Known::Said(State::Unseen) => true,
         Known::Said(State::Background | State::Away | State::Cached) => !sounds,
         Known::Ran(ran) => !ran && !sounds,
+    }
+}
+
+/// What a process that is `said` to be that to the user gives up by itself after each wake, until the user works
+/// with it. What it touched goes too where all of its memory may go now, whatever is heard later. The exception is what
+/// carries the sound: a stream may begin while the guest rests, and what the host put away then is not to be late for
+/// it. Of a guest that does not tell its processes apart it is not known who waits for them.
+pub(crate) fn rests(said: Option<State>, sounds: bool) -> Rests {
+    match said {
+        Some(State::Sound) | None => Rests::Compartment,
+        Some(state) if may_go(Known::Said(state), sounds, sounds) => Rests::Memory,
+        Some(_) => Rests::Compartment,
     }
 }
 
@@ -133,6 +146,21 @@ mod tests {
             !may_go(sound, false, true),
             "a recording, or a stream that is paused"
         );
+    }
+
+    #[test]
+    fn x_nfr5_what_a_wake_touched_goes_by_itself_but_never_what_carries_the_sound() {
+        for sounds in [false, true] {
+            assert_eq!(rests(None, sounds), Rests::Compartment);
+            for state in [State::Sound, State::Front, State::Noticed] {
+                assert_eq!(rests(Some(state), sounds), Rests::Compartment, "{state:?}");
+            }
+            assert_eq!(rests(Some(State::Unseen), sounds), Rests::Memory);
+        }
+        for state in [State::Background, State::Away, State::Cached] {
+            assert_eq!(rests(Some(state), false), Rests::Memory, "{state:?}");
+            assert_eq!(rests(Some(state), true), Rests::Compartment, "{state:?}");
+        }
     }
 
     #[test]

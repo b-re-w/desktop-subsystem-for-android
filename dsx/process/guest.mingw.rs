@@ -26,7 +26,7 @@ use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::{Shown, POOL};
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::channel::no_way;
-use dsx_syscall::channel::Back;
+use dsx_syscall::channel::{Back, Rests};
 use dsx_syscall::stop as stops;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread, ALL_WENT};
 use inside::{Inside, Next};
@@ -591,6 +591,14 @@ impl Process {
         }
     }
 
+    /// Has the process hold no page of its own and none of the kernel's memory, for as long as `goes_on` says so.
+    /// Each keeps what is in it and is there again as it is touched. One that is wanted back soon was not written to
+    /// the disk by then. What the host does not do stays as it is: the process only keeps more than it has to.
+    fn puts_away(&self, goes_on: impl Fn() -> bool) {
+        let _ = self.pool.rest_all(&goes_on);
+        let _ = dsx_memory::peer::put_own_away(&goes_on);
+    }
+
     /// Whether every change that the kernel queued holds for a thread that is about to run its code. It
     /// need not have the lock then: whoever has it may still wait for threads that ran before, and says
     /// to the kernel only after that wait that the changes are applied.
@@ -1152,7 +1160,7 @@ fn tell_shown(process: &Arc<Process>, pipe: usize) {
 /// Where the guest `rests`, the process does now what it else does once its threads waited for [`LONG`]. The host
 /// puts away right after this what the process has of its own, and to go through its heap later would have all of
 /// that in memory again. A process whose code ran within [`STILL`] keeps its compartment.
-fn let_go(process: &Arc<Process>, pipe: usize, rests: bool) {
+fn let_go(process: &Arc<Process>, pipe: usize, rests: Rests) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let pipe = unsafe { names::open(pipe) };
     let process = process.clone();
@@ -1160,8 +1168,8 @@ fn let_go(process: &Arc<Process>, pipe: usize, rests: bool) {
         .name("files let go".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
-            if rests {
-                process.pauses.rests();
+            if rests != Rests::Not {
+                process.pauses.rests(rests);
                 if let Err(error) = process.gives_up(STILL) {
                     eprintln!(
                         "the guest process keeps its compartment as the guest rests: {error}"
@@ -1338,9 +1346,11 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             keeps.set(LONG);
             return Some(LONG - SOON);
         }
+        let mut gave_up = false;
         match process.gives_up(waited * 9 / 10) {
             // No thread of the process works.
             Ok(true) => {
+                gave_up = true;
                 process.rest_files(|| compartment.rests() && !channel.answered());
             }
             // Others worked meanwhile, and the last of them comes here too.
@@ -1362,6 +1372,10 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         // Nobody began a thread for as long. It costs the host a stack and a thread, and the next is made anew.
         if waits.get() {
             withdrew.set(channel.withdraws());
+        }
+        // Last: all of the above is done with it.
+        if gave_up && process.pauses.puts_away() && crate::priority::low() {
+            process.puts_away(|| compartment.rests() && !channel.answered());
         }
         None
     };

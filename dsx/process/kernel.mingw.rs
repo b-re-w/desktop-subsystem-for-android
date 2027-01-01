@@ -21,7 +21,7 @@ use dsx_kernel::spaces::Ring;
 use dsx_memory::file::{Held, Shown, POOL};
 use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Rests, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -846,7 +846,7 @@ impl Guest {
     /// Has the process hold no page of the files it only reads, until it touches it again. Returns
     /// once it is through with them, or gone. With `rests` it gives up its compartment first, unless its code ran
     /// just now.
-    pub fn rest_files(&self, rests: bool) -> Result<()> {
+    pub fn rest_files(&self, rests: Rests) -> Result<()> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
@@ -1055,11 +1055,11 @@ impl crate::guests::Process for Guest {
         Guest::held(self, shown)
     }
 
-    fn rest_files(&self, rests: bool) -> std::io::Result<()> {
+    fn rest_files(&self, rests: Rests) -> std::io::Result<()> {
         // One that did not run since holds none, and goes on sleeping.
         let last = match rests {
-            true => &self.rested_whole,
-            false => &self.rested_files,
+            Rests::Not => &self.rested_files,
+            _ => &self.rested_whole,
         };
         let rested = last.load(Ordering::Relaxed);
         if self.peer.worked().is_some_and(|it| it == rested) {
@@ -1067,7 +1067,7 @@ impl crate::guests::Process for Guest {
         }
         Guest::rest_files(self, rests)?;
         let worked = self.peer.worked().unwrap_or(0);
-        if rests {
+        if rests != Rests::Not {
             self.rested_whole.store(worked, Ordering::Relaxed);
         }
         self.rested_files.store(worked, Ordering::Relaxed);

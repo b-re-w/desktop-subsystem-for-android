@@ -67,7 +67,7 @@ use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, VIEW};
-use dsx_syscall::channel::{no_way, Socket, Stayed, STATE};
+use dsx_syscall::channel::{no_way, Rests, Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -727,8 +727,9 @@ pub trait Process: Send + Sync + 'static {
     ///
     /// Where the guest `rests`, the process gives up its compartment with that, unless its code ran just now, and
     /// what its own heap does not use. It does so by itself once nothing ran for a while, and would have in memory
-    /// again then what the host put away before.
-    fn rest_files(&self, _rests: bool) -> std::io::Result<()> {
+    /// again then what the host put away before. Until the user works with it, it does so soon after each wake, with
+    /// what it touched there where it is told so ([`Rests`]).
+    fn rest_files(&self, _rests: Rests) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -3044,6 +3045,7 @@ impl<H: Host> Guests<H> {
     fn rest_one_by_one(&'static self, rests: bool) -> std::io::Result<()> {
         let spaces: VecDeque<u64> = self.held().spaces.keys().copied().collect();
         let spaces = Arc::new(Mutex::new(spaces));
+        let says = self.says_states.load(Ordering::Relaxed);
         loop {
             let (tells, told) = mpsc::channel();
             let spaces = spaces.clone();
@@ -3052,8 +3054,15 @@ impl<H: Host> Guests<H> {
                 let Some(number) = next else {
                     return;
                 };
-                let guest = (self.space(number)).and_then(|space| locked(&space).guest.clone());
-                if let Some(guest) = guest {
+                let guest = (self.space(number)).and_then(|space| {
+                    let space = locked(&space);
+                    Some((space.guest.clone()?, space.state))
+                });
+                if let Some((guest, state)) = guest {
+                    let rests = match rests {
+                        true => cold::rests(says.then_some(state), dsx_hal::audio::plays()),
+                        false => Rests::Not,
+                    };
                     if locked(&self.not_through).insert(number) {
                         // What a process that is gone held is not held any more.
                         let _ = guest.rest_files(rests);
@@ -7886,7 +7895,7 @@ mod tests {
             self.holds.clone().unwrap_or_default()
         }
 
-        fn rest_files(&self, _rests: bool) -> std::io::Result<()> {
+        fn rest_files(&self, _rests: Rests) -> std::io::Result<()> {
             drop(locked(&self.silent));
             {
                 let mut at_once = locked(&self.at_once);

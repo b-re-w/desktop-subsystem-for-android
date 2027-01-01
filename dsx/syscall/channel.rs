@@ -289,7 +289,7 @@ pub enum Reply {
     /// close this pipe, one end of it as a handle of the process, when that is done. Where the guest
     /// `rests` the process gives up its compartment before, unless its code ran just now. Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again at once.
-    LetGo { pipe: usize, rests: bool },
+    LetGo { pipe: usize, rests: Rests },
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -743,6 +743,28 @@ const NEAR: Waits = Waits {
 /// it, and is with the answer before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Back;
+
+/// What a process gives up as it hears that it has nothing to do for a while, and each time that it sleeps again
+/// after a wake, until the user works with it ([`Reply::LetGo`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rests {
+    /// Nothing: the guest does not rest.
+    Not = 0,
+    /// Its compartment.
+    Compartment = 1,
+    /// Its compartment, and after a wake also the memory that it touched.
+    Memory = 2,
+}
+
+impl Rests {
+    fn of(word: u64) -> Self {
+        match word {
+            0 => Self::Not,
+            1 => Self::Compartment,
+            _ => Self::Memory,
+        }
+    }
+}
 
 /// How long a side waits before something is done meanwhile, and that. It says after how much longer it is to be done
 /// again, or that it is not.
@@ -1268,7 +1290,7 @@ impl Channel {
             FILES => Reply::Files(self.word(0) as usize),
             LET_GO => Reply::LetGo {
                 pipe: self.word(0) as usize,
-                rests: self.word(1) != 0,
+                rests: Rests::of(self.word(1)),
             },
             ENTER => Reply::Enter {
                 stack: self.word(0),
@@ -1700,7 +1722,7 @@ impl Channel {
                 self.put(SOCKET, &words);
             }
             Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
-            Reply::LetGo { pipe, rests } => self.put(LET_GO, &[*pipe as u64, u64::from(*rests)]),
+            Reply::LetGo { pipe, rests } => self.put(LET_GO, &[*pipe as u64, *rests as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {
