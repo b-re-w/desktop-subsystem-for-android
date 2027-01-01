@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
 
 #[path = "ordinary_token.mingw.rs"]
 mod ordinary_token;
-pub use ordinary_token::ordinary_token;
+pub use ordinary_token::{ordinary_token, own_token};
 
 fn last_error() -> io::Error {
     io::Error::last_os_error()
