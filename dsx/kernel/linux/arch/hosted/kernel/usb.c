@@ -908,9 +908,10 @@ static __poll_t usb_poll(struct file *opened, poll_table *table)
 	__poll_t says = 0;
 
 	poll_wait(opened, &file->changed, table);
-	scoped_guard(spinlock_irqsave, &file->requests)
+	scoped_guard(spinlock_irqsave, &file->requests) {
 		if (opened->f_mode & FMODE_WRITE && !list_empty(&file->done))
 			says |= EPOLLOUT | EPOLLWRNORM;
+	}
 	if (file_is_over(file))
 		says |= EPOLLHUP | EPOLLERR;
 	return says;
