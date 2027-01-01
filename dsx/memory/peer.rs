@@ -155,6 +155,14 @@ impl Peer {
         self.0.rest(address, len as usize)
     }
 
+    /// Whether the peer holds a page of each of the pieces of [`crate::VIEW`] bytes that it has mapped at
+    /// `places`: it touched one since the last [`Peer::rest`] of that piece. Of one that the host says nothing
+    /// of it says so too. None of the peer's threads runs for it.
+    #[cfg(windows)]
+    pub fn holds(&self, places: &[u64]) -> Vec<bool> {
+        self.0.holds(places)
+    }
+
     /// Has the host put away up to `most` bytes of what the peer alone has in the computer's memory: its own
     /// pages, from `from` on. The peer keeps them with what is in them, and has one back as it touches it.
     /// Pages that others may have too stay, and those that are locked.

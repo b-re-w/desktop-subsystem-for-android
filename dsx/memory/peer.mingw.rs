@@ -1,7 +1,7 @@
 //! Handing a handle to another process on Windows: a duplicate made straight into the other
 //! process's handle table.
 
-use crate::PAGE;
+use crate::{PAGE, VIEW};
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
@@ -284,6 +284,33 @@ impl Peer {
         // SAFETY: the call changes only which pages the peer holds: they stay readable to it, and keep
         // their contents.
         unsafe { VirtualUnlockEx(self.process, address as *const c_void, len) };
+    }
+
+    pub(crate) fn holds(&self, places: &[u64]) -> Vec<bool> {
+        const PAGES: usize = (VIEW / PAGE) as usize;
+        let mut looks = vec![PSAPI_WORKING_SET_EX_INFORMATION::default(); LOOKS];
+        let mut held = Vec::with_capacity(places.len());
+        for few in places.chunks(LOOKS / PAGES) {
+            let looks = &mut looks[..few.len() * PAGES];
+            for (page, look) in looks.iter_mut().enumerate() {
+                let at = few[page / PAGES] + (page % PAGES) as u64 * PAGE;
+                look.VirtualAddress = at as *mut c_void;
+            }
+            // SAFETY: the call reads and writes these structures alone.
+            let said = unsafe {
+                K32QueryWorkingSetEx(
+                    self.process,
+                    looks.as_mut_ptr().cast(),
+                    size_of_val(looks) as u32,
+                )
+            };
+            held.extend(looks.chunks(PAGES).map(|piece| {
+                // SAFETY: the call filled the words. The lowest bit says that the page is in the working set.
+                said == 0
+                    || (piece.iter()).any(|look| unsafe { look.VirtualAttributes.Flags } & 1 != 0)
+            }));
+        }
+        held
     }
 
     pub(crate) fn put_away(&self, from: u64, most: u64) -> Result<(u64, Option<u64>)> {

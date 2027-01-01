@@ -1094,6 +1094,31 @@ impl crate::guests::Process for Guest {
         self.pieces().keep(piece)
     }
 
+    fn piece_spares(&self, piece: u64) {
+        self.pieces().spares(piece)
+    }
+
+    fn piece_used(&self, piece: u64) {
+        self.pieces().uses(piece)
+    }
+
+    fn piece_spare_gone(&self, piece: u64, made: u64) -> bool {
+        self.pieces().spare_gone(piece, made)
+    }
+
+    fn unused_pieces(&self) -> Vec<(u64, u64)> {
+        if self.pool_at == 0 {
+            return Vec::new();
+        }
+        let mut pieces = self.pieces().spare();
+        // The kernel's code and constants came as a whole, and stay.
+        pieces.retain(|(at, _)| !self.block.contains(at));
+        let places: Vec<u64> = pieces.iter().map(|(at, _)| self.pool_at + at).collect();
+        let mut held = self.peer.holds(&places).into_iter();
+        pieces.retain(|_| held.next() == Some(false));
+        pieces
+    }
+
     fn renewed(&self) {
         self.pieces().renew()
     }
