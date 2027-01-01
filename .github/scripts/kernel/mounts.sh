@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # nfr1_an_ext4_nobody_can_write_has_no_thread_of_its_own: runs a kernel whose first program mounts ext4s on
 # read-only loop devices and counts the kernel's threads for them (dsx/kernel/linux/tests/mounts.c). The same
-# program adds disks to the running kernel and removes them (x_fr6_disks_come_and_go_while_the_kernel_runs), and has
-# several programs map one file of such a disk (x_fr33_a_file_that_programs_had_is_mapped_with_its_own_bytes).
+# program adds disks to the running kernel and removes them (x_fr6_disks_come_and_go_while_the_kernel_runs), has
+# several programs map one file of such a disk (x_fr33_a_file_that_programs_had_is_mapped_with_its_own_bytes), and
+# reads and writes parts of a page past the kernel's cache (x_fr6_a_read_of_less_than_a_page_ends).
 #
 #   mounts.sh <kernel out> <folder to make> <the kernel's program, after what limits its time>...
 #
@@ -34,5 +35,9 @@ if ! grep -qaF "mounts: disks come and go while the kernel runs" "$shared.txt"; 
 fi
 if ! grep -qaF "mounts: each program that maps a file has the file's bytes" "$shared.txt"; then
   echo "a program that mapped a file which another had before did not get the file's bytes" >&2
+  exit 1
+fi
+if ! grep -qaF "mounts: parts of a page are read and written as they are" "$shared.txt"; then
+  echo "a part of a page was not read or written as it is, or the kernel did not come back from it" >&2
   exit 1
 fi
