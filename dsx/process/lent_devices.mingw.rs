@@ -21,8 +21,9 @@ use crate::beside::{self, Beside, Kind, Pipe, Place, Whose};
 use crate::contain::Container;
 use crate::service_pipe::ServicePipe;
 use dsx_files::passing::Passing;
+use dsx_hal::plugged::{Host, Plugged};
 use dsx_hal::serial::host::{Changes, Handles, Opened};
-use dsx_hal::serial::{carry, error_number, Asked, Host, Ports, Told, EIO};
+use dsx_hal::serial::{carry, error_number, Asked, Port, Told, EIO};
 use dsx_transport::Connection;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -56,7 +57,7 @@ impl Lending {
     /// As [`Lending::start`], with the ports of `host`, of whose changes `follow` has somebody told.
     pub fn start_with(
         container: &Container,
-        host: impl Host<Given = File> + 'static,
+        host: impl Host<Item = Port, Given = File>,
         follow: impl Fn(Box<dyn Fn() + Send + Sync>) -> Result<Box<dyn Send + Sync>>
             + Send
             + Sync
@@ -69,7 +70,7 @@ impl Lending {
             Kind::Bytes,
         )?;
         let lends = Lends {
-            ports: Ports::new(host),
+            ports: Plugged::new(host),
             follow: Box::new(follow),
             followed: OnceLock::new(),
         };
@@ -89,14 +90,14 @@ impl Lending {
     }
 }
 
-struct Lends<H> {
-    ports: Arc<Ports<H>>,
+struct Lends<H: Host> {
+    ports: Arc<Plugged<H>>,
     follow: Box<Follow>,
     /// What tells of changes, once the list was asked for.
     followed: OnceLock<Option<Box<dyn Send + Sync>>>,
 }
 
-impl<H: Host<Given = File> + 'static> Lends<H> {
+impl<H: Host<Given = File>> Lends<H> {
     /// Answers the one thing a connection asks.
     fn answer(&self, pipe: &Pipe) -> Result<()> {
         let client = pipe.client()?;

@@ -25,7 +25,8 @@ fn main() {}
 mod inside_and_outside {
     use dsx_hal::camera::host::MediaFoundationCameras;
     use dsx_hal::camera::{list_text, Camera, Cameras};
-    use dsx_hal::serial::{Host, Port, Told, ENODEV};
+    use dsx_hal::plugged::Host;
+    use dsx_hal::serial::{Port, Told, ENODEV, MOST};
     use dsx_hal::video::host::MediaFoundationDecoders;
     use dsx_hal::video::{Codec, VideoDecoders, ALL_CODECS};
     use dsx_process::contain::Container;
@@ -168,7 +169,9 @@ mod inside_and_outside {
     }
 
     impl Host for Played {
+        type Item = Port;
         type Given = File;
+        const MOST: usize = MOST;
 
         fn now(&self) -> std::io::Result<Vec<Port>> {
             Ok(vec![port(&self.0)])
@@ -176,6 +179,10 @@ mod inside_and_outside {
 
         fn open(&self, port: &Port) -> std::io::Result<File> {
             opened(&port.path)
+        }
+
+        fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+            Told::Ports(shown).frame()
         }
     }
 
@@ -235,12 +242,7 @@ mod inside_and_outside {
             false
         })
         .unwrap();
-        let shown = dsx_hal::serial::Shown {
-            id: 0,
-            adapter: 0,
-            port: port(&path),
-        };
-        assert_eq!(lists, [Told::Ports(&[shown]).frame()]);
+        assert_eq!(lists, [Told::Ports(&[(0, port(&path))]).frame()]);
 
         for id in [1, 7, u32::MAX] {
             assert_eq!(lent_devices::open(by, id).err(), Some(ENODEV), "{id}");

@@ -52,10 +52,10 @@ type ServePort = Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>;
 #[cfg(any(windows, feature = "played-serial"))]
 fn own_ports<H>(ports: Arc<dsx_hal::serial::Ports<H>>) -> ServePort
 where
-    H: dsx_hal::serial::Host<Given = Arc<dyn dsx_hal::serial::Open>> + 'static,
+    H: dsx_hal::plugged::Host<Item = dsx_hal::serial::Port, Given = Arc<dyn dsx_hal::serial::Open>>,
 {
     ports.changed();
-    Arc::new(move |connection| ports.serve(connection))
+    Arc::new(move |connection| dsx_hal::serial::serve(&ports, connection))
 }
 
 /// Serves serial ports on this thread.

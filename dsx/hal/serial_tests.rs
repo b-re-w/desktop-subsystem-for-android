@@ -1,7 +1,7 @@
 //! The guest's side played by a connection, and the host's by ports that are made here.
 
 use std::collections::VecDeque;
-use std::sync::Condvar;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use dsx_transport::memory::connection_pair;
@@ -113,7 +113,9 @@ struct Fake {
 }
 
 impl Host for Fake {
+    type Item = Port;
     type Given = Arc<dyn Open>;
+    const MOST: usize = MOST;
 
     fn now(&self) -> io::Result<Vec<Port>> {
         let there = self.there.lock().unwrap();
@@ -130,6 +132,10 @@ impl Host for Fake {
         }
         Ok(made.clone())
     }
+
+    fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+        Told::Ports(shown).frame()
+    }
 }
 
 fn plug(fake: &Fake, port: Port, made: Made) -> Arc<Made> {
@@ -142,30 +148,24 @@ fn plug(fake: &Fake, port: Port, made: Made) -> Arc<Made> {
 fn connect(ports: &Arc<Ports<Fake>>, first: &[u8]) -> impl Connection {
     let (mut guest, host) = connection_pair();
     let ports = Arc::clone(ports);
-    std::thread::spawn(move || ports.serve(Box::new(host)));
+    std::thread::spawn(move || serve(&ports, Box::new(host)));
     guest.send(first).unwrap();
     guest
 }
 
 #[test]
-fn x_fr7_a_port_has_a_number_that_no_other_one_gets() {
-    let mut list = List::default();
-    let numbers = |list: &List| -> Vec<(String, u32, u32)> {
-        let one = |one: &Shown| (one.port.path.clone(), one.id, one.adapter);
-        list.shown.iter().map(one).collect()
-    };
-    let (a, mut b, c) = (port("a", false), port("b", false), port("c", true));
-    // Two ports of one adapter.
+fn x_fr7_the_ports_of_one_adapter_say_so() {
+    let (a, mut b) = (port("a", false), port("b", true));
     (b.adapter, b.interface) = (a.adapter.clone(), 1);
-    assert!(list.take(vec![a.clone(), b.clone(), c.clone()]));
-    let all = [("a".into(), 0, 0), ("b".into(), 1, 0), ("c".into(), 2, 2)];
-    assert_eq!(numbers(&list), all);
-    assert!(!list.take(vec![c, b.clone(), a.clone()]));
-    assert!(list.take(vec![b.clone()]));
-    assert_eq!(numbers(&list), [("b".into(), 1, 0)]);
-    // The one that comes back is another for the guest.
-    assert!(list.take(vec![b, a]));
-    assert_eq!(numbers(&list), [("b".into(), 1, 0), ("a".into(), 3, 0)]);
+    let frame = Told::Ports(&[(0, a.clone()), (4, b), (5, port("c", false))]).frame();
+    let key = key(&a.adapter).to_le_bytes();
+    let length = (frame.len() - 1) / 3;
+    let adapters: Vec<_> = (0..3)
+        .map(|at| &frame[1 + at * length + 4..][..8])
+        .collect();
+    assert_eq!(adapters[0], key);
+    assert_eq!(adapters[1], key);
+    assert_ne!(adapters[2], key);
 }
 
 #[test]
@@ -179,7 +179,12 @@ fn x_fr7_the_guest_hears_of_a_port_that_comes_and_goes() {
     let tell = ports.teller();
     tell();
     tell();
-    let one = b"\0\0\0\0\0\0\0\0\0\x01\0\x03\x04\x01\x60\x0fFT232R USB UART\x08A50285BI";
+    let one = [
+        &[0, 0, 0, 0, 0][..],
+        &key("adapter of a").to_le_bytes(),
+        b"\x01\0\x03\x04\x01\x60\x0fFT232R USB UART\x08A50285BI",
+    ]
+    .concat();
     assert_eq!(guest.recv(SOON).unwrap(), one);
     fake.there.lock().unwrap().clear();
     tell();

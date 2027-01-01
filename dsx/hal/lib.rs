@@ -91,6 +91,7 @@ pub mod location;
 #[cfg(target_os = "macos")]
 #[path = "notification.macos.rs"]
 mod notification;
+pub mod plugged;
 pub mod power;
 pub mod print;
 pub mod print_job;

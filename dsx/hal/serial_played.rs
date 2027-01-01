@@ -15,7 +15,8 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use super::{Came, Host, Line, Open, Port, CTS, DSR};
+use super::{Came, Line, Open, Port, Told, CTS, DSR, MOST};
+use crate::plugged::Host;
 
 type Tell = Box<dyn Fn() + Send + Sync>;
 
@@ -57,7 +58,9 @@ impl Played {
 }
 
 impl Host for Played {
+    type Item = Port;
     type Given = Arc<dyn Open>;
+    const MOST: usize = MOST;
 
     fn now(&self) -> io::Result<Vec<Port>> {
         let first = (!lock(&self.0).left).then(|| port("played", "FIRST"));
@@ -79,6 +82,10 @@ impl Host for Played {
             }),
             bell: Condvar::new(),
         }))
+    }
+
+    fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+        Told::Ports(shown).frame()
     }
 }
 

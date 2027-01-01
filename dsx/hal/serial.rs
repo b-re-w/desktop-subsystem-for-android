@@ -21,9 +21,11 @@
 //! to have as they are, so it needs no file here.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 
 use dsx_transport::Connection;
+
+use crate::plugged::{key, Host, Plugged};
 
 #[cfg(windows)]
 #[path = "serial.mingw.rs"]
@@ -80,17 +82,6 @@ pub struct Port {
     pub name: String,
     /// The adapter's serial number, or nothing for one that has none.
     pub serial: String,
-}
-
-/// A port as the guest is told of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shown {
-    /// Its number, which no other port has, also not once this one is gone. The guest's kernel numbers its
-    /// terminals itself.
-    pub id: u32,
-    /// The number of the adapter, which is the first of its ports'.
-    pub adapter: u32,
-    pub port: Port,
 }
 
 /// How bytes go over the wire.
@@ -154,11 +145,35 @@ pub trait Open: Send + Sync {
     fn end(&self);
 }
 
+/// The host's ports as the guest has them.
+pub type Ports<H> = Plugged<H>;
+
+/// Serves one connection of the guest's kernel with `ports` until either side ends it.
+pub fn serve<H>(ports: &Plugged<H>, mut connection: Box<dyn Connection>)
+where
+    H: Host<Item = Port, Given = Arc<dyn Open>>,
+{
+    let first = connection.recv(None).ok();
+    match first.and_then(|frame| Asked::read(&frame)) {
+        // Nothing waits for the other side: the next change finds that it is gone.
+        Some(Asked::Follow) => ports.follow(move |frame| connection.send(frame).is_ok()),
+        Some(Asked::Open(id)) => match ports.open(id) {
+            Ok(port) => carry(connection, &*port),
+            Err(error) => {
+                let _ = connection.send(&Told::Opened(error).frame());
+            }
+        },
+        _ => {}
+    }
+}
+
 /// A computer whose ports the guest has none of.
 pub struct Without;
 
 impl Host for Without {
+    type Item = Port;
     type Given = Arc<dyn Open>;
+    const MOST: usize = 0;
 
     fn now(&self) -> io::Result<Vec<Port>> {
         Ok(Vec::new())
@@ -167,16 +182,10 @@ impl Host for Without {
     fn open(&self, _: &Port) -> io::Result<Arc<dyn Open>> {
         Err(io::ErrorKind::NotFound.into())
     }
-}
 
-/// The host's ports: those of the computer, or a test's.
-pub trait Host: Send + Sync {
-    /// What an open port is here.
-    type Given;
-    /// The ports there are now.
-    fn now(&self) -> io::Result<Vec<Port>>;
-    /// Opens one, which nobody else has then.
-    fn open(&self, port: &Port) -> io::Result<Self::Given>;
+    fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+        Told::Ports(shown).frame()
+    }
 }
 
 /// What the guest's kernel asks for.
@@ -234,7 +243,7 @@ fn named(name: &str) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told<'a> {
     /// Every port there is, in place of what was told before.
-    Ports(&'a [Shown]),
+    Ports(&'a [(u32, Port)]),
     /// 0, or an error number of the kernel's.
     Opened(u32),
     Holds(u8),
@@ -248,11 +257,10 @@ impl Told<'_> {
     pub fn frame(&self) -> Vec<u8> {
         match self {
             Told::Ports(ports) => {
-                let one = |one: &Shown| {
-                    let port = &one.port;
+                let one = |(id, port): &(u32, Port)| {
                     [
-                        &one.id.to_le_bytes()[..],
-                        &one.adapter.to_le_bytes(),
+                        &id.to_le_bytes()[..],
+                        &key(&port.adapter).to_le_bytes(),
                         &[port.modem.into(), port.interface],
                         &port.vendor.to_le_bytes(),
                         &port.product.to_le_bytes(),
@@ -270,122 +278,6 @@ impl Told<'_> {
             Told::Break => vec![3],
             Told::Bytes(bytes) => [&[4], *bytes].concat(),
             Told::Written(count) => [&[5][..], &count.to_le_bytes()].concat(),
-        }
-    }
-}
-
-/// Is told of every list. `false` once it is gone.
-type Follower = Box<dyn FnMut(&[u8]) -> bool + Send>;
-
-/// The ports that are there.
-#[derive(Default)]
-struct List {
-    shown: Vec<Shown>,
-    /// How many there were.
-    count: u32,
-    followers: Vec<Follower>,
-}
-
-impl List {
-    /// `now` is what there is. Whether that is another list than before.
-    fn take(&mut self, now: Vec<Port>) -> bool {
-        let before = (self.shown.len(), self.count);
-        self.shown.retain(|one| now.contains(&one.port));
-        let left = self.shown.len();
-        for port in now {
-            if self.shown.len() == MOST || self.shown.iter().any(|one| one.port == port) {
-                continue;
-            }
-            let id = self.count;
-            self.count += 1;
-            let same = (self.shown.iter()).find(|one| one.port.adapter == port.adapter);
-            let adapter = same.map_or(id, |one| one.adapter);
-            self.shown.push(Shown { id, adapter, port });
-        }
-        (left, self.count) != before
-    }
-}
-
-/// The host's ports as the guest has them.
-pub struct Ports<H> {
-    host: H,
-    list: Mutex<List>,
-}
-
-impl<H: Host + 'static> Ports<H> {
-    pub fn new(host: H) -> Arc<Ports<H>> {
-        Arc::new(Ports {
-            host,
-            list: Mutex::default(),
-        })
-    }
-
-    /// The host says that a port came or went. Tells who follows, when the list is another.
-    pub fn changed(&self) {
-        // The list is read with the lock held, so an older one never takes the place of a newer.
-        let mut list = self.list();
-        match self.host.now() {
-            Ok(now) => {
-                if list.take(now) {
-                    let List {
-                        shown, followers, ..
-                    } = &mut *list;
-                    let frame = Told::Ports(shown).frame();
-                    followers.retain_mut(|one| one(&frame));
-                }
-            }
-            Err(why) => eprintln!("serial: the ports cannot be read: {why}"),
-        }
-    }
-
-    /// What tells of a change for as long as somebody has the ports.
-    pub fn teller(self: &Arc<Self>) -> impl Fn() + Send + Sync + 'static {
-        let ports: Weak<Ports<H>> = Arc::downgrade(self);
-        move || {
-            if let Some(ports) = ports.upgrade() {
-                ports.changed();
-            }
-        }
-    }
-
-    fn list(&self) -> std::sync::MutexGuard<'_, List> {
-        self.list.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Opens the port that was told of with the number `id`, or says the kernel's error number. There is no
-    /// other way to name one.
-    pub fn open(&self, id: u32) -> Result<H::Given, u32> {
-        let port = (self.list().shown.iter())
-            .find(|one| one.id == id)
-            .map(|one| one.port.clone())
-            .ok_or(ENODEV)?;
-        // Without the lock: a driver may take its time.
-        self.host.open(&port).map_err(|why| error_number(&why))
-    }
-
-    /// Has `tell` called with the ports, now and at each change, until it says that nobody hears it.
-    pub fn follow(&self, mut tell: impl FnMut(&[u8]) -> bool + Send + 'static) {
-        let mut list = self.list();
-        if tell(&Told::Ports(&list.shown).frame()) {
-            list.followers.push(Box::new(tell));
-        }
-    }
-}
-
-impl<H: Host<Given = Arc<dyn Open>> + 'static> Ports<H> {
-    /// Serves one connection of the guest's kernel until either side ends it.
-    pub fn serve(&self, mut connection: Box<dyn Connection>) {
-        let first = connection.recv(None).ok();
-        match first.and_then(|frame| Asked::read(&frame)) {
-            // Nothing waits for the other side: the next change finds that it is gone.
-            Some(Asked::Follow) => self.follow(move |frame| connection.send(frame).is_ok()),
-            Some(Asked::Open(id)) => match self.open(id) {
-                Ok(port) => carry(connection, &*port),
-                Err(error) => {
-                    let _ = connection.send(&Told::Opened(error).frame());
-                }
-            },
-            _ => {}
         }
     }
 }

@@ -94,7 +94,7 @@ struct serial_link {
 struct serial_adapter {
 	struct device dev;
 	struct list_head all;
-	u32 id;
+	u64 key;
 	int number;
 	unsigned int ports;
 	u16 vendor;
@@ -965,7 +965,7 @@ static void between_release(struct device *dev)
 /* A port as the host says it. The texts are in the message. */
 struct serial_said {
 	u32 id;
-	u32 adapter;
+	u64 adapter;
 	bool modem;
 	u8 interface;
 	u16 vendor;
@@ -991,15 +991,15 @@ static bool take_said(const u8 **at, const u8 *end, struct serial_said *said)
 {
 	const u8 *here = *at;
 
-	if (end - here < 14)
+	if (end - here < 18)
 		return false;
 	said->id = get_unaligned_le32(here);
-	said->adapter = get_unaligned_le32(here + 4);
-	said->modem = here[8];
-	said->interface = here[9];
-	said->vendor = get_unaligned_le16(here + 10);
-	said->product = get_unaligned_le16(here + 12);
-	*at = here + 14;
+	said->adapter = get_unaligned_le64(here + 4);
+	said->modem = here[12];
+	said->interface = here[13];
+	said->vendor = get_unaligned_le16(here + 14);
+	said->product = get_unaligned_le16(here + 16);
+	*at = here + 18;
 	return take_text(at, end, &said->name, &said->name_length) &&
 	       take_text(at, end, &said->serial, &said->serial_length);
 }
@@ -1040,7 +1040,7 @@ static struct serial_adapter *adapter_get(const struct serial_said *said)
 	int error;
 
 	list_for_each_entry(it, &serial_adapters, all) {
-		if (it->id == said->adapter) {
+		if (it->key == said->adapter) {
 			it->ports++;
 			return it;
 		}
@@ -1061,7 +1061,7 @@ static struct serial_adapter *adapter_get(const struct serial_said *said)
 		kfree(it);
 		return ERR_PTR(error);
 	}
-	it->id = said->adapter;
+	it->key = said->adapter;
 	it->ports = 1;
 	it->vendor = said->vendor;
 	it->product = said->product;

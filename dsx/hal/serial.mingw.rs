@@ -36,9 +36,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::{
-    adapter_in, interface_in, Came, Host, Line, Open, Parity, Port, CARRIER, CTS, DSR, DTR, PIECE,
-    RING, RTS, WINDOW,
+    adapter_in, interface_in, Came, Line, Open, Parity, Port, Told, CARRIER, CTS, DSR, DTR, MOST,
+    PIECE, RING, RTS, WINDOW,
 };
+use crate::plugged::Host;
 
 /// The kind of device a serial port is.
 const PORTS: GUID = GUID::from_u128(0x86e0d1e0_8089_11d0_9ce4_08003e301f73);
@@ -181,7 +182,9 @@ pub struct Computer;
 pub struct Handles;
 
 impl Host for Handles {
+    type Item = Port;
     type Given = File;
+    const MOST: usize = MOST;
 
     fn now(&self) -> io::Result<Vec<Port>> {
         Computer.now()
@@ -190,10 +193,16 @@ impl Host for Handles {
     fn open(&self, port: &Port) -> io::Result<File> {
         opened(&port.path)
     }
+
+    fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+        Told::Ports(shown).frame()
+    }
 }
 
 impl Host for Computer {
+    type Item = Port;
     type Given = Arc<dyn Open>;
+    const MOST: usize = MOST;
 
     fn now(&self) -> io::Result<Vec<Port>> {
         Ok(paths()?.into_iter().filter_map(port_at).collect())
@@ -201,6 +210,10 @@ impl Host for Computer {
 
     fn open(&self, port: &Port) -> io::Result<Arc<dyn Open>> {
         Ok(Arc::new(Opened::over(opened(&port.path)?)?))
+    }
+
+    fn frame(shown: &[(u32, Port)]) -> Vec<u8> {
+        Told::Ports(shown).frame()
     }
 }
 
