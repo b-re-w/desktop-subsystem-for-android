@@ -2,7 +2,6 @@
 //! comes or goes, and one that is open.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
@@ -18,17 +17,7 @@ use windows_sys::Win32::Devices::Communication::{
     EV_DSR, EV_RING, EV_RLSD, MS_CTS_ON, MS_DSR_ON, MS_RING_ON, MS_RLSD_ON, SETBREAK, SETDTR,
     SETRTS,
 };
-use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_PropertyW, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
-    CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW, CM_Register_Notification,
-    CM_Unregister_Notification, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_LOCATE_DEVNODE_NORMAL,
-    CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0,
-    CM_NOTIFY_FILTER_0_0, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CR_BUFFER_SMALL, CR_SUCCESS,
-    HCMNOTIFICATION,
-};
-use windows_sys::Win32::Foundation::{
-    DEVPROPKEY, ERROR_IO_PENDING, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
-};
+use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE,
@@ -39,110 +28,13 @@ use super::{
     adapter_in, interface_in, Came, Line, Open, Parity, Port, Told, CARRIER, CTS, DSR, DTR, MOST,
     PIECE, RING, RTS, WINDOW,
 };
+use crate::plugged::host::{above, device_of, paths, said, Changes, DEVICE, DRIVER, NAME};
 use crate::plugged::Host;
 
 /// The kind of device a serial port is.
 const PORTS: GUID = GUID::from_u128(0x86e0d1e0_8089_11d0_9ce4_08003e301f73);
-/// The name of the device that an interface is of (`DEVPKEY_Device_InstanceId`).
-const DEVICE: DEVPROPKEY = DEVPROPKEY {
-    fmtid: GUID::from_u128(0x78c34fc8_104a_4aca_9ea4_524d52996e57),
-    pid: 256,
-};
-/// The driver a device has (`DEVPKEY_Device_Service`).
-const DRIVER: DEVPROPKEY = DEVPROPKEY {
-    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-    pid: 6,
-};
-/// What a device on USB calls itself (`DEVPKEY_Device_BusReportedDeviceDesc`).
-const NAME: DEVPROPKEY = DEVPROPKEY {
-    fmtid: GUID::from_u128(0x540b947e_8b40_45bc_a8a2_6a0b894cbda2),
-    pid: 4,
-};
 /// Windows' own driver for adapters of the modems' class.
 const MODEMS: &str = "usbser";
-
-/// The most characters of a name that is read here.
-const LONGEST: usize = 512;
-
-fn failed(what: &str, error: u32) -> io::Error {
-    io::Error::other(format!("{what}: Configuration Manager error {error:#x}"))
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
-/// The text in `buffer`, up to its end.
-fn text(buffer: &[u16]) -> String {
-    let end = buffer.iter().position(|&letter| letter == 0);
-    String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
-}
-
-/// The paths of all the ports there are, also of those that are of no adapter on USB.
-pub fn paths() -> io::Result<Vec<String>> {
-    loop {
-        let mut length = 0;
-        // SAFETY: a kind of device and a value to fill.
-        let error = unsafe {
-            CM_Get_Device_Interface_List_SizeW(
-                &mut length,
-                &PORTS,
-                null(),
-                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
-            )
-        };
-        if error != CR_SUCCESS {
-            return Err(failed("the length of the list", error));
-        }
-        let mut list = vec![0u16; length as usize];
-        // SAFETY: room for as many characters as is said.
-        let error = unsafe {
-            CM_Get_Device_Interface_ListW(
-                &PORTS,
-                null(),
-                list.as_mut_ptr(),
-                length,
-                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
-            )
-        };
-        match error {
-            CR_SUCCESS => {
-                let each = list.split(|&letter| letter == 0);
-                return Ok(each.filter(|one| !one.is_empty()).map(text).collect());
-            }
-            // One more came in between.
-            CR_BUFFER_SMALL => {}
-            error => return Err(failed("the list", error)),
-        }
-    }
-}
-
-/// What `ask` writes to a buffer of so many bytes, or `None` when Windows has nothing.
-fn asked(ask: impl FnOnce(*mut u8, &mut u32) -> u32) -> Option<String> {
-    let mut buffer = [0u16; LONGEST];
-    let mut length = size_of_val(&buffer) as u32;
-    (ask(buffer.as_mut_ptr().cast(), &mut length) == CR_SUCCESS).then(|| text(&buffer))
-}
-
-/// What Windows says of the device `node`.
-fn said(node: u32, what: &DEVPROPKEY) -> Option<String> {
-    let mut kind = 0;
-    // SAFETY: a device that was found, and room for as many bytes as is said.
-    asked(|to, length| unsafe { CM_Get_DevNode_PropertyW(node, what, &mut kind, to, length, 0) })
-}
-
-/// The device that the port at `path` is.
-fn device_of(path: &str) -> Option<u32> {
-    let (path, mut kind) = (wide(path), 0);
-    // SAFETY: a path with its end, and room for as many bytes as is said.
-    let device = asked(|to, length| unsafe {
-        CM_Get_Device_Interface_PropertyW(path.as_ptr(), &DEVICE, &mut kind, to, length, 0)
-    })?;
-    let (device, mut node) = (wide(&device), 0);
-    // SAFETY: a name with its end, and a value to fill.
-    let error = unsafe { CM_Locate_DevNodeW(&mut node, device.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
-    (error == CR_SUCCESS).then_some(node)
-}
 
 /// The port at `path`, or `None` for one of no adapter on USB: the computer's own, or one over Bluetooth.
 fn port_at(path: String) -> Option<Port> {
@@ -165,12 +57,7 @@ fn port_at(path: String) -> Option<Port> {
             });
         }
         interface = interface.or_else(|| interface_in(&device));
-        let mut above = 0;
-        // SAFETY: a device that was found, and a value to fill.
-        if unsafe { CM_Get_Parent(&mut above, node, 0) } != CR_SUCCESS {
-            return None;
-        }
-        node = above;
+        node = above(node)?;
     }
     None
 }
@@ -205,7 +92,10 @@ impl Host for Computer {
     const MOST: usize = MOST;
 
     fn now(&self) -> io::Result<Vec<Port>> {
-        Ok(paths()?.into_iter().filter_map(port_at).collect())
+        Ok(paths(&PORTS, None)?
+            .into_iter()
+            .filter_map(port_at)
+            .collect())
     }
 
     fn open(&self, port: &Port) -> io::Result<Arc<dyn Open>> {
@@ -217,64 +107,9 @@ impl Host for Computer {
     }
 }
 
-type Tell = Box<dyn Fn() + Send + Sync>;
-
-/// Says when a port comes or goes, on a thread of Windows' own, until it is dropped.
-pub struct Changes {
-    handle: HCMNOTIFICATION,
-    /// What Windows calls with, there until it does no more.
-    tell: *mut Tell,
-}
-
-// SAFETY: the handle may be given up from any thread, and what is told is `Send` and `Sync`.
-unsafe impl Send for Changes {}
-// SAFETY: as above; nothing is reached through a shared one.
-unsafe impl Sync for Changes {}
-
-unsafe extern "system" fn changed(
-    _: HCMNOTIFICATION,
-    tell: *const c_void,
-    _: CM_NOTIFY_ACTION,
-    _: *const CM_NOTIFY_EVENT_DATA,
-    _: u32,
-) -> u32 {
-    // SAFETY: what was registered with, which lasts until the registration is given up.
-    let tell = unsafe { &*tell.cast::<Tell>() };
-    tell();
-    0
-}
-
-impl Changes {
-    pub fn new(tell: impl Fn() + Send + Sync + 'static) -> io::Result<Changes> {
-        let tell: *mut Tell = Box::into_raw(Box::new(Box::new(tell)));
-        let filter = CM_NOTIFY_FILTER {
-            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
-            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
-            u: CM_NOTIFY_FILTER_0 {
-                DeviceInterface: CM_NOTIFY_FILTER_0_0 { ClassGuid: PORTS },
-            },
-            ..CM_NOTIFY_FILTER::default()
-        };
-        let mut handle = null_mut();
-        // SAFETY: a filter of its kind, and what to call with, which stays.
-        let error =
-            unsafe { CM_Register_Notification(&filter, tell.cast(), Some(changed), &mut handle) };
-        if error != CR_SUCCESS {
-            // SAFETY: Windows did not take it.
-            drop(unsafe { Box::from_raw(tell) });
-            return Err(failed("following the ports", error));
-        }
-        Ok(Changes { handle, tell })
-    }
-}
-
-impl Drop for Changes {
-    fn drop(&mut self) {
-        // SAFETY: registered above. It returns once no call is on its way, and none comes later.
-        unsafe { CM_Unregister_Notification(self.handle) };
-        // SAFETY: made in `new`, and nobody has it any more.
-        drop(unsafe { Box::from_raw(self.tell) });
-    }
+/// Calls `tell` when a port comes or goes.
+pub fn follow(tell: impl Fn() + Send + Sync + 'static) -> io::Result<Changes> {
+    Changes::new(PORTS, tell)
 }
 
 fn event() -> io::Result<OwnedHandle> {

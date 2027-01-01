@@ -54,6 +54,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
+    # The devices on USB, and those of them that have Windows' own driver for programs.
+    "Win32_Devices_Usb",
     "Win32_Foundation",
     # The country the user lives in, which one name of a time zone goes by.
     "Win32_Globalization",

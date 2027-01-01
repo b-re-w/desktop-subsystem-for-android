@@ -41,16 +41,16 @@ pub const SENSORS: &str = "sensors";
 #[cfg(not(feature = "played-serial"))]
 const MORE: &[&str] = host::MORE;
 #[cfg(feature = "played-serial")]
-const MORE: &[&str] = &[dsx_hal::serial::LINK];
+const MORE: &[&str] = &[dsx_hal::serial::LINK, dsx_hal::usb::LINK];
 
 /// What serves one connection of the guest's kernel.
 #[cfg(any(windows, feature = "played-serial"))]
-type ServePort = Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>;
+type ServeOne = Arc<dyn Fn(Box<dyn Connection>) + Send + Sync>;
 
 /// The same of this process's own `ports`, with those there are now: what tells of a change is the caller's
 /// to keep meanwhile.
 #[cfg(any(windows, feature = "played-serial"))]
-fn own_ports<H>(ports: Arc<dsx_hal::serial::Ports<H>>) -> ServePort
+fn own_ports<H>(ports: Arc<dsx_hal::serial::Ports<H>>) -> ServeOne
 where
     H: dsx_hal::plugged::Host<Item = dsx_hal::serial::Port, Given = Arc<dyn dsx_hal::serial::Open>>,
 {
@@ -58,24 +58,35 @@ where
     Arc::new(move |connection| dsx_hal::serial::serve(&ports, connection))
 }
 
-/// Serves serial ports on this thread.
+/// The same of this process's own devices on USB.
 #[cfg(any(windows, feature = "played-serial"))]
-fn serve_ports(mut listener: ServedListener, stop: &Stop, log: Log, serve_port: ServePort) {
-    let failed = |why: &TransportError| log(&format!("serial: {why}"));
+fn own_devices<H>(devices: Arc<dsx_hal::plugged::Plugged<H>>) -> ServeOne
+where
+    H: dsx_hal::plugged::Host<Item = dsx_hal::usb::Device, Given = Arc<dyn dsx_hal::usb::Open>>,
+{
+    devices.changed();
+    let users = dsx_hal::usb::Users::of(&devices);
+    Arc::new(move |connection| dsx_hal::usb::serve(&devices, &users, connection))
+}
+
+/// Serves each connection that the guest's kernel makes to `name` with `serve_one`, on this thread.
+#[cfg(any(windows, feature = "played-serial"))]
+fn serve_kernel(
+    name: &'static str,
+    mut listener: ServedListener,
+    stop: &Stop,
+    log: Log,
+    serve_one: ServeOne,
+) {
+    let failed = |why: &TransportError| log(&format!("{name}: {why}"));
     let accept = |listener: &mut ServedListener| listener.accept(None);
     let serve = move |hold: dsx_transport::accept_wait::Hold, connection| {
-        serve_port(hold.with(connection));
+        serve_one(hold.with(connection));
     };
-    let done = dsx_transport::accept_wait::serve_each(
-        &mut listener,
-        accept,
-        stop,
-        "serial",
-        failed,
-        serve,
-    );
+    let done =
+        dsx_transport::accept_wait::serve_each(&mut listener, accept, stop, name, failed, serve);
     if let Err(why) = done {
-        log(&format!("serial: the guest opens no more ports: {why}"));
+        log(&format!("{name}: the guest opens no more devices: {why}"));
     }
 }
 
@@ -84,7 +95,16 @@ fn serve_played(listener: ServedListener, stop: &Stop, log: Log) {
     let played = dsx_hal::serial::played::Played::default();
     let ports = dsx_hal::serial::Ports::new(played.clone());
     played.on_change(ports.teller());
-    serve_ports(listener, stop, log, own_ports(ports));
+    serve_kernel(dsx_hal::serial::LINK, listener, stop, log, own_ports(ports));
+}
+
+#[cfg(feature = "played-serial")]
+fn serve_played_usb(listener: ServedListener, stop: &Stop, log: Log) {
+    let played = dsx_hal::usb::played::Played::default();
+    let devices = dsx_hal::plugged::Plugged::new(played.clone());
+    played.on_change(devices.teller());
+    let serve = own_devices(devices);
+    serve_kernel(dsx_hal::usb::LINK, listener, stop, log, serve);
 }
 
 /// Where the devices write what the user should know.
@@ -134,6 +154,8 @@ impl Devices {
                 .spawn(move || match name {
                     #[cfg(feature = "played-serial")]
                     dsx_hal::serial::LINK => serve_played(listener, &stop, log),
+                    #[cfg(feature = "played-serial")]
+                    dsx_hal::usb::LINK => serve_played_usb(listener, &stop, log),
                     _ => host::serve(name, listener, build, stop, log, names),
                 });
             if let Err(why) = spawned {

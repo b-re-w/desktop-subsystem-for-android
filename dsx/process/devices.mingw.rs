@@ -1,6 +1,7 @@
 //! The guest's devices on Windows: the sound and the microphone through WASAPI, the video
 //! codecs through Media Foundation, the cameras through Media Foundation's capture, the
-//! sensors through `Windows.Devices.Sensors`, and the serial ports of adapters on USB as any program has them.
+//! sensors through `Windows.Devices.Sensors`, and the devices on USB and the serial ports of adapters there as any
+//! program has them.
 //!
 //! Windows' privacy settings decide what the guest may use, and Windows shows that this program
 //! uses it.
@@ -16,9 +17,11 @@ use dsx_hal::app_audio::AppVolumes;
 use dsx_hal::audio::host::{DefaultOutput, MixerNames};
 use dsx_hal::audio::AudioDevice;
 use dsx_hal::camera::host::MediaFoundationCameras;
+use dsx_hal::plugged::Plugged;
 use dsx_hal::self_run::SelfRun;
 use dsx_hal::sensors::host::WindowsSensors;
 use dsx_hal::serial::{self, Ports};
+use dsx_hal::usb;
 use dsx_hal::video::host::MediaFoundationDecoders;
 use dsx_kernel::links::served::ServedListener;
 use dsx_transport::{Listener, Stop};
@@ -69,7 +72,7 @@ impl Names {
 
 /// What this host serves beside the devices of every host.
 #[cfg_attr(feature = "played-serial", allow(dead_code))]
-pub(super) const MORE: &[&str] = &[serial::LINK];
+pub(super) const MORE: &[&str] = &[serial::LINK, usb::LINK];
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
 pub(super) fn serve(
@@ -121,6 +124,7 @@ pub(super) fn serve(
             dsx_hal::camera::serve(Box::new(listener), cameras, build, &names.guest, stop, log);
         }
         serial::LINK => serve_ports(listener, &stop, log, names.lent_by),
+        usb::LINK => serve_usb(listener, &stop, log, names.lent_by),
         _ => {
             let sensors = WindowsSensors::hearing_display_changes("Host");
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
@@ -140,24 +144,53 @@ fn serve_ports(listener: ServedListener, stop: &Stop, log: Log, lent_by: Option<
                     said(&format!("serial: the process outside lends no port: {why}"));
                 }
             };
-            super::serve_ports(listener, stop, log, Arc::new(serve));
+            super::serve_kernel(serial::LINK, listener, stop, log, Arc::new(serve));
         }
         (true, None) => {
             let none = super::own_ports(Ports::new(serial::Without));
-            super::serve_ports(listener, stop, log, none);
+            super::serve_kernel(serial::LINK, listener, stop, log, none);
         }
         (false, _) => {
             let ports = Ports::new(serial::host::Computer);
             // Windows tells of those that come and go for as long as this lasts.
-            let changes = serial::host::Changes::new(ports.teller());
+            let changes = serial::host::follow(ports.teller());
             if let Err(why) = &changes {
                 log(&format!(
                     "serial: a port that comes later is not seen: {why}"
                 ));
             }
-            super::serve_ports(listener, stop, log, super::own_ports(ports));
+            super::serve_kernel(serial::LINK, listener, stop, log, super::own_ports(ports));
         }
     }
+}
+
+/// Serves the devices on USB, as the ports.
+fn serve_usb(listener: ServedListener, stop: &Stop, log: Log, lent_by: Option<String>) {
+    let serve: super::ServeOne = match (crate::contain::contained(), lent_by) {
+        (true, Some(by)) => {
+            let users = crate::lent_devices::users(by.clone());
+            let said = Arc::clone(&log);
+            Arc::new(move |connection| {
+                if let Err(why) = crate::lent_devices::serve_usb(&by, &users, connection) {
+                    said(&format!("usb: the process outside lends no device: {why}"));
+                }
+            })
+        }
+        (true, None) => super::own_devices(Plugged::new(usb::Without)),
+        (false, _) => {
+            let devices = Plugged::new(usb::host::Computer::default());
+            // Windows tells of those that come and go for as long as this lasts.
+            let changes = usb::host::follow(devices.teller());
+            if let Err(why) = &changes {
+                log(&format!(
+                    "usb: a device that comes later is not seen: {why}"
+                ));
+            }
+            let serve = super::own_devices(devices);
+            return super::serve_kernel(usb::LINK, listener, stop, log, serve);
+        }
+    };
+    super::serve_kernel(usb::LINK, listener, stop, log, serve);
 }
 
 /// When the program is started by a HAL in it to ask a child something: the answer, to print.

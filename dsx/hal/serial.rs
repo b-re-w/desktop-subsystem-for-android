@@ -354,7 +354,7 @@ fn take(port: &dyn Open, asked: Option<Asked>) -> bool {
 /// `USB\VID_0403&PID_6001\A50285BI`. `None` for one of its interfaces (`&MI_00`), for a port below it on
 /// a driver's own bus, and for what is not on USB.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn adapter_in(name: &str) -> Option<(u16, u16, &str)> {
+pub(crate) fn adapter_in(name: &str) -> Option<(u16, u16, &str)> {
     let mut parts = name.splitn(3, '\\');
     let (bus, numbers, serial) = (parts.next()?, parts.next()?, parts.next()?);
     if !bus.eq_ignore_ascii_case("USB") || interface_in(name).is_some() {
@@ -371,7 +371,7 @@ fn adapter_in(name: &str) -> Option<(u16, u16, &str)> {
 
 /// Which interface of its adapter the device of this name is, when the adapter has several.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn interface_in(name: &str) -> Option<u8> {
+pub(crate) fn interface_in(name: &str) -> Option<u8> {
     number_in(name, "&MI_", 2)?.try_into().ok()
 }
 

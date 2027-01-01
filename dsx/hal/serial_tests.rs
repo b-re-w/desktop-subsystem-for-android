@@ -340,7 +340,7 @@ fn x_fr7_a_long_name_ends_with_a_whole_letter() {
 #[test]
 fn x_fr7_windows_says_which_ports_there_are_and_tells_of_a_change_until_it_is_dropped() {
     let ports = Ports::new(host::Computer);
-    let changes = host::Changes::new(ports.teller()).unwrap();
+    let changes = host::follow(ports.teller()).unwrap();
     // Whatever this computer has: nothing of it is opened.
     host::Computer.now().unwrap();
     drop(changes);

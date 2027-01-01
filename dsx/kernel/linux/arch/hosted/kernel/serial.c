@@ -13,8 +13,7 @@
  * ever it is for. So a signal parts no message, and a write that may not sleep does not.
  *
  * Programs that look for an adapter find it by its numbers in sysfs: each terminal is below an interface of a
- * device on the bus "usb", as with Linux's drivers. There is no USB here, only what the host says of the
- * adapter, so what it does not say has no file.
+ * device on the bus "usb" (usb_bus.c), as with Linux's drivers.
  */
 
 #include <linux/device.h>
@@ -40,6 +39,8 @@
 #include <asm/host.h>
 
 #include "../net/link.h"
+#include "program_link.h"
+#include "usb_bus.h"
 
 /* What is asked of the program. The first message on a connection is one of the first two. */
 #define SERIAL_FOLLOW		0	/* say which ports there are, now and at each change */
@@ -77,32 +78,6 @@
 #define SERIAL_USB_MAJOR	188
 #define SERIAL_MODEM_MAJOR	166
 
-/* A connection to the host's program, and what of a message came over it. */
-struct serial_link {
-	struct socket *sock;
-	struct wait_queue_entry news;
-	struct work_struct work;
-	void (*take)(struct serial_link *link, const u8 *message, u32 length);
-	void (*over)(struct serial_link *link);
-	u8 *bytes;
-	u32 most;
-	u32 have;
-	bool ended;
-};
-
-/* An adapter, which one or more ports are of. Under serial_lock. */
-struct serial_adapter {
-	struct device dev;
-	struct list_head all;
-	u64 key;
-	int number;
-	unsigned int ports;
-	u16 vendor;
-	u16 product;
-	char *name;
-	char *serial;
-};
-
 /* What a port has to tell the host, in the order it is told. */
 #define TELL_LINE	BIT(0)
 #define TELL_HOLD	BIT(1)
@@ -116,11 +91,11 @@ struct serial_port {
 	int number;
 	bool modem;
 	struct tty_driver *driver;
-	struct serial_adapter *adapter;
-	struct device *interface;
+	struct usb_adapter *adapter;
+	struct usb_interface_shown *interface;
 	struct device *between;		/* a port's own device, which Linux's drivers for ttyUSB have */
 
-	struct serial_link link;
+	struct program_link link;
 	struct work_struct go;
 	u8 *message;			/* what `go` sends */
 
@@ -142,140 +117,16 @@ struct serial_port {
 	wait_queue_head_t changed;	/* who waits for a change of `theirs` */
 };
 
-/* Guards the ports, the adapters and the drivers. */
+/* Guards the ports and the drivers. */
 static DEFINE_MUTEX(serial_lock);
 static LIST_HEAD(serial_ports);
-static LIST_HEAD(serial_adapters);
 static struct tty_driver *serial_drivers[2];
 static DEFINE_IDA(serial_usb_numbers);
 static DEFINE_IDA(serial_modem_numbers);
-static DEFINE_IDA(serial_adapter_numbers);
 
 static struct ida *numbers_of(bool modem)
 {
 	return modem ? &serial_modem_numbers : &serial_usb_numbers;
-}
-
-/* --- A connection --- */
-
-static int link_send(struct serial_link *link, const u8 *message, u32 length)
-{
-	__le32 head = cpu_to_le32(length);
-	struct kvec parts[2] = {
-		{ .iov_base = &head, .iov_len = sizeof(head) },
-		{ .iov_base = (void *)message, .iov_len = length },
-	};
-	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL };
-	int sent = kernel_sendmsg(link->sock, &msg, parts, 2, sizeof(head) + length);
-
-	if (sent < 0)
-		return sent;
-	return sent == sizeof(head) + length ? 0 : -EIO;
-}
-
-static int link_read(struct serial_link *link, u32 length, int flags)
-{
-	struct kvec part = { .iov_base = link->bytes + link->have, .iov_len = length };
-	struct msghdr msg = {};
-
-	return kernel_recvmsg(link->sock, &msg, &part, 1, length, flags);
-}
-
-/* Reads what is there of a message: 1 once it is whole, 0 when it is not, or an error. */
-static int link_message(struct serial_link *link, int flags, u32 *length)
-{
-	for (;;) {
-		u32 want = sizeof(__le32);
-		int read;
-
-		if (link->have >= sizeof(__le32)) {
-			*length = get_unaligned_le32(link->bytes);
-			if (!*length || *length > link->most)
-				return -EPROTO;
-			want += *length;
-			if (link->have == want) {
-				link->have = 0;
-				return 1;
-			}
-		}
-		read = link_read(link, want - link->have, flags);
-		if (read == -EAGAIN)
-			return 0;
-		if (read <= 0)
-			return read ?: -EPIPE;
-		link->have += read;
-	}
-}
-
-static void link_work(struct work_struct *work)
-{
-	struct serial_link *link = container_of(work, struct serial_link, work);
-	u32 length;
-	int whole;
-
-	if (link->ended)
-		return;
-	while ((whole = link_message(link, MSG_DONTWAIT, &length)) > 0) {
-		link->take(link, link->bytes + sizeof(__le32), length);
-		cond_resched();
-	}
-	if (whole < 0) {
-		link->ended = true;
-		link->over(link);
-	}
-}
-
-/* Called with the host's interrupt. */
-static int link_news(struct wait_queue_entry *news, unsigned int mode, int sync, void *key)
-{
-	schedule_work(&container_of(news, struct serial_link, news)->work);
-	return 0;
-}
-
-static void link_free(struct serial_link *link)
-{
-	if (link->sock)
-		sock_release(link->sock);
-	link->sock = NULL;
-	kvfree(link->bytes);
-	link->bytes = NULL;
-}
-
-/* Connects to the host's program, whose messages have `most` bytes at most, and says `first` to it. */
-static int link_open(struct serial_link *link, u32 most, const u8 *first, u32 length)
-{
-	int error;
-
-	link->have = 0;
-	link->ended = false;
-	link->most = most;
-	link->bytes = kvmalloc(sizeof(__le32) + most, GFP_KERNEL);
-	if (!link->bytes)
-		return -ENOMEM;
-	error = hosted_link_connect(HOSTED_SERIAL_LINK, &link->sock);
-	if (error)
-		link->sock = NULL;
-	else
-		error = link_send(link, first, length);
-	if (error)
-		link_free(link);
-	return error;
-}
-
-/* Has `take` called for each message from now on, and `over` at the connection's end. */
-static void link_listen(struct serial_link *link)
-{
-	init_waitqueue_func_entry(&link->news, link_news);
-	add_wait_queue(sk_sleep(link->sock->sk), &link->news);
-	/* What came before. */
-	schedule_work(&link->work);
-}
-
-/* No message is taken from here on. */
-static void link_leave(struct serial_link *link)
-{
-	remove_wait_queue(sk_sleep(link->sock->sk), &link->news);
-	cancel_work_sync(&link->work);
 }
 
 /* --- An open port --- */
@@ -337,7 +188,7 @@ static void port_go(struct work_struct *work)
 
 	while ((length = port_next(it, &room)))
 		/* An end is what the other work finds. */
-		if (link_send(&it->link, it->message, length))
+		if (program_link_send(&it->link, it->message, length, NULL, 0))
 			break;
 	if (room)
 		tty_port_tty_wakeup(&it->port);
@@ -385,7 +236,7 @@ static void port_heard(struct serial_port *it, u8 theirs)
 		tty_port_tty_hangup(&it->port, true);
 }
 
-static void port_take(struct serial_link *link, const u8 *message, u32 length)
+static void port_take(struct program_link *link, const u8 *message, u32 length)
 {
 	struct serial_port *it = container_of(link, struct serial_port, link);
 	const u8 *bytes = message + 1;
@@ -423,7 +274,7 @@ static void port_take(struct serial_link *link, const u8 *message, u32 length)
 }
 
 /* The adapter was taken out, or the host's program let go of the port. */
-static void port_over(struct serial_link *link)
+static void port_over(struct program_link *link)
 {
 	struct serial_port *it = container_of(link, struct serial_port, link);
 
@@ -466,10 +317,10 @@ static int port_activate(struct tty_port *port, struct tty_struct *tty)
 	if (error)
 		goto no_room;
 	put_unaligned_le32(it->id, first + 1);
-	error = link_open(&it->link, 1 + SERIAL_PIECE, first, sizeof(first));
+	error = program_link_open(&it->link, HOSTED_SERIAL_LINK, 1 + SERIAL_PIECE, first, sizeof(first));
 	if (error)
 		goto no_link;
-	error = link_message(&it->link, 0, &length);
+	error = program_link_message(&it->link, 0, &length);
 	if (error > 0) {
 		const u8 *said = it->link.bytes + sizeof(__le32);
 
@@ -489,7 +340,7 @@ static int port_activate(struct tty_port *port, struct tty_struct *tty)
 	it->heard = it->down = it->rests = it->stopped = false;
 	it->rate = 9600;
 	port_line(it, tty);
-	link_listen(&it->link);
+	program_link_listen(&it->link);
 	scoped_guard(spinlock_irqsave, &it->lock) {
 		it->tell = TELL_LINE;
 		it->is_open = true;
@@ -497,7 +348,7 @@ static int port_activate(struct tty_port *port, struct tty_struct *tty)
 	}
 	return 0;
 no_port:
-	link_free(&it->link);
+	program_link_free(&it->link);
 no_link:
 	tty_port_free_xmit_buf(port);
 no_room:
@@ -512,10 +363,10 @@ static void port_shutdown(struct tty_port *port)
 
 	scoped_guard(spinlock_irqsave, &it->lock)
 		it->is_open = false;
-	link_leave(&it->link);
+	program_link_leave(&it->link);
 	/* DTR and RTS, which the terminal let go of just before, are told of. */
 	flush_work(&it->go);
-	link_free(&it->link);
+	program_link_free(&it->link);
 	tty_port_free_xmit_buf(port);
 	kfree(it->message);
 	it->message = NULL;
@@ -820,140 +671,7 @@ static const struct tty_operations serial_ops = {
 	.get_icount	= serial_get_icount,
 };
 
-/* --- What sysfs says of an adapter --- */
-
-static struct serial_adapter *adapter_of(struct device *dev)
-{
-	return container_of(dev, struct serial_adapter, dev);
-}
-
-static const struct bus_type usb_bus = { .name = "usb" };
 static const struct bus_type between_bus = { .name = "usb-serial" };
-
-/* The host's USB is one bus here. */
-static ssize_t busnum_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "1\n");
-}
-static DEVICE_ATTR_RO(busnum);
-
-static ssize_t devnum_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%d\n", adapter_of(dev)->number);
-}
-static DEVICE_ATTR_RO(devnum);
-
-static ssize_t idVendor_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%04x\n", adapter_of(dev)->vendor);
-}
-static DEVICE_ATTR_RO(idVendor);
-
-static ssize_t idProduct_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%04x\n", adapter_of(dev)->product);
-}
-static DEVICE_ATTR_RO(idProduct);
-
-static ssize_t product_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%s\n", adapter_of(dev)->name);
-}
-static DEVICE_ATTR_RO(product);
-
-static ssize_t serial_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%s\n", adapter_of(dev)->serial);
-}
-static DEVICE_ATTR_RO(serial);
-
-static struct attribute *adapter_attrs[] = {
-	&dev_attr_busnum.attr, &dev_attr_devnum.attr, &dev_attr_idVendor.attr,
-	&dev_attr_idProduct.attr, &dev_attr_product.attr, &dev_attr_serial.attr, NULL,
-};
-
-/* Only what the host says. */
-static umode_t adapter_visible(struct kobject *kobj, struct attribute *attr, int at)
-{
-	struct serial_adapter *it = adapter_of(kobj_to_dev(kobj));
-
-	if (attr == &dev_attr_product.attr && !it->name[0])
-		return 0;
-	if (attr == &dev_attr_serial.attr && !it->serial[0])
-		return 0;
-	return attr->mode;
-}
-
-static const struct attribute_group adapter_group = {
-	.attrs		= adapter_attrs,
-	.is_visible	= adapter_visible,
-};
-__ATTRIBUTE_GROUPS(adapter);
-
-static int adapter_uevent(const struct device *dev, struct kobj_uevent_env *env)
-{
-	const struct serial_adapter *it = container_of_const(dev, struct serial_adapter, dev);
-
-	return add_uevent_var(env, "PRODUCT=%x/%x/0", it->vendor, it->product);
-}
-
-static void adapter_release(struct device *dev)
-{
-	struct serial_adapter *it = adapter_of(dev);
-
-	ida_free(&serial_adapter_numbers, it->number);
-	kfree(it->name);
-	kfree(it->serial);
-	kfree(it);
-}
-
-static const struct device_type adapter_type = {
-	.name		= "usb_device",
-	.groups		= adapter_groups,
-	.uevent		= adapter_uevent,
-	.release	= adapter_release,
-};
-
-/* An interface, whose number and class are what it is made with. */
-struct serial_interface {
-	struct device dev;
-	u8 number;
-	bool modem;
-};
-
-static struct serial_interface *interface_of(struct device *dev)
-{
-	return container_of(dev, struct serial_interface, dev);
-}
-
-static ssize_t bInterfaceNumber_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%02x\n", interface_of(dev)->number);
-}
-static DEVICE_ATTR_RO(bInterfaceNumber);
-
-/* Communications, or a vendor's own. */
-static ssize_t bInterfaceClass_show(struct device *dev, struct device_attribute *attr, char *text)
-{
-	return sysfs_emit(text, "%s\n", interface_of(dev)->modem ? "02" : "ff");
-}
-static DEVICE_ATTR_RO(bInterfaceClass);
-
-static struct attribute *interface_attrs[] = {
-	&dev_attr_bInterfaceNumber.attr, &dev_attr_bInterfaceClass.attr, NULL,
-};
-ATTRIBUTE_GROUPS(interface);
-
-static void interface_release(struct device *dev)
-{
-	kfree(interface_of(dev));
-}
-
-static const struct device_type interface_type = {
-	.name		= "usb_interface",
-	.groups		= interface_groups,
-	.release	= interface_release,
-};
 
 static void between_release(struct device *dev)
 {
@@ -1031,86 +749,6 @@ static struct tty_driver *driver_of(bool modem)
 	return driver;
 }
 
-/* What the adapters are below, so that a policy of the guest's names them all by one folder. */
-static struct device *serial_root;
-
-static struct serial_adapter *adapter_get(const struct serial_said *said)
-{
-	struct serial_adapter *it;
-	int error;
-
-	list_for_each_entry(it, &serial_adapters, all) {
-		if (it->key == said->adapter) {
-			it->ports++;
-			return it;
-		}
-	}
-	if (!serial_root) {
-		struct device *root = root_device_register("host-usb");
-
-		if (IS_ERR(root))
-			return ERR_CAST(root);
-		serial_root = root;
-	}
-	it = kzalloc(sizeof(*it), GFP_KERNEL);
-	if (!it)
-		return ERR_PTR(-ENOMEM);
-	it->number = ida_alloc_range(&serial_adapter_numbers, 2, 127, GFP_KERNEL);
-	if (it->number < 0) {
-		error = it->number;
-		kfree(it);
-		return ERR_PTR(error);
-	}
-	it->key = said->adapter;
-	it->ports = 1;
-	it->vendor = said->vendor;
-	it->product = said->product;
-	it->name = kstrndup(said->name, said->name_length, GFP_KERNEL);
-	it->serial = kstrndup(said->serial, said->serial_length, GFP_KERNEL);
-	device_initialize(&it->dev);
-	it->dev.bus = &usb_bus;
-	it->dev.type = &adapter_type;
-	it->dev.parent = serial_root;
-	error = it->name && it->serial ? dev_set_name(&it->dev, "1-%d", it->number) : -ENOMEM;
-	error = error ?: device_add(&it->dev);
-	if (error) {
-		put_device(&it->dev);
-		return ERR_PTR(error);
-	}
-	list_add(&it->all, &serial_adapters);
-	return it;
-}
-
-static void adapter_put(struct serial_adapter *it)
-{
-	if (--it->ports)
-		return;
-	list_del(&it->all);
-	device_unregister(&it->dev);
-}
-
-static struct device *interface_make(struct serial_adapter *adapter, const struct serial_said *said)
-{
-	struct serial_interface *it = kzalloc(sizeof(*it), GFP_KERNEL);
-	int error;
-
-	if (!it)
-		return ERR_PTR(-ENOMEM);
-	it->number = said->interface;
-	it->modem = said->modem;
-	device_initialize(&it->dev);
-	it->dev.bus = &usb_bus;
-	it->dev.type = &interface_type;
-	it->dev.parent = &adapter->dev;
-	error = dev_set_name(&it->dev, "%s:1.%u", dev_name(&adapter->dev), said->interface);
-	error = error ?: device_add(&it->dev);
-	if (error) {
-		put_device(&it->dev);
-		return ERR_PTR(error);
-	}
-	return &it->dev;
-}
-
 static struct device *between_make(struct device *interface, int number)
 {
 	struct device *it = kzalloc(sizeof(*it), GFP_KERNEL);
@@ -1152,9 +790,7 @@ static int port_add(const struct serial_said *said)
 	spin_lock_init(&it->lock);
 	init_waitqueue_head(&it->changed);
 	INIT_WORK(&it->go, port_go);
-	INIT_WORK(&it->link.work, link_work);
-	it->link.take = port_take;
-	it->link.over = port_over;
+	program_link_init(&it->link, port_take, port_over);
 	tty_port_init(&it->port);
 	it->port.ops = &port_ops;
 
@@ -1162,16 +798,19 @@ static int port_add(const struct serial_said *said)
 	error = PTR_ERR_OR_ZERO(it->driver);
 	if (error)
 		goto no_driver;
-	it->adapter = adapter_get(said);
+	it->adapter = usb_adapter_get(said->adapter, said->vendor, said->product,
+				      said->name, said->name_length,
+				      said->serial, said->serial_length);
 	error = PTR_ERR_OR_ZERO(it->adapter);
 	if (error)
 		goto no_driver;
-	it->interface = interface_make(it->adapter, said);
+	it->interface = usb_interface_get(it->adapter, said->interface,
+					  said->modem ? USB_CLASS_COMM : USB_CLASS_VENDOR_SPEC);
 	error = PTR_ERR_OR_ZERO(it->interface);
 	if (error)
 		goto no_interface;
 	if (!it->modem) {
-		it->between = between_make(it->interface, it->number);
+		it->between = between_make(usb_interface_device(it->interface), it->number);
 		error = PTR_ERR_OR_ZERO(it->between);
 		if (error)
 			goto no_between;
@@ -1179,7 +818,7 @@ static int port_add(const struct serial_said *said)
 	/* A program that hears of the terminal finds the port. */
 	list_add(&it->all, &serial_ports);
 	dev = tty_port_register_device(&it->port, it->driver, it->number,
-				       it->between ?: it->interface);
+				       it->between ?: usb_interface_device(it->interface));
 	error = PTR_ERR_OR_ZERO(dev);
 	if (!error)
 		return 0;
@@ -1187,9 +826,9 @@ static int port_add(const struct serial_said *said)
 	if (it->between)
 		device_unregister(it->between);
 no_between:
-	device_unregister(it->interface);
+	usb_interface_put(it->interface);
 no_interface:
-	adapter_put(it->adapter);
+	usb_adapter_put(it->adapter);
 no_driver:
 	tty_port_put(&it->port);
 	return error;
@@ -1204,8 +843,8 @@ static void port_remove(struct serial_port *it)
 	tty_port_unregister_device(&it->port, it->driver, it->number);
 	if (it->between)
 		device_unregister(it->between);
-	device_unregister(it->interface);
-	adapter_put(it->adapter);
+	usb_interface_put(it->interface);
+	usb_adapter_put(it->adapter);
 	tty_port_put(&it->port);
 }
 
@@ -1220,15 +859,13 @@ static bool is_said(const u8 *at, const u8 *end, u32 id)
 	return false;
 }
 
-static void ports_take(struct serial_link *link, const u8 *message, u32 length)
+static void ports_make(const u8 *message, u32 length)
 {
 	const u8 *at = message + 1, *end = message + length;
 	struct serial_port *it, *next;
 	struct serial_said said;
 
-	if (message[0] != SERIAL_PORTS)
-		return;
-	guard(mutex)(&serial_lock);
+	lockdep_assert_held(&serial_lock);
 	list_for_each_entry_safe(it, next, &serial_ports, all)
 		if (!is_said(at, end, it->id))
 			port_remove(it);
@@ -1239,13 +876,37 @@ static void ports_take(struct serial_link *link, const u8 *message, u32 length)
 		list_for_each_entry(it, &serial_ports, all)
 			known |= it->id == said.id;
 		error = known ? 0 : port_add(&said);
-		if (error)
+		/* Its adapter is to come: usb.c says when it did. */
+		if (error && error != -EPROBE_DEFER)
 			pr_warn("hosted: a serial port of the host's (%04x:%04x) has no terminal: %d\n",
 				said.vendor, said.product, error);
 	}
 }
 
-static void ports_over(struct serial_link *link)
+/* The last list, for the ports in it whose adapter comes after them. */
+static u8 *serial_listed;
+static u32 serial_listed_length;
+
+static void ports_take(struct program_link *link, const u8 *message, u32 length)
+{
+	if (message[0] != SERIAL_PORTS)
+		return;
+	guard(mutex)(&serial_lock);
+	kvfree(serial_listed);
+	serial_listed = kvmemdup(message, length, GFP_KERNEL);
+	serial_listed_length = serial_listed ? length : 0;
+	ports_make(message, length);
+}
+
+/* More adapters are there than before. */
+void hosted_serial_adapters_came(void)
+{
+	guard(mutex)(&serial_lock);
+	if (serial_listed)
+		ports_make(serial_listed, serial_listed_length);
+}
+
+static void ports_over(struct program_link *link)
 {
 	struct serial_port *it, *next;
 
@@ -1254,45 +915,31 @@ static void ports_over(struct serial_link *link)
 		port_remove(it);
 }
 
-static struct serial_link serial_follows = {
-	.work	= __WORK_INITIALIZER(serial_follows.work, link_work),
-	.take	= ports_take,
-	.over	= ports_over,
-};
+static struct program_link serial_follows;
 
 static void serial_follow(struct work_struct *work)
 {
 	const u8 first[] = { SERIAL_FOLLOW };
-	int error = link_open(&serial_follows, SERIAL_LIST, first, sizeof(first));
+	int error = program_link_open(&serial_follows, HOSTED_SERIAL_LINK, SERIAL_LIST, first, sizeof(first));
 
 	if (error)
 		pr_warn("hosted: the host's serial ports are not known: %d\n", error);
 	else
-		link_listen(&serial_follows);
+		program_link_listen(&serial_follows);
 }
 static DECLARE_WORK(serial_following, serial_follow);
 
 static int __init serial_init(void)
 {
-	unsigned long index, length;
-	char name[64];
 	int error;
 
-	for (index = 0; (length = hosted_host->link_name(index, name, sizeof(name))); index++)
-		if (length == strlen(HOSTED_SERIAL_LINK) &&
-		    !memcmp(name, HOSTED_SERIAL_LINK, length))
-			break;
 	/* A host without such a program has none for the guest. */
-	if (!length)
+	if (!program_link_is_there(HOSTED_SERIAL_LINK))
 		return 0;
-	error = bus_register(&usb_bus);
+	error = bus_register(&between_bus);
 	if (error)
 		return error;
-	error = bus_register(&between_bus);
-	if (error) {
-		bus_unregister(&usb_bus);
-		return error;
-	}
+	program_link_init(&serial_follows, ports_take, ports_over);
 	/* The host answers in its own time, and the start does not wait for it. */
 	schedule_work(&serial_following);
 	return 0;

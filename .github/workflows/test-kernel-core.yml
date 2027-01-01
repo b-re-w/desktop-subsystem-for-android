@@ -2513,6 +2513,7 @@ jobs:
         run: |
           cargo build -q -p dsx-process --bins --features played-serial --target-dir target/played-serial
           bash ../.github/scripts/kernel/serial.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/serial.txt" ../.github/scripts/kernel/timed.sh 120 target/played-serial/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/usb.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/usb.txt" ../.github/scripts/kernel/timed.sh 120 target/played-serial/debug/dsx-process-kernel.exe
 
       - name: Change the share of programs that compute
         working-directory: dsx

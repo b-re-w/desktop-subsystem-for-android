@@ -50,6 +50,7 @@
 //! - [`self_run`]: what a HAL asks of a child of its own program, which every program serving
 //!   the HALs answers.
 //! - [`serial`]: the serial ports of adapters on USB, which the guest has as terminals.
+//! - [`usb`]: its devices on USB, which the guest has as the device files of Linux's own USB.
 //! - [`time_zone`]: the host's time zone, which a guest shows its time in.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
 //!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
@@ -105,6 +106,7 @@ pub mod sensors;
 pub mod serial;
 pub mod stream_costs;
 pub mod time_zone;
+pub mod usb;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;

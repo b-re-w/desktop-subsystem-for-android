@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::serial::ENODEV;
 
+#[cfg(windows)]
+#[path = "plugged.mingw.rs"]
+pub mod host;
+
 /// The host's devices of one kind: those of the computer, or a test's.
 pub trait Host: Send + Sync + 'static {
     type Item: Clone + PartialEq + Send;

@@ -40,8 +40,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn port(path: &str, serial: &str) -> Port {
     Port {
         path: path.into(),
-        vendor: 0x0403,
-        product: 0x6001,
+        // The devices on USB that are played (usb_played.rs) have the same places: an adapter is one of them.
+        vendor: 0x1209,
+        product: 0x0001,
         modem: false,
         adapter: path.into(),
         interface: 0,

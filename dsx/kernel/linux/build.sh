@@ -221,6 +221,8 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     "clang$suffix" "${alone[@]}" -o "$out/test-init/shortage" "$here/tests/shortage.c"
     # And one that uses a serial port of the host's.
     "clang$suffix" "${alone[@]}" -o "$out/test-init/serial" "$here/tests/serial.c"
+    # And one that uses a device on USB of the host's.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/usb" "$here/tests/usb.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

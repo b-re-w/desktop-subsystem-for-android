@@ -183,5 +183,7 @@ static inline int hosted_socket_try(struct sock *sk, long wanted, unsigned long 
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"
 /* The program of the host that has its serial ports (kernel/serial.c). */
 #define HOSTED_SERIAL_LINK		"serial"
+/* The one that has its devices on USB (kernel/usb.c). */
+#define HOSTED_USB_LINK			"usb"
 
 #endif
