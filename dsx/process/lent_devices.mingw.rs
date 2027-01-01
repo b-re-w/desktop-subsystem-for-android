@@ -118,6 +118,9 @@ impl<H: Host<Given = File> + 'static> Lends<H> {
                 let mut tells = end()?;
                 self.ports
                     .follow(move |ports| tells.send(ports, None).is_ok());
+                // The list keeps this end of the pipe open, and the next change finds the other one
+                // gone. So no thread waits for that.
+                return Ok(());
             }
             Some(Asked::Open(id)) => match self.ports.open(id) {
                 Ok(port) => asks.send(&Told::Opened(0).frame(), Some(&port))?,
