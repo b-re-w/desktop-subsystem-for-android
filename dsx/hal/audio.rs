@@ -229,6 +229,8 @@ pub struct JitterBuffer {
     max_frames: usize,
     /// Whether the stream was started and not paused or put in standby.
     playing: bool,
+    /// From the first start until it is put in standby or closed.
+    in_use: Option<InUse>,
     /// Whether the queue reached the target since it last ran dry.
     primed: bool,
     /// The position of the frame after the last one received, once one was.
@@ -245,6 +247,32 @@ static PLAYING: AtomicUsize = AtomicUsize::new(0);
 /// Whether this process plays any sound of the guest's now.
 pub fn plays() -> bool {
     PLAYING.load(Ordering::Relaxed) != 0
+}
+
+/// How many streams have an [`InUse`].
+static IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+/// A stream that the guest uses, for as long as this is there.
+#[derive(Debug)]
+struct InUse;
+
+impl InUse {
+    fn begins() -> InUse {
+        IN_USE.fetch_add(1, Ordering::Relaxed);
+        InUse
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        IN_USE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether the guest uses any stream now: one that it started and did not put in standby or close, paused
+/// or not, or one that records. What carries the sound in the guest is late for none of them.
+pub fn in_use() -> bool {
+    IN_USE.load(Ordering::Relaxed) != 0
 }
 
 impl Default for JitterBuffer {
@@ -273,6 +301,7 @@ impl JitterBuffer {
             target_frames,
             max_frames: max_frames.max(target_frames),
             playing: false,
+            in_use: None,
             primed: false,
             next_position: None,
             pulling: (0, 0),
@@ -478,6 +507,7 @@ impl JitterBuffer {
 
     /// Plays what is queued and what comes.
     pub fn start(&mut self) {
+        self.in_use.get_or_insert_with(InUse::begins);
         self.play(true);
     }
 
@@ -499,6 +529,7 @@ impl JitterBuffer {
     pub fn standby(&mut self) {
         self.flush();
         self.play(false);
+        self.in_use = None;
     }
 }
 
@@ -1038,6 +1069,7 @@ fn serve_input(
         connection.close();
         return Err(why);
     }
+    let _in_use = InUse::begins();
     let name = stream_name(&open.name);
     // Where the connection has memory both sides map, the capture device's thread writes each
     // piece straight into it.
@@ -1361,8 +1393,12 @@ fn serve_output(
                         if stats.received_frames > logged_frames {
                             logged_frames = stats.received_frames;
                             log(&format!(
-                                "audio stream {name} is idle: {} frames received, peak {}",
-                                stats.received_frames, stats.peak
+                                "audio stream {name} is idle: {} frames received, peak {}, {} \
+                                 frames of underrun, {} skipped by the guest",
+                                stats.received_frames,
+                                stats.peak,
+                                stats.underrun_frames,
+                                stats.gap_frames
                             ));
                         }
                     }

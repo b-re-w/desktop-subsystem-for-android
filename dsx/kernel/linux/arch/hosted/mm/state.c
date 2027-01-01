@@ -12,8 +12,9 @@
  * A process that one in front waits for is in front too, for as long (mm/calls.c).
  *
  * The parts of the system itself have a value below 0, and no app has. The user notices none of
- * them, so the host may put their memory away while the guest rests, all but those of the programs that
- * the command line names (hosted_at_hand=): what carries the sound is to play at once.
+ * them, so the host may put their memory away while the guest rests. The programs that the command line
+ * names (hosted_at_hand=) carry the sound, and are told of as that: the host knows when it plays or records
+ * any, and leaves theirs where it is meanwhile.
  */
 
 #include <linux/dcache.h>
@@ -93,7 +94,7 @@ static unsigned long rated(const struct task_struct *task, struct mm_struct *mm)
 	short adj = READ_ONCE(task->signal->oom_score_adj);
 
 	if (adj < 0)
-		return is_at_hand(mm) ? HOSTED_STATE_FRONT : HOSTED_STATE_UNSEEN;
+		return is_at_hand(mm) ? HOSTED_STATE_SOUND : HOSTED_STATE_UNSEEN;
 	if (!adj)
 		return HOSTED_STATE_FRONT;
 	if (adj <= NOTICED_MOST)
