@@ -7558,6 +7558,9 @@ def root_elevation_problems(names, read):
                  "write /sys/kernel/security/dsa_su/control enable"]:
         if f"    {line}" not in guard.splitlines():
             problems.append(f"{SU_GUARD_RC} lacks \"{line}\", so su is not hidden at boot")
+    if "    mount securityfs securityfs /sys/kernel/security rw" not in guard.splitlines():
+        problems.append(f"{SU_GUARD_RC} does not mount securityfs, which Android 16 leaves to it, so the "
+                        "elevation helper refuses every su there")
     if SYSTEM_FS_CONFIG in names:
         fs_config = read(SYSTEM_FS_CONFIG).decode().splitlines()
         xbin_rules = [line for line in fs_config if line.split()[:1] == ["system/xbin"]]

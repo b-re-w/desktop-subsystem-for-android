@@ -1,5 +1,9 @@
-# Android mounts securityfs during early boot. This system script runs as init, which may
-# write the guard; a vendor script's writes run as vendor_init and SELinux refuses them.
+# The guard's file is on securityfs, which Android 17 mounts itself and Android 16 does not.
+on post-fs && property:ro.build.version.sdk=36
+    mount securityfs securityfs /sys/kernel/security rw
+
+# This system script runs as init, which may write the guard; a vendor script's writes run as
+# vendor_init and SELinux refuses them.
 # Register each existing su before apps start. A missing path does not stop the other writes.
 on post-fs-data
     write /sys/kernel/security/dsa_su/control "path /system/bin/su"
