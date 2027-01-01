@@ -5,13 +5,13 @@
 namespace dsx::control::v1 {
 
 // SHA-256 of the normalised control.proto, envelope.proto these sources were generated from.
-inline constexpr char kSchemaHashHex[] = "6b4d70d75e5c9af367f6701e99ab826dc97234d3c2a94068b259861ffb48a1d1";
+inline constexpr char kSchemaHashHex[] = "24c22e122b4193bfc82e55bbf5f5f8391a627ab4a2aa82b0dcd487c0a4a5cfc6";
 
 }  // namespace dsx::control::v1
 
 namespace dsa::control::v1 {
 
 // SHA-256 of the normalised control.proto, envelope.proto, system.proto, android.proto these sources were generated from.
-inline constexpr char kSchemaHashHex[] = "0acb688f8322f7a599233c7942d9e876db2cd008678b4e56896b7ca9df0ee758";
+inline constexpr char kSchemaHashHex[] = "a916e37a325d1bdb68e6b1b40aaf4eb209f5765c949bc868ea08d3d9084586d5";
 
 }  // namespace dsa::control::v1
