@@ -1,5 +1,6 @@
 //! The guest's devices that the kernel's process uses itself, through the host's own interfaces:
-//! its sound and microphone, its video codecs, its cameras and its sensors.
+//! its sound and microphone, its video codecs, its cameras and its sensors, and what else one
+//! host has for it.
 //!
 //! Each is a program of the host in this process ([`dsx_kernel::links::served`]): the guest's
 //! HAL opens `/dev/host-<name>` and has a connection to it, which no pipe and no other program
@@ -36,6 +37,48 @@ pub const CAMERA: &str = "camera";
 /// What the guest calls its sensors.
 pub const SENSORS: &str = "sensors";
 
+/// What is served beside the devices of every host.
+#[cfg(not(feature = "played-serial"))]
+const MORE: &[&str] = host::MORE;
+#[cfg(feature = "played-serial")]
+const MORE: &[&str] = &[dsx_hal::serial::LINK];
+
+/// Serves the ports `ports` on this thread. What tells of a change is the caller's to keep meanwhile.
+#[cfg(any(windows, feature = "played-serial"))]
+fn serve_ports(
+    mut listener: ServedListener,
+    stop: &Stop,
+    log: Log,
+    ports: Arc<dsx_hal::serial::Ports>,
+) {
+    // Those there are now, once one that comes is told of.
+    ports.changed();
+    let failed = |why: &TransportError| log(&format!("serial: {why}"));
+    let accept = |listener: &mut ServedListener| listener.accept(None);
+    let serve = move |hold: dsx_transport::accept_wait::Hold, connection| {
+        ports.serve(hold.with(connection));
+    };
+    let done = dsx_transport::accept_wait::serve_each(
+        &mut listener,
+        accept,
+        stop,
+        "serial",
+        failed,
+        serve,
+    );
+    if let Err(why) = done {
+        log(&format!("serial: the guest opens no more ports: {why}"));
+    }
+}
+
+#[cfg(feature = "played-serial")]
+fn serve_played(listener: ServedListener, stop: &Stop, log: Log) {
+    let played = dsx_hal::serial::played::Played::default();
+    let ports = dsx_hal::serial::Ports::new(played.clone());
+    played.on_change(ports.teller());
+    serve_ports(listener, stop, log, ports);
+}
+
 /// Where the devices write what the user should know.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -55,6 +98,7 @@ impl Devices {
     pub fn new() -> Devices {
         let (served, listeners) = [AUDIO, VIDEO, CAMERA, SENSORS]
             .into_iter()
+            .chain(MORE.iter().copied())
             .map(|name| {
                 let (program, listener) = served(name);
                 (program, (name, listener))
@@ -79,7 +123,11 @@ impl Devices {
             let names = names.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("{name} device"))
-                .spawn(move || host::serve(name, listener, build, stop, log, names));
+                .spawn(move || match name {
+                    #[cfg(feature = "played-serial")]
+                    dsx_hal::serial::LINK => serve_played(listener, &stop, log),
+                    _ => host::serve(name, listener, build, stop, log, names),
+                });
             if let Err(why) = spawned {
                 eprintln!("the guest has no {name}: no thread for it: {why}");
             }
@@ -224,7 +272,7 @@ mod tests {
             .iter()
             .map(|served| format!("{served:?}"))
             .collect();
-        for name in [AUDIO, VIDEO, CAMERA, SENSORS] {
+        for name in [AUDIO, VIDEO, CAMERA, SENSORS].iter().chain(super::MORE) {
             assert!(
                 names
                     .iter()
@@ -232,7 +280,7 @@ mod tests {
                 "{name} is served: {names:?}"
             );
         }
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 4 + super::MORE.len());
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub enum Use {
     Cameras,
     /// Devices on USB, and those of them that the host's own USB driver hands to programs.
     Usb,
+    /// Serial ports, which the host's driver has the adapter of.
+    SerialPorts,
 }
 
 /// How a program is started inside, beyond what [`Container::start`] asks for. What is left as it

@@ -7,6 +7,11 @@
 //! as in CI, the child still has to answer, and the token still has to hold the leave to use a
 //! camera. On one that has them, the same are found inside as outside, and each gives a picture
 //! or a decoder.
+//!
+//! The serial ports of adapters on USB are found and opened inside as outside too, which sets their DTR and
+//! RTS for a moment. Only an adapter shows whether the container is let to one: a path with no port behind
+//! it is not found, with the leave and without. With `DSX_TEST_EVERY_PORT` set every port of the computer is
+//! tried inside, and what Windows answers is said and not judged. One over Bluetooth calls its device then.
 
 #[cfg(windows)]
 fn main() {
@@ -20,6 +25,8 @@ fn main() {}
 mod inside_and_outside {
     use dsx_hal::camera::host::MediaFoundationCameras;
     use dsx_hal::camera::{list_text, Camera, Cameras};
+    use dsx_hal::serial::host::{paths, Computer};
+    use dsx_hal::serial::{Host, Port};
     use dsx_hal::video::host::MediaFoundationDecoders;
     use dsx_hal::video::{Codec, VideoDecoders, ALL_CODECS};
     use dsx_process::contain::Container;
@@ -32,6 +39,8 @@ mod inside_and_outside {
     const NAME: &str = "x_fr7_the_kernels_process_finds_and_opens_devices_in_the_container";
     /// Set for the run inside the container, with what was found outside.
     const FOUND: &str = "DSX_TEST_DEVICES_FOUND_OUTSIDE";
+    /// Has the run inside try every port, for whoever runs this by hand.
+    const EVERY_PORT: &str = "DSX_TEST_EVERY_PORT";
     /// Has this program fail as a driver may make a child fail.
     const FAIL: &str = "--fail";
     const FAILED: i32 = 7;
@@ -118,8 +127,28 @@ mod inside_and_outside {
             "the cameras were not listed"
         );
         let names: Vec<_> = formats.iter().map(|codec| codec.name()).collect();
-        let text = format!("{}\n{}", names.join(" "), list_text(&cameras));
+        let text = format!(
+            "{}\n{}\n{}",
+            names.join(" "),
+            list_text(&cameras),
+            ports().join("\n")
+        );
         (formats, cameras, text)
+    }
+
+    /// The adapters' ports, each with whether it opens here: another program may have it.
+    fn ports() -> Vec<String> {
+        let ports = Computer.now().unwrap();
+        (ports.iter())
+            .map(|port| format!("{} {}", port.path, opens(port)))
+            .collect()
+    }
+
+    fn opens(port: &Port) -> String {
+        match Computer.open(port) {
+            Ok(_) => "opens".to_owned(),
+            Err(why) => why.to_string(),
+        }
     }
 
     fn decoders(lines: &Lines) -> MediaFoundationDecoders {
@@ -131,10 +160,12 @@ mod inside_and_outside {
     }
 
     fn inside(outside: &str) {
-        // The leave to use a camera, by its name and by the kind of the device.
+        // The leave to use a camera, by its name and by the kind of the device, and a serial port.
         for capability in [
             "S-1-15-3-1024-4131216513-4266103714-3944869821-2853506808-3373049249-4035912394-2659877950-3593780078",
             "S-1-15-3-3845273463-1331427702-1186551195-1148109977",
+            // The kind of a serial port.
+            "S-1-15-3-2262880736-298877065-582812-1931423806",
         ] {
             assert!(holds(capability), "the container has no {capability}");
         }
@@ -149,6 +180,23 @@ mod inside_and_outside {
             found, outside,
             "other devices are found inside than outside"
         );
+        if std::env::var_os(EVERY_PORT).is_some() {
+            for path in paths().unwrap() {
+                let port = Port {
+                    path,
+                    vendor: 0,
+                    product: 0,
+                    modem: false,
+                    adapter: String::new(),
+                    interface: 0,
+                    name: String::new(),
+                    serial: String::new(),
+                };
+                println!("inside: {} {}", port.path, opens(&port));
+            }
+        }
+        // Windows tells of ports that come inside too.
+        drop(dsx_hal::serial::host::Changes::new(|| {}).unwrap());
         let lines = Lines::default();
         let decoders = decoders(&lines);
         for codec in formats {

@@ -50,6 +50,9 @@ compartment-on-linux = ["dsx-syscall/compartment-on-linux"]
 # guest is offered one whose every picture is colour bars, so the way of a decoded picture
 # from the host to the screen can be looked at. Never in a build that ships.
 pattern-video = ["dsx-hal/pattern-video"]
+# For a kernel made to be tested: its guest finds two serial ports that are played, on any host and in
+# place of the computer's own. Never in a build that ships.
+played-serial = ["dsx-hal/played-serial"]
 
 # Linux only: what keeps a user's container from the host's own services, the one program that its
 # installation gives a privilege.

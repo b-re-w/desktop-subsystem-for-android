@@ -181,5 +181,7 @@ static inline int hosted_socket_try(struct sock *sk, long wanted, unsigned long 
 
 /* The program of the host that backs the guest's graphics memory: the renderer. */
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"
+/* The program of the host that has its serial ports (kernel/serial.c). */
+#define HOSTED_SERIAL_LINK		"serial"
 
 #endif

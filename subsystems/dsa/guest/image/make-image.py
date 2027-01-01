@@ -6666,7 +6666,11 @@ HOST_PROGRAM_DEVICES = {
 }
 HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
                          for name, (label, _) in HOST_PROGRAM_DEVICES.items()]
+# The serial ports of the host's USB adapters (arch/hosted/kernel/serial.c). Android opens them for an app
+# as its system user, in Android 17's serial service, and both releases have a label for them.
+SERIAL_PORT_RULES = ["/dev/ttyUSB* 0660 system system", "/dev/ttyACM* 0660 system system"]
 HOST_PROGRAM_UEVENTD_RULES = [f"/dev/host-{name} {who}" for name, (_, who) in HOST_PROGRAM_DEVICES.items()]
+HOST_PROGRAM_UEVENTD_RULES += SERIAL_PORT_RULES
 # DSA's sync device (dsa_sync in DSA's kernel), labelled as the GPU is: every process that draws
 # with the GPU (apps, isolated and privileged apps, system_server, SurfaceFlinger, the composer)
 # exports its Vulkan fences as sync files it makes there. A type of its own would need rules for

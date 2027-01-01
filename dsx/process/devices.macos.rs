@@ -62,6 +62,10 @@ fn kept(text: &str) -> &'static str {
     Box::leak(text.to_owned().into_boxed_str())
 }
 
+/// What this host serves beside the devices of every host: nothing. Its serial ports are not lent yet.
+#[cfg_attr(feature = "played-serial", allow(dead_code))]
+pub(super) const MORE: &[&str] = &[];
+
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
 pub(super) fn serve(
     name: &str,
