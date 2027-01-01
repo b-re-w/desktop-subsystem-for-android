@@ -18,11 +18,13 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::windows::io::OwnedHandle;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use dsx_gfx_sys::EntryPoints;
 pub use dsx_gfx_sys::{DisplayFrameFn, DisplayTargetFn, PixelsFn, StreamReadFn, StreamWriteFn};
 use dsx_hal::render_gpu::request::{GpuRequest, Luid, RendererGpu};
 use dsx_hal::renderer_memory::{GuestHolder, RendererMemory, RendererOwners};
+use dsx_hal::stream_costs::StreamCosts;
 use dsx_protocol::renderer::types::DeviceState;
 use dsx_transport::{Closer, Connection, FrameSender};
 
@@ -147,6 +149,9 @@ unsafe extern "C" fn display_pixels_trampoline(
 pub trait GfxBackend: Send + Sync {
     /// Serves a connection the guest's kernel lends the renderer memory on, until it ends.
     fn take_memory(&self, pipe: OwnedHandle) -> Result<(), String>;
+
+    /// The memory it lends on those, for who takes the connections elsewhere.
+    fn lent_memory(&self) -> Option<Arc<KernelGraphics>>;
 
     /// Serves an accepted command stream (port 5566), an app's where `of_app` says so.
     ///
@@ -393,6 +398,10 @@ impl GfxBackend for NativeBackend {
         lent::connection(&self.memory, pipe)
     }
 
+    fn lent_memory(&self) -> Option<Arc<KernelGraphics>> {
+        Some(Arc::clone(&self.memory))
+    }
+
     unsafe fn serve_stream(
         &self,
         of_app: bool,
@@ -566,6 +575,8 @@ struct StreamContext<'a> {
     sender: Option<Mutex<Box<dyn FrameSender>>>,
     closer: Option<Closer>,
     pending: Mutex<Vec<u8>>,
+    /// What the guest waits for on a command stream, where that is measured.
+    costs: Option<Mutex<StreamCosts>>,
 }
 
 impl<'a> StreamContext<'a> {
@@ -577,6 +588,7 @@ impl<'a> StreamContext<'a> {
             sender,
             closer,
             pending: Mutex::new(Vec::new()),
+            costs: None,
         }
     }
 
@@ -603,6 +615,19 @@ unsafe extern "C" fn stream_read_trampoline(
         return 0;
     }
     let ctx = &*(user_data as *const StreamContext);
+    let read = read_stream(ctx, buf, count);
+    if let (Some(costs), 1..) = (&ctx.costs, read) {
+        let bytes = std::slice::from_raw_parts(buf as *const u8, read as usize);
+        let mut costs = costs.lock().unwrap_or_else(|held| held.into_inner());
+        costs.read(bytes, Instant::now());
+    }
+    read
+}
+
+/// # Safety
+///
+/// `buf` has room for `count` bytes.
+unsafe fn read_stream(ctx: &StreamContext, buf: *mut c_void, count: usize) -> c_int {
     let mut pending = match ctx.pending.lock() {
         Ok(guard) => guard,
         Err(_) => return -1,
@@ -678,7 +703,15 @@ unsafe extern "C" fn stream_write_trampoline(
         }
     };
     match sent {
-        Ok(()) => count as c_int,
+        Ok(()) => {
+            if let Some(costs) = &ctx.costs {
+                let mut costs = costs.lock().unwrap_or_else(|held| held.into_inner());
+                if let Some(line) = costs.wrote(count, Instant::now()) {
+                    renderer_log(b'N', &line);
+                }
+            }
+            count as c_int
+        }
         Err(_) => -1,
     }
 }
@@ -828,6 +861,12 @@ impl GfxstreamAdapter {
         self.backend
             .as_ref()
             .and_then(|backend| backend.give_back_spare())
+    }
+
+    /// The graphics memory the guest's kernel lends, for a subsystem whose renderer takes the kernel's
+    /// connections itself ([`crate::lent::connection`]). `None` without a backend.
+    pub fn lent_memory(&self) -> Option<Arc<KernelGraphics>> {
+        self.backend.as_ref()?.lent_memory()
     }
 
     /// Serves `pipe`, a connection the guest's kernel lends the renderer memory on, until it
@@ -1019,16 +1058,24 @@ impl GraphicsRenderer for GfxstreamAdapter {
                     if let Some(why) = ctx.cannot_serve_replies() {
                         return Err(format!("a guest's command stream cannot be served: {why}"));
                     }
+                    ctx.costs = StreamCosts::wanted().map(Mutex::new);
                     let user_data = &mut ctx as *mut StreamContext as *mut c_void;
                     // SAFETY: user_data points to a valid StreamContext on the current stack frame.
-                    unsafe {
+                    let served = unsafe {
                         backend.serve_stream(
                             kind == GraphicsStreamKind::App,
                             stream_read_trampoline,
                             stream_write_trampoline,
                             user_data,
                         )
+                    };
+                    if let Some(costs) = &ctx.costs {
+                        let costs = costs.lock().unwrap_or_else(|held| held.into_inner());
+                        if let Some(line) = costs.ended(Instant::now()) {
+                            renderer_log(b'N', &line);
+                        }
                     }
+                    served
                 }
             }
         } else {
@@ -1154,6 +1201,10 @@ mod tests {
 
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())
+        }
+
+        fn lent_memory(&self) -> Option<Arc<KernelGraphics>> {
+            None
         }
 
         unsafe fn set_display_callbacks(
@@ -1305,6 +1356,10 @@ mod tests {
 
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())
+        }
+
+        fn lent_memory(&self) -> Option<Arc<KernelGraphics>> {
+            None
         }
 
         unsafe fn set_display_fallback(
@@ -1668,6 +1723,10 @@ mod tests {
 
         fn take_memory(&self, _pipe: OwnedHandle) -> Result<(), String> {
             Ok(())
+        }
+
+        fn lent_memory(&self) -> Option<Arc<KernelGraphics>> {
+            None
         }
 
         unsafe fn set_display_callbacks(

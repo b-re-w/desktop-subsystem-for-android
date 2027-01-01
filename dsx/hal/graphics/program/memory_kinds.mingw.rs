@@ -1,4 +1,4 @@
-//! What kinds of allocations this process's private memory is in, finer than [`super::committed`]: for the
+//! What kinds of allocations this process's private memory is in, finer than [`crate::committed`]: for the
 //! graphics renderer, most of whose memory the GPU's driver takes and names nowhere.
 //!
 //! It is for measuring: the renderer writes a line of it only when [`WANTED`] is set in its environment. A

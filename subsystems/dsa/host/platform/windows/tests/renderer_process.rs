@@ -36,8 +36,9 @@ use dsa_host_windows::guest_listener::GuestSlot;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::pipe::{OwnedHandle, PipeStream};
 use dsa_host_windows::render_gpu::GpuRequest;
-use dsa_host_windows::renderer::client::{ProgramLauncher, RendererClient, RendererProcess};
+use dsa_host_windows::renderer::{follow_kernel, take_streams};
 use dsa_transport::stream::StreamSocket;
+use dsx_renderer::client::{ProgramLauncher, RendererClient, RendererProcess};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
     INVALID_HANDLE_VALUE,
@@ -58,7 +59,7 @@ const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
 fn nfr5_renderer_child_process() {
     if std::env::var_os(ADDRESS_VARIABLE).is_some() {
         let with_renderer = std::env::var_os(WITH_RENDERER).is_some_and(|value| value == "1");
-        dsa_host_windows::renderer::process::run(&[], linked().filter(|_| with_renderer));
+        dsa_host_windows::renderer::run(&[], linked().filter(|_| with_renderer));
     }
 }
 
@@ -144,7 +145,8 @@ fn kernel(slot: u32) -> Guid {
 
 /// Starts this program as the renderer, with gfxstream started when `with_renderer` is set.
 fn launcher(process: RendererProcess, with_renderer: bool) -> ProgramLauncher {
-    let mut launcher = ProgramLauncher::new(std::env::current_exe().unwrap(), process);
+    let mut launcher =
+        dsa_host_windows::renderer::launcher(std::env::current_exe().unwrap(), process);
     launcher.args = Some(vec![
         "nfr5_renderer_child_process".into(),
         "--exact".into(),
@@ -220,8 +222,8 @@ impl WindowManager {
         // The guest is the kernel of this test, in this session; the window manager takes its
         // graphics streams on that kernel's pipes and hands them to the renderer.
         let vm = GuestSlot::with(Some(GuestAddress::Kernel(kernel(slot), current_session())));
-        client.follow_kernel(vm);
-        client.take_streams(SharedPresence::new());
+        follow_kernel(&client, &vm);
+        take_streams(&client, &vm, SharedPresence::new());
         WindowManager {
             client,
             stop,

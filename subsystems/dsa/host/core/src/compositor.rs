@@ -183,6 +183,17 @@ pub trait GraphicsRenderer: Send + Sync + 'static {
     ) -> Result<(), String>;
 }
 
+/// The shared core's renderer draws Android's streams.
+impl<R: dsx_renderer::GraphicsRenderer> GraphicsRenderer for R {
+    fn serve_stream(
+        &self,
+        kind: GraphicsStreamKind,
+        connection: Box<dyn Connection>,
+    ) -> Result<(), String> {
+        dsx_renderer::GraphicsRenderer::serve_stream(self, kind.into(), connection)
+    }
+}
+
 /// A fake renderer for testing that records accepted streams.
 #[derive(Default)]
 pub struct FakeRenderer {

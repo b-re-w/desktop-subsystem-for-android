@@ -27,12 +27,11 @@
 //! ([`language`]). It lends the computer's Bluetooth to the apps in the user's Android while
 //! they use it ([`bluetooth`]).
 
-pub mod adapter;
 pub mod background;
 pub mod bluetooth;
 pub mod clipboard;
-pub mod committed;
-pub mod memory_kinds;
+// The renderer that the windows show, and what this process's memory is in.
+pub use dsx_renderer::{adapter, committed};
 pub use dsx_window::compositor::device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
 pub use dsx_hal::gamepads::host::game_input;
@@ -46,9 +45,7 @@ pub use dsx_window::compositor::gpu;
 pub mod gpu_counters;
 pub mod graphics_notice;
 pub mod hosts;
-mod kernel_graphics;
 pub mod language;
-mod lent_graphics;
 pub mod links;
 pub mod location;
 pub mod log;

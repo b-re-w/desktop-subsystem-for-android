@@ -16,24 +16,24 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsx_base::background_process::{Background, BackgroundChild};
-use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
+use dsx_base::wait::{deadline_after, wait_until_deadline};
 use dsx_hal::graphics_state::GraphicsState;
 use dsx_hal::render_gpu::request::{describe_outcome, GpuRequest};
+use dsx_process::close_on_signal::CloseOnSignal;
 use dsx_protocol::queue::{Bell, Bells};
 use dsx_protocol::renderer::types::{
     envelope::Body, DisplayTop, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest,
     Start, Started, Target, TargetRequest,
 };
-use dsx_transport::{Closer, Connection, Listener, TransportError};
+use dsx_transport::{Connection, Listener, TransportError};
 use dsx_window::compositor::frame_display::task_display;
 use dsx_window::compositor::log::{note, renderer_line, CompositorLogger};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, OpenProcess, SetEvent, TerminateProcess,
-    WaitForMultipleObjects, WaitForSingleObject, INFINITE, PROCESS_DUP_HANDLE,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
+    PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 
 use crate::adapter::{DisplayPresenter, DisplaySink};
@@ -296,45 +296,6 @@ impl ProgramLauncher {
     }
 }
 
-/// Closes a listener when a process ends, until this is dropped: the accept that waits for a
-/// renderer to call ends with the renderer.
-struct EndsWith {
-    done: Arc<dsx_base::user::OwnedHandle>,
-    waits: Option<std::thread::JoinHandle<()>>,
-}
-
-impl EndsWith {
-    fn new(process: &ProcessHandle, closer: Closer) -> std::io::Result<EndsWith> {
-        let done = Arc::new(new_event()?);
-        let (own, ended) = (Arc::clone(&done), process.0 as usize);
-        let waits = std::thread::Builder::new()
-            .name(names().thread("starts"))
-            .spawn(move || {
-                let both = [ended as HANDLE, own.0];
-                // SAFETY: the process's handle stays open until this thread is joined, and the
-                // event is this thread's own.
-                let first = unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, INFINITE) };
-                if first == WAIT_OBJECT_0 {
-                    closer.close();
-                }
-            })?;
-        Ok(EndsWith {
-            done,
-            waits: Some(waits),
-        })
-    }
-}
-
-impl Drop for EndsWith {
-    fn drop(&mut self) {
-        // SAFETY: an event of this value's.
-        unsafe { SetEvent(self.done.0) };
-        if let Some(waits) = self.waits.take() {
-            let _ = waits.join();
-        }
-    }
-}
-
 impl RendererLauncher for ProgramLauncher {
     fn launch(&mut self) -> Result<Launched, String> {
         if let Some(adopted) = self.take_over() {
@@ -358,7 +319,7 @@ impl RendererLauncher for ProgramLauncher {
         let mut child = ProcessChild(child);
         let handle = ProcessHandle::of(&child.0)?;
         // The accept sleeps until the renderer connects, the time is up or the renderer ends.
-        let ended = match EndsWith::new(&handle, listener.closer()) {
+        let ended = match CloseOnSignal::new(handle.0, listener.closer()) {
             Ok(ended) => ended,
             Err(why) => {
                 child.kill();
@@ -496,7 +457,8 @@ impl RendererClient {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn log_line(&self, line: &str) {
+    /// Writes `line` to the window manager's log.
+    pub fn log_line(&self, line: &str) {
         note(self.logger.as_deref(), line);
     }
 

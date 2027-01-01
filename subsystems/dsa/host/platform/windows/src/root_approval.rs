@@ -688,8 +688,8 @@ mod os {
     use dsx_apps::consent::{self, policy_value, verify_hello_signature, Elevated};
 
     use crate::pipe::{token_user_sid, wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
-    use crate::stop_event::CloseOnSignal;
     use dsa_host_core::root_approval::ui_text::owner_check_text_for;
+    use dsx_process::close_on_signal::CloseOnSignal;
 
     use crate::app_programs::window::{installed_window_host, TEMPLATE_NAME};
     use crate::app_programs::Keeper;

@@ -47,6 +47,9 @@ pub mod lent;
 #[cfg(unix)]
 #[path = "lent.posix.rs"]
 pub mod lent;
+#[cfg(windows)]
+#[path = "memory_kinds.mingw.rs"]
+pub mod memory_kinds;
 #[cfg(target_os = "macos")]
 #[path = "process.macos.rs"]
 pub mod process;

@@ -7,16 +7,14 @@
 //! `WaitForMultipleObjects` on that event and the I/O's own. Once set it stays set, so every
 //! later wait ends at once too.
 
-use std::ffi::c_void;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_transport::Closer;
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    RegisterWaitForSingleObject, SetEvent, UnregisterWaitEx, WaitForMultipleObjects,
-    WaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
+    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use dsx_base::user::OwnedHandle;
@@ -82,64 +80,6 @@ pub enum Woken {
     Stopped,
     Signalled,
     TimedOut,
-}
-
-/// Uses a [`Closer`] once a kernel object is signalled (a process ending, say), through a
-/// wait the system thread pool keeps, so no thread of this process waits or looks for it.
-/// Dropping it cancels the wait; the object must stay open until then.
-pub struct CloseOnSignal {
-    wait: HANDLE,
-    /// The closer the callback uses, owned here and freed once the wait is gone.
-    context: *mut Closer,
-}
-
-// SAFETY: the wait handle may be unregistered from any thread, and the closer is Send + Sync.
-unsafe impl Send for CloseOnSignal {}
-
-unsafe extern "system" fn close_on_signal(context: *mut c_void, _timed_out: bool) {
-    // SAFETY: the context is the closer `CloseOnSignal::new` boxed, which lives until the
-    // wait is unregistered and every callback has returned.
-    let closer = unsafe { &*(context as *const Closer) };
-    closer.close();
-}
-
-impl CloseOnSignal {
-    // `object` is a handle the system checks when the wait is registered, not a pointer this
-    // function reads.
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    pub fn new(object: HANDLE, closer: Closer) -> io::Result<CloseOnSignal> {
-        let context = Box::into_raw(Box::new(closer));
-        let mut wait: HANDLE = std::ptr::null_mut();
-        // SAFETY: a valid object handle, a callback with the right signature and a context
-        // that outlives the wait (freed in Drop, after the wait is unregistered).
-        let registered = unsafe {
-            RegisterWaitForSingleObject(
-                &mut wait,
-                object,
-                Some(close_on_signal),
-                context as *const c_void,
-                INFINITE,
-                WT_EXECUTEONLYONCE,
-            )
-        };
-        if registered == 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: nothing else holds the context when the registration failed.
-            drop(unsafe { Box::from_raw(context) });
-            return Err(error);
-        }
-        Ok(CloseOnSignal { wait, context })
-    }
-}
-
-impl Drop for CloseOnSignal {
-    fn drop(&mut self) {
-        // SAFETY: the wait this value registered; INVALID_HANDLE_VALUE makes the call return
-        // only after a callback in progress has finished, so the context is free to go.
-        unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
-        // SAFETY: boxed in `new`, and no callback can use it any more.
-        drop(unsafe { Box::from_raw(self.context) });
-    }
 }
 
 #[cfg(test)]

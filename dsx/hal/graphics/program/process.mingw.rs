@@ -18,7 +18,7 @@
 //!
 //! [`ADOPTION_WAIT`]: crate::supervise::ADOPTION_WAIT
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,7 @@ use windows_sys::Win32::System::ProcessStatus::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
+use crate::memory_kinds;
 use crate::names::names;
 use crate::supervise::{
     address_from, adopted_started, adoption_refusal, adoption_wait, device_costs_line,
@@ -75,6 +76,9 @@ pub struct Program {
     pub adopted: Option<Adopted>,
     /// The most graphics memory the user's settings let the guest have, 0 for no such limit.
     pub cap: fn() -> u64,
+    /// Told of the guest whose streams come from now on, by the name the window manager gives it, before any of
+    /// them does: for a subsystem whose guest reaches the renderer itself for something.
+    pub guest: fn(&str, &Arc<GfxstreamAdapter>),
     /// Where the list of every live color buffer goes at each of the window manager's memory
     /// requests, for a subsystem whose diagnostics take it.
     pub color_buffers: fn() -> Option<PathBuf>,
@@ -103,6 +107,8 @@ pub struct RemoteSink {
     /// Told of each display's handle just before it is closed: what the renderer imported from
     /// it goes then, and the handle's value may name another texture afterwards.
     let_go: LetGo,
+    /// The displays whose first frame has come, where the kinds of memory are measured.
+    began: Option<Mutex<HashSet<u32>>>,
 }
 
 /// What [`RemoteSink`] tells the renderer of: a display, and the handle of a texture it held.
@@ -123,6 +129,7 @@ impl RemoteSink {
             views: Mutex::new(HashMap::new()),
             tops: Mutex::new(HashMap::new()),
             let_go,
+            began: memory_kinds::wanted().then(Mutex::default),
         }
     }
 
@@ -170,6 +177,12 @@ impl RemoteSink {
 
     /// No window shows `display_id` now: its textures' handles go.
     pub fn forget(&self, display_id: u32) {
+        if let Some(began) = &self.began {
+            began
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&display_id);
+        }
         (self.tops.lock().unwrap_or_else(|e| e.into_inner())).remove(&display_id);
         let released = self
             .held
@@ -226,6 +239,18 @@ impl DisplaySink for RemoteSink {
                 width: content.0,
                 height: content.1,
             }));
+        }
+        if let Some(began) = &self.began {
+            let first = began
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(display_id);
+            if first {
+                // The frame's own thread goes on.
+                let link = Arc::clone(&self.link);
+                let when = format!("display {display_id}'s first frame came");
+                std::thread::spawn(move || link.note(&memory_kinds::line(&when)));
+            }
         }
     }
 
@@ -368,6 +393,13 @@ fn give_back(adapter: &GfxstreamAdapter) -> Option<String> {
         K32EmptyWorkingSet(GetCurrentProcess());
     }
     spare.map(|(before, after)| spare_given_back_line(before, after))
+}
+
+/// Says what kinds of allocations this process's memory is in, where that is measured.
+fn note_kinds(link: &WindowManagerLink, when: impl FnOnce() -> String) {
+    if memory_kinds::wanted() {
+        link.note(&memory_kinds::line(&when()));
+    }
 }
 
 /// The line that names what the guest processes' Vulkan devices cost beside their allocations,
@@ -640,6 +672,8 @@ pub fn run(program: &Program, args: &[String]) -> ! {
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
+    note_kinds(&link, || "started".to_string());
+
     let mut served = ServedVm::new();
 
     // Only the installed renderer, which its window manager names on the command line, waits
@@ -777,6 +811,9 @@ fn serve_window_manager(
                     ));
                     return WindowManagerLeft::VmGone;
                 }
+                if !guest.vm_id.is_empty() {
+                    (program.guest)(&guest.vm_id, adapter);
+                }
             }
             Body::GuestStream(given) => serve_given(adapter, given, link),
             Body::DisplayTop(top) => {
@@ -786,6 +823,9 @@ fn serve_window_manager(
             Body::ForgetDisplay(forget) => {
                 DisplayPresenter::forget_display(&**adapter, forget.display_id);
                 sink.forget(forget.display_id);
+                note_kinds(link, || {
+                    format!("display {}'s window went", forget.display_id)
+                });
             }
             Body::MemoryRequest(asked) => {
                 if asked.give_back {
@@ -808,6 +848,14 @@ fn serve_window_manager(
                 if let Some(line) = device_costs(adapter) {
                     link.note(&line);
                 }
+                note_kinds(link, || {
+                    let gave = if asked.give_back {
+                        "gave back"
+                    } else {
+                        "in use"
+                    };
+                    format!("{gave}, with {} windows", sink.windows())
+                });
                 // Every color buffer, for the memory snapshot and the diagnostics archive.
                 if let Err(why) = save_color_buffers(adapter, (program.color_buffers)()) {
                     link.note(&format!("could not save the color buffer list: {why}"));

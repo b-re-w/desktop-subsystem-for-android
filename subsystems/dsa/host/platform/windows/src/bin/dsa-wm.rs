@@ -11,8 +11,8 @@
 /// apart from what drivers and the renderer hold in the same heap.
 #[cfg(windows)]
 #[global_allocator]
-static ALLOCATOR: dsa_host_windows::compositor::committed::CountingAllocator =
-    dsa_host_windows::compositor::committed::CountingAllocator;
+static ALLOCATOR: dsx_renderer::committed::CountingAllocator =
+    dsx_renderer::committed::CountingAllocator;
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
@@ -54,10 +54,9 @@ fn manage_windows() {
     use dsa_host_windows::render_gpu::{
         choose, describe_request, render_gpu_setting, CompositorSettings,
     };
-    use dsa_host_windows::renderer::client::{
-        ProgramLauncher, RendererClient, RendererProcess, ServedByRenderer,
-    };
+    use dsa_host_windows::renderer::{follow_kernel, installed, take_streams, ServedByRenderer};
     use dsa_host_windows::vulkan_driver::VulkanDriverSetting;
+    use dsx_renderer::client::{RendererClient, RendererProcess};
 
     let log_file = default_log_file();
     let logger = CompositorLogger::open(&log_file).ok().map(Arc::new);
@@ -247,7 +246,7 @@ fn manage_windows() {
                         }
                     }
                 });
-        }) as dsa_host_windows::renderer::client::GraphicsListener
+        }) as dsx_renderer::client::GraphicsListener
     };
     let client = RendererClient::with_vulkan(
         request,
@@ -310,7 +309,7 @@ fn manage_windows() {
         compositor = compositor.with_logger(log);
     }
     let supervisor = spawn_supervisor_for(
-        Box::new(ProgramLauncher::installed(process)),
+        Box::new(installed(process)),
         client.clone(),
         format!("dsa-wm {}", dsa_host_windows::VERSION),
         stop.clone(),
@@ -319,8 +318,9 @@ fn manage_windows() {
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    client.follow_kernel(compositor.vm_id_slot());
-    client.take_streams(Arc::clone(&presence));
+    let vm = compositor.vm_id_slot();
+    follow_kernel(&client, &vm);
+    take_streams(&client, &vm, Arc::clone(&presence));
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:
     // the windows' device is made later, once the renderer has said its GPU.
