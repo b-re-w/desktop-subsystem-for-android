@@ -716,6 +716,7 @@ dependencies = [
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
+ "libc",
  "serde_json",
  "windows-sys 0.61.2",
 ]
