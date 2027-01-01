@@ -1356,7 +1356,11 @@ impl Channel {
 
     /// [`Channel::next`] that calls `meanwhile` once if the request takes longer than `long`.
     pub fn next_or_after(&self, long: Duration, meanwhile: &dyn Fn()) -> Option<Request> {
-        self.take(Some((long, meanwhile)))
+        let once = || {
+            meanwhile();
+            None
+        };
+        self.take(Some((long, &once)))
     }
 
     /// What a thread that was let go asked, once [`Channel::asked`] says that it did. This waits for
@@ -2392,7 +2396,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    const AWHILE: (Duration, &dyn Fn()) = (Duration::from_secs(60), &|| ());
+    const AWHILE: super::Late<'static> = (Duration::from_secs(60), &|| None);
 
     /// The kernel's side waits awake as the thread leaves something that it may take back, and goes to sleep for
     /// all that. It has the thread's next request, and none of the one that was taken back.
