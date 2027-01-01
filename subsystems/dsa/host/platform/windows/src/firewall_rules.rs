@@ -1,5 +1,5 @@
 //! The rules of the firewall for the programs Android's processes run as: DSA's names, words and
-//! programs for [`dsx_setup::firewall`], which decides who may connect.
+//! programs for [`dsx_apps::firewall`], which decides who may connect.
 //!
 //! The installer makes the rules of `dsa-process.exe` ([`make`], `dsa-hostd set-firewall-rules`),
 //! and a value in DSA's registry key says so. They are for Android's own processes, and for an
@@ -13,8 +13,8 @@
 use std::path::Path;
 
 use dsa_exe_resources::shell::FIREWALL_RULE_DESCRIPTION;
+use dsx_apps::firewall::{self, Made, Mark, Network, Rules};
 use dsx_apps::programs::rules::AppRules;
-use dsx_setup::firewall::{self, Made, Mark, Network, Rules};
 
 use crate::host_config::GUEST_PROGRAM;
 use crate::paths::{read_dsa_value, remove_dsa_value, write_dsa_value};

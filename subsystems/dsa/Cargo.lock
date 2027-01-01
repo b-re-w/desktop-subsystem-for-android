@@ -731,7 +731,6 @@ dependencies = [
  "dsx-exe-resources",
  "dsx-files",
  "dsx-process",
- "dsx-setup",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -747,6 +746,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "libc",
+ "libloading",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",
@@ -843,7 +843,6 @@ dependencies = [
  "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
- "dsx-setup",
  "dsx-syscall",
  "dsx-transport",
  "libc",

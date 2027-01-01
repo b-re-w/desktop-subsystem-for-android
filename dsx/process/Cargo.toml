@@ -93,8 +93,6 @@ dsx-protocol.workspace = true
 dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# What setup has Windows do before a guest process is ended.
-dsx-setup = { path = "../setup" }
 # The job that ends a guest process with the kernel's process, and the container they run in.
 dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
@@ -125,6 +123,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     # What a start is made of, for a kernel made to be tested.
     "Win32_System_ProcessStatus",
+    # What Windows starts before a guest process is ended.
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Rpc",
     # Which processors of the host are its fastest.
@@ -133,7 +133,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_System_IO",
-    # A service that is started when it is wanted.
+    # A service that is started when it is wanted, and the one that tells of the ends of programs.
     "Win32_System_Services",
 ] }
 

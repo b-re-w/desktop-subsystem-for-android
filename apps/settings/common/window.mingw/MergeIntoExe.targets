@@ -55,6 +55,6 @@
                      Condition="'%(_MergeLibrary.NuGetPackageId)' != '' and !$([System.String]::new('%(_MergeLibrary.NuGetPackageId)').StartsWith('DsxSettings.'))" />
     </ItemGroup>
     <Error Condition="'@(_MergePackage)' == ''" Text="No package is known of the libraries that were merged, so their licences are not." />
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)notice.ps1&quot; -Output &quot;$([System.IO.Path]::GetFullPath('$(OutDir)NOTICE.txt'))&quot; -WpfUi &quot;$(MSBuildThisFileDirectory)..\..\..\.scratch\settings-netfx\wpf-ui-3.0.5&quot; -Packages &quot;@(_MergePackage->Distinct())&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)notice.ps1&quot; -Output &quot;$([System.IO.Path]::GetFullPath('$(OutDir)NOTICE.txt'))&quot; -WpfUi &quot;$(MSBuildThisFileDirectory)..\..\..\..\.scratch\settings-netfx\wpf-ui-3.0.5&quot; -Packages &quot;@(_MergePackage->Distinct())&quot;" />
   </Target>
 </Project>

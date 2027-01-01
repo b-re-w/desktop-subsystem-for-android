@@ -1,0 +1,38 @@
+# Files of a subsystem that are still copies of shared ones (core-layout.test.sh). Each goes when the
+# subsystem uses the shared one. No line is added.
+
+# DSA's settings app is older than what the settings apps share, which was made from it. It is to use
+# apps/settings/common/.
+subsystems/dsa/host/platform/windows/settings/DsaSettings.Core/TitleBarLook.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings.Core/UiFonts.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings.Core/WheelScroll.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings.Core/WindowFit.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/Announce.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/FolderPicker.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/GuideWindow.xaml
+subsystems/dsa/host/platform/windows/settings/DsaSettings/Heading.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/PaneItem.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/RowList.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/SmoothScroll.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/StartupPlacement.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/Switches.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/TitleBarActivation.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/TitleBarStyle.xaml
+subsystems/dsa/host/platform/windows/settings/DsaSettings/UiaNotification.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/Words.cs
+subsystems/dsa/host/platform/windows/settings/DsaSettings/WorkingSetTrim.cs
+subsystems/dsa/host/platform/windows/settings/MergeIntoExe.targets
+subsystems/dsa/host/platform/windows/settings/Polyfills/CodeAnalysis.cs
+subsystems/dsa/host/platform/windows/settings/WpfUi/Wpf.Ui.csproj
+subsystems/dsa/host/platform/windows/settings/WpfUi/fetch-wpf-ui.ps1
+
+# The manifest of a Windows program: one could serve all of them.
+subsystems/dsa/host/platform/windows/installer/setup-ui/app.manifest
+subsystems/dsa/host/platform/windows/settings/DsaApkInstaller/app.manifest
+subsystems/dsa/host/platform/windows/settings/DsaSettings/app.manifest
+
+# The same header in two places: the guest's HAL services have one and the graphics transport the other.
+subsystems/dsa/guest/device_ports/host_socket.h
+
+# DSA's window program has the whole file, of which the core's renderer has a part.
+subsystems/dsa/host/platform/windows/src/vulkan_driver.rs

@@ -59,8 +59,12 @@ This file is shared by both repositories and kept identical in them (rule 5).
    |---|---|---|
    | `dsx/` | the shared core, synced (rule 5) | the shared core, the reference copy |
    | `subsystems/` | `subsystems/dsa/`: what only DSA needs | `subsystems/dsl/`, `subsystems/dsw/`, `subsystems/dsg/` |
-   | `apps/` | apps taken from outside for the Android image, and DSA's settings for them | settings the subsystems share |
+   | `apps/` | `apps/setup/` and `apps/settings/common/`, synced (rule 5); apps taken from outside for the Android image, and DSA's settings for them | `apps/setup/` and `apps/settings/common/`, the reference copy; the settings app of DSX |
    | `patches/` | patches to the libraries DSA depends on | patches to the libraries DSX depends on |
+
+   What the user sees as an app or a setup program is under `apps/`, also when every subsystem
+   shares it: `apps/setup/` has what the setup programs share, and `apps/settings/common/` what
+   the settings apps do. Neither is in `dsx/` (owner, 2027-01-02).
 
    DSA's code moved from `dsa/` into these folders in December 2026; the last of it, Android's
    kernel options, on 2027-01-02. The 1.x branches still have `dsa/`.
@@ -81,9 +85,19 @@ This file is shared by both repositories and kept identical in them (rule 5).
    revision, and `dsx/kernel/` holds what the project writes for it. That is not a patch to
    a library, so it never goes under `patches/` (6).
 
-   The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
+   What every layer uses sits beside the layers, in three folders: `dsx/base/`, `dsx/protocol/`
+   and `dsx/api/`. What a
    subsystem must implement for itself depends on the core and stays in
    `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
+
+   **The list of folders is closed** (owner, 2027-01-02). `dsx/` has these ten folders,
+   `Cargo.toml`, `Cargo.lock` and `README.md`, and nothing is added to it without the owner's
+   permission. The settings and the setup had been put there only because `dsx/` was what the
+   sync carried. What has to be the same in both repositories and is no layer gets its own line
+   in the sync's list of paths (5). What names one system (DSA, Android, Ubuntu) is not of the
+   core and goes to that subsystem's folder. `dsx/README.md` says where things go, and
+   `scripts/tests/core-layout.test.sh` fails on a folder that is not on its lists, and on a file
+   of a subsystem that is a copy of a shared one.
 
    **What the core has is used, by every subsystem** (owner, 2026-12-26). DSL kept a whole
    distribution in one sparse file of 1 TiB, although the core had the file system that the
@@ -121,12 +135,14 @@ This file is shared by both repositories and kept identical in them (rule 5).
    `#[cfg]` and `#[path]` on the module. The common file never names an operating system
    API; only the suffixed files do. A difference between guests is not a suffix: it goes in
    that subsystem's folder under `subsystems/`.
-5. **The core and this file are synced both ways.** `dsx/` and `AGENTS.md` are the same in
-   both repositories.
+5. **The core and this file are synced both ways.** `dsx/`, `AGENTS.md`, `apps/setup/` and
+   `apps/settings/common/` are the same in both repositories.
+   `.github/scripts/core-sync/paths.txt` is that list, the same in both, and "the core" below
+   means all of it.
    - Each repository changes them through its own pull requests, as usual.
    - The "Core sync" workflow of each repository reads the other repository's `develop`
-     (both are public, so no credential is needed), takes the commits that touched `dsx/` or
-     `AGENTS.md` since the last sync, and opens a pull request with them in its own
+     (both are public, so no credential is needed), takes the commits that touched the core
+     since the last sync, and opens a pull request with them in its own
      repository. It runs when its own `develop` moves, and by hand right after the other
      repository merged a core change, since GitHub sends it no event for the other
      repository. The commits keep their author and message, and get a
@@ -144,8 +160,8 @@ This file is shared by both repositories and kept identical in them (rule 5).
    - A sync pull request is the bot's, not a contributor's. It is reviewed and merged in the
      repository it lands in. When both repositories changed the same lines, the conflict is
      resolved in that pull request, with DSX's core as the reference.
-   - Do not edit `dsx/` or `AGENTS.md` in one repository to differ from the other on
-     purpose. Something only one repository needs belongs outside `dsx/`, or in `PROJECT.md`
+   - Do not edit the core in one repository to differ from the other on
+     purpose. Something only one repository needs belongs outside it, or in `PROJECT.md`
      and `docs/`, which are not synced.
 6. **Patches to libraries we depend on go under `patches/<library>/`.** A guest's kernel is
    a layer of the core, not such a library: its code is in `dsx/kernel/` (3). Each library's

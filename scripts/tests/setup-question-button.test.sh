@@ -12,7 +12,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 setup_id="$(sed -n 's/.*const int InstallWithoutId = \([0-9]*\);.*/\1/p' \
-  dsx/setup/window.mingw/VirtualizationQuestion.cs)"
+  apps/setup/window.mingw/VirtualizationQuestion.cs)"
 test_id="$(sed -n 's/^\$script:InstallWithoutTurningOnId = \([0-9]*\)\r\{0,1\}$/\1/p' \
   .github/scripts/installer/setup-ui.ps1)"
 

@@ -1,18 +1,23 @@
+# A workspace of its own: the core and the subsystems depend on this package by path, and it depends on
+# the core's base.
+[workspace]
+members = ["actions"]
+
 [package]
 name = "dsx-setup"
 version = "0.1.0"
 description = "What a subsystem's setup sets on the computer, and the window it shows meanwhile"
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-publish.workspace = true
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
 
 [lib]
 path = "lib.rs"
 
 [dependencies]
 # The languages of the words shown to the user.
-dsx-base.workspace = true
+dsx-base = { path = "../../dsx/base" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -27,15 +32,13 @@ windows-sys = { version = "0.61", features = [
     # The DISM API, loaded when it is used.
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
-    # Whether the service that tells of the ends of programs may run.
-    "Win32_System_Services",
     "Win32_System_Threading",
 ] }
-# The firewall's rules and WMI are COM objects, which windows-sys does not describe.
+# WMI is COM objects, which windows-sys does not describe.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
-    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_System_Com",
+    # Windows' own VARIANT is there only with it.
     "Win32_System_Ole",
     "Win32_System_Variant",
     # The optional features and the boot configuration.

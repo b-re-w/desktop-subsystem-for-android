@@ -108,7 +108,7 @@ pub fn hear_of_ends(
 /// [`name_arguments`] and [`while_inside`]: where setup had Windows tell of them. Nothing is there for it
 /// otherwise.
 pub fn find_whether_ends_are_told(names: &mut Names, program: &Path) {
-    names.hears_ends = match dsx_setup::endings::notice_of(program) {
+    names.hears_ends = match crate::endings::notice_of(program) {
         Ok(_) => true,
         Err(why) => {
             eprintln!("a guest process that is ended from outside is not heard of before: {why}");
@@ -221,7 +221,7 @@ pub fn while_inside(
     let _ends = ends
         .map(|_| crate::told_ends::Ends::start(container))
         .transpose()?;
-    if let Some(program) = ends.filter(|it| !dsx_setup::endings::is_tried(it)) {
+    if let Some(program) = ends.filter(|it| !crate::endings::is_tried(it)) {
         try_an_end(program.to_owned());
     }
     run()

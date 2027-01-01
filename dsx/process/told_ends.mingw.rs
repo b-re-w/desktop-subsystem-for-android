@@ -1,7 +1,7 @@
 //! How the kernel's process hears that something of the host's is about to end a guest process.
 //!
 //! Windows can watch a program for its end (silent process exit, which the setup turns on for the programs
-//! of guest processes, `dsx_setup::endings`). Whoever ends such a program with `TerminateProcess` then waits
+//! of guest processes, `crate::endings`). Whoever ends such a program with `TerminateProcess` then waits
 //! until a program that Windows starts first has ended, and the one that is to end runs on meanwhile. That
 //! first program is a small one of the subsystem's own ([`notice`]). It goes this way:
 //!
@@ -25,8 +25,8 @@
 
 use crate::beside::{self, Beside, Kind, Place, Whose};
 use crate::contain::Container;
+use crate::endings;
 use crate::guests::Guests;
-use dsx_setup::endings;
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};

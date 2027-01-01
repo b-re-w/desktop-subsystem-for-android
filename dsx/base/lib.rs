@@ -39,6 +39,7 @@
 //!   showing a frame of it.
 //! - [`sandbox`]: when a guest is a sandbox, and how its apps are named then.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
+//! - `text` (Linux, where a program can load a library): text as Pango and cairo draw it.
 //! - [`ui_language`]: the fourteen languages a subsystem's own user interface is shown in, and
 //!   how the system's display language picks one.
 //! - [`ui_text`]: the words every host shows itself, in each of those languages.
@@ -101,7 +102,7 @@ pub mod secret;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
 #[path = "text.linux.rs"]
 pub mod text;
 pub mod ui_language;

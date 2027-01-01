@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Replays the shared core (dsx/) and AGENTS.md commits of one repository onto another.
+# Replays the commits of one repository that changed the shared core onto another. The shared core is
+# what paths.txt beside this names: dsx/, AGENTS.md and the apps' parts that the subsystems share.
 #
 # DSA (desktop-subsystem-for-android) and DSX (desktop-subsystem-for-everything) both
-# carry dsx/ and AGENTS.md and keep them identical. Run inside a clone of the repository the
+# carry these paths and keep them identical. Run inside a clone of the repository the
 # changes come from: it takes the commits in BEFORE..AFTER that touched those paths and
 # replays them, limited to those paths, on a new branch of DEST_DIR. Commits that came from
 # DEST in the first place carry a Core-Sync-From trailer and are skipped, so a change never
@@ -26,7 +27,8 @@
 set -euo pipefail
 
 before="$1" after="$2" peer="$3" self="$4"  # peer: DEST_DIR, self: FROM_NAME
-paths=(dsx AGENTS.md)
+mapfile -t paths < <(sed 's/\r$//; /^#/d; /^$/d' "$(dirname "${BASH_SOURCE[0]}")/paths.txt")
+(( ${#paths[@]} )) || { echo "core-sync.sh: paths.txt names nothing" >&2; exit 1; }
 
 if [[ -z "$before" || "$before" =~ ^0+$ ]] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
   before="$(git rev-parse "$after^")"

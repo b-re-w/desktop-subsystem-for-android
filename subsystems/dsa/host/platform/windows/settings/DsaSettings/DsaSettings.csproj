@@ -49,11 +49,11 @@
   </ItemGroup>
 
   <!-- The APK install window looks like setup: it takes setup's styles and colours
-       (dsx\setup\window.mingw, and DSA's accent from installer\setup-ui) rather than keeping a copy of them. -->
+       (apps\setup\window.mingw, and DSA's accent from installer\setup-ui) rather than keeping a copy of them. -->
   <ItemGroup>
-    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\Palette.cs" Link="SetupStyle\Palette.cs" />
+    <Compile Include="..\..\..\..\..\..\..\apps\setup\window.mingw\Palette.cs" Link="SetupStyle\Palette.cs" />
     <Compile Include="..\..\installer\setup-ui\Accent.cs" Link="SetupStyle\Accent.cs" />
-    <Page Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\Styles.xaml" Link="SetupStyle\Styles.xaml" />
+    <Page Include="..\..\..\..\..\..\..\apps\setup\window.mingw\Styles.xaml" Link="SetupStyle\Styles.xaml" />
   </ItemGroup>
 
   <ItemGroup>
