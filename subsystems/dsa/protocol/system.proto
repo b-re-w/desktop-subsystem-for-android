@@ -7,6 +7,8 @@ package dsx.control.v1;
 import "android.proto";
 
 option java_package = "io.github.thisisthepy.dsx.control.v1";
+// The class around the file, by a name no message has and java.lang has not either.
+option java_outer_classname = "SystemProto";
 option java_multiple_files = true;
 option optimize_for = LITE_RUNTIME;
 
