@@ -50,10 +50,13 @@ def told(rows, lost, unknown, root):
     tasks, parts, detail = {}, collections.Counter(), collections.Counter()
     counts, waits, wakes, programs = collections.Counter(), [], [], []
     known = {root} if root else set()
+    # By a thread the process it is of, when it woke others of its own since it slept last, and how soon it slept then.
+    group, woke, slept_after, woke_others = {root: root}, {}, [], 0
     begun = ended = None
     for at, pid, what, a, b, c, since in rows:
         if what == "made" and pid in known:
             known.add(a)
+            group[a] = b
             tasks[a] = Task(a, at)
             programs.append((at, a, "a thread" if b == pid or any(t[1] == b for t in programs) and a != b else "a process"))
         if pid not in known and not (what == "waking" and a in tasks):
@@ -72,6 +75,13 @@ def told(rows, lost, unknown, root):
             tasks[a].woken, tasks[a].state, tasks[a].why = at, WOKEN, f"woken from {call(tasks[a].number)}"
         if pid not in known:
             continue
+        if what == "waking" and a in known:
+            if group.get(a) == group.get(pid):
+                woke.setdefault(pid, []).append(at)
+            else:
+                woke_others += 1
+        elif what in ("switch", "exit") and pid in woke and (what == "exit" or b and not c):
+            slept_after += [at - one for one in woke.pop(pid)]
         task = tasks.setdefault(pid, Task(pid, at))
         counts[what] += 1
         if what in ("enter", "begin"):
@@ -123,6 +133,13 @@ def told(rows, lost, unknown, root):
         took = sorted(one[0] for one in wakes)
         print(f"times: from a wake to the program's code: {len(took)} times, {took[len(took) // 2]:.0f} us in the middle, "
               f"{took[-1]:.0f} at the most, {sum(took) / 1000:.1f} ms together")
+    if slept_after or woke_others:
+        bounds = (5, 20, 50, 200, 1000)
+        counted = [sum(low <= one < high for one in slept_after) for low, high in zip((0,) + bounds, bounds + (float("inf"),))]
+        names = [f"{bound} us" for bound in bounds]
+        print(f"times: a thread woke another one of its own program {len(slept_after)} times, and one of another program {woke_others}; "
+              "after the first it slept itself within " + ", ".join(f"{name}: {count}" for name, count in zip(names, counted))
+              + f", later: {counted[-1]}")
     print("times: counted: " + ", ".join(f"{name} {count}" for name, count in counts.most_common(24)))
     print("times: the longest sleeps, each with two of its call's arguments:")
     for took, pid, name, asked in sorted(waits, reverse=True)[:10]:
