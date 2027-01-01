@@ -218,10 +218,17 @@ pub struct DriverPlan {
 
 /// What the user is told to do when nothing is usable.
 pub fn install_guidance() -> String {
+    guidance(crate::names::gpu_list())
+}
+
+/// As [`install_guidance`], with the subsystem's command `gpu_list` that shows what was found.
+fn guidance(gpu_list: Option<&str>) -> String {
+    let shows = gpu_list.map(|command| format!("; `{command}` shows what is found"));
     format!(
         "install Microsoft's \"OpenCL, OpenGL, and Vulkan Compatibility Pack\" from the \
          Microsoft Store ({PACK_WEB_LINK}) or with `winget install {PACK_WINGET_ID}`, then \
-         sign out and in again, or update the GPU driver to one with Vulkan"
+         sign out and in again, or update the GPU driver to one with Vulkan{}",
+        shows.unwrap_or_default()
     )
 }
 
@@ -714,6 +721,12 @@ mod probe;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr3_the_user_is_told_the_command_that_lists_the_gpus_where_there_is_one() {
+        assert!(guidance(Some("dsa gpus")).ends_with("; `dsa gpus` shows what is found"));
+        assert!(guidance(None).ends_with("with Vulkan"));
+    }
 
     const ARC: Luid = Luid([1, 0, 0, 0, 0, 0, 0, 0]);
     const RTX: Luid = Luid([2, 0, 0, 0, 0, 0, 0, 0]);

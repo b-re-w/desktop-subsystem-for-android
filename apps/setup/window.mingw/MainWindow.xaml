@@ -23,7 +23,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="32" />
-            <RowDefinition Height="322" />
+            <RowDefinition x:Name="ScreenRow" Height="322" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -92,6 +92,7 @@
                     </DockPanel>
                 </Border>
                 <TextBlock x:Name="LegalText" Style="{StaticResource Caption}" Margin="0,12,0,0" />
+                <TextBlock x:Name="NoticeText" Style="{StaticResource Caption}" Margin="0,8,0,0" />
             </StackPanel>
 
             <!-- Change: the subsystem's own page (IOptionsPage). -->
@@ -100,6 +101,7 @@
             <!-- Already installed: repair or uninstall. -->
             <StackPanel x:Name="MaintenancePanel" Margin="0,20,0,0" Visibility="Collapsed">
                 <TextBlock x:Name="MaintenanceText" Style="{StaticResource Body}" />
+                <TextBlock x:Name="MaintenanceNote" Style="{StaticResource Body}" Margin="0,12,0,0" />
                 <TextBlock x:Name="MaintenanceLocation" Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>
 
@@ -160,6 +162,8 @@
                         Click="OnRepair" AutomationProperties.AutomationId="RepairButton" />
                 <Button x:Name="OkButton" Style="{StaticResource AccentButton}" Margin="8,0,0,0"
                         Click="OnOptionsOk" AutomationProperties.AutomationId="OkButton" />
+                <Button x:Name="OpenButton" Style="{StaticResource AccentButton}" Margin="8,0,0,0"
+                        Click="OnOpen" AutomationProperties.AutomationId="OpenButton" />
                 <Button x:Name="RestartButton" Style="{StaticResource AccentButton}" Margin="8,0,0,0"
                         Click="OnRestart" AutomationProperties.AutomationId="RestartButton" />
                 <Button x:Name="InstallButton" Style="{StaticResource AccentButton}" Margin="8,0,0,0"

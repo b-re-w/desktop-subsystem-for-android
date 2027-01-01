@@ -40,6 +40,7 @@ dsx-apps = { path = "../../dsx/process/apps", default-features = false, features
 dsx-setup = { path = "../../apps/setup" }
 dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
+dsx-renderer = { path = "../../dsx/hal/graphics/program" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
 # The protocol moved to the shared core. These keep their old names here, so the code that
 # names them does not change until it moves too.

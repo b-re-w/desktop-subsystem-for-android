@@ -6641,7 +6641,7 @@ GOOGLE_DEVICE_ID_PROPERTY_CONTEXT = f"{GOOGLE_DEVICE_ID_PROPERTY} u:object_r:dsa
 # maps its own host-visible memory from it.
 GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device:s0"
 # The kernel has a device for each of the host's programs the guest connects to (/dev/host-<name>;
-# device_ports/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has the label of
+# dsx/hal/graphics/include/host_socket.h, dsx/protocol/transport/host_link.linux.rs). Each has the label of
 # those who may reach that program, and ueventd's rule with the same owner. Every process that draws
 # reaches the renderer, as it opens the GPU. The others' types are in memory.cil, which every image
 # carries, so the labels are too.

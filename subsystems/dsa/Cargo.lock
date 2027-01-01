@@ -654,6 +654,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-renderer",
  "dsx-setup",
  "dsx-transport",
  "dsx-window",
@@ -876,6 +877,23 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-renderer"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-gfx-sys",
+ "dsx-hal",
+ "dsx-kernel",
+ "dsx-memory",
+ "dsx-process",
+ "dsx-protocol",
+ "dsx-transport",
+ "dsx-window",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
