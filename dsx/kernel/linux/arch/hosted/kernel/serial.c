@@ -1031,6 +1031,9 @@ static struct tty_driver *driver_of(bool modem)
 	return driver;
 }
 
+/* What the adapters are below, so that a policy of the guest's names them all by one folder. */
+static struct device *serial_root;
+
 static struct serial_adapter *adapter_get(const struct serial_said *said)
 {
 	struct serial_adapter *it;
@@ -1041,6 +1044,13 @@ static struct serial_adapter *adapter_get(const struct serial_said *said)
 			it->ports++;
 			return it;
 		}
+	}
+	if (!serial_root) {
+		struct device *root = root_device_register("host-usb");
+
+		if (IS_ERR(root))
+			return ERR_CAST(root);
+		serial_root = root;
 	}
 	it = kzalloc(sizeof(*it), GFP_KERNEL);
 	if (!it)
@@ -1060,6 +1070,7 @@ static struct serial_adapter *adapter_get(const struct serial_said *said)
 	device_initialize(&it->dev);
 	it->dev.bus = &usb_bus;
 	it->dev.type = &adapter_type;
+	it->dev.parent = serial_root;
 	error = it->name && it->serial ? dev_set_name(&it->dev, "1-%d", it->number) : -ENOMEM;
 	error = error ?: device_add(&it->dev);
 	if (error) {

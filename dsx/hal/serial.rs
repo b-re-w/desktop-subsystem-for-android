@@ -28,6 +28,9 @@ use dsx_transport::Connection;
 #[cfg(windows)]
 #[path = "serial.mingw.rs"]
 pub mod host;
+#[cfg(feature = "played-serial")]
+#[path = "serial_played.rs"]
+pub mod played;
 
 /// What the guest's kernel calls this program.
 pub const LINK: &str = "serial";

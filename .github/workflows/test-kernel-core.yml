@@ -2507,6 +2507,13 @@ jobs:
         run: |
           bash ../.github/scripts/kernel/wakes.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/wakes.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
+      # Another build of the kernel's program, whose ports are played, in a folder of its own.
+      - name: Use a serial port of the host's as a terminal
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features played-serial --target-dir target/played-serial
+          bash ../.github/scripts/kernel/serial.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/serial.txt" ../.github/scripts/kernel/timed.sh 120 target/played-serial/debug/dsx-process-kernel.exe
+
       - name: Change the share of programs that compute
         working-directory: dsx
         run: |

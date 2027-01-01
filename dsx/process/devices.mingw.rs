@@ -21,8 +21,7 @@ use dsx_hal::sensors::host::WindowsSensors;
 use dsx_hal::serial::{self, Ports};
 use dsx_hal::video::host::MediaFoundationDecoders;
 use dsx_kernel::links::served::ServedListener;
-use dsx_transport::accept_wait::serve_each;
-use dsx_transport::{Listener, Stop, TransportError};
+use dsx_transport::{Listener, Stop};
 use std::sync::Arc;
 
 /// What the subsystem calls things the user sees.
@@ -67,6 +66,7 @@ impl Names {
 }
 
 /// What this host serves beside the devices of every host.
+#[cfg_attr(feature = "played-serial", allow(dead_code))]
 pub(super) const MORE: &[&str] = &[serial::LINK];
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
@@ -127,7 +127,7 @@ pub(super) fn serve(
 }
 
 /// Serves the serial ports. Windows tells of those that come and go for as long as this lasts.
-fn serve_ports(mut listener: ServedListener, stop: &Stop, log: Log) {
+fn serve_ports(listener: ServedListener, stop: &Stop, log: Log) {
     let ports = Ports::new(serial::host::Computer);
     let changes = serial::host::Changes::new(ports.teller());
     if let Err(why) = &changes {
@@ -135,21 +135,7 @@ fn serve_ports(mut listener: ServedListener, stop: &Stop, log: Log) {
             "serial: a port that comes later is not seen: {why}"
         ));
     }
-    // Those there are now, once one that comes is told of.
-    ports.changed();
-    let failed = |why: &TransportError| log(&format!("serial: {why}"));
-    let accept = |listener: &mut ServedListener| listener.accept(None);
-    let done = serve_each(
-        &mut listener,
-        accept,
-        stop,
-        "serial",
-        failed,
-        move |hold, connection| ports.serve(hold.with(connection)),
-    );
-    if let Err(why) = done {
-        log(&format!("serial: the guest opens no more ports: {why}"));
-    }
+    super::serve_ports(listener, stop, log, ports);
 }
 
 /// When the program is started by a HAL in it to ask a child something: the answer, to print.
