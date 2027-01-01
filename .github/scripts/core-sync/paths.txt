@@ -1,0 +1,6 @@
+# What the DSA and the DSX repository have in common, a path in each line. core-sync.sh carries changes of
+# these, and both repositories have the same list.
+dsx
+AGENTS.md
+apps/setup
+apps/settings/common

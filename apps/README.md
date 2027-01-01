@@ -1,3 +1,9 @@
+# Apps
+
+`setup/` has what the setup programs of the subsystems share, and `settings/common/` what their settings
+apps do. Both are the same in the DSX repository. The rest of this folder is the apps of the Android
+image.
+
 # Default apps
 
 The guest image ships seven apps of its own: a clock, a gallery, a camera, a music player, a

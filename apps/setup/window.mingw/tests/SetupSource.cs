@@ -13,7 +13,7 @@ internal static class SetupSource
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var path = Path.Combine(dir.FullName, "dsx", "setup", "window.mingw", file);
+            var path = Path.Combine(dir.FullName, "apps", "setup", "window.mingw", file);
             if (File.Exists(path))
             {
                 return path;

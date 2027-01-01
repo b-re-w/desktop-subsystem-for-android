@@ -139,19 +139,19 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
-          part 'dsx/|subsystems/dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|apps/setup/|subsystems/dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
           part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "protocol=true" >> "$GITHUB_OUTPUT"
           fi
-          part 'subsystems/dsa/host/platform/windows/settings/' settings
+          part 'apps/(setup|settings/common)/|subsystems/dsa/host/platform/windows/settings/' settings
           part 'dsx/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
           part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
           part 'dsx/protocol/|subsystems/dsa/guest/power/' power
@@ -241,6 +241,7 @@ jobs:
         with:
           workspaces: |
             dsx -> target
+            apps/setup -> target
             subsystems/dsa -> target
           key: rust-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
@@ -287,6 +288,14 @@ jobs:
       - name: Test the shared core
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
+
+      # It has a workspace of its own, and the core's formatting above reaches it.
+      - name: Lint and test the setup the subsystems share
+        if: ${{ !cancelled() }}
+        working-directory: apps/setup
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --no-fail-fast --workspace
 
       # The builds that measure count more than the product does, and only their feature brings
       # those tests.
@@ -604,6 +613,10 @@ jobs:
     defaults:
       run:
         working-directory: subsystems/dsa
+    env:
+      # Signs each program that cargo starts with the right to use Hypervisor.framework, without which the
+      # tests of the compartment skip themselves.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: ${{ github.workspace }}/dsx/syscall/tools/run-signed.sh
     steps:
       - uses: actions/checkout@v4
 
@@ -617,6 +630,7 @@ jobs:
           workspaces: |
             subsystems/dsa -> target
             dsx -> target
+            apps/setup -> target
           key: macos-host
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -633,21 +647,29 @@ jobs:
       # The shared core's macOS files (`*.macos.rs`) build only on a Mac, so this is where they
       # are linted and tested. The other hosts' files are in "Test the Rust code". The test
       # programs are signed with the entitlement to use Hypervisor.framework before they run
-      # (dsx/.cargo/config.toml); the hosted runners have no hypervisor, so the compartment's
+      # (this job's environment); the hosted runners have no hypervisor, so the compartment's
       # tests skip themselves here and its other tests run.
       - name: Lint the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo clippy -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-setup -p dsx-syscall -p dsx-window --all-targets -- -D warnings
+        run: cargo clippy -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window --all-targets -- -D warnings
 
       - name: Test the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo test --no-fail-fast -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-setup -p dsx-syscall -p dsx-window
+        run: cargo test --no-fail-fast -p dsx-api -p dsx-apps -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window
+
+      - name: Lint and test the setup the subsystems share on macOS
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        working-directory: apps/setup
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --no-fail-fast --workspace
 
       # macOS keeps programs from the local network until their user allows them, except those of
       # the administrator, and a runner has no user to ask. The one test that sends to everybody
-      # there is left out above and runs with sudo here.
+      # there is left out above and runs with sudo here, which takes the place of the signing: the test
+      # uses no hypervisor.
       - name: Test hearing what is sent to everybody on the network
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         timeout-minutes: 10

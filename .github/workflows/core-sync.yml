@@ -1,7 +1,7 @@
-# Brings the shared core (dsx/) and AGENTS.md over from the other repository.
+# Brings the shared core (the paths of .github/scripts/core-sync/paths.txt) over from the other repository.
 #
-# DSA (desktop-subsystem-for-android) and DSX (desktop-subsystem-for-everything) keep dsx/
-# and AGENTS.md identical ("Repositories" 5 in AGENTS.md). Both are public, so each reads the
+# DSA (desktop-subsystem-for-android) and DSX (desktop-subsystem-for-everything) keep those
+# paths identical ("Repositories" 5 in AGENTS.md). Both are public, so each reads the
 # other's develop without a credential and opens the sync pull request in itself with its own
 # GITHUB_TOKEN. Nothing needs a token that reaches across repositories.
 #
@@ -91,7 +91,7 @@ jobs:
         run: |
           git push -q --force origin "$BRANCH"
           if [[ -z "$(gh pr list --head "$BRANCH" --state open --json number -q '.[].number')" ]]; then
-            body="Commits that changed the shared core or AGENTS.md in ${PEER}. Each keeps its author and carries a Core-Sync-From trailer, so it is not sent back; commits that did not apply one by one are carried as one commit that lists them."
+            body="Commits that changed the shared core (.github/scripts/core-sync/paths.txt) in ${PEER}. Each keeps its author and carries a Core-Sync-From trailer, so it is not sent back; commits that did not apply one by one are carried as one commit that lists them."
             gh pr create --base develop --head "$BRANCH" \
               --title "Chore: Sync the shared core from ${NAME^^}" --body "$body"
           fi

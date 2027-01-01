@@ -176,10 +176,10 @@ public class Fr17SetupLanguageTests
         Assert.DoesNotContain("TwoLetterISOLanguageName", text);
         // Setup and the settings apps compile the one resolver in, so all pick the same language.
         Assert.True(File.Exists(SetupSource.Find("UiLanguage.cs")));
-        Assert.Contains(Projects("Import", "Project", Find("DsaSetup.csproj")), p => p.EndsWith(@"dsx\setup\window.mingw\Setup.props", StringComparison.Ordinal));
+        Assert.Contains(Projects("Import", "Project", Find("DsaSetup.csproj")), p => p.EndsWith(@"apps\setup\window.mingw\Setup.props", StringComparison.Ordinal));
         Assert.Contains(Projects("Compile", "Include", SetupSource.Find("Setup.props")), p => p == "$(MSBuildThisFileDirectory)*.cs");
         Assert.Contains(Projects("Compile", "Include", Find(Path.Combine("..", "..", "settings", "DsaSettings.Core", "DsaSettings.Core.csproj"))),
-            p => p.EndsWith(@"dsx\setup\window.mingw\UiLanguage.cs", StringComparison.Ordinal));
+            p => p.EndsWith(@"apps\setup\window.mingw\UiLanguage.cs", StringComparison.Ordinal));
         // The window's language picks the fallback font for Japanese, Chinese and Korean.
         Assert.Contains("this.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Text.Language.Tag)", SetupSource.Read("MainWindow.xaml.cs"));
     }

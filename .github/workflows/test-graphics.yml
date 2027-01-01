@@ -729,6 +729,9 @@ jobs:
       # Deletes the compiler cache a new one replaces.
       actions: write
     env:
+      # Signs each program that cargo starts with the right to use Hypervisor.framework, without which the
+      # tests of the compartment skip themselves.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: ${{ github.workspace }}/dsx/syscall/tools/run-signed.sh
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.scratch/ccache

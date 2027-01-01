@@ -37,7 +37,7 @@ dsx-kernel = { path = "../../dsx/kernel" }
 dsx-memory = { path = "../../dsx/memory" }
 dsx-process = { path = "../../dsx/process" }
 dsx-apps = { path = "../../dsx/process/apps", default-features = false, features = ["consent"] }
-dsx-setup = { path = "../../dsx/setup" }
+dsx-setup = { path = "../../apps/setup" }
 dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }

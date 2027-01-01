@@ -19,7 +19,7 @@ use crate::SyscallTrap;
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
 type Vcpu = u64;
 
@@ -34,6 +34,8 @@ struct ExitInfo {
 
 const HV_SUCCESS: i32 = 0;
 const HV_BAD_ARGUMENT: i32 = 0xFAE9_4003_u32 as i32;
+/// What the framework says to a program whose signature has no right to it.
+const HV_DENIED: i32 = 0xFAE9_4007_u32 as i32;
 const HV_UNSUPPORTED: i32 = 0xFAE9_400F_u32 as i32;
 
 const EXIT_CANCELED: u32 = 0;
@@ -681,7 +683,12 @@ unsafe impl partition::Hypervisor for Vm {
     const GRAIN: u64 = Vm::GRAIN_BYTES as u64;
 
     fn available() -> bool {
-        supported() && entitled()
+        static SAID: Once = Once::new();
+        let is_entitled = entitled();
+        if supported() && !is_entitled {
+            SAID.call_once(|| eprintln!("{NOT_SIGNED}"));
+        }
+        supported() && is_entitled
     }
 
     fn most() -> u32 {
@@ -921,9 +928,18 @@ fn create(bits: Option<u32>) -> Result<(), Error> {
         if !config.is_null() {
             os_release(config);
         }
+        if made == HV_DENIED && !entitled() {
+            return check(NOT_SIGNED, made);
+        }
         check("hv_vm_create", made)
     }
 }
+
+/// What is said where the signature is missing. Cargo has the programs that it starts signed when it is told of
+/// the script for that.
+const NOT_SIGNED: &str = "this program is not signed to use Hypervisor.framework \
+    (com.apple.security.hypervisor). For cargo, set CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER to the whole \
+    path of dsx/syscall/tools/run-signed.sh; hv_vm_create";
 
 /// Whether this computer's kernel gives programs the hypervisor: `kern.hv_support`.
 fn supported() -> bool {
