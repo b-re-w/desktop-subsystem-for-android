@@ -11446,6 +11446,7 @@ class FrameworkImageTests(unittest.TestCase):
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
                                                        "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/bin/mediaextractor",
+                                                       "SYSTEM/lib64/libstagefright.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
                                                        "SYSTEM/lib64/libfs_mgr.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
@@ -11483,6 +11484,7 @@ class FrameworkImageTests(unittest.TestCase):
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
                                                     "SYSTEM/lib64/libcamera2ndk.so, SYSTEM/lib64/libfs_mgr.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
+                                                    "SYSTEM/lib64/libstagefright.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
 

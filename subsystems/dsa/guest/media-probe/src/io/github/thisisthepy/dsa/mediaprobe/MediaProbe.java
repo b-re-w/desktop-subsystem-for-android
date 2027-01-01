@@ -59,7 +59,7 @@ import java.util.List;
  * level.
  *
  * The "first_sound" check ({@link FirstSound}) says how late a sound comes after a long silence. The
- * "kind" argument is "notification" or "app".
+ * "kind" argument is "notification", "decoded", "alarm" or "app".
  */
 public final class MediaProbe extends Instrumentation {
     static final String TAG = "DsaMediaProbe";

@@ -1,0 +1,184 @@
+Subject: Have what plays media started as an app is about to play with the screen off
+
+mediaserver, the extractor and the codecs end while the device rests (frameworks/native 0060 and 0081), and start
+when somebody asks. An app that plays something then waits for that. The system server hears of most of it
+before, and has them started then (frameworks/native 0082):
+
+- an alarm clock goes off, before its app is told;
+- an app asks for the audio focus;
+- a media button, or a controller such as the host's, has a session play;
+- a service goes to the foreground to play media or for a call.
+
+It is one call one way, made only while the device rests and once until they may have ended again.
+
+Applies to frameworks/base of Android 17, after 0077.
+---
+--- a/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+@@ -160,6 +160,7 @@
+ import com.android.server.AppStateTrackerImpl;
+ import com.android.server.AppStateTrackerImpl.Listener;
+ import com.android.server.DeviceIdleInternal;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.EventLogTags;
+ import com.android.server.LocalServices;
+ import com.android.server.SystemClockTime;
+@@ -4433,6 +4434,8 @@
+         mLastAlarmDeliveryTime = nowELAPSED;
+         for (int i = 0; i < triggerList.size(); i++) {
+             Alarm alarm = triggerList.get(i);
++            // DSA: an alarm clock rings.
++            if (alarm.alarmClock != null) DsaOnCallServices.mediaMayPlay();
+             if (alarm.wakeup) {
+                 Trace.traceBegin(Trace.TRACE_TAG_POWER,
+                         "Dispatch wakeup alarm to " + alarm.packageName);
+--- a/services/core/java/com/android/server/DsaOnCallServices.java
++++ b/services/core/java/com/android/server/DsaOnCallServices.java
+@@ -44,6 +44,8 @@
+     // kDsaScreenOn).
+     private static final int DEVICE_RESTS = 0x00445341;
+     private static final int SCREEN_ON = 0x00445342;
++    // And kDsaMediaMayPlay.
++    private static final int MEDIA_MAY_PLAY = 0x00445345;
+ 
+     // A collection that takes longer than this is waited for no more. The services then end the
+     // next time the device rests.
+@@ -63,8 +65,13 @@
+     // Whether the device rests, as servicemanager was last told.
+     private static volatile boolean sResting;
+ 
++    // Whether what plays media was asked for since it may have ended the last time.
++    private static volatile boolean sMediaAskedFor;
++
+     private static final Runnable sTellAgain = () -> {
+-        if (sResting) tell(DEVICE_RESTS);
++        if (!sResting) return;
++        sMediaAskedFor = false;
++        tell(DEVICE_RESTS);
+     };
+ 
+     private DsaOnCallServices() {}
+@@ -109,6 +116,7 @@
+             if (letGo) {
+                 waitForReferences();
+             }
++            sMediaAskedFor = false;
+             tell(DEVICE_RESTS);
+         });
+     }
+@@ -134,6 +142,16 @@
+     private static long usedBytes() {
+         final Runtime runtime = Runtime.getRuntime();
+         return runtime.totalMemory() - runtime.freeMemory();
++    }
++
++    /**
++     * An app is about to play something. While the device rests, what plays media is started for it now, as
++     * the app would wait for that. May be called with any lock held: it is one message, and nobody waits.
++     */
++    public static void mediaMayPlay() {
++        if (!sResting || sMediaAskedFor) return;
++        sMediaAskedFor = true;
++        tell(MEDIA_MAY_PLAY);
+     }
+ 
+     /** The screen has gone on. */
+--- a/services/core/java/com/android/server/am/ActiveServices.java
++++ b/services/core/java/com/android/server/am/ActiveServices.java
+@@ -256,6 +256,7 @@
+ import com.android.internal.util.FastPrintWriter;
+ import com.android.internal.util.FrameworkStatsLog;
+ import com.android.server.AppStateTracker;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.SystemService;
+ import com.android.server.am.ActivityManagerService.ItemMatcher;
+@@ -2321,6 +2322,11 @@
+             if (foregroundServiceType == FOREGROUND_SERVICE_TYPE_MANIFEST) {
+                 foregroundServiceType = manifestType;
+             }
++            // DSA: it plays media, or rings for a call.
++            if ((foregroundServiceType & (ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
++                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)) != 0) {
++                DsaOnCallServices.mediaMayPlay();
++            }
+ 
+             // Check the passed in foreground service type flags is a subset of manifest
+             // foreground service type flags.
+--- a/services/core/java/com/android/server/audio/MediaFocusControl.java
++++ b/services/core/java/com/android/server/audio/MediaFocusControl.java
+@@ -45,6 +45,7 @@
+ import android.util.Log;
+ 
+ import com.android.internal.annotations.GuardedBy;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.utils.EventLogger;
+ 
+ import java.io.PrintWriter;
+@@ -1417,6 +1418,8 @@
+             @NonNull String callingPackageName,
+             int flags, int sdk, boolean forceDuck, int testUid,
+             boolean isForCall) {
++        // DSA: whoever asks for the focus is about to play.
++        DsaOnCallServices.mediaMayPlay();
+         // Call focus should always be treated as having focus lock (it should already be set
+         // directly, but just in case)
+         if (isForCall) {
+--- a/services/core/java/com/android/server/media/MediaSessionRecord.java
++++ b/services/core/java/com/android/server/media/MediaSessionRecord.java
+@@ -79,6 +79,7 @@
+ 
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.media.flags.Flags;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.uri.UriGrantsManagerInternal;
+ 
+@@ -1845,6 +1846,7 @@
+ 
+         public boolean sendMediaButton(String packageName, int pid, int uid,
+                 boolean asSystemService, KeyEvent keyEvent, int sequenceId, ResultReceiver cb) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 if (KeyEvent.isMediaSessionKey(keyEvent.getKeyCode())) {
+                     final String reason = "action=" + KeyEvent.actionToString(keyEvent.getAction())
+@@ -1868,6 +1870,7 @@
+ 
+         public boolean sendMediaButton(String packageName, int pid, int uid,
+                 boolean asSystemService, KeyEvent keyEvent) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 if (KeyEvent.isMediaSessionKey(keyEvent.getKeyCode())) {
+                     final String reason = "action=" + KeyEvent.actionToString(keyEvent.getAction())
+@@ -1959,6 +1962,7 @@
+         }
+ 
+         public void play(String packageName, int pid, int uid) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 final String reason = TAG + ":play";
+                 mService.tempAllowlistTargetPkgIfPossible(getUid(), getPackageName(),
+@@ -1971,6 +1975,7 @@
+ 
+         public void playFromMediaId(String packageName, int pid, int uid, String mediaId,
+                 Bundle extras) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 final String reason = TAG + ":playFromMediaId";
+                 mService.tempAllowlistTargetPkgIfPossible(getUid(), getPackageName(),
+@@ -1983,6 +1988,7 @@
+ 
+         public void playFromSearch(String packageName, int pid, int uid, String query,
+                 Bundle extras) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 final String reason = TAG + ":playFromSearch";
+                 mService.tempAllowlistTargetPkgIfPossible(getUid(), getPackageName(),
+@@ -1994,6 +2000,7 @@
+         }
+ 
+         public void playFromUri(String packageName, int pid, int uid, Uri uri, Bundle extras) {
++            DsaOnCallServices.mediaMayPlay();
+             try {
+                 final String reason = TAG + ":playFromUri";
+                 mService.tempAllowlistTargetPkgIfPossible(getUid(), getPackageName(),

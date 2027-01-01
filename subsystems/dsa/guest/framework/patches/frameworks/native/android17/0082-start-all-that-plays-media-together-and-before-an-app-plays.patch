@@ -1,0 +1,85 @@
+Subject: servicemanager: start all that plays media together, and before an app plays
+
+With the screen off mediaserver, the extractor and the codecs end, and an app that plays something then waits for
+their start. It needs them one after the other: mediaserver asks for the extractor and the codecs only once it
+runs itself. Whoever asks for one of them now has all of them started at once.
+
+The system server knows of much that is about to play before the app does (frameworks/base 0082), and says so with
+kDsaMediaMayPlay. They start then. The device goes on resting, so they end as before when nobody uses them.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0081.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -363,7 +363,8 @@
+     const char* initName;
+     // The one service that holds this one for as long as it runs, and no other may, or none.
+     const char* heldBy;
+-    // Whether it starts with the screen, so that nobody at the screen waits for its start.
++    // Whether it starts with the screen, so that nobody at the screen waits for its start. All of these play
++    // media together, and start together with the screen off too.
+     bool withScreen;
+     // How it is known that nobody uses it, beside that nobody holds it.
+     enum Unused {
+@@ -989,20 +990,28 @@
+         endOneThatIsNotUsed(IPCThreadState::self()->getCallingPid(), data.readInt32());
+         return OK;
+     }
+-    if (code != kDsaDeviceRests && code != kDsaScreenOn) {
++    if (code != kDsaDeviceRests && code != kDsaScreenOn && code != kDsaMediaMayPlay) {
+         return BnServiceManager::onTransact(code, data, reply, flags);
+     }
+     if (!data.checkInterface(this)) return PERMISSION_DENIED;
+     if (mAccess->getCallingContext().sid != "u:r:system_server:s0") return PERMISSION_DENIED;
++    if (code == kDsaMediaMayPlay) {
++        startWhatPlaysMedia();
++        return OK;
++    }
+     mDeviceRests = code == kDsaDeviceRests;
+     if (mDeviceRests) {
+         restOnCallServices();
+         return OK;
+     }
++    startWhatPlaysMedia();
++    return OK;
++}
++
++void ServiceManager::startWhatPlaysMedia() {
+     for (const OnCallService& onCall : kOnCallServices) {
+         if (onCall.withScreen) startOnCallService(onCall.name);
+     }
+-    return OK;
+ }
+ 
+ void ServiceManager::restOnCallServices() {
+@@ -1143,8 +1152,9 @@
+ }
+ 
+ void ServiceManager::tryStartService(const Access::CallingContext& ctx, const std::string& name) {
+-    if (findOnCallService(name) != nullptr) {
++    if (const OnCallService* onCall = findOnCallService(name); onCall != nullptr) {
+         startOnCallService(name);
++        if (onCall->withScreen) startWhatPlaysMedia();
+         return;
+     }
+ 
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -89,6 +89,8 @@
+     static constexpr uint32_t kDsaDeviceRests = 0x00445341;
+     // And with this that the screen has gone on.
+     static constexpr uint32_t kDsaScreenOn = 0x00445342;
++    // And with this that an app is about to play something while the device rests.
++    static constexpr uint32_t kDsaMediaMayPlay = 0x00445345;
+     // DSA: what servicemanager asks a service whose clients keep what it gave them, one way: whether
+     // nobody holds anything of it but the service. In it is the question's number. And what the service says to
+     // servicemanager if so, with that number behind the interface's token. main_extractorservice.cpp in
+@@ -172,6 +174,8 @@
+ 
+     // Ends each of kOnCallServices that nobody but servicemanager holds.
+     void restOnCallServices();
++    // Starts those of kOnCallServices that start with the screen.
++    void startWhatPlaysMedia();
+     // The process says that nobody holds anything of it but its service.
+     void endOneThatIsNotUsed(pid_t pid, int32_t question);
+     // The number of the last question to any of them.

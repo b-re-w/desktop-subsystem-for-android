@@ -1,0 +1,61 @@
+Subject: libstagefright: wait for the media services as they start, not by the second
+
+An app asks for the list of codecs and for an extractor with getService. Where the service does not run, that looks
+again each second, so a service that is there after a moment is found up to a second late. Both ran from boot on
+in the published build. They end now while the device rests, and a sound that an app plays with the
+screen off was late by that second. They wait with waitForService, which the service manager tells
+as the service registers, and which MediaPlayer and the codecs use already. Who may not be told asks as before.
+
+Applies to frameworks/av at 475269ec44acec82792be6b01fb8e16357d4d2c8 (Android 17), after 0081.
+---
+--- a/media/libstagefright/MediaCodecList.cpp
++++ b/media/libstagefright/MediaCodecList.cpp
+@@ -190,7 +190,12 @@
+             }
+         }
+         if (mRemoteInstance == nullptr) {
+-            mMediaPlayer = defaultServiceManager()->getService(String16("media.player"));
++            // DSA: it may not run while the device rests. This returns as it registers, where getService would
++            // look again after a second.
++            mMediaPlayer = defaultServiceManager()->waitForService(String16("media.player"));
++            if (mMediaPlayer == nullptr) {
++                mMediaPlayer = defaultServiceManager()->getService(String16("media.player"));
++            }
+             sp<IMediaPlayerService> service =
+                 interface_cast<IMediaPlayerService>(mMediaPlayer);
+             if (service.get() != nullptr) {
+--- a/media/libstagefright/MediaExtractorFactory.cpp
++++ b/media/libstagefright/MediaExtractorFactory.cpp
+@@ -39,6 +39,14 @@
+ 
+ namespace android {
+ 
++// DSA: the service may not run while the device rests. This returns as it registers, where getService would look
++// again after a second.
++static sp<IBinder> dsaExtractorService() {
++    const String16 name("media.extractor");
++    sp<IBinder> service = defaultServiceManager()->waitForService(name);
++    return service != nullptr ? service : defaultServiceManager()->getService(name);
++}
++
+ // static
+ sp<IMediaExtractor> MediaExtractorFactory::Create(
+         const sp<DataSource> &source, const char *mime) {
+@@ -51,7 +59,7 @@
+     } else {
+         // remote extractor
+         ALOGV("get service manager");
+-        sp<IBinder> binder = defaultServiceManager()->getService(String16("media.extractor"));
++        sp<IBinder> binder = dsaExtractorService();
+ 
+         if (binder != 0) {
+             sp<IMediaExtractorService> mediaExService(
+@@ -337,7 +345,7 @@
+         return gSupportedExtensions;
+     }
+     ALOGV("get service manager");
+-    sp<IBinder> binder = defaultServiceManager()->getService(String16("media.extractor"));
++    sp<IBinder> binder = dsaExtractorService();
+ 
+     if (binder != 0) {
+         sp<IMediaExtractorService> mediaExService(interface_cast<IMediaExtractorService>(binder));

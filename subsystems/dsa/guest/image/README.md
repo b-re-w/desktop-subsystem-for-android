@@ -366,7 +366,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   when somebody asks for the camera, and the system server asks for them as it opens an app that may
   use one: an app with the camera permission, or the dialog that asks the user for it. `installd` starts
   when an app is installed or its storage is measured. The media extractor runs with the screen too, and its own
-  build says when nobody holds an extractor it gave out. `incidentd` ends only if nobody asked for it since it
+  build says when nobody holds an extractor it gave out. With the screen off all that plays media starts together,
+  when an app asks for a part of it or the system server hears that one is about to play, and the build's
+  `libstagefright` goes on as soon as it is there. `incidentd` ends only if nobody asked for it since it
   started. A service that somebody still holds
   as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in

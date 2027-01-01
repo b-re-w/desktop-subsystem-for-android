@@ -3,10 +3,18 @@
 
 package io.github.thisisthepy.dsa.mediaprobe;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -26,11 +34,19 @@ import java.util.concurrent.TimeUnit;
  * than the second is what the rest cost. "notification" plays a file with a notification's attributes
  * through the media service, as the system plays one; "app" plays a track of the app's own. Only one of
  * them is measured after each rest, as the first brings back what the second needs.
+ *
+ * "decoded" reads and decodes a file in this process, as most players do, up to the first sound it has
+ * decoded, and says each step. "alarm" sets an alarm clock for after the rest, and plays as "notification"
+ * does when it rings: what is late is counted from the time that it was set for. No app tells the system before that a
+ * "notification" or a "decoded" comes, which is the worst case.
  */
 final class FirstSound {
     /** After this the output has gone idle: the audio service lets it, 3 s after its last sound. */
     private static final long IDLE_MS = 6_000;
     private static final long LONGEST_MS = 10_000;
+    /** How long an alarm clock is ahead: the device rests by then, and the host has put its memory away. */
+    private static final long ALARM_MS = 60_000;
+    private static final String RINGS = "io.github.thisisthepy.dsa.mediaprobe.RINGS";
 
     private FirstSound() {
     }
@@ -39,7 +55,11 @@ final class FirstSound {
         for (String turn : new String[] {"first", "again"}) {
             String key = "sound." + kind + "." + turn;
             if (kind.equals("notification")) {
-                notification(context, key, results);
+                notification(context, key, System.nanoTime(), results);
+            } else if (kind.equals("decoded")) {
+                decoded(context, key, results);
+            } else if (kind.equals("alarm")) {
+                alarm(context, key, results);
             } else if (kind.equals("app")) {
                 app(key, results);
             } else {
@@ -94,13 +114,12 @@ final class FirstSound {
      * From the wish to play to the end of the sound, without the sound's own length: what it began late
      * and what it stood still are both in it.
      */
-    private static void notification(Context context, String key, Bundle results) throws Exception {
+    private static void notification(Context context, String key, long began, Bundle results) throws Exception {
         File file = new File(context.getCacheDir(), "sound.wav");
         write(file);
         CountDownLatch ended = new CountDownLatch(1);
         long[] end = new long[1];
         String[] wrong = new String[1];
-        long began = System.nanoTime();
         MediaPlayer player = new MediaPlayer();
         try {
             // This thread has no looper, so the player tells on the app's main one.
@@ -132,6 +151,78 @@ final class FirstSound {
             }
         } finally {
             player.release();
+            file.delete();
+        }
+    }
+
+    /** From the time an alarm clock was set for, whose app then plays. */
+    private static void alarm(Context context, String key, Bundle results) throws Exception {
+        CountDownLatch rang = new CountDownLatch(1);
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context it, Intent intent) {
+                rang.countDown();
+            }
+        };
+        context.registerReceiver(receiver, new IntentFilter(RINGS), Context.RECEIVER_NOT_EXPORTED);
+        try {
+            PendingIntent rings = PendingIntent.getBroadcast(context, 0,
+                    new Intent(RINGS).setPackage(context.getPackageName()),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+            long set = System.nanoTime() + ALARM_MS * 1_000_000;
+            context.getSystemService(AlarmManager.class).setAlarmClock(
+                    new AlarmManager.AlarmClockInfo(System.currentTimeMillis() + ALARM_MS, null), rings);
+            if (!rang.await(ALARM_MS + LONGEST_MS, TimeUnit.MILLISECONDS)) {
+                results.putString(key + ".error", "the alarm clock did not ring");
+                return;
+            }
+            put(results, key + ".rang_us", set, System.nanoTime());
+            notification(context, key, set, results);
+        } finally {
+            context.unregisterReceiver(receiver);
+        }
+    }
+
+    /** From the wish to read a file to the first sound that is decoded, in this process. */
+    private static void decoded(Context context, String key, Bundle results) throws Exception {
+        File file = new File(context.getCacheDir(), "sound.wav");
+        write(file);
+        long began = System.nanoTime();
+        MediaExtractor extractor = new MediaExtractor();
+        MediaCodec codec = null;
+        try {
+            extractor.setDataSource(file.getPath());
+            put(results, key + ".read_us", began, System.nanoTime());
+            MediaFormat format = extractor.getTrackFormat(0);
+            extractor.selectTrack(0);
+            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+            put(results, key + ".codec_us", began, System.nanoTime());
+            codec.configure(format, null, null, 0);
+            codec.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (System.nanoTime() - began < LONGEST_MS * 1_000_000) {
+                int in = codec.dequeueInputBuffer(0);
+                if (in >= 0) {
+                    int size = extractor.readSampleData(codec.getInputBuffer(in), 0);
+                    codec.queueInputBuffer(in, 0, Math.max(size, 0), Math.max(extractor.getSampleTime(), 0),
+                            size < 0 ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                    extractor.advance();
+                }
+                int out = codec.dequeueOutputBuffer(info, 2_000);
+                if (out >= 0 && info.size > 0) {
+                    put(results, key + ".late_us", began, System.nanoTime());
+                    return;
+                }
+                if (out >= 0) {
+                    codec.releaseOutputBuffer(out, false);
+                }
+            }
+            results.putString(key + ".error", "nothing was decoded");
+        } finally {
+            if (codec != null) {
+                codec.release();
+            }
+            extractor.release();
             file.delete();
         }
     }

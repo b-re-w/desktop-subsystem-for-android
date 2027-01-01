@@ -5,10 +5,10 @@ libandroid_runtime, which tells the host which app each process is of and has sy
 for the network's programs,
 libinputflinger, which puts the guest's mouse pointer where the host says it is,
 servicemanager, which sleeps while no service waits for its last client to go,
-libcamera2ndk, which waits for cameraserver, mediaextractor, which says when it is not in use, libfs_mgr, with which init mounts /data without asking vold
+libcamera2ndk, which waits for cameraserver, mediaextractor, which says when it is not in use, libstagefright, which waits for the media services, libfs_mgr, with which init mounts /data without asking vold
 for a restore there is not, and DSA's KeyMint, whose root key of key blobs comes
 from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first nine in place of the published build's
+patches/<project>/<android>/). The image takes the first ten in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -97,6 +97,8 @@ OUTPUTS = {
     # The program that reads apps' media files, which says when nobody holds anything of it. Its library and its
     # extractors stay the published ones.
     "SYSTEM/bin/mediaextractor": "system/bin/mediaextractor",
+    # What apps play and read media with, which waits for the media services as they start.
+    "SYSTEM/lib64/libstagefright.so": "system/lib64/libstagefright.so",
     # What init and vold mount the partitions with. init is the published one, which loads this library, and
     # asks vold for a restore of /data only when /data has something to restore.
     "SYSTEM/lib64/libfs_mgr.so": "system/lib64/libfs_mgr.so",

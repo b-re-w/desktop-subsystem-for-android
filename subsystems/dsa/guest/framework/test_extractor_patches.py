@@ -69,11 +69,10 @@ class ExtractorTests(unittest.TestCase):
         for number in re.findall(r"= (0x0044534[0-9]);", rest):
             self.assertNotIn(number, self.program["android17"])
 
-    def test_nfr1_who_plays_with_the_screen_off_waits_for_both_at_once(self):
+    def test_nfr1_a_check_for_mediaserver_or_the_extractor_starts_it(self):
         source = self.manager["android17"][SOURCE]
-        self.assertIn('if (name == "media.player") startOnCallService("media.extractor");', source)
-        self.assertIn('if (name == "media.extractor") startOnCallService("media.player");', source)
         self.assertIn('{"media.player", "media", nullptr, true, OnCallService::NOT_HELD, true},', source)
+        self.assertIn("tryGetService(name, onCall != nullptr && onCall->startsOnCheck);", source)
 
     def test_nfr1_the_framework_builds_the_extractors_program_and_what_it_is_linked_with(self):
         import framework_lock

@@ -16,8 +16,6 @@ of an older report is on the disk, and it goes on with that at its next start.
 
 Native code asks for both with getService, which only checks, again each second for five seconds. A check
 for either starts it, as one for media.player does. With the screen on the extractor runs, as mediaserver does.
-With it off, whoever plays something needs both, so a check for one starts the other beside it, and nobody
-waits twice.
 
 Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0080.
 ---
@@ -59,23 +57,17 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
  };
  
  // Whether the entry is the first of its program, which ends and starts by that one alone.
-@@ -483,7 +497,14 @@
+@@ -483,7 +497,8 @@
  
      // DSA: libstagefright looks for the list of codecs with a check that it repeats, which starts
      // nothing by itself, and would make a list of its own after five seconds.
 -    *outService = tryGetService(name, name == "media.player");
 +    const OnCallService* onCall = findOnCallService(name);
-+    const bool starts = onCall != nullptr && onCall->startsOnCheck;
-+    *outService = tryGetService(name, starts);
-+    // Who plays something with the screen off needs these two, one after the other.
-+    if (starts && outService->get<os::Service::Tag::serviceWithMetadata>().service == nullptr) {
-+        if (name == "media.player") startOnCallService("media.extractor");
-+        if (name == "media.extractor") startOnCallService("media.player");
-+    }
++    *outService = tryGetService(name, onCall != nullptr && onCall->startsOnCheck);
      // returns ok regardless of result for legacy reasons
      return Status::ok();
  }
-@@ -544,6 +565,8 @@
+@@ -544,6 +559,8 @@
          service->guaranteeClient = true;
          CHECK(handleServiceClientCallback(2 /* sm + transaction */, name, false));
          service->guaranteeClient = true;
@@ -84,7 +76,7 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
      }
      os::ServiceWithMetadata serviceWithMetadata = os::ServiceWithMetadata();
      serviceWithMetadata.service = out;
-@@ -674,6 +697,7 @@
+@@ -674,6 +691,7 @@
          mNameToService[name].guaranteeClient = true;
          CHECK(handleServiceClientCallback(2 /* sm + transaction */, name, false));
          mNameToService[name].guaranteeClient = true;
@@ -92,7 +84,7 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
  
          for (const sp<IServiceCallback>& cb : it->second) {
              // permission checked in registerForNotifications
-@@ -756,6 +780,8 @@
+@@ -756,6 +774,8 @@
  
      if (auto it = mNameToService.find(name); it != mNameToService.end() && !it->second.isEnding()) {
          const sp<IBinder>& binder = it->second.binder;
@@ -101,7 +93,7 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
  
          // never null if an entry exists
          CHECK(binder != nullptr) << name;
-@@ -972,6 +998,11 @@
+@@ -972,6 +992,11 @@
  
  status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
                                      uint32_t flags) {
@@ -113,7 +105,7 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
      if (code != kDsaDeviceRests && code != kDsaScreenOn) {
          return BnServiceManager::onTransact(code, data, reply, flags);
      }
-@@ -1033,7 +1064,20 @@
+@@ -1033,7 +1058,20 @@
              }
              marks.push_back(service.ending);
          }
@@ -135,7 +127,7 @@ Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Androi
      }
      if (ended.empty()) return;
  
-@@ -1052,6 +1096,27 @@
+@@ -1052,6 +1090,27 @@
              }
          }
      }).detach();
