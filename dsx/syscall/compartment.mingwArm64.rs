@@ -788,19 +788,33 @@ unsafe impl partition::Hypervisor for Vm {
         })
     }
 
-    fn make(&self, index: u32) -> Result<(), Error> {
+    fn makes_aside(&self, index: u32) -> Option<partition::Makes> {
+        let handle = self.handle;
+        Some(Box::new(move || {
+            // SAFETY: the call takes plain values, and the partition is there until it returned.
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(handle, index, 0)
+            })
+        }))
+    }
+
+    fn made_aside(&self, index: u32) -> Result<(), Error> {
         let shape = shape()?;
+        (self.steps).time("its first registers", || self.ready(index, shape))?;
+        if index == 0 {
+            (self.steps).time("time stamp", || self.set_counter())?;
+        }
+        Ok(())
+    }
+
+    fn make(&self, index: u32) -> Result<(), Error> {
         // SAFETY: the call takes plain values.
         self.steps.time("WHvCreateVirtualProcessor", || {
             check("WHvCreateVirtualProcessor", unsafe {
                 WHvCreateVirtualProcessor(self.handle, index, 0)
             })
         })?;
-        (self.steps).time("its first registers", || self.ready(index, shape))?;
-        if index == 0 {
-            (self.steps).time("time stamp", || self.set_counter())?;
-        }
-        Ok(())
+        partition::Hypervisor::made_aside(self, index)
     }
 
     /// A processor goes with its partition.

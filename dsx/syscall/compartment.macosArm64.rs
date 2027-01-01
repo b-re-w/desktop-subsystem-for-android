@@ -720,6 +720,15 @@ unsafe impl partition::Hypervisor for Vm {
         check("hv_vm_unmap", unsafe { hv_vm_unmap(at, len as usize) })
     }
 
+    /// Each processor is its maker's alone.
+    fn makes_aside(&self, _index: u32) -> Option<partition::Makes> {
+        None
+    }
+
+    fn made_aside(&self, _index: u32) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn make(&self, index: u32) -> Result<(), Error> {
         let shape = shape()?;
         let mut vcpu = 0;
