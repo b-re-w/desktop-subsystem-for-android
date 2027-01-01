@@ -10,7 +10,7 @@ mod host;
 
 pub use host::give_back;
 #[cfg(windows)]
-pub use host::{clear_ahead, wipe, Whose};
+pub use host::{clear_ahead, wipe, Whose, Works};
 
 #[cfg(test)]
 mod tests {
@@ -123,6 +123,63 @@ mod tests {
         });
         mine.join().unwrap();
         go.send(()).unwrap();
+        other.join().unwrap();
+    }
+
+    /// A stack that was used further down than what a thread keeps is wiped as well.
+    #[cfg(windows)]
+    #[test]
+    fn x_fr23_a_deep_stack_is_wiped_too() {
+        let mark = 0x7_1C3A_55E4;
+        let thread = std::thread::Builder::new().stack_size(4 << 20);
+        let looks = thread.spawn(move || {
+            let low = marked(mark, 200);
+            assert!(marks(mark, low, low + (150 << 10)) > 5000);
+            wipe(&[]).unwrap();
+            assert_eq!(marks(mark, low, low + (150 << 10)), 0);
+        });
+        looks.unwrap().join().unwrap();
+    }
+
+    /// A thread that said that it works after its stack was wiped has it wiped again. One that did nothing
+    /// is not stopped for it.
+    #[cfg(windows)]
+    #[test]
+    fn x_fr23_a_thread_that_worked_since_has_its_stack_wiped_again() {
+        use std::sync::mpsc::channel;
+        const MARK: u64 = 0x7_1C3A_55E5;
+        let (say, said) = channel();
+        let (go, goes) = channel::<bool>();
+        let other = std::thread::spawn(move || {
+            let whose = Whose::mine().unwrap();
+            let works = whose.works();
+            let mut whose = Some(whose);
+            loop {
+                let low = marked(MARK, 40);
+                say.send((whose.take(), low)).unwrap();
+                match goes.recv() {
+                    Ok(true) => works.say(),
+                    Ok(false) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let left = |low| marks(MARK, low, low + (30 << 10));
+        let (whose, low) = said.recv().unwrap();
+        let whose = [whose.unwrap()];
+        assert!(left(low) > 1000);
+        wipe(&whose).unwrap();
+        assert_eq!(left(low), 0);
+        // It says nothing of what it does next, so this shows that nobody looks at it.
+        go.send(false).unwrap();
+        let (_, low) = said.recv().unwrap();
+        wipe(&whose).unwrap();
+        assert!(left(low) > 1000);
+        go.send(true).unwrap();
+        let (_, low) = said.recv().unwrap();
+        wipe(&whose).unwrap();
+        assert_eq!(left(low), 0);
+        drop(go);
         other.join().unwrap();
     }
 

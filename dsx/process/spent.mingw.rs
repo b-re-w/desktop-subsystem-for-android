@@ -40,6 +40,81 @@ impl std::fmt::Display for Count {
     }
 }
 
+/// What a process does to be the next child's ([`Emptyings`]), in that order.
+#[derive(Clone, Copy)]
+pub enum Emptying {
+    /// Its other threads end.
+    Alone,
+    /// The registers of the program go.
+    Registers,
+    /// All that was attached, the process's own pages and the kernel's pieces that the program wrote.
+    Memory,
+    /// The page tables.
+    Tables,
+    /// What the kernel is told of the pieces.
+    Pieces,
+    /// The stacks of the threads that stay are overwritten.
+    Stacks,
+    /// The host has back what the heap does not use.
+    Heap,
+}
+
+const EMPTYING: [&str; 7] = [
+    "its other threads",
+    "registers",
+    "memory",
+    "page tables",
+    "pieces",
+    "stacks",
+    "heap",
+];
+
+/// How long a process took to empty itself for the next child of its maker's, for all the children that it
+/// had. The next one waits for that when it begins right behind.
+#[derive(Default)]
+pub struct Emptyings {
+    steps: [Count; EMPTYING.len()],
+}
+
+impl Emptyings {
+    /// `step` is over, which began at `from`. Returns when the next one begins.
+    pub fn did(&mut self, step: Emptying, from: Option<Instant>) -> Option<Instant> {
+        if from.is_some() {
+            self.steps[step as usize].add(from);
+        }
+        clock()
+    }
+
+    /// Says it now and then: the host ends a process that waits for a child that never comes.
+    pub fn say_often(&self) {
+        if self.steps[Emptying::Heap as usize].0 % 250 == 0 {
+            self.say();
+        }
+    }
+
+    /// Says it, if the process emptied itself at all.
+    pub fn say(&self) {
+        let times = self.steps[Emptying::Heap as usize].0;
+        if times == 0 {
+            return;
+        }
+        let all: Duration = self.steps.iter().map(|step| step.1).sum();
+        let each: Vec<String> = (EMPTYING.iter().zip(&self.steps))
+            .map(|(name, step)| format!("{name} {}", step.1.as_micros() / u128::from(times)))
+            .collect();
+        // In one write, as other processes write to the same console.
+        let _ = std::io::stderr().write_all(
+            format!(
+                "spent: process {} emptied itself {times} times, in {} us each time: {}\n",
+                std::process::id(),
+                all.as_micros() / u128::from(times),
+                each.join(", ")
+            )
+            .as_bytes(),
+        );
+    }
+}
+
 /// What applying the kernel's changes was made of, for all threads of a process together. What
 /// is in none of the compartment's calls is the process's own bookkeeping, its views and its
 /// pages.

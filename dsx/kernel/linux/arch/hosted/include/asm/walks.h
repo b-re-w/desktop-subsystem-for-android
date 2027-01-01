@@ -106,6 +106,8 @@ void hosted_walks_rest(struct mm_struct *mm);
 void hosted_walks_let_go(void);
 /* As that, as the host's memory is short, if they have as much of it as is worth taking (mm/shortage.c). */
 void hosted_walks_shortage(void);
+/* How many of the `pages` pages the control groups of `mm` have room for, and as many again. */
+unsigned long hosted_group_allows(struct mm_struct *mm, unsigned long pages);
 /* What the walks brought, and what of it nobody used, in the log. */
 void hosted_walks_say(void);
 /* The address space is over. */

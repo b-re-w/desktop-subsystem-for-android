@@ -10,18 +10,20 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/links.h>
 #include <asm/spent.h>
 #include <asm/tlbflush.h>
 #include <asm/walks.h>
 
 /*
- * Whether a touch ends with a new page of the program's own, which the kernel's code brings in the
- * program's compartment. Pages of files, those that others have too and those that are elsewhere are
- * brought or copied by the host's part of the kernel's process.
+ * Whether a touch ends with a new page of the program's own, or with the one page of zeros where it only reads, which
+ * the kernel's code brings in the program's compartment. Pages of files, those that others have too and those that
+ * are elsewhere are brought or copied by the host's part of the kernel's process, but for one of a file that is only
+ * read and that a program had before (hosted_space_cached()).
  */
 static bool brings_new_page(struct vm_area_struct *vma, unsigned long address, unsigned int access)
 {
-	return (access & HOSTED_ACCESS_WRITE) && vma_is_anonymous(vma) &&
+	return !(access & HOSTED_ACCESS_EXECUTE) && vma_is_anonymous(vma) &&
 	       hosted_page_none(vma->vm_mm, address);
 }
 
@@ -55,7 +57,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
 	struct hosted_mapped mapped = { .start = ULONG_MAX };
 	struct vm_area_struct *vma;
-	bool unused, attached, told, fresh, walks;
+	bool unused, attached, told, fresh, walks, copies = false;
 	struct hosted_run run;
 	vm_fault_t fault;
 	int error = -EFAULT, again;
@@ -93,12 +95,29 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			break;
 		/* To leave now has nobody wait for what the fault holds, and no part of it is done twice. */
 		fresh = own && (brings_new_page(vma, address, access) ||
-				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE));
+				hosted_space_has(vma, address, access & HOSTED_ACCESS_WRITE) ||
+				(!(access & HOSTED_ACCESS_WRITE) && hosted_space_inherited(vma, address)));
 		if (own && hosted_is_inside() && !fresh) {
-			mmap_read_unlock(mm);
-			hosted_go_outside();
-			error = -EFAULT;
-			continue;
+			enum hosted_file_touch how = HOSTED_FILE_NONE;
+
+			if (!(access & HOSTED_ACCESS_WRITE))
+				how = hosted_space_cached(vma, address);
+			else if (hosted_space_copies(vma, address))
+				how = HOSTED_FILE_COPIED;
+			hosted_spent_file(how);
+			copies = how == HOSTED_FILE_COPIED ||
+				 ((access & HOSTED_ACCESS_WRITE) && hosted_space_parts(vma, address));
+			if (how == HOSTED_FILE_DONE)
+				hosted_spent_touched(__pte(0), hosted_page_entry(mm, address), false, false, 0);
+			if (!copies) {
+				mmap_read_unlock(mm);
+				if (how == HOSTED_FILE_DONE)
+					return 0;
+				/* It may have left already, for something that this looked at. */
+				hosted_go_outside();
+				error = -EFAULT;
+				continue;
+			}
 		}
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
@@ -116,7 +135,29 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			hosted_page_none(mm, address) && hosted_walk_begins(vma, address, &run);
 		if (walks)
 			current->thread.run = &run;
+		if (copies) {
+			current->thread.fills_pages = true;
+			current->thread.copies_file = true;
+		}
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		if (copies) {
+			current->thread.fills_pages = false;
+			current->thread.copies_file = false;
+			/* It came to nothing, as when the kernel took the page away meanwhile: the program has what the tables say. */
+			if (current->thread.copied_there &&
+			    hosted_page_number(mm, address) != current->thread.filled >> PAGE_SHIFT) {
+				bool gone = fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY);
+
+				if (gone)
+					mmap_read_lock(mm);
+				hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
+				if (gone)
+					mmap_read_unlock(mm);
+			}
+			current->thread.copied_there = false;
+			current->thread.filled = 0;
+			copies = false;
+		}
 		current->thread.mapped = NULL;
 		/*
 		 * The host is told once the lock of the table is free, so that no other thread waits for the
@@ -199,6 +240,9 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		again = unused || attached ? hosted_user_page_again(address) : 0;
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
+		/* The program goes on with the page that it has now. What comes beside it cannot fail that. */
+		if (own && (access & HOSTED_ACCESS_WRITE) && vma->vm_file)
+			hosted_links_written(vma, address);
 		mmap_read_unlock(mm);
 		if (again < 0)
 			return again == -ENOMEM ? again : -EIO;

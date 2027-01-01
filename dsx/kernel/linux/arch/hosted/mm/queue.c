@@ -9,6 +9,7 @@
 #include <linux/irqflags.h>
 #include <linux/mm_types.h>
 #include <linux/sched.h>
+#include <linux/sizes.h>
 #include <linux/spinlock.h>
 
 #include <asm/barrier.h>
@@ -211,6 +212,59 @@ bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long fro
 	return entry && hosted_direct_fill(from, entry, begun);
 }
 
+bool hosted_queue_fill_of_kernels(struct mm_struct *mm, unsigned long guest, unsigned long at, const void *from,
+				  bool *begun, bool *there)
+{
+	unsigned long entry;
+	bool told;
+
+	*begun = false;
+	*there = false;
+	if (mm != current->mm || !hosted_is_inside())
+		return false;
+	entry = entry_in_room(mm, at, &told);
+	if (!entry && !told) {
+		/* The process says what its entry is once the page is somewhere, and the one place it may be is its own. */
+		spin_lock(&mm->context.lock);
+		*there = hosted_queue_own(mm, guest, 1, at, HOSTED_ACCESS_READ | HOSTED_ACCESS_WRITE) == 1;
+		spin_unlock(&mm->context.lock);
+		if (!*there)
+			return false;
+	}
+	if (!entry && hosted_queue_waits(mm) && !hosted_ring(HOSTED_RINGS_CHANGES))
+		return false;
+	if (!entry)
+		entry = entry_in_room(mm, at, &told);
+	return entry && hosted_direct_fill_of_kernels(from, entry, begun);
+}
+
+void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	bool known = true, taken = false;
+	unsigned long flags;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return;
+	spin_lock(&mm->context.lock);
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	/* The page that says where the room is goes last (hosted_queue_unmap()). */
+	if (IS_ENABLED(CONFIG_HOSTED_X86_64) && (mm->context.room_guest != guest || mm->context.room_entry))
+		known = hosted_queue_clears(queue, guest, &taken);
+#ifdef CONFIG_HOSTED_X86_64
+	if (taken)
+		hosted_direct_forget(HOSTED_DIRECT_TOLD);
+#endif
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	if (!known)
+		hosted_host->space_unmap(mm->context.space, guest, 1);
+	spin_unlock(&mm->context.lock);
+}
+
 bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
@@ -231,6 +285,90 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 		WRITE_ONCE(door->owes, 1);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long pages, unsigned long at,
+		       unsigned int access)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags;
+	bool done;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return false;
+	/* And this one the piece of the page, which the process then has for the kernel's code as well. */
+	(void)READ_ONCE(*(const unsigned long *)__va(at));
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_shows(queue, guest, pages, at, access);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) &&
+	       hosted_queue_handle(queue, name);
+}
+
+bool hosted_queue_copy_file(struct mm_struct *mm, unsigned long at, unsigned long from)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags, name, byte;
+	bool done;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open) ||
+	    !hosted_place_file(from, &name, &byte))
+		return false;
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_copied_file(queue, at, name, byte);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
+unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest, unsigned long pages,
+				unsigned long at, unsigned int access)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long done = 0;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || (access & HOSTED_ACCESS_WRITE) ||
+	    !READ_ONCE(queue->open))
+		return 0;
+	while (done < pages) {
+		unsigned long here = at + (done << PAGE_SHIFT), name, from, next, further, flags;
+		/* To the end of what the host shows with it. */
+		unsigned long many = min(pages - done, (SZ_64K - here % SZ_64K) >> PAGE_SHIFT);
+		bool queued;
+
+		if (!hosted_place_file(here, &name, &from))
+			break;
+		/* Pieces of a file that lie side by side here may be far apart in it. */
+		while (done + many < pages &&
+		       hosted_place_file(here + (many << PAGE_SHIFT), &next, &further) &&
+		       next == name && further == from + (many << PAGE_SHIFT))
+			many += min(pages - done - many, SZ_64K >> PAGE_SHIFT);
+		local_irq_save(flags);
+		WRITE_ONCE(door->turn, 1);
+		queued = hosted_queue_of_file(queue, name, guest + (done << PAGE_SHIFT), many, from, access);
+		WRITE_ONCE(door->turn, 0);
+		local_irq_restore(flags);
+		if (!queued)
+			break;
+		done += many;
+	}
 	return done;
 }
 

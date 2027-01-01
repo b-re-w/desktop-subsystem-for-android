@@ -682,6 +682,46 @@ static void next_program(void)
 	end(0);
 }
 
+/*
+ * Memory that is only read is zeros and is the same page for everybody, until somebody writes to it. What one writes
+ * is in no other page of its own, nor in its maker's or its child's, whoever read or wrote first.
+ */
+static void reads_first(void)
+{
+	word all = 1 * MIB / PAGE, at;
+	char *pages = map(all), *beside = map(all);
+	int status = -1;
+	long made;
+
+	has(pages, 0, all, 0, "memory that is read first is not zeros");
+	has(beside, 0, all, 0, "other memory that is read first is not zeros");
+	/* Every other one, so that each lies beside one that was only read. */
+	for (at = 0; at < all; at += 2)
+		writes(pages, at, at + 1);
+	for (at = 0; at < all; at++)
+		has(pages, at, at + 1, !(at % 2), "a write to a page that was read first");
+	has(beside, 0, all, 0, "a write went to other memory that was read first");
+	made = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "no child");
+	if (!made) {
+		has(beside, 0, all, 0, "a child finds something in what its maker only read");
+		writes(beside, 0, all / 2);
+		has(beside, 0, all / 2, 1, "a child's write to what its maker read first");
+		has(beside, all / 2, all, 0, "a child's write went further");
+		end(0);
+	}
+	writes(beside, all / 2, all);
+	if (call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status)
+		fail("a child of one that read first");
+	has(beside, 0, all / 2, 0, "a child wrote to the page of zeros");
+	has(beside, all / 2, all, 1, "a write beside a child");
+	/* And new memory reads as zeros after all that. */
+	unmap(pages, all);
+	unmap(beside, all);
+	pages = map(all);
+	has(pages, 0, all, 0, "the page of zeros was written to");
+	unmap(pages, all);
+}
+
 /* A child and its maker each write to pages that a walk brought, also to some that nobody used. */
 static void forks(void)
 {
@@ -709,6 +749,90 @@ static void forks(void)
 	has(pages, 0, used + 40, 1, "a child wrote to its maker's memory");
 	has(pages, used + 40, all, 0, "a child's walk went to its maker");
 	unmap(pages, all);
+}
+
+static char *map_both(word pages)
+{
+	return (char *)must(call(MMAP, 0, (long)(pages * PAGE), READ_WRITE, MAP_BOTH, -1, 0), "no shared memory");
+}
+
+/* Waits until the other process of `turn` said that it is that far. */
+static void until(volatile word *turn, word far)
+{
+	while (*turn != far)
+		call(SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+}
+
+/*
+ * x_fr33_a_child_that_only_reads_has_what_its_maker_had
+ *
+ * A child reads what it has from its maker and never touched. The first child's reads bring the pages to the
+ * kernel's memory, so that those of its own child find them there. Whoever writes then, before or after another
+ * read it, changes nobody else's; and once all is over new memory holds nothing of it.
+ */
+static void inherits(void)
+{
+	word all = 1 * MIB / PAGE, half = all / 2, at;
+	char *pages = map(all), *new;
+	volatile word *turn = (volatile word *)map_both(1);
+	int status = -1;
+	long made, second;
+
+	/* The first quarter stays the page of zeros or nothing at all. */
+	has(pages, 0, all / 8, 0, "new memory is not zeros");
+	writes(pages, all / 4, all);
+	made = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "no child");
+	if (!made) {
+		has(pages, all / 4, all, 1, "a child does not find its maker's memory");
+		second = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "no child of a child");
+		if (!second) {
+			has(pages, 0, all / 4, 0, "a child of a child finds something where nothing was");
+			has(pages, all / 4, all, 1, "a child of a child does not find what both before it had");
+			*turn = 1;
+			until(turn, 2);
+			/* The others wrote to these after this one read them. */
+			has(pages, all / 4, all, 1, "a write of another process shows in one that read before");
+			for (at = half; at < all; at++)
+				*(volatile word *)(pages + at * PAGE) = 3;
+			writes(pages, 0, all / 4);
+			has(pages, 0, all / 4, 1, "a write where a child of a child found nothing");
+			has(pages, all / 4, half, 1, "a write of a child of a child went further");
+			*turn = 3;
+			until(turn, 4);
+			for (at = half; at < all; at++)
+				if (*(volatile word *)(pages + at * PAGE) != 3 ||
+				    *(volatile word *)(pages + at * PAGE + PAGE - sizeof(word)) != mark(at))
+					fail("a page that was read first is not what its process wrote");
+			end(0);
+		}
+		until(turn, 1);
+		for (at = all / 4; at < all; at++)
+			*(volatile word *)(pages + at * PAGE) = 2;
+		*turn = 2;
+		until(turn, 3);
+		for (at = all / 4; at < all; at++)
+			if (*(volatile word *)(pages + at * PAGE) != 2)
+				fail("a child's child wrote to its maker's memory");
+		*turn = 4;
+		if (call(WAIT, second, (long)&status, 0, 0, 0, 0) != second || status)
+			fail("a child of a child that reads first");
+		end(0);
+	}
+	if (call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status)
+		fail("a child that reads first");
+	has(pages, 0, all / 4, 0, "a child's child wrote where nothing was");
+	has(pages, all / 4, all, 1, "a child wrote to what its maker had");
+	/* They are nobody else's any more. */
+	for (at = 0; at < all; at++)
+		*(volatile word *)(pages + at * PAGE) = 4;
+	for (at = 0; at < all; at++)
+		if (*(volatile word *)(pages + at * PAGE) != 4)
+			fail("a write to a page that the children had is not there");
+	unmap(pages, all);
+	new = map(all);
+	has(new, 0, all, 0, "new memory holds what other processes had");
+	unmap(new, all);
+	unmap((char *)turn, 1);
 }
 
 /* Parts of what came in one run go their own ways. */
@@ -779,11 +903,6 @@ static void in_front(int is)
 
 	must(call(WRITE, adjustment, (long)(is ? "0" : "900"), is ? 1 : 3, 0, 0, 0), "oom_score_adj");
 	must(call(CLOSE, adjustment, 0, 0, 0, 0, 0), "close");
-}
-
-static char *map_both(word pages)
-{
-	return (char *)must(call(MMAP, 0, (long)(pages * PAGE), READ_WRITE, MAP_BOTH, -1, 0), "no shared memory");
 }
 
 /* Writes `pages` in order, has what came beside that go back, and writes on. */
@@ -1107,8 +1226,10 @@ void begin(const word *stack)
 	starts_anew();
 	after_the_kernels();
 	keeps_its_own();
+	reads_first();
 	fills_pages();
 	forks();
+	inherits();
 	one_at_a_time();
 	beside_other_threads();
 	goes_on_with_another(0);

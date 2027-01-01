@@ -5,7 +5,7 @@ ifdef CONFIG_HOSTED_WASM
 # records of all its pages are there from the start (asm/records.h).
 obj-y += maccess_wasm.o vmalloc_wasm.o
 else
-obj-y += maccess.o records.o vmap.o walks.o
+obj-y += links.o maccess.o records.o vmap.o walks.o
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o
 endif
 obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o places_x86_64.o direct_x86_64.o
@@ -17,7 +17,7 @@ endif
 obj-$(CONFIG_HOSTED_ARM64) += code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += aside_test.o away_test.o folio_test.o lists_test.o records_test.o report_test.o
 obj-$(CONFIG_HOSTED_TEST_SHORTAGE) += shortage_look.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o lines_test.o let_go_slabs_test.o small_test.o stacks_test.o shortage_test.o table_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o lines_test.o numbers_test.o let_go_slabs_test.o small_test.o stacks_test.o shortage_test.o table_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o leave_test.o move_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
 ifdef CONFIG_HOSTED_DOOR

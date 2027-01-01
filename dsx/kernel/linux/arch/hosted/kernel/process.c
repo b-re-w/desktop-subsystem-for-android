@@ -30,6 +30,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/spent.h>
 #include <asm/switch_to.h>
 
 /*
@@ -140,6 +141,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->asks_since = 0;
 		thread->asks_told = 0;
 #endif
+		hosted_step_made(task, args->flags & CLONE_THREAD);
 		/* A new host thread has no breakpoint. */
 		hosted_debug_none(thread);
 		/*
@@ -199,14 +201,20 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 /* A program takes the place of the one the task ran: nothing of the old one's stays. */
 void flush_thread(void)
 {
+	hosted_step(HOSTED_STEP_OLD);
 	flush_ptrace_hw_breakpoint(current);
 	exit_thread(current);
 	hosted_thread_flush(current);
+	hosted_step(HOSTED_STEP_THREAD);
 }
 
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */
 void exit_thread(struct task_struct *task)
 {
+	bool ends = task == current && (task->flags & PF_EXITING);
+
+	if (ends)
+		hosted_step(HOSTED_STEP_FILES);
 	if (task == current && (task->flags & PF_EXITING))
 		hosted_look_home_end();
 	/* One that could not be made after all. Any other left its address space before. */
@@ -220,6 +228,8 @@ void exit_thread(struct task_struct *task)
 		hosted_leave_over(task->thread.guest_mm);
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
+	if (ends)
+		hosted_step(HOSTED_STEP_CLOSED);
 	task->thread.guest = 0;
 	if (task->thread.guest_mm)
 		hosted_space_let_go(task->thread.guest_mm);
@@ -230,6 +240,8 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.extended)
 		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);
 	task->thread.extended = 0;
+	if (ends)
+		hosted_step_over();
 }
 
 /* No two programs have their stack at the same place in a page. It is aligned to 16 bytes. */

@@ -44,6 +44,40 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
  * to be told.
  */
 bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages);
+/*
+ * In the compartment of `mm`, whose only thread writes to its page at `guest`: fills the new page at `at` of the
+ * kernel's, which is of the piece that new pages of the process come from, with the page of the kernel's memory at
+ * `from`. The first page of a piece is put at `guest` for that, which `*there` says: until the kernel's tables have
+ * it, that has to be undone if they do not come to. `*begun` as for hosted_direct_fill().
+ */
+bool hosted_queue_fill_of_kernels(struct mm_struct *mm, unsigned long guest, unsigned long at, const void *from,
+				  bool *begun, bool *there);
+/*
+ * In the compartment of `mm`, whose only thread is the current one: has the program have nothing at `guest`, where
+ * that can be done at once. Otherwise what was there is there until something comes in its place.
+ */
+void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest);
+/*
+ * In the compartment of `mm`: has its process have the `pages` pages of the kernel's memory from `at`, all of one piece
+ * and none of them a process's own, at `guest`. False when the host is to be told. With mm->context.lock
+ * held.
+ */
+bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long pages, unsigned long at,
+		       unsigned int access);
+/*
+ * In the compartment of `mm`: has its process get the first of the `pages` pages from `at`, where the host shows a
+ * file that is only read, at `guest`, and returns how many. The host is to be told of the others. With
+ * mm->context.lock held.
+ */
+unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest, unsigned long pages,
+				unsigned long at, unsigned int access);
+/*
+ * In the compartment of `mm`: has its process fill the new page at `at` of the kernel's memory, which is to be its own,
+ * with the page of a file that the host shows at `from`. False when that is not queued.
+ */
+bool hosted_queue_copy_file(struct mm_struct *mm, unsigned long at, unsigned long from);
+/* In the compartment of `mm`: whether that is likely for the file that the kernel called `name`. */
+bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name);
 /* In the compartment of `mm`: whether its process has changes to apply that were queued so far. */
 bool hosted_queue_waits(struct mm_struct *mm);
 /*
@@ -73,6 +107,24 @@ static inline bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest,
 	return false;
 }
 static inline bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
+{
+	return false;
+}
+static inline void hosted_queue_makes_way(struct mm_struct *mm, unsigned long guest)
+{
+}
+static inline bool hosted_queue_show(struct mm_struct *mm, unsigned long guest, unsigned long pages,
+				     unsigned long at, unsigned int access)
+{
+	return false;
+}
+static inline unsigned long hosted_queue_file(struct mm_struct *mm, unsigned long guest,
+					      unsigned long pages, unsigned long at,
+					      unsigned int access)
+{
+	return 0;
+}
+static inline bool hosted_queue_has_file(struct mm_struct *mm, unsigned long name)
 {
 	return false;
 }

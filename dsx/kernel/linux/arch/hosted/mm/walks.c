@@ -59,6 +59,7 @@
 #include <linux/workqueue.h>
 
 #include <asm/host.h>
+#include <asm/links.h>
 #include <asm/own.h>
 #include <asm/processor.h>
 #include <asm/report.h>
@@ -123,13 +124,14 @@ static struct hosted_walk *walk_to(struct hosted_walks *walks, unsigned long add
 
 /*
  * A walk is what the program wrote and still has: one whose end went is none any more, and one that lost a
- * part before that is as long as what is left behind it.
+ * part before that is as long as what is left behind it. What a linker writes to is told of it as well.
  */
 void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_walks *walks = READ_ONCE(mm->context.walks);
 	unsigned int at;
 
+	hosted_links_gone(mm, start, end);
 	if (!walks)
 		return;
 	spin_lock(&walks->lock);
@@ -223,8 +225,7 @@ static struct hosted_walk *walk_on(struct hosted_walks *walks, unsigned long add
 	return walk;
 }
 
-/* How many of the `pages` pages the control groups of `mm` have room for, and as many again. */
-static unsigned long group_allows(struct mm_struct *mm, unsigned long pages)
+unsigned long hosted_group_allows(struct mm_struct *mm, unsigned long pages)
 {
 #ifdef CONFIG_MEMCG
 	struct mem_cgroup *group = get_mem_cgroup_from_mm(mm), *one;
@@ -519,7 +520,7 @@ static bool plans(struct vm_area_struct *vma, unsigned long page, unsigned long 
 	*run = (struct hosted_run){ .mapped.start = ULONG_MAX, .from = page };
 	run->wanted = (end - page) >> PAGE_SHIFT;
 	if (run->wanted > 1)
-		run->wanted = group_allows(vma->vm_mm, run->wanted);
+		run->wanted = hosted_group_allows(vma->vm_mm, run->wanted);
 	run->to = page + (run->wanted << PAGE_SHIFT);
 	return run->wanted > 1;
 }

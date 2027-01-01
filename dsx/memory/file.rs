@@ -26,6 +26,7 @@ pub struct FileMemory {
     section: host::Section,
     len: u64,
     write: bool,
+    name: u64,
 }
 
 impl FileMemory {
@@ -36,7 +37,18 @@ impl FileMemory {
             section: host::Section::of(file, write)?,
             len: file.metadata()?.len(),
             write,
+            name: 0,
         })
+    }
+
+    /// The same, for the file that the kernel calls `name`, which no other file has while this is there.
+    pub fn named(self, name: u64) -> Self {
+        Self { name, ..self }
+    }
+
+    /// What the kernel calls the file ([`FileMemory::named`]), or 0.
+    pub(crate) fn name(&self) -> u64 {
+        self.name
     }
 
     /// How many bytes the file had when this was made. A file that has grown since needs a new

@@ -117,18 +117,16 @@ bool hosted_entry_taken(unsigned long guest)
 #define SLOTS_ON	(1UL << 30)
 #endif
 
-bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun)
+static bool fill(const void *from, unsigned long page, bool *begun)
 {
 	*begun = false;
 #ifdef CONFIG_HOSTED_X86_64
 	{
-		unsigned long base = hosted_inside_window + HOSTED_INSIDE_GAP, user = window(from, PAGE_SIZE);
+		unsigned long base = hosted_inside_window + HOSTED_INSIDE_GAP;
 		unsigned long table = base + SLOTS_ON, flags, at, left = PAGE_SIZE;
 		unsigned int cpu;
 		unsigned long *entry;
 
-		if (!user)
-			return false;
 		/* Nobody else uses the entry of this processor meanwhile. */
 		local_irq_save(flags);
 		cpu = raw_smp_processor_id();
@@ -136,7 +134,7 @@ bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun)
 		at = table + (SHOWS + cpu) * PAGE_SIZE;
 		if (cpu < SHOWS_MOST && !hosted_direct_show(entry, page, at)) {
 			*begun = true;
-			left = hosted_direct_from((void *)at, (void *)user, PAGE_SIZE, HOSTED_DIRECT_TOLD);
+			left = hosted_direct_from((void *)at, from, PAGE_SIZE, HOSTED_DIRECT_TOLD);
 			hosted_direct_show(entry, 0, at);
 		}
 		local_irq_restore(flags);
@@ -145,6 +143,23 @@ bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun)
 #else
 	return false;
 #endif
+}
+
+bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun)
+{
+	unsigned long user = window(from, PAGE_SIZE);
+
+	*begun = false;
+	return user && fill((const void *)user, page, begun);
+}
+
+bool hosted_direct_fill_of_kernels(const void *from, unsigned long page, bool *begun)
+{
+	*begun = false;
+	if (!hosted_is_inside())
+		return false;
+	(void)READ_ONCE(*(const unsigned long *)from);
+	return fill(from, page, begun);
 }
 
 bool hosted_entry_written(unsigned long guest)

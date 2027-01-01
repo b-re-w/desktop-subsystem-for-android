@@ -1135,6 +1135,11 @@ struct Space<H: Host> {
     gate: Arc<Mutex<()>>,
     /// The files whose pages the process may have: the handle here, and the process's own.
     files: BTreeMap<(u32, bool), u32>,
+    /// Those of them that it reads, by the kernel's names, for the kernel's code in its compartment to attach
+    /// pages of ([`Changes::names_files`]).
+    named: Vec<(u64, u32)>,
+    /// Whether the queue says so already.
+    names_told: bool,
     /// Those that the kernel forgot, which the process has until it applied what is queued: the same two
     /// handles. They go with the process wherever it goes ([`Guests::forget_file`]).
     going: Vec<(u32, u32)>,
@@ -2474,6 +2479,7 @@ impl<H: Host> Guests<H> {
         }
         let said = crate::spent_since::SpentSince::say(&self.spent, threads, names);
         let counts = self.ahead.counts();
+        crate::ahead::say_rest();
         // In one write: guest processes write to the same console.
         let table = self.owners.get().map(|owners| {
             let [parts, blocks, kept] = owners.taken();
@@ -2487,13 +2493,15 @@ impl<H: Host> Guests<H> {
         let table = table.unwrap_or_default();
         eprintln!(
             "{said}{table}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
-             them",
+             them; {} children waited {} us for the one before to be gone from theirs",
             self.reached.say(),
             self.bursts.say(),
             counts.made,
             counts.used,
             counts.wrong,
-            counts.begun
+            counts.begun,
+            counts.waited.0,
+            counts.waited.1
         );
     }
 
@@ -4508,6 +4516,8 @@ impl<H: Host> Space<H> {
             passing: false,
             gate: Arc::default(),
             files: BTreeMap::new(),
+            named: Vec::new(),
+            names_told: true,
             going: Vec::new(),
             files_full: false,
             host_at: None,
@@ -4559,6 +4569,10 @@ impl<H: Host> Space<H> {
             false => Opens::No,
             true => self.offers(base),
         };
+        if !std::mem::replace(&mut self.names_told, true) {
+            // SAFETY: as above.
+            unsafe { Changes::names_files(base, &self.named) };
+        }
         // SAFETY: as above.
         unsafe { Changes::open(base, open) };
         drop(turn);
@@ -4659,6 +4673,7 @@ impl<H: Host> Space<H> {
     fn behind_at(&self, from: u64, to: u64) -> bool {
         let there = |change: Change| match change {
             Change::Map { guest, pages, .. }
+            | Change::Shown { guest, pages, .. }
             | Change::MapFile { guest, pages, .. }
             | Change::MapOwn { guest, pages, .. }
             | Change::Noted { guest, pages, .. }
@@ -4674,7 +4689,7 @@ impl<H: Host> Space<H> {
             // The process says that there is room where the page is.
             Change::Whole { guest, .. } => (from..to).contains(&guest),
             // Where the page is that goes is not said.
-            Change::Drop { .. } | Change::Copy { .. } => true,
+            Change::Drop { .. } | Change::Copy { .. } | Change::CopyFile { .. } => true,
             Change::Give { .. } | Change::Take { .. } => false,
         };
         (self.late.iter()).any(|&change| there(change))
@@ -4691,6 +4706,7 @@ impl<H: Host> Space<H> {
         let there = |guest: u64, pages: u64| placed != 0 && has(guest, pages, placed);
         let moves = |change: Change| match change {
             Change::Map { guest, pages, .. }
+            | Change::Shown { guest, pages, .. }
             | Change::MapFile { guest, pages, .. }
             | Change::Unmap { guest, pages } => there(guest, pages),
             Change::MapOwn {
@@ -4716,6 +4732,7 @@ impl<H: Host> Space<H> {
             } => has(first, pages, at),
             // The page that is copied is not written before, either.
             Change::Copy { at: to, from } => to == at || from == at,
+            Change::CopyFile { at: to, .. } => to == at,
             Change::ReadOnly { .. } | Change::Give { .. } | Change::Take { .. } => false,
             // It is where it is to be: only the process has yet to hear of it.
             Change::Noted { .. } | Change::Unwritten { .. } | Change::Whole { .. } => false,
@@ -4839,8 +4856,11 @@ impl<H: Host> Space<H> {
     /// part of ([`Change::Copy`]).
     fn copies_own(&self, at: u64, pages: u64) -> bool {
         let has = |one: u64| one.wrapping_sub(at) < pages * PAGE;
-        let copies =
-            |change: Change| matches!(change, Change::Copy { at, from } if has(at) || has(from));
+        let copies = |change: Change| match change {
+            Change::Copy { at, from } => has(at) || has(from),
+            Change::CopyFile { at, .. } => has(at),
+            _ => false,
+        };
         if (self.late.iter()).any(|&change| copies(change)) {
             return true;
         }
@@ -4875,10 +4895,17 @@ impl<H: Host> Space<H> {
             return Ok(None);
         };
         let write = access.write && process.files_say_who_writes();
+        let name = (!write).then(|| self.memory.name_of(file)).flatten();
         let file = match self.files.entry((file, write)) {
             Entry::Occupied(given) => *given.get(),
             Entry::Vacant(place) => match process.give_file(file, write) {
-                Ok(theirs) => *place.insert(theirs),
+                Ok(theirs) => {
+                    place.insert(theirs);
+                    if let Some(name) = name {
+                        self.names_file(name, theirs);
+                    }
+                    theirs
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     return Err(FilesFull)
                 }
@@ -4893,6 +4920,31 @@ impl<H: Host> Space<H> {
             at,
             access,
         }))
+    }
+
+    /// The kernel's code in the process's compartment may attach pages of the file that the kernel calls
+    /// `name`, which is `theirs` to the process, from the next turn on. Of a file that grew the process has
+    /// more than one handle, each for what the file had then: that code goes by none of them.
+    fn names_file(&mut self, name: u64, theirs: u32) {
+        self.names_told = false;
+        match self.named.iter().position(|(other, _)| *other == name) {
+            Some(known) => self.named[known].1 = 0,
+            None if self.named.len() < dsx_memory::QUEUE_FILES => self.named.push((name, theirs)),
+            None => {}
+        }
+    }
+
+    /// Takes the file out of those that the process was given. Its handles there, of what it reads and of what
+    /// it writes. The kernel's code queues no page of it once this returned.
+    fn forgets_file(&mut self, file: u32) -> [Option<u32>; 2] {
+        let theirs = [false, true].map(|write| self.files.remove(&(file, write)));
+        let known = self.named.len();
+        self.named.retain(|(_, handle)| Some(*handle) != theirs[0]);
+        if self.named.len() != known {
+            self.names_told = false;
+            self.in_turn(|_| ());
+        }
+        theirs
     }
 
     /// The process, for something that may still ask it when its program ended ([`Space::outlived`]).
@@ -5063,7 +5115,9 @@ impl<H: Host> Space<H> {
             let Some((piece, applied)) = queue.idle() else {
                 return;
             };
-            if guest.piece_idle(piece, applied) {
+            // One that the kernel's code gave the program a page of is in no change of this side's.
+            if !queue.shows(piece, self.memory.piece_len(piece)) && guest.piece_idle(piece, applied)
+            {
                 queue.push(Change::Take { at: piece });
             }
         }
@@ -6237,7 +6291,8 @@ impl<H: Host> Spaces for Guests<H> {
             let had: Vec<_> = (self.all_spaces().into_iter())
                 .filter_map(|(_, space)| {
                     let mut space = locked(&space);
-                    let theirs = [false, true].map(|write| space.files.remove(&(file, write)));
+                    // From here on the kernel's code in its compartment attaches no page of it either.
+                    let theirs = space.forgets_file(file);
                     let theirs: Vec<u32> = theirs.into_iter().flatten().collect();
                     (!theirs.is_empty()).then_some(())?;
                     let guest = space.guest.clone()?;
@@ -6376,6 +6431,8 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let homed = self.adopt(to, &mut next, claim.as_ref());
         next.files = std::mem::take(&mut old.files);
+        next.named = std::mem::take(&mut old.named);
+        next.names_told = false;
         next.going = std::mem::take(&mut old.going);
         // With both locked: whoever looks at one after the other sees that they changed.
         self.files_passed.fetch_add(1, Ordering::SeqCst);
@@ -6438,7 +6495,17 @@ impl<H: Host> Spaces for Guests<H> {
                             (ready(queue_at, queue_pages, begins).ok(), None)
                         }
                         Some(There::Emptied(one)) => {
-                            (None, one.goes_on(&memory, its_queue, &queue))
+                            let asked = std::time::Instant::now();
+                            let goes = one.goes_on(&memory, its_queue, &queue);
+                            if cfg!(feature = "settle-dump") {
+                                let (came, took) = (asked - starting, asked.elapsed());
+                                crate::ahead::note(format!(
+                                    "process ahead for space {space}: came after {} us, went on in {} us\n",
+                                    came.as_micros(),
+                                    took.as_micros()
+                                ));
+                            }
+                            (None, goes)
                         }
                         None => (None, None),
                     };
@@ -9137,6 +9204,32 @@ mod tests {
         assert_eq!(said(), 0);
     }
 
+    /// The kernel's code in the compartment hears of a file that the process has a handle of, and no more of one
+    /// that the process is about to lose.
+    #[test]
+    fn x_fr33_the_kernels_code_hears_which_files_the_process_has() {
+        let (mut space, _guest) = space_with_pieces();
+        space.inside = true;
+        space.queue = Some(space.new_queue());
+        let first = space.memory.address(10 * 8).cast::<AtomicU64>();
+        let said = |file: usize| {
+            // SAFETY: the words behind the first ten of the queue, which is in the pool's first page.
+            let words = unsafe { [&*first.add(2 * file), &*first.add(2 * file + 1)] };
+            words.map(|word| word.load(Ordering::Acquire))
+        };
+        space.files = [((FILE, false), TO_READ), ((FILE + 1, false), 30)].into();
+        space.names_file(5, TO_READ);
+        space.names_file(6, 30);
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!([said(0), said(1)], [[5, TO_READ.into()], [6, 30]]);
+        assert_eq!(space.forgets_file(FILE), [Some(TO_READ), None]);
+        assert_eq!([said(0), said(1)], [[6, 30], [0, 0]]);
+        // The file grew, and the process has another handle for what it has now.
+        space.names_file(6, 31);
+        space.change(Change::Unmap { guest: 0, pages: 1 });
+        assert_eq!(said(0)[1], 0, "neither is for all of the file");
+    }
+
     /// Where processes keep their own pages in slots, the kernel's code in the compartment takes those that
     /// are offered to it, and the kernel's process knows then where each page is.
     #[cfg(target_os = "macos")]
@@ -9254,6 +9347,30 @@ mod tests {
         space.done_with(VIEW);
         assert_eq!(process.take(), [Change::Take { at: VIEW }]);
         assert!(guest.given().is_empty());
+    }
+
+    /// The kernel's code had the program have a page of a piece by itself, of which this side has no change: the
+    /// piece stays, though the process says that it had no page of it before that.
+    #[cfg(windows)]
+    #[test]
+    fn x_fr33_a_piece_that_the_kernels_code_showed_a_page_of_stays() {
+        const SHOWN_AT: u64 = 18;
+        let (mut space, guest) = space_with_pieces();
+        space.change(pools(VIEW));
+        space.change(pools(2 * VIEW));
+        let process = Changes::new(space.memory.clone(), 0, 1);
+        process.take();
+        for piece in [VIEW, 2 * VIEW] {
+            assert!(process.tell_idle(piece));
+        }
+        // SAFETY: a word of the queue's page, which is there.
+        unsafe {
+            let bits = space.memory.address(0).cast::<u64>().add(SHOWN_AT as usize);
+            bits.write_volatile(1 << 2);
+        }
+        assert!(space.queue_late());
+        assert_eq!(process.take(), [Change::Take { at: VIEW }]);
+        assert_eq!(guest.given(), [2 * VIEW]);
     }
 
     /// The kernel lets go of a piece while its process goes on with another program: the process

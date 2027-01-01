@@ -102,7 +102,7 @@ pub use attach::{Attach, Memory, Step};
 #[cfg(target_os = "linux")]
 pub use calls::{Calls, Empties, Shows};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use changes::{Changes, Opens, Taken};
+pub use changes::{Changes, Opens, Taken, FILES as QUEUE_FILES};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use code::{CodeFile, CodePages};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

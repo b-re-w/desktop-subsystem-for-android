@@ -12,6 +12,12 @@
 
 /* What the file system of such a file knows of it. */
 struct shown_operations {
+	/*
+	 * No program of the host's changes the file, so it may be shown on when no program of the guest has it mapped
+	 * any more, for the next one that does (pages.c). Called once it is not after that, and is NULL for a file
+	 * that does not stay.
+	 */
+	void (*stayed)(struct inode *inode);
 	/* The host's number for the open file, or an error. */
 	long (*open)(struct file *file);
 	/* Whether nobody is to have a page of the file any more. Or NULL. */
@@ -40,6 +46,13 @@ struct shown_file {
 	struct mutex showing;
 	/* Some piece was shown to be written. */
 	bool written;
+	/*
+	 * The file grew since the first of the pieces was shown, or some of them is to be written. Whoever has the file
+	 * grow says so with the invalidate lock alone.
+	 */
+	bool mixed;
+	/* How many pieces are shown. */
+	unsigned int count;
 };
 
 /* Once for the memory of an inode, and for each inode that is in it. */
@@ -58,6 +71,11 @@ int shown_mmap(struct shown_file *shown, struct vm_area_struct *vma);
  * task is to end first; without, such a piece stays as it is.
  */
 int shown_let_go(struct shown_file *shown, struct address_space *mapping, bool wait);
+
+/* How often the host was asked to show a piece of such a file. */
+unsigned long shown_pieces_asked(void);
+/* How many pieces are shown of the files that stay. */
+unsigned int shown_pieces_stay(void);
 
 /* The same for an inode that ends, however long it takes. */
 void shown_let_go_at_end(struct shown_file *shown, struct address_space *mapping);

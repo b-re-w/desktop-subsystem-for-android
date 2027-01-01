@@ -28,6 +28,7 @@ typedef unsigned short quarter;
 #define READ_ONLY 0
 #define READ_WRITE 2
 #define MADE 0100
+#define ENOENT 2
 #define EACCES 13
 #define SIGCHLD 17
 
@@ -35,7 +36,7 @@ typedef unsigned short quarter;
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, SOCKET = 41, BIND = 49, SOCKETPAIR = 53, GETSOCKOPT = 55, CLONE = 56,
        EXECVE = 59, WAIT4 = 61, KILL = 62, GETPPID = 110, MOUNT = 165, REBOOT = 169, SETXATTR = 188,
-       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, FSTATAT = 262, PIPE2 = 293,
+       CLOCK = 228, EXIT_ALL = 231, GETDENTS = 217, OPENAT = 257, MKDIRAT = 258, FSTATAT = 262, PIPE2 = 293,
        LSM_GET_SELF_ATTR = 459 };
 
 static long call(long number, long a, long b, long c, long d, long e)
@@ -61,7 +62,7 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { SETXATTR = 5, MKDIRAT = 34, MOUNT = 40, OPENAT = 56, CLOSE = 57, PIPE2 = 59, READ = 63, WRITE = 64,
+enum { SETXATTR = 5, MKDIRAT = 34, MOUNT = 40, OPENAT = 56, CLOSE = 57, PIPE2 = 59, GETDENTS = 61, READ = 63, WRITE = 64,
        FSTATAT = 79, EXIT_ALL = 94, CLOCK = 113, KILL = 129, REBOOT = 142, GETPPID = 173, SOCKET = 198,
        SOCKETPAIR = 199, BIND = 200, GETSOCKOPT = 209, CLONE = 220, EXECVE = 221, WAIT4 = 260,
        LSM_GET_SELF_ATTR = 459 };
@@ -217,6 +218,7 @@ static void write_to(const char *path, int how, const char *bytes, word length)
 	call(CLOSE, file, 0, 0, 0, 0);
 }
 
+static void load_policy(void);
 static char bytes[1 << 20];
 
 static void copy(const char *from, const char *to, int how)
@@ -250,6 +252,61 @@ static void reads(const char *path, const char *what)
 		say();
 		fail("another label than expected", 0);
 	}
+}
+
+/* The name of an entry of a folder is behind these many bytes of it, and its length two before that. */
+#define ENTRY_NAME 19
+
+/*
+ * Each class of the policy has a folder of files with its permissions' numbers. They are made as they are
+ * asked for (arch/hosted/security/permissions.c), and all are listed.
+ */
+static void permissions(void)
+{
+	static const char *const names[] = { "transition", "dyntransition", "signull" };
+	static const char folder[] = "/sys/fs/selinux/class/process/perms";
+	static char entries[4096];
+	long file = must(call(OPENAT, AT_CWD, (long)folder, READ_ONLY, 0, 0), folder), length;
+	word at, found = 0, all = 0;
+
+	while ((length = must(call(GETDENTS, file, (long)entries, sizeof(entries), 0, 0), "listing permissions")))
+		for (at = 0; at < (word)length; at += *(quarter *)(entries + at + 16)) {
+			const char *name = entries + at + ENTRY_NAME;
+			word which;
+
+			all++;
+			for (which = 0; which < 3; which++)
+				found += same(name, names[which]);
+		}
+	call(CLOSE, file, 0, 0, 0, 0);
+	if (found != 3 || all != 5)
+		fail("the permissions of a class are not listed as the policy has them", 0);
+	reads("/sys/fs/selinux/class/process/perms/transition", "1");
+	reads("/sys/fs/selinux/class/process/perms/dyntransition", "2");
+	reads("/sys/fs/selinux/class/process/perms/signull", "3");
+	reads("/sys/fs/selinux/class/file/perms/read", "1");
+	if (opened("/sys/fs/selinux/class/file/perms/signull") != -ENOENT)
+		fail("a class has a permission of another one", 0);
+}
+
+/* A policy is loaded while a program has a permission's file and the folder open: they are of the old one. */
+static void permissions_change(void)
+{
+	static char entries[4096];
+	long folder = must(call(OPENAT, AT_CWD, (long)"/sys/fs/selinux/class/process/perms", READ_ONLY, 0, 0),
+			   "a folder of permissions");
+	long file = must(call(OPENAT, AT_CWD, (long)"/sys/fs/selinux/class/process/perms/signull", READ_ONLY,
+			      0, 0), "a file of a permission");
+	char number = 0;
+
+	load_policy();
+	if (must(call(READ, file, (long)&number, 1, 0, 0), "the file of an old policy") != 1 || number != '3')
+		fail("the file of an old policy says another number", 0);
+	if (call(GETDENTS, folder, (long)entries, sizeof(entries), 0, 0) != -ENOENT)
+		fail("a folder of an old policy is still listed", 0);
+	call(CLOSE, file, 0, 0, 0, 0);
+	call(CLOSE, folder, 0, 0, 0, 0);
+	permissions();
 }
 
 /* Netlink, for the audit's rules and for a rule of the firewall. */
@@ -588,6 +645,9 @@ static void test(void)
 	load_policy();
 	enforce();
 	reads("/sys/fs/selinux/enforce", "1");
+	permissions();
+	put("labels: each class's permissions are listed and have their numbers");
+	say();
 	reads("/proc/self/attr/current", DISTRIBUTION);
 	put("labels: a program from before the policy has the distribution's domain");
 	say();
@@ -619,7 +679,7 @@ static void test(void)
 	record("the profile was left out");
 	hears(audit, "the profile was left out", SAID_OWN, 0);
 	/* Each policy is loaded once more while the other one is at work. */
-	load_policy();
+	permissions_change();
 	load_profile();
 	each_refuses();
 	record("Android was left out again");
