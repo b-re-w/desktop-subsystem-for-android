@@ -1,0 +1,160 @@
+diff --git a/host/FrameBuffer.cpp b/host/FrameBuffer.cpp
+index 49b4fd4..eac919f 100644
+--- a/host/FrameBuffer.cpp
++++ b/host/FrameBuffer.cpp
+@@ -17,6 +17,7 @@
+ #include "FrameBuffer.h"
+ 
+ #include "dsx_app_pictures.h"
++#include "dsx_start_steps.h"
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -359,6 +360,7 @@ bool FrameBuffer::initialize(int width, int height, gfxstream::host::FeatureSet
+                 [fb = fb.get()](uint64_t id) { fb->unregisterVulkanInstance(id); },
+ #endif
+         };
++        dsx::startSteps().done("before Vulkan");
+         fb->m_emulationVk = vk::VkEmulation::create(vkDispatch, callbacks, fb->m_features);
+         if (fb->m_emulationVk) {
+             vk::VkDecoderGlobalState::initialize(fb->m_emulationVk.get());
+diff --git a/host/vulkan/CompositorVk.cpp b/host/vulkan/CompositorVk.cpp
+index 562f998..f194652 100644
+--- a/host/vulkan/CompositorVk.cpp
++++ b/host/vulkan/CompositorVk.cpp
+@@ -162,6 +162,8 @@ CompositorVk::CompositorVk(const VulkanDispatch& vk, VkDevice vkDevice,
+       m_renderTargetCache(k_renderTargetCacheSize) {}
+ 
+ CompositorVk::~CompositorVk() {
++    // DSA: they are made with what goes here.
++    waitForPipelines();
+     {
+         android::base::AutoLock lock(*m_vkQueueLock);
+         VK_CHECK(vk_util::waitForVkQueueIdleWithRetry(m_vk, m_vkQueue));
+@@ -442,13 +444,26 @@ void CompositorVk::setUpGraphicsPipeline() {
+         VkRenderPass renderPass = VK_NULL_HANDLE;
+         VK_CHECK(m_vk.vkCreateRenderPass(m_vkDevice, &renderPassCi, nullptr, &renderPass));
+ 
+-        VkPipeline pipeline = createCompositionPipeline(m_vkPipelineLayout, renderPass);
+-
+         m_formatResources[renderTargetFormat] = PerFormatResources{
+             .m_vkRenderPass = renderPass,
+-            .m_graphicsVkPipeline = pipeline,
+         };
+     }
++
++    // DSA: to compile them a driver may first load and check its whole compiler, while the first
++    // composition comes only after a guest has started to draw. So they are compiled on a thread of
++    // their own, and the start goes on. Nothing is added to the map from here on.
++    m_pipelinesMade = std::async(std::launch::async, [this]() {
++                          for (auto& [_, formatResources] : m_formatResources) {
++                              formatResources.m_graphicsVkPipeline = createCompositionPipeline(
++                                  m_vkPipelineLayout, formatResources.m_vkRenderPass);
++                          }
++                      }).share();
++}
++
++void CompositorVk::waitForPipelines() const {
++    if (m_pipelinesMade.valid()) {
++        m_pipelinesMade.wait();
++    }
+ }
+ 
+ void CompositorVk::setUpVertexBuffers() {
+@@ -1004,6 +1019,7 @@ void CompositorVk::buildCompositionVk(const CompositionRequest& compositionReque
+     compositionVk->targetImage = targetImage;
+     compositionVk->targetRenderPass = formatResources.m_vkRenderPass;
+     compositionVk->targetFramebuffer = targetImageRenderTarget->m_vkFramebuffer;
++    waitForPipelines();
+     compositionVk->pipeline = formatResources.m_graphicsVkPipeline;
+ 
+     for (const CompositionRequestLayer& layer : compositionRequest.layers) {
+diff --git a/host/vulkan/CompositorVk.h b/host/vulkan/CompositorVk.h
+index 940c4b1..23e6800 100644
+--- a/host/vulkan/CompositorVk.h
++++ b/host/vulkan/CompositorVk.h
+@@ -48,9 +48,11 @@ struct CompositorVkBase : public vk_util::MultiCrtp<CompositorVkBase,         //
+     VkPipelineLayout m_vkPipelineLayout;
+     struct PerFormatResources {
+         VkRenderPass m_vkRenderPass = VK_NULL_HANDLE;
++        // DSA: made beside the start. Whoever wants it waits for m_pipelinesMade.
+         VkPipeline m_graphicsVkPipeline = VK_NULL_HANDLE;
+     };
+     std::unordered_map<VkFormat, PerFormatResources> m_formatResources;
++    std::shared_future<void> m_pipelinesMade;
+     VkBuffer m_vertexVkBuffer;
+     VkDeviceMemory m_vertexVkDeviceMemory;
+     VkBuffer m_indexVkBuffer;
+@@ -176,6 +178,9 @@ class CompositorVk : protected CompositorVkBase, public Compositor {
+ 
+     CompositionFinishedWaitable compose(const CompositionRequest& compositionRequest) override;
+ 
++    // DSA: returns once no thread makes pipelines on the device any more.
++    void waitForPipelines() const;
++
+     void onImageDestroyed(uint32_t imageId) override;
+ 
+     static bool queueSupportsComposition(const VkQueueFamilyProperties& properties) {
+diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations.cpp
+index defd8dc..24c0e39 100644
+--- a/host/vulkan/VkCommonOperations.cpp
++++ b/host/vulkan/VkCommonOperations.cpp
+@@ -35,6 +35,7 @@
+ #include "dsx_device_match.h"
+ #include "dsx_color_buffer_tiling.h"
+ #include "dsx_copy_bands.h"
++#include "dsx_start_steps.h"
+ #include "VkEmulatedPhysicalDeviceMemory.h"
+ #include "VkFormatUtils.h"
+ #include "VulkanDispatch.h"
+@@ -1243,6 +1244,7 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+         VK_EMU_INIT_RETURN_OR_ABORT_ON_ERROR(res, "Failed to create Vulkan instance. Error %s.",
+                                              string_VkResult(res));
+     }
++    dsx::startSteps().done("instance");
+ 
+     // Create instance level dispatch.
+     emulation->mIvk = new VulkanDispatch();
+@@ -1622,6 +1624,7 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+                                              "No Vulkan devices with graphics queues found.");
+     }
+ 
++    dsx::startSteps().done("choosing the GPU");
+     auto deviceVersion = emulation->mDeviceInfo.physdevProps.apiVersion;
+     INFO("Selecting Vulkan device: %s, Version: %d.%d.%d",
+          emulation->mDeviceInfo.physdevProps.deviceName, VK_VERSION_MAJOR(deviceVersion),
+@@ -1840,6 +1843,7 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+     }
+ 
+     // device created; populate dispatch table
++    dsx::startSteps().done("device");
+     emulation->mDvk = new VulkanDispatch();
+     init_vulkan_dispatch_from_device(ivk, emulation->mDevice, emulation->mDvk);
+     runDeviceDispatchHook(emulation->mDevice, emulation->mDvk);
+@@ -1985,6 +1989,7 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+ 
+     emulation->mTransferQueueCommandBufferPool.resize(0);
+ 
++    dsx::startSteps().done("what the device needs");
+     return emulation;
+ }
+ 
+@@ -2048,6 +2053,7 @@ bool VkEmulation::initFeatures(Features features) {
+         mCompositorVk = CompositorVk::create(*mIvk, mDevice, mPhysicalDevice, mQueue, mQueueLock,
+                                              mQueueFamilyIndex, 3, mDebugUtilsHelper);
+         mCompositor.use(mCompositorVk.get());
++        dsx::startSteps().done("compositor");
+     }
+ 
+     if (features.useVulkanNativeSwapchain) {
+@@ -2591,6 +2597,10 @@ VkDevice VkEmulation::releaseLostDeviceLocked(bool* hadCompositor) {
+     // process.
+     *hadCompositor = *hadCompositor || mCompositorVk != nullptr;
+     mCompositor.use(nullptr);
++    // DSA: it may still make its pipelines on the device, which goes next.
++    if (mCompositorVk) {
++        mCompositorVk->waitForPipelines();
++    }
+     (void)mCompositorVk.release();
+ 
+     VkDevice lost = mDevice;

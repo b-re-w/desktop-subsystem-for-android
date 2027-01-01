@@ -63,6 +63,8 @@ It adds:
 - a hook that tells the embedder which guest processes have a color
   buffer open, so it never ends an idle renderer under a picture that
   exists only there;
+- the compositor's pipelines compiled on a thread of their own, so that
+  the start need not wait for a driver to load its compiler;
 - MoltenVK and ARM64 Windows builds.
 
 Each commit stands on its own and keeps the existing transports and

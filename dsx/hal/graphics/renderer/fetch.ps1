@@ -160,6 +160,8 @@ git -C $GfxstreamDir clean -fdx
 # content, which some GPUs' drivers then take from it.
 # Without 0067 the images an app draws into have memory of their own on Dozen, and its windows stay
 # black.
+# Without 0068 the renderer's start waits until the driver has compiled what windows are composed with,
+# and the log does not say where the time of the start went.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -225,7 +227,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0064-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0065-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0066-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0067-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0067-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0068-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

@@ -148,6 +148,15 @@ pub struct KeptDrivers {
     destroy: Option<DestroyInstance>,
     /// Freed after the instance, whose commands are in it.
     _library: Library,
+    /// What the look took ([`KeptDrivers::took`]).
+    took: String,
+}
+
+impl KeptDrivers {
+    /// How long each part of the look took, for the log.
+    pub fn took(&self) -> &str {
+        &self.took
+    }
 }
 
 impl Drop for KeptDrivers {
@@ -167,8 +176,10 @@ fn list(loader: Option<&Path>) -> Result<(Vec<VulkanDevice>, Option<KeptDrivers>
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "vulkan-1.dll".to_string());
     let path = wide(&name);
+    let began = std::time::Instant::now();
     // SAFETY: a NUL-terminated UTF-16 path.
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
+    let loaded = began.elapsed();
     if module.is_null() {
         return Err(format!(
             "no Vulkan loader ({name}) could be loaded: {}",
@@ -240,10 +251,12 @@ fn list(loader: Option<&Path>) -> Result<(Vec<VulkanDevice>, Option<KeptDrivers>
             ))
         };
     }
-    let drivers = KeptDrivers {
+    let made = began.elapsed();
+    let mut drivers = KeptDrivers {
         instance,
         destroy: proc!(instance, c"vkDestroyInstance", DestroyInstance),
         _library: library,
+        took: String::new(),
     };
     let devices = (|| {
         let enumerate = proc!(
@@ -381,6 +394,12 @@ fn list(loader: Option<&Path>) -> Result<(Vec<VulkanDevice>, Option<KeptDrivers>
         }
         Ok::<_, String>(devices)
     })()?;
+    drivers.took = format!(
+        "the Vulkan loader {} ms, the drivers' start {} ms, asking them for the GPUs {} ms",
+        loaded.as_millis(),
+        (made - loaded).as_millis(),
+        (began.elapsed() - made).as_millis()
+    );
     Ok((devices, Some(drivers)))
 }
 
@@ -831,21 +850,28 @@ pub fn look_for(
     setting: VulkanDriverSetting,
     request: &GpuRequest,
 ) -> (Found, Option<String>, Option<KeptDrivers>) {
-    let pack = find_compatibility_pack();
     if setting != VulkanDriverSetting::Dozen {
         if let GpuRequest::Luid(luid) = request {
             if let Some(select) = drivers_select(&adapter_driver_manifests(*luid)) {
-                let (narrowed, kept) = with_variable(DRIVERS_SELECT, &select, || {
+                // Without the pack: Windows is asked for it, which takes its time, and the GPU's own
+                // driver needs nothing of it.
+                let (mut narrowed, kept) = with_variable(DRIVERS_SELECT, &select, || {
                     with_variable(LAYERS_DISABLE, IMPLICIT_LAYERS, || {
-                        look_and_keep(pack.clone(), false)
+                        look_and_keep(None, false)
                     })
                 });
                 if narrowed_look_serves(&narrowed, *luid) {
+                    // A loader that does not follow the filter lists the pack's Dozen too, which is then
+                    // hidden by its manifest's name.
+                    if narrowed.system_lists_dozen {
+                        narrowed.pack =
+                            find_compatibility_pack().and_then(|(_, manifest)| manifest);
+                    }
                     return (narrowed, Some(select), kept);
                 }
             }
         }
     }
-    let (found, kept) = look_and_keep(pack, true);
+    let (found, kept) = look_and_keep(find_compatibility_pack(), true);
     (found, None, kept)
 }
