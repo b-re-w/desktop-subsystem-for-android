@@ -26,6 +26,11 @@ pub(crate) const DRIVER: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 6,
 };
+/// What the user reads of a device in Windows' lists (`DEVPKEY_Device_FriendlyName`).
+pub(crate) const LABEL: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
 /// What a device on USB calls itself (`DEVPKEY_Device_BusReportedDeviceDesc`).
 pub(crate) const NAME: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x540b947e_8b40_45bc_a8a2_6a0b894cbda2),

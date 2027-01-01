@@ -692,6 +692,8 @@ struct serial_said {
 	u8 name_length;
 	const u8 *serial;
 	u8 serial_length;
+	const u8 *label;
+	u8 label_length;
 };
 
 static bool take_text(const u8 **at, const u8 *end, const u8 **text, u8 *length)
@@ -719,7 +721,8 @@ static bool take_said(const u8 **at, const u8 *end, struct serial_said *said)
 	said->product = get_unaligned_le16(here + 16);
 	*at = here + 18;
 	return take_text(at, end, &said->name, &said->name_length) &&
-	       take_text(at, end, &said->serial, &said->serial_length);
+	       take_text(at, end, &said->serial, &said->serial_length) &&
+	       take_text(at, end, &said->label, &said->label_length);
 }
 
 static struct tty_driver *driver_of(bool modem)
@@ -809,6 +812,7 @@ static int port_add(const struct serial_said *said)
 	error = PTR_ERR_OR_ZERO(it->interface);
 	if (error)
 		goto no_interface;
+	usb_interface_call(it->interface, said->label, said->label_length);
 	if (!it->modem) {
 		it->between = between_make(usb_interface_device(it->interface), it->number);
 		error = PTR_ERR_OR_ZERO(it->between);

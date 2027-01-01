@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/unaligned.h>
 
 #include "../net/link.h"
@@ -298,7 +299,11 @@ struct usb_interface_shown {
 	struct device dev;
 	unsigned int users;
 	struct usb_interface_descriptor is;
+	char *name;		/* under usb_names */
 };
+
+/* Not the list's lock, which is held while a file of sysfs goes that somebody reads. */
+static DEFINE_SPINLOCK(usb_names);
 
 static struct usb_interface_shown *interface_of(const struct device *dev)
 {
@@ -324,12 +329,44 @@ INTERFACE_FIELD(bInterfaceClass, "%02x\n");
 INTERFACE_FIELD(bInterfaceSubClass, "%02x\n");
 INTERFACE_FIELD(bInterfaceProtocol, "%02x\n");
 
+/* What the interface is called. The kernel's own USB has the device's own text here. */
+static ssize_t interface_show(struct device *dev, struct device_attribute *attr, char *text)
+{
+	guard(spinlock)(&usb_names);
+	return sysfs_emit(text, "%s\n", interface_of(dev)->name ?: "");
+}
+static DEVICE_ATTR_RO(interface);
+
 static struct attribute *interface_attrs[] = {
+	&dev_attr_interface.attr,
 	&dev_attr_bInterfaceNumber.attr, &dev_attr_bAlternateSetting.attr, &dev_attr_bNumEndpoints.attr,
 	&dev_attr_bInterfaceClass.attr, &dev_attr_bInterfaceSubClass.attr,
 	&dev_attr_bInterfaceProtocol.attr, NULL,
 };
-ATTRIBUTE_GROUPS(interface);
+
+static umode_t interface_visible(struct kobject *kobj, struct attribute *attr, int at)
+{
+	return attr == &dev_attr_interface.attr && !interface_of(kobj_to_dev(kobj))->name ? 0 : attr->mode;
+}
+
+static const struct attribute_group interface_group = {
+	.attrs		= interface_attrs,
+	.is_visible	= interface_visible,
+};
+__ATTRIBUTE_GROUPS(interface);
+
+void usb_interface_call(struct usb_interface_shown *shown, const u8 *name, u8 length)
+{
+	char *own = length ? kstrndup(name, length, GFP_KERNEL) : NULL;
+
+	if (!own)
+		return;
+	scoped_guard(spinlock, &usb_names)
+		swap(own, shown->name);
+	kfree(own);
+	if (sysfs_update_group(&shown->dev.kobj, &interface_group))
+		pr_warn("hosted: the name of a serial port of the host's is not shown\n");
+}
 
 static int interface_uevent(const struct device *dev, struct kobj_uevent_env *env)
 {
@@ -341,6 +378,7 @@ static int interface_uevent(const struct device *dev, struct kobj_uevent_env *en
 
 static void interface_release(struct device *dev)
 {
+	kfree(interface_of(dev)->name);
 	kfree(interface_of(dev));
 }
 
@@ -355,6 +393,8 @@ static int interface_match(struct device *dev, const void *number)
 {
 	return dev->type == &interface_type && interface_of(dev)->is.bInterfaceNumber == *(const u8 *)number;
 }
+
+static char *text_of(const struct usb_described *is, u8 index);
 
 static struct usb_interface_shown *interface_get(struct usb_adapter *adapter,
 						 const struct usb_interface_descriptor *is)
@@ -376,6 +416,8 @@ static struct usb_interface_shown *interface_get(struct usb_adapter *adapter,
 		return ERR_PTR(-ENOMEM);
 	it->is = *is;
 	it->users = 1;
+	if (adapter->is)
+		it->name = text_of(adapter->is, is->iInterface);
 	device_initialize(&it->dev);
 	it->dev.bus = &usb_bus;
 	it->dev.type = &interface_type;
@@ -590,7 +632,7 @@ static void interfaces_each(struct usb_adapter *it,
 	}
 }
 
-static void interface_show(struct usb_adapter *it, const struct usb_interface_descriptor *is)
+static void interface_add(struct usb_adapter *it, const struct usb_interface_descriptor *is)
 {
 	struct usb_interface_shown *shown = interface_get(it, is);
 
@@ -631,7 +673,7 @@ struct usb_adapter *usb_adapter_show(u64 key, struct usb_described *is)
 	error = adapter_add(it);
 	if (error)
 		return ERR_PTR(error);
-	interfaces_each(it, interface_show);
+	interfaces_each(it, interface_add);
 	return it;
 }
 

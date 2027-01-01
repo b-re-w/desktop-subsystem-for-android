@@ -25,6 +25,7 @@ use dsx_hal::plugged::{Host, Plugged};
 use dsx_hal::serial::host::{Handles, Opened};
 use dsx_hal::serial::{carry, error_number, Asked, Port, Told, EIO};
 use dsx_hal::usb;
+use dsx_hal::usb::host::{By, Function};
 use dsx_transport::Connection;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -39,8 +40,9 @@ const PORTS: u8 = 0;
 const DEVICES: u8 = 1;
 /// The device of a number, in a list of its own.
 const DESCRIBE: u8 = 1;
-/// The device of a number, and the interface whose function is to be opened, or [`ANY`]. The answer has the
-/// function's first interface behind the error number.
+/// The device of a number, and the interface whose function is to be opened, or [`ANY`]. Each
+/// file of the answer has, behind the error number, the function's first interface, which driver it is by, and how
+/// many files come behind it.
 const FUNCTION: u8 = 2;
 const ANY: u8 = u8::MAX;
 
@@ -179,8 +181,17 @@ fn answer<H: Host<Given = File>>(
                     .map_err(|why| usb::host::error_of(&why))
             });
             match opened {
-                Ok((first, file)) => {
-                    asks.send(&[&usb::opened(0)[..], &[first]].concat(), Some(&file))?;
+                Ok(function) => {
+                    let (kind, files) = match function.by {
+                        By::Programs(file) => (0, vec![file]),
+                        By::Reports(files) => (1, files),
+                    };
+                    // Each file with how many come behind it.
+                    for (at, file) in files.iter().enumerate() {
+                        let left = (files.len() - 1 - at) as u8;
+                        let says = [&usb::opened(0)[..], &[function.first, kind, left]].concat();
+                        asks.send(&says, Some(file))?;
+                    }
                 }
                 Err(error) => asks.send(&usb::opened(error), None)?,
             }
@@ -265,21 +276,39 @@ pub(crate) fn users(by: String) -> Arc<usb::Users> {
 }
 
 /// The function of the device `id` with `interface`, or any, open in this process.
-fn function(by: &str, id: u32, interface: Option<u8>) -> std::result::Result<(u8, File), u32> {
+fn function(by: &str, id: u32, interface: Option<u8>) -> std::result::Result<Function, u32> {
     let asked = [
         &[DEVICES, FUNCTION][..],
         &id.to_le_bytes(),
         &[interface.unwrap_or(ANY)],
     ]
     .concat();
-    let answer = ask(by, &asked).and_then(|mut asks| asks.receive());
-    match answer.map_err(|why| error_number(&why))? {
-        Some((said, Some(file))) => Ok((said.get(5).copied().ok_or(EIO)?, file)),
-        Some((said, None)) => match said.split_first() {
-            Some((1, error)) => Err(error.try_into().map_or(EIO, u32::from_le_bytes)),
-            _ => Err(EIO),
-        },
-        None => Err(EIO),
+    let gone = |why: Error| error_number(&why);
+    let mut asks = ask(by, &asked).map_err(gone)?;
+    let mut files = Vec::new();
+    loop {
+        match asks.receive().map_err(gone)?.ok_or(EIO)? {
+            (said, Some(file)) => {
+                let &[first, kind, left] = said.get(5..8).ok_or(EIO)? else {
+                    return Err(EIO);
+                };
+                files.push(file);
+                if left != 0 {
+                    continue;
+                }
+                let by = match kind {
+                    0 => By::Programs(files.pop().ok_or(EIO)?),
+                    _ => By::Reports(files),
+                };
+                return Ok(Function { first, by });
+            }
+            (said, None) => {
+                return match said.split_first() {
+                    Some((1, error)) => Err(error.try_into().map_or(EIO, u32::from_le_bytes)),
+                    _ => Err(EIO),
+                }
+            }
+        }
     }
 }
 

@@ -56,6 +56,8 @@ void usb_adapter_put(struct usb_adapter *adapter);
 /* Its interface `number`, which is made with that class when it is not there. */
 struct usb_interface_shown *usb_interface_get(struct usb_adapter *adapter, u8 number, u8 class);
 void usb_interface_put(struct usb_interface_shown *shown);
+/* Has sysfs say that it is called so, where the host's user knows it by that name. */
+void usb_interface_call(struct usb_interface_shown *shown, const u8 *name, u8 length);
 struct device *usb_interface_device(struct usb_interface_shown *shown);
 
 /* Shows a device of the host's list, with its interfaces. It takes `is`, also when it fails. */

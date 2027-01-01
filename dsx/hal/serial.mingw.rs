@@ -28,7 +28,7 @@ use super::{
     adapter_in, interface_in, Came, Line, Open, Parity, Port, Told, CARRIER, CTS, DSR, DTR, MOST,
     PIECE, RING, RTS, WINDOW,
 };
-use crate::plugged::host::{above, device_of, paths, said, Changes, DEVICE, DRIVER, NAME};
+use crate::plugged::host::{above, device_of, paths, said, Changes, DEVICE, DRIVER, LABEL, NAME};
 use crate::plugged::Host;
 
 /// The kind of device a serial port is.
@@ -39,6 +39,7 @@ const MODEMS: &str = "usbser";
 /// The port at `path`, or `None` for one of no adapter on USB: the computer's own, or one over Bluetooth.
 fn port_at(path: String) -> Option<Port> {
     let mut node = device_of(&path)?;
+    let label = said(node, &LABEL).unwrap_or_default();
     let modem = said(node, &DRIVER).is_some_and(|driver| driver.eq_ignore_ascii_case(MODEMS));
     let mut interface = None;
     // The port itself, a driver's own bus, an interface, the adapter. What is above those is a hub.
@@ -53,6 +54,7 @@ fn port_at(path: String) -> Option<Port> {
                 name: said(node, &NAME).unwrap_or_default(),
                 serial: serial.to_owned(),
                 adapter: device,
+                label,
                 path,
             });
         }

@@ -21,6 +21,7 @@ fn port(path: &str, modem: bool) -> Port {
         interface: 0,
         name: "FT232R USB UART".into(),
         serial: "A50285BI".into(),
+        label: "USB Serial Port (COM5)".into(),
     }
 }
 
@@ -182,7 +183,7 @@ fn x_fr7_the_guest_hears_of_a_port_that_comes_and_goes() {
     let one = [
         &[0, 0, 0, 0, 0][..],
         &key("adapter of a").to_le_bytes(),
-        b"\x01\0\x03\x04\x01\x60\x0fFT232R USB UART\x08A50285BI",
+        b"\x01\0\x03\x04\x01\x60\x0fFT232R USB UART\x08A50285BI\x16USB Serial Port (COM5)",
     ]
     .concat();
     assert_eq!(guest.recv(SOON).unwrap(), one);

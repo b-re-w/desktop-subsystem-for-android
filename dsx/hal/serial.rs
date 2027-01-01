@@ -82,6 +82,8 @@ pub struct Port {
     pub name: String,
     /// The adapter's serial number, or nothing for one that has none.
     pub serial: String,
+    /// What the host's user knows the port by ("USB Serial Port (COM5)"), or nothing.
+    pub label: String,
 }
 
 /// How bytes go over the wire.
@@ -266,6 +268,7 @@ impl Told<'_> {
                         &port.product.to_le_bytes(),
                         &named(&port.name),
                         &named(&port.serial),
+                        &named(&port.label),
                     ]
                     .concat()
                 };

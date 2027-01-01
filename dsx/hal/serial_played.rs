@@ -48,6 +48,7 @@ fn port(path: &str, serial: &str) -> Port {
         interface: 0,
         name: "Played UART".into(),
         serial: serial.into(),
+        label: format!("Played port ({serial})"),
     }
 }
 

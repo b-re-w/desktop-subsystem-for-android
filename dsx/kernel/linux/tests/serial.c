@@ -264,6 +264,7 @@ static void ports(void)
 	has("/sys/class/tty/ttyUSB0/device/../../idVendor", "1209\n");
 	has("/sys/class/tty/ttyUSB0/device/../../idProduct", "0001\n");
 	has("/sys/class/tty/ttyUSB0/device/../../serial", "FIRST\n");
+	has("/sys/class/tty/ttyUSB0/device/../interface", "Played port (FIRST)\n");
 	sets(port, B115200 | CS8);
 	say("serial: the terminal is there, below its adapter\n");
 

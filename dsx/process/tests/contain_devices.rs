@@ -159,6 +159,7 @@ mod inside_and_outside {
             interface: 0,
             name: "Played".to_owned(),
             serial: String::new(),
+            label: String::new(),
         }
     }
 
