@@ -19,7 +19,7 @@
 //! [`dsa_host_core::renderer::supervise`]); the guest's streams drop with the old process and
 //! the guest connects again to the new one. When the window manager ends without stopping the
 //! renderer, the renderer waits for the next window manager, which takes it over
-//! ([`adoption_pipe`])..
+//! ([`adoption_pipe`]).
 //!
 //! All of that is the shared core's (`dsx_renderer`). Here is what is DSA's: what `dsa-gfx` is ([`run`]), the
 //! pipes between it and the window manager ([`installed`]), and Android's connections, which the window
