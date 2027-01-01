@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use dsx_setup::firewall::{action, names_program, profile, Network};
+use dsx_apps::firewall::{action, names_program, profile, Network};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
     NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE,
     NET_FW_PROFILE2_PUBLIC,

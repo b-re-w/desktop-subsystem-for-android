@@ -1080,7 +1080,8 @@ impl<H: Hypervisor> Compartment<H> {
     }
 
     /// As [`Compartment::detach_part`] of bytes that are all attached, but for what the kernel's code took out of the
-    /// tables itself and could not say.
+    /// tables itself and could not say. That code runs in a compartment of an x86-64 processor's alone.
+    #[cfg(target_arch = "x86_64")]
     pub fn detach_all_of(&self, guest: u64, len: u64) {
         let mut ways = self.ways();
         self.show(&mut ways);

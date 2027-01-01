@@ -4,8 +4,8 @@
 
 use dsa_host_windows::app_programs::names::MARK;
 use dsa_host_windows::firewall_rules::shared_rule_name;
+use dsx_apps::firewall::Network;
 use dsx_apps::programs::rules::{renamed, rule_name};
-use dsx_setup::firewall::Network;
 
 #[test]
 fn fr28_the_rules_keep_the_names_that_installed_ones_have() {

@@ -1,5 +1,5 @@
 //! Has Windows start a subsystem's own program before it lets a guest process be ended
-//! (`dsx_process::told_ends`), and takes that back.
+//! ([`crate::told_ends`]), and takes that back.
 //!
 //! Windows looks for the file name of a program that ends in two places of the computer's own settings
 //! (silent process exit). They hold for every program of that name, wherever it is, so a subsystem's guest
