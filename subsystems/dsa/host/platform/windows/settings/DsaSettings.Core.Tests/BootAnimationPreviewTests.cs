@@ -10,7 +10,7 @@ namespace Dsa.Settings.Core.Tests;
 public class BootAnimationPreviewTests
 {
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
-    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
+    private static readonly XNamespace Local = "clr-namespace:Dsx.Settings";
 
     /// <summary>The file at <paramref name="relative"/> under the repository's dsa folder.</summary>
     private static string DsaFile(string relative)

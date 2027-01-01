@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:l="clr-namespace:Dsa.Settings"
+    xmlns:s="clr-namespace:Dsx.Settings"
     xmlns:pages="clr-namespace:Dsa.Settings.Pages"
     Title="{l:Text WindowTitle}"
     Width="1040"
@@ -15,7 +16,7 @@
     ExtendsContentIntoTitleBar="True"
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
-    l:SmoothScroll.IsEnabled="True"
+    s:SmoothScroll.IsEnabled="True"
     AllowDrop="True"
     DragOver="OnDragOver"
     Drop="OnDrop">
@@ -119,26 +120,26 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <l:PaneItemsControl x:Name="PART_MenuItemsItemsControl" Grid.Row="0" Focusable="False"
+                            <s:PaneItemsControl x:Name="PART_MenuItemsItemsControl" Grid.Row="0" Focusable="False"
                                           KeyboardNavigation.DirectionalNavigation="Contained"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           ScrollViewer.VerticalScrollBarVisibility="Disabled">
-                                <l:PaneItemsControl.ItemsPanel>
+                                <s:PaneItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
                                         <StackPanel IsItemsHost="True" />
                                     </ItemsPanelTemplate>
-                                </l:PaneItemsControl.ItemsPanel>
-                            </l:PaneItemsControl>
-                            <l:PaneItemsControl x:Name="PART_FooterMenuItemsItemsControl" Grid.Row="1" Margin="0,0,0,4" Focusable="False"
+                                </s:PaneItemsControl.ItemsPanel>
+                            </s:PaneItemsControl>
+                            <s:PaneItemsControl x:Name="PART_FooterMenuItemsItemsControl" Grid.Row="1" Margin="0,0,0,4" Focusable="False"
                                           KeyboardNavigation.DirectionalNavigation="Contained"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           ScrollViewer.VerticalScrollBarVisibility="Disabled">
-                                <l:PaneItemsControl.ItemsPanel>
+                                <s:PaneItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
                                         <StackPanel IsItemsHost="True" />
                                     </ItemsPanelTemplate>
-                                </l:PaneItemsControl.ItemsPanel>
-                            </l:PaneItemsControl>
+                                </s:PaneItemsControl.ItemsPanel>
+                            </s:PaneItemsControl>
                         </Grid>
                     </ui:DynamicScrollViewer>
 
@@ -220,34 +221,34 @@
             IsBackButtonVisible="Collapsed"
             IsPaneToggleVisible="True">
             <ui:NavigationView.MenuItems>
-                <l:PaneItem Content="{l:Text NavGeneral.Content}" TargetPageType="{x:Type pages:GeneralPage}"
+                <s:PaneItem Content="{l:Text NavGeneral.Content}" TargetPageType="{x:Type pages:GeneralPage}"
                                        Icon="{ui:SymbolIcon Home24}" />
-                <l:PaneItem Content="{l:Text NavMemory.Content}" TargetPageType="{x:Type pages:MemoryPage}"
+                <s:PaneItem Content="{l:Text NavMemory.Content}" TargetPageType="{x:Type pages:MemoryPage}"
                                        Icon="{ui:SymbolIcon DataUsage24}" />
-                <l:PaneItem Content="{l:Text NavApps.Content}" TargetPageType="{x:Type pages:AppsPage}"
+                <s:PaneItem Content="{l:Text NavApps.Content}" TargetPageType="{x:Type pages:AppsPage}"
                                        Icon="{ui:SymbolIcon AppsList24}" />
-                <l:PaneItem Content="{l:Text NavBackground.Content}" TargetPageType="{x:Type pages:BackgroundPage}"
+                <s:PaneItem Content="{l:Text NavBackground.Content}" TargetPageType="{x:Type pages:BackgroundPage}"
                                        Icon="{ui:SymbolIcon Play24}" />
-                <l:PaneItem Content="{l:Text NavWidgets.Content}" TargetPageType="{x:Type pages:WidgetsPage}"
+                <s:PaneItem Content="{l:Text NavWidgets.Content}" TargetPageType="{x:Type pages:WidgetsPage}"
                                        Icon="{ui:SymbolIcon Apps24}" />
-                <l:PaneItem Content="{l:Text NavGames.Content}" TargetPageType="{x:Type pages:GamesPage}"
+                <s:PaneItem Content="{l:Text NavGames.Content}" TargetPageType="{x:Type pages:GamesPage}"
                                        Icon="{ui:SymbolIcon Games24}" />
-                <l:PaneItem Content="{l:Text NavDisplay.Content}" TargetPageType="{x:Type pages:DisplayPage}"
+                <s:PaneItem Content="{l:Text NavDisplay.Content}" TargetPageType="{x:Type pages:DisplayPage}"
                                        Icon="{ui:SymbolIcon Desktop24}" />
-                <l:PaneItem Content="{l:Text NavIdentity.Content}" TargetPageType="{x:Type pages:DeviceIdentityPage}"
+                <s:PaneItem Content="{l:Text NavIdentity.Content}" TargetPageType="{x:Type pages:DeviceIdentityPage}"
                                        Icon="{ui:SymbolIcon Phone24}" />
-                <l:PaneItem Content="{l:Text NavNetwork.Content}" TargetPageType="{x:Type pages:NetworkPage}"
+                <s:PaneItem Content="{l:Text NavNetwork.Content}" TargetPageType="{x:Type pages:NetworkPage}"
                                        Icon="{ui:SymbolIcon Globe24}" />
-                <l:PaneItem Content="{l:Text NavUpdates.Content}" TargetPageType="{x:Type pages:UpdatesPage}"
+                <s:PaneItem Content="{l:Text NavUpdates.Content}" TargetPageType="{x:Type pages:UpdatesPage}"
                                        Icon="{ui:SymbolIcon ArrowSync24}" />
-                <l:PaneItem Content="{l:Text NavAdvanced.Content}" TargetPageType="{x:Type pages:AdvancedPage}"
+                <s:PaneItem Content="{l:Text NavAdvanced.Content}" TargetPageType="{x:Type pages:AdvancedPage}"
                                        Icon="{ui:SymbolIcon Settings24}" />
             </ui:NavigationView.MenuItems>
             <!-- Logs sits directly above About at the foot of the pane. -->
             <ui:NavigationView.FooterMenuItems>
-                <l:PaneItem Content="{l:Text NavLogs.Content}" TargetPageType="{x:Type pages:LogsPage}"
+                <s:PaneItem Content="{l:Text NavLogs.Content}" TargetPageType="{x:Type pages:LogsPage}"
                                        Icon="{ui:SymbolIcon DocumentText24}" />
-                <l:PaneItem Content="{l:Text NavAbout.Content}" TargetPageType="{x:Type pages:AboutPage}"
+                <s:PaneItem Content="{l:Text NavAbout.Content}" TargetPageType="{x:Type pages:AboutPage}"
                                        Icon="{ui:SymbolIcon Info24}" />
             </ui:NavigationView.FooterMenuItems>
         </ui:NavigationView>

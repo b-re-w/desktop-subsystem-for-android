@@ -14,7 +14,7 @@ public class Fr17NotePlacementTests
     private static readonly XNamespace Wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
-    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
+    private static readonly XNamespace Local = "clr-namespace:Dsx.Settings";
 
     private const string NoteStyle = "{StaticResource Note}";
 

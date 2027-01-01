@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\Shared.props" />
+
   <!--
     DSA Settings: the app that shows and changes DSA's settings and state.
 
@@ -16,7 +18,7 @@
     <RootNamespace>Dsa.Settings</RootNamespace>
     <AssemblyName>DsaSettings</AssemblyName>
     <AssemblyTitle>DSA Settings</AssemblyTitle>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest>$(SharedWindow)app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\logo.ico</ApplicationIcon>
     <!-- A 64-bit process on the machine's own processor: x64 unless the build names ARM64 (the
          installer builds each package with -p:Platform=x64 or ARM64, which also gives each its
@@ -35,7 +37,6 @@
     <!-- Every library is merged into the executable, so no binding redirect has anything to
          redirect. -->
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
-    <ILRepackTargetsFile>$(MSBuildThisFileDirectory)..\MergeIntoExe.targets</ILRepackTargetsFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -44,8 +45,28 @@
 
   <ItemGroup>
     <!-- WPF UI, built from its pinned source with the one change that lets it work merged. -->
-    <ProjectReference Include="..\WpfUi\Wpf.Ui.csproj" />
+    <ProjectReference Include="$(SharedWindow)WpfUi\Wpf.Ui.csproj" />
     <ProjectReference Include="..\DsaSettings.Core\DsaSettings.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The window of the settings apps of every subsystem: its controls for screen readers, its title bar and
+       scrolling, and what it does with its memory. -->
+  <ItemGroup>
+    <Compile Include="$(SharedWindow)Announce.cs" Link="Shared\Announce.cs" />
+    <Compile Include="$(SharedWindow)FolderPicker.cs" Link="Shared\FolderPicker.cs" />
+    <Compile Include="$(SharedWindow)Heading.cs" Link="Shared\Heading.cs" />
+    <Compile Include="$(SharedWindow)PaneItem.cs" Link="Shared\PaneItem.cs" />
+    <Compile Include="$(SharedWindow)RowList.cs" Link="Shared\RowList.cs" />
+    <Compile Include="$(SharedWindow)SmoothScroll.cs" Link="Shared\SmoothScroll.cs" />
+    <Compile Include="$(SharedWindow)StartupPlacement.cs" Link="Shared\StartupPlacement.cs" />
+    <Compile Include="$(SharedWindow)Switches.cs" Link="Shared\Switches.cs" />
+    <Compile Include="$(SharedWindow)TitleBarActivation.cs" Link="Shared\TitleBarActivation.cs" />
+    <Compile Include="$(SharedWindow)UiaNotification.cs" Link="Shared\UiaNotification.cs" />
+    <Compile Include="$(SharedWindow)Words.cs" Link="Shared\Words.cs" />
+    <Compile Include="$(SharedWindow)WorkingSetTrim.cs" Link="Shared\WorkingSetTrim.cs" />
+    <Compile Include="$(SharedWindow)Look.cs" Link="Shared\Look.cs" />
+    <Page Include="$(SharedWindow)TitleBarStyle.xaml" Link="TitleBarStyle.xaml" />
+    <Using Include="Dsx.Settings" />
   </ItemGroup>
 
   <!-- The APK install window looks like setup: it takes setup's styles and colours

@@ -119,42 +119,6 @@ public sealed class LiveRows : ReadOnlyObservableCollection<LiveRow>
     }
 }
 
-/// <summary>Lets at most one trim of the settings app's memory wait at a time. The window asks
-/// for one when it is minimised, hidden or leaves a page; asks that come while one waits are
-/// folded into it, and the run does the most any of them asked for. Each ask used to queue a
-/// run of its own, so a burst of window changes queued a burst of full garbage collections.</summary>
-public sealed class TrimQueue
-{
-    private MemoryTrim? _pending;
-
-    /// <summary>Adds <paramref name="change"/>'s trim. True when the caller should queue a run;
-    /// false when a run already waits, which now covers this one too, or there is nothing to do.</summary>
-    public bool Request(WindowChange change)
-    {
-        var trim = MemoryTrim.After(change);
-        if (!trim.CompactHeap && !trim.EmptyWorkingSet)
-        {
-            return false;
-        }
-        if (_pending is { } waiting)
-        {
-            _pending = new MemoryTrim(waiting.CompactHeap || trim.CompactHeap,
-                waiting.EmptyWorkingSet || trim.EmptyWorkingSet);
-            return false;
-        }
-        _pending = trim;
-        return true;
-    }
-
-    /// <summary>The trim to do now, which empties the queue.</summary>
-    public MemoryTrim Take()
-    {
-        var trim = _pending ?? new MemoryTrim(false, false);
-        _pending = null;
-        return trim;
-    }
-}
-
 /// <summary>The space at a page's sides: 56 px in a wide window and 36 px in a narrow one, as
 /// Windows' Settings app has it; 1008 px is WinUI's wide breakpoint.</summary>
 public static class PageMargins

@@ -80,7 +80,7 @@ public class NavigationPaneWidthTests
     private static IEnumerable<string> Labels()
     {
         var xaml = File.ReadAllText(SettingsFile("MainWindow.xaml"));
-        var keys = Regex.Matches(xaml, @"<l:PaneItem Content=""\{l:Text (Nav\w+\.Content)\}""")
+        var keys = Regex.Matches(xaml, @"<s:PaneItem Content=""\{l:Text (Nav\w+\.Content)\}""")
             .Select(m => m.Groups[1].Value).ToList();
         Assert.NotEmpty(keys);
         foreach (var resx in Tables)

@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\Shared.props" />
+
   <!--
     What the settings app knows apart from its screens: how to ask the dsa command for the
     state, the settings and the memory report, and the view models the pages show. It has no
@@ -22,7 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Polyfills\DsaSettings.Polyfills.csproj" />
+    <ProjectReference Include="$(SharedWindow)Polyfills\DsxSettings.Polyfills.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -34,6 +36,16 @@
     <!-- ZipFile, for reading what is inside a file that is not an APK. -->
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <!-- What the settings apps of every subsystem know apart from their screens. -->
+  <ItemGroup>
+    <Compile Include="$(SharedWindow)core\TitleBarLook.cs" Link="Shared\TitleBarLook.cs" />
+    <Compile Include="$(SharedWindow)core\UiFonts.cs" Link="Shared\UiFonts.cs" />
+    <Compile Include="$(SharedWindow)core\WheelScroll.cs" Link="Shared\WheelScroll.cs" />
+    <Compile Include="$(SharedWindow)core\WindowFit.cs" Link="Shared\WindowFit.cs" />
+    <Compile Include="$(SharedWindow)core\ITextSource.cs" Link="Shared\ITextSource.cs" />
+    <Compile Include="$(SharedWindow)core\MemoryTrim.cs" Link="Shared\MemoryTrim.cs" />
   </ItemGroup>
 
   <!-- Setup and the apps pick the same language: one file, in the core's setup. -->

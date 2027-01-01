@@ -12,7 +12,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:local="clr-namespace:Dsa.ApkInstaller"
-    xmlns:rows="clr-namespace:Dsa.Settings"
+    xmlns:rows="clr-namespace:Dsx.Settings"
     Width="600"
     Height="580"
     MinWidth="480"

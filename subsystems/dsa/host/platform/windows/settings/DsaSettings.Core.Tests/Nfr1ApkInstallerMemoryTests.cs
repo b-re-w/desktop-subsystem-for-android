@@ -37,9 +37,9 @@ public class Nfr1ApkInstallerMemoryTests
     [Fact]
     public void Nfr1_a_minimised_or_hidden_apk_installer_gives_its_memory_back()
     {
-        // The settings app's trim, linked in, not a copy.
-        Assert.Contains(@"<Compile Include=""..\DsaSettings\WorkingSetTrim.cs""", Read("DsaApkInstaller", "DsaApkInstaller.csproj"));
-        Assert.Contains("Dsa.Settings.WorkingSetTrim.Attach(this)", Read("DsaApkInstaller", "InstallerWindow.xaml.cs"));
+        // The settings apps' shared trim, compiled in, not a copy.
+        Assert.Contains(@"<Compile Include=""$(SharedWindow)WorkingSetTrim.cs""", Read("DsaApkInstaller", "DsaApkInstaller.csproj"));
+        Assert.Contains("Dsx.Settings.WorkingSetTrim.Attach(this)", Read("DsaApkInstaller", "InstallerWindow.xaml.cs"));
         Assert.True(MemoryTrim.After(WindowChange.Minimized).EmptyWorkingSet);
     }
 
@@ -48,7 +48,7 @@ public class Nfr1ApkInstallerMemoryTests
     {
         var window = Read("DsaApkInstaller", "InstallerWindow.xaml.cs");
         Assert.Contains("_shownPage is { } shown && shown != page", window);
-        Assert.Contains("Dsa.Settings.WorkingSetTrim.PageLeft(this)", window);
+        Assert.Contains("Dsx.Settings.WorkingSetTrim.PageLeft(this)", window);
         Assert.True(MemoryTrim.After(WindowChange.PageLeft).CompactHeap);
     }
 

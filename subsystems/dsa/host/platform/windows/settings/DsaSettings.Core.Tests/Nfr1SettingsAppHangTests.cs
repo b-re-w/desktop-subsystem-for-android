@@ -216,7 +216,7 @@ public class Nfr1SettingsAppHangTests
         Assert.Contains("if (!flight.Running)", follow);
         var window = File.ReadAllText(SettingsSources.File("DsaSettings", "MainWindow.xaml.cs"));
         Assert.Contains("if (side == _pageSide)", window);
-        var trim = File.ReadAllText(SettingsSources.File("DsaSettings", "WorkingSetTrim.cs"));
+        var trim = File.ReadAllText(SettingsSources.Shared("WorkingSetTrim.cs"));
         Assert.Contains("if (Queue.Request(change))", trim);
     }
 }
@@ -227,6 +227,20 @@ internal static class SettingsSources
     public static string File(params string[] parts) => Find(Path.Combine(parts), System.IO.File.Exists);
 
     public static string Dir(params string[] parts) => Find(Path.Combine(parts), Directory.Exists);
+
+    /// <summary>A file of the window that the settings apps of every subsystem share.</summary>
+    public static string Shared(params string[] parts)
+    {
+        var inRepository = Path.Combine("apps", "settings", "common", "window.mingw", Path.Combine(parts));
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (System.IO.File.Exists(Path.Combine(dir.FullName, inRepository)))
+            {
+                return Path.Combine(dir.FullName, inRepository);
+            }
+        }
+        throw new FileNotFoundException(inRepository);
+    }
 
     private static string Find(string inSettings, Func<string, bool> exists)
     {

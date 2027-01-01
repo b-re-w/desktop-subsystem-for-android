@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\Shared.props" />
+
   <!--
     APK Installer: the app an .apk file opens in. It shows what the APK is and installs it in
     the user's Android, laid out as App Installer lays out an app package.
@@ -18,7 +20,7 @@
     <RootNamespace>Dsa.ApkInstaller</RootNamespace>
     <AssemblyName>DsaApkInstaller</AssemblyName>
     <AssemblyTitle>APK Installer</AssemblyTitle>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest>$(SharedWindow)app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\apk-installer.ico</ApplicationIcon>
     <!-- A 64-bit process on the machine's own processor, as the settings app's
          (DsaSettings.csproj). -->
@@ -33,7 +35,6 @@
     <!-- Every library is merged into the executable, so no binding redirect has anything to
          redirect. -->
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
-    <ILRepackTargetsFile>$(MSBuildThisFileDirectory)..\MergeIntoExe.targets</ILRepackTargetsFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -42,7 +43,7 @@
 
   <ItemGroup>
     <!-- WPF UI, built from its pinned source with the one change that lets it work merged. -->
-    <ProjectReference Include="..\WpfUi\Wpf.Ui.csproj" />
+    <ProjectReference Include="$(SharedWindow)WpfUi\Wpf.Ui.csproj" />
     <ProjectReference Include="..\DsaSettings.Core\DsaSettings.Core.csproj" />
   </ItemGroup>
 
@@ -57,31 +58,31 @@
        plain ItemsControl hides each row from UI Automation behind a generic data item, so a
        screen reader reads none of them. One source keeps both apps' lists readable alike. -->
   <ItemGroup>
-    <Compile Include="..\DsaSettings\RowList.cs" Link="RowList.cs" />
+    <Compile Include="$(SharedWindow)RowList.cs" Link="RowList.cs" />
   </ItemGroup>
 
   <!-- The settings app's startup placement: the window opens at a size that fits the work area
        of its monitor and inside it, as the settings window does. -->
   <ItemGroup>
-    <Compile Include="..\DsaSettings\StartupPlacement.cs" Link="StartupPlacement.cs" />
+    <Compile Include="$(SharedWindow)StartupPlacement.cs" Link="StartupPlacement.cs" />
     <!-- The settings app's memory trim, on the same rules (MemoryTrim in DsaSettings.Core). -->
-    <Compile Include="..\DsaSettings\WorkingSetTrim.cs" Link="WorkingSetTrim.cs" />
+    <Compile Include="$(SharedWindow)WorkingSetTrim.cs" Link="WorkingSetTrim.cs" />
     <!-- UI Automation notifications where the framework has them (4.8.1 and later). -->
-    <Compile Include="..\DsaSettings\UiaNotification.cs" Link="UiaNotification.cs" />
+    <Compile Include="$(SharedWindow)UiaNotification.cs" Link="UiaNotification.cs" />
   </ItemGroup>
 
   <!-- The settings app's title bar colours: the bar shows whether the window has the focus,
        as the settings window's does and as the title bars Windows draws do. -->
   <ItemGroup>
-    <Compile Include="..\DsaSettings\TitleBarActivation.cs" Link="TitleBarActivation.cs" />
-    <Page Include="..\DsaSettings\TitleBarStyle.xaml" Link="TitleBarStyle.xaml" />
+    <Compile Include="$(SharedWindow)TitleBarActivation.cs" Link="TitleBarActivation.cs" />
+    <Page Include="$(SharedWindow)TitleBarStyle.xaml" Link="TitleBarStyle.xaml" />
   </ItemGroup>
 
   <!-- The settings app's scrolling: touch panning and wheel scrolling by the message's delta,
        one source for both apps (SmoothScroll in DsaSettings, its rule in DsaSettings.Core). -->
   <ItemGroup>
-    <Compile Include="..\DsaSettings\SmoothScroll.cs" Link="SmoothScroll.cs" />
-    <Compile Include="..\DsaSettings\Words.cs" Link="Words.cs" />
+    <Compile Include="$(SharedWindow)SmoothScroll.cs" Link="SmoothScroll.cs" />
+    <Compile Include="$(SharedWindow)Words.cs" Link="Words.cs" />
   </ItemGroup>
 
   <ItemGroup>

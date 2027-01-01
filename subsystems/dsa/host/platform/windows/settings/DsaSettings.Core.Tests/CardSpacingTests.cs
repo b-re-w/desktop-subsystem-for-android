@@ -16,7 +16,7 @@ public class CardSpacingTests
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
-    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
+    private static readonly XNamespace Local = "clr-namespace:Dsx.Settings";
 
     /// <summary>The kinds of box a settings page stacks: cards, a card that opens, notice bars.</summary>
     private static readonly string[] Boxes = { "CardControl", "SettingCard", "CardExpander", "InfoBar" };

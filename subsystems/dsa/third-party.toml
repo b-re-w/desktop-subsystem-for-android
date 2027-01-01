@@ -98,7 +98,7 @@ version = "3.0.5"
 license = "MIT"
 part = "settings"
 distribution = "linked"
-# Built from the 3.0.5 source (settings\WpfUi\fetch-wpf-ui.ps1) with one change, so its
+# Built from the 3.0.5 source (apps\settings\common\window.mingw\WpfUi\fetch-wpf-ui.ps1) with one change, so its
 # theme manager finds its dictionaries in the merged executable.
 modified = true
 source = "https://github.com/lepoco/wpfui"

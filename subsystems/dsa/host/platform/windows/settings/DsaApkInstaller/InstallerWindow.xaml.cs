@@ -42,7 +42,7 @@ public partial class InstallerWindow : FluentWindow
         InitializeComponent();
         // Width and Height are the size it prefers; on a screen too small for that it opens
         // smaller, inside the work area, so its title bar can be grabbed.
-        Dsa.Settings.StartupPlacement.Attach(this);
+        Dsx.Settings.StartupPlacement.Attach(this);
         // Then the window is only as tall as what it shows, up to that placed height: a small
         // app with a few permissions does not open in a tall, mostly empty window. Past the
         // limit the list of what the app asks for scrolls inside the window, as before. The
@@ -56,9 +56,9 @@ public partial class InstallerWindow : FluentWindow
         };
         // The title bar dims while another window has the focus, as Windows' own do, and the
         // icon's tile with it; the tile's colours follow the theme.
-        Dsa.Settings.TitleBarActivation.Attach(this, AppIconTileColours);
+        Dsx.Settings.TitleBarActivation.Attach(this, AppIconTileColours);
         // Memory goes back to Windows while the window is minimised or hidden.
-        Dsa.Settings.WorkingSetTrim.Attach(this);
+        Dsx.Settings.WorkingSetTrim.Attach(this);
         Icon =BitmapFrame.Create(new Uri("pack://application:,,,/Assets/apk-installer.ico"));
         Resources["SensitiveText"] = App.Text.Get("ApkWindow_Sensitive");
         // The window's name in the user's language, from the same text the settings app names
@@ -153,7 +153,7 @@ public partial class InstallerWindow : FluentWindow
         // A step that is left lets go of its controls' state: the heap is compacted once idle.
         if (_shownPage is { } shown && shown != page)
         {
-            Dsa.Settings.WorkingSetTrim.PageLeft(this);
+            Dsx.Settings.WorkingSetTrim.PageLeft(this);
         }
         _shownPage = page;
         var read = _vm.Apk is not null;
@@ -308,7 +308,7 @@ public partial class InstallerWindow : FluentWindow
                 ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(this);
             if (peer is not null)
             {
-                Dsa.Settings.UiaNotification.Send(peer, "ActionCompleted", "ImportantMostRecent", words, "DsaApkInstallResult");
+                Dsx.Settings.UiaNotification.Send(peer, "ActionCompleted", "ImportantMostRecent", words, "DsaApkInstallResult");
             }
         }, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }

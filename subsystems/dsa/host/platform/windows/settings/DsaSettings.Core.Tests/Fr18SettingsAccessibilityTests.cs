@@ -17,6 +17,7 @@ public class Fr18SettingsAccessibilityTests
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
     private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
+    private static readonly XNamespace Shared = "clr-namespace:Dsx.Settings";
     private static readonly XName AutomationName = XName.Get("AutomationProperties.Name");
     private static readonly XName LabeledBy = XName.Get("AutomationProperties.LabeledBy");
     private static readonly XName HelpText = XName.Get("AutomationProperties.HelpText");
@@ -89,13 +90,13 @@ public class Fr18SettingsAccessibilityTests
 
     private static readonly XName[] RowControls =
     {
-        Wpf + "Button", Ui + "Button", Ui + "HyperlinkButton", Local + "SettingSwitch", Wpf + "ComboBox", Local + "SettingCheckBox",
+        Wpf + "Button", Ui + "Button", Ui + "HyperlinkButton", Shared + "SettingSwitch", Wpf + "ComboBox", Shared + "SettingCheckBox",
     };
 
     [Fact]
     public void Fr18_every_toggle_has_an_automation_name()
     {
-        var offenders = Unnamed(Local + "SettingSwitch");
+        var offenders = Unnamed(Shared + "SettingSwitch");
         Assert.True(offenders.Count == 0,
             "these switches have no AutomationProperties.Name, so a screen reader reads only \"On\" or \"Off\": "
             + string.Join("; ", offenders));
@@ -119,9 +120,9 @@ public class Fr18SettingsAccessibilityTests
 
         // The check above looks at something: the app has all three, and each has a peer that
         // presses it.
-        var used = AllXaml().SelectMany(x => x.Xaml.Descendants()).Where(e => e.Name.Namespace == Local)
+        var used = AllXaml().SelectMany(x => x.Xaml.Descendants()).Where(e => e.Name.Namespace == Shared)
             .Select(e => e.Name.LocalName).ToList();
-        var code = Code("Switches.cs");
+        var code = File.ReadAllText(SettingsSources.Shared("Switches.cs"));
         foreach (var control in own)
         {
             Assert.Contains(control, used);
@@ -173,7 +174,7 @@ public class Fr18SettingsAccessibilityTests
     [Fact]
     public void Fr18_card_actions_have_names()
     {
-        var offenders = Unnamed(Local + "SettingCard");
+        var offenders = Unnamed(Shared + "SettingCard");
         Assert.True(offenders.Count == 0,
             "these clickable cards hold their title in a panel, which is not their name: " + string.Join("; ", offenders));
     }
@@ -189,8 +190,8 @@ public class Fr18SettingsAccessibilityTests
         Assert.True(plain.Count == 0,
             "a screen reader finds neither a name nor a press on these cards; use SettingCard: " + string.Join("; ", plain));
 
-        Assert.NotEmpty(AllXaml().SelectMany(x => x.Xaml.Descendants(Local + "SettingCard")));
-        var code = Code("Switches.cs");
+        Assert.NotEmpty(AllXaml().SelectMany(x => x.Xaml.Descendants(Shared + "SettingCard")));
+        var code = File.ReadAllText(SettingsSources.Shared("Switches.cs"));
         Assert.Contains("OnCreateAutomationPeer() => new SettingCardAutomationPeer(this, OnClick)", code);
         Assert.Contains("void IInvokeProvider.Invoke() => AutomationPress.Start((ButtonBase)Owner, _click);", code);
     }
@@ -240,7 +241,7 @@ public class Fr18SettingsAccessibilityTests
         string? Level(string key) => app.Descendants(Wpf + "Style")
             .Single(s => (string?)s.Attribute(X + "Key") == key)
             .Elements(Wpf + "Setter")
-            .FirstOrDefault(s => (string?)s.Attribute("Property") == "l:Heading.Level")
+            .FirstOrDefault(s => (string?)s.Attribute("Property") == "s:Heading.Level")
             ?.Attribute("Value")?.Value;
         Assert.Equal("Level1", Level("PageTitle"));
         Assert.Equal("Level2", Level("SectionHeader"));
@@ -262,11 +263,11 @@ public class Fr18SettingsAccessibilityTests
     public void Fr18_every_info_bar_announces()
     {
         var app = Xaml("App.xaml");
-        Assert.Equal("clr-namespace:Dsa.Settings", (string?)app.Root!.Attribute(XNamespace.Xmlns + "l"));
+        Assert.Equal("clr-namespace:Dsx.Settings", (string?)app.Root!.Attribute(XNamespace.Xmlns + "s"));
         var style = app.Descendants(Wpf + "Style")
             .Single(s => (string?)s.Attribute("TargetType") == "ui:InfoBar" && s.Attribute(X + "Key") is null);
         Assert.Contains(style.Elements(Wpf + "Setter"),
-            s => (string?)s.Attribute("Property") == "l:Announce.Changes" && (string?)s.Attribute("Value") == "True");
+            s => (string?)s.Attribute("Property") == "s:Announce.Changes" && (string?)s.Attribute("Value") == "True");
 
         // A bar with a style of its own would lose the announcement the implicit style gives it.
         var restyled = AllXaml()
@@ -275,10 +276,10 @@ public class Fr18SettingsAccessibilityTests
             .ToList();
         Assert.True(restyled.Count == 0, "these notice bars replace the style that announces them: " + string.Join("; ", restyled));
 
-        var announce = Code("Announce.cs");
+        var announce = File.ReadAllText(SettingsSources.Shared("Announce.cs"));
         Assert.Contains("UiaNotification.Send(", announce);
         // Sent through the method the framework has: 4.8.1 has it, 4.8 shows the words only.
-        Assert.Contains("\"RaiseNotificationEvent\"", Code("UiaNotification.cs"));
+        Assert.Contains("\"RaiseNotificationEvent\"", File.ReadAllText(SettingsSources.Shared("UiaNotification.cs")));
         foreach (var property in new[] { "InfoBar.IsOpenProperty", "InfoBar.TitleProperty", "InfoBar.MessageProperty" })
         {
             Assert.Contains(property, announce);

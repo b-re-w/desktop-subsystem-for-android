@@ -31,7 +31,7 @@ public class TitleBarActivationTests
 
     private static XDocument Xaml(string app, string file) => XDocument.Load(FilePath(app, file));
 
-    private static XElement KeyedStyle(string key) => Xaml("DsaSettings", "TitleBarStyle.xaml")
+    private static XElement KeyedStyle(string key) => XDocument.Load(SettingsSources.Shared("TitleBarStyle.xaml"))
         .Descendants(Wpf + "Style").Single(s => (string?)s.Attribute(X + "Key") == key);
 
     private static Dictionary<string, string?> Setters(XElement parent) => parent.Elements(Wpf + "Setter")
@@ -79,7 +79,7 @@ public class TitleBarActivationTests
             .Select(d => (string?)d.Attribute("Source"));
         Assert.Contains("/TitleBarStyle.xaml", merged);
         Assert.Contains("TitleBarActivation.Attach(this", File.ReadAllText(FilePath(app, window + ".xaml.cs")));
-        var colours = File.ReadAllText(FilePath("DsaSettings", "TitleBarActivation.cs"));
+        var colours = File.ReadAllText(SettingsSources.Shared("TitleBarActivation.cs"));
         foreach (var key in new[] { "TitleBarActiveBackground", "TitleBarActiveForeground", "TitleBarInactiveBackground",
             "TitleBarInactiveForeground", "TitleBarInactiveIconOpacity" })
         {
@@ -92,9 +92,9 @@ public class TitleBarActivationTests
     {
         var project = Xaml("DsaApkInstaller", "DsaApkInstaller.csproj");
         Assert.Contains(project.Descendants("Compile"),
-            e => (string?)e.Attribute("Include") == @"..\DsaSettings\TitleBarActivation.cs");
+            e => (string?)e.Attribute("Include") == "$(SharedWindow)TitleBarActivation.cs");
         Assert.Contains(project.Descendants("Page"),
-            e => (string?)e.Attribute("Include") == @"..\DsaSettings\TitleBarStyle.xaml"
+            e => (string?)e.Attribute("Include") == "$(SharedWindow)TitleBarStyle.xaml"
                 && (string?)e.Attribute("Link") == "TitleBarStyle.xaml");
     }
 
@@ -161,7 +161,7 @@ public class TitleBarActivationTests
         {
             Assert.Contains("\"" + key + "\"", code);
         }
-        var activation = File.ReadAllText(FilePath("DsaSettings", "TitleBarActivation.cs"));
+        var activation = File.ReadAllText(SettingsSources.Shared("TitleBarActivation.cs"));
         Assert.Contains("\".Light\"", activation);
         Assert.Contains("\".Dark\"", activation);
         Assert.Contains("\".HighContrast\"", activation);
