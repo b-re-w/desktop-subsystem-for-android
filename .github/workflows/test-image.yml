@@ -5,9 +5,10 @@
 # release signs with the project's keys.
 #
 # Each image is then booted on the kernel that is a program of the host, built from the same commit:
-# on Linux both processors' images, on Windows the x86_64 ones. On Linux the Android 17 x86_64 one is
+# on Linux both processors' images, on Windows the x86_64 ones. On Linux each x86_64 one is
 # started three times more, and the checks of what an app and a user see of it run against those
-# starts one after another. That image is kept in the Actions cache, keyed on everything that
+# starts one after another: the same ones for every Android release (user-checks.tsv). The newest
+# Android's image is kept in the Actions cache, keyed on everything that
 # decides it, so a run whose inputs did not change takes it from there instead of making it again;
 # the checks run on it all the same.
 #
@@ -975,7 +976,7 @@ jobs:
       # this commit's. make-image.py refuses a package of another version.
       - name: Download the default ARM translator
         id: translator
-        if: matrix.android == '17' && matrix.arch == 'x86_64'
+        if: matrix.arch == 'x86_64'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1616,15 +1617,16 @@ jobs:
     if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # The checks take the longest of it.
-    timeout-minutes: ${{ matrix.android == '17' && matrix.arch == 'x86_64' && 330 || 120 }}
+    timeout-minutes: ${{ matrix.arch == 'x86_64' && 330 || 120 }}
     permissions:
       contents: read
       # Finds the Translator build run that has the add-on.
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      # Whether the checks run on this image.
-      CHECKED: ${{ matrix.android == '17' && matrix.arch == 'x86_64' }}
+      # Whether the checks run on this image: on every release of Android, since one has lacked what
+      # another has. The ARM64 runner has no graphics or media for them.
+      CHECKED: ${{ matrix.arch == 'x86_64' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1851,7 +1853,7 @@ jobs:
         if: ${{ always() && env.CHECKED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-check-logs
+          name: android-check-logs-android-${{ matrix.android }}
           path: .scratch/kernel-boot/check-logs/
           include-hidden-files: true
           if-no-files-found: ignore

@@ -233,8 +233,12 @@ int su_guard_obey(char *text)
 	while (!err && (line = strsep(&rest, "\n")))
 		if (*line)
 			err = obey(next, line);
-	if (!err)
+	if (!err) {
+		/* init says nothing when the file it writes is not there. */
+		if (next->enabled)
+			pr_info_once("su is hidden\n");
 		rcu_assign_pointer(now, next);
+	}
 	mutex_unlock(&changing);
 
 	if (err)

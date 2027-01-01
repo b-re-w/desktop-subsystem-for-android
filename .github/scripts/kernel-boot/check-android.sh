@@ -20,6 +20,9 @@
 #      which root helps to fill. At its end Widevine is removed, and LiteGapps' own build installed.
 #   3. with that build, as a user has it: the measurements of the idle time and of the memory.
 #
+# What the checks are for, and what one cannot look at on a release of Android, is in user-checks.tsv: the
+# same checks run on every release DSA supports, and leaving one out takes a reason there.
+#
 # Every check runs even when another failed, so that one failure does not hide the others, and the
 # script fails at the end with all of them. Each check bounds itself, and what a start left
 # to look at (hostd.log, compositor.log, devices.log, guest.log, android-console.log, and a folder
@@ -89,10 +92,23 @@ install_dsa "$kernel" "$programs" "$image" "$(jq -n --arg approver "$DSA_ROOT_AP
     --arg mirror "file://$DSA_GAPPS_MIRROR" '{ test_root_approver: $approver, gapps_project: $mirror }')"
 open_session "$logs"
 
+# The release this image is of.
+android="$(jq -er .android_major "$image/image.json")"
+
+# left_out <check>: why this release has none of it, from user-checks.tsv; fails when it has.
+left_out() {
+    awk -F'\t' -v check="$1" -v release="$android:" '$3 == check && index($4, release) == 1 { print $4; found = 1 }
+        END { exit !found }' "$here/user-checks.tsv"
+}
+
 # check <program> <test>: runs one, whose words go to a file of the start's. One that did not look at
 # anything is a failure too: a name no test has, or a check that found no Android.
 check() {
-    local said="$start_logs/$2.txt"
+    local said="$start_logs/$2.txt" why
+    if why="$(left_out "$2")"; then
+        echo "::notice::$2 is left out on Android $why"
+        return
+    fi
     echo "::group::$2"
     if ! (cd "$host" && "$tests/$1" --nocapture --test-threads 1 --exact "$2") 2>&1 | tee "$said"; then
         problems+=("$2 failed: $(basename "$start_logs")/$2.txt has why")

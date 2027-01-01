@@ -1,0 +1,35 @@
+# What a user does with Android, and the check that does it on a booted image. It is one list for every
+# Android release DSA supports: each row runs on each of them (check-android.sh, boot-android.sh and
+# boot-android.ps1), since what works on one release has been missing on another. A release is left out of a
+# row only by its last column, "<release>: <why it cannot be there>"; "-" is for none.
+# Columns, with a tab between them: what the user does, the script, the check in it, what is left out.
+opens Settings and reads its pages	check-android.sh	fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_rounded_cards	-
+runs an app made for ARM	check-android.sh	fr25_the_translation_package_is_laid_over_the_first_start	-
+puts a widget on the desktop	check-android.sh	fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks	-
+hears an app and plays a video	check-android.sh	pr4_an_app_plays_sound_and_decodes_h264_and_aac_with_selinux_enforcing	-
+has no Widevine before installing it	check-android.sh	fr37_an_app_sees_no_widevine_before_it_is_installed	-
+has root hidden while it is off	check-android.sh	fr35_su_is_hidden_while_root_elevation_is_off	-
+uses a site the computer's own certificate authority signed	check-android.sh	fr28_android_trusts_the_root_certificates_the_host_added	-
+uses the network by name	check-android.sh	fr28_android_resolves_names_through_the_host	-
+sees the connection the computer has	check-android.sh	fr28_wifi_manager_and_the_connectivity_service_tell_of_the_hosts_connection_alike	-
+resizes an app's window	check-android.sh	fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in_time_on_the_real_image	-
+plays an OpenGL ES or Vulkan game	check-android.sh	pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_real_image	-
+finds the Google apps to install	check-android.sh	fr32_the_mirror_is_written_with_the_small_builds	-
+installs Google apps	check-android.sh	fr32_google_apps_are_installed_from_the_mirror	-
+waits for a start that does not collect all the time	check-android.sh	fr4_the_collections_of_the_whole_start_are_measured_at_its_end	-
+uses the Google apps after the next start	check-android.sh	fr25_fr32_the_google_apps_are_laid_over_the_next_start	-
+watches protected video after installing Widevine	check-android.sh	fr37_an_app_sees_widevine_at_l3_once_installed	-
+approves and refuses root for an app	check-android.sh	fr35_an_app_needs_approval_for_root	-
+fills the disk up to the computer's room	check-android.sh	nfr9_data_lives_in_the_host_room	-
+turns root off again	check-android.sh	fr35_su_goes_when_root_elevation_is_turned_off	-
+installs the whole Google apps	check-android.sh	nfr1_litegapps_own_build_is_installed_for_the_measurements	-
+removes Widevine	check-android.sh	fr37_widevine_and_its_certificates_are_gone_after_the_removal	-
+leaves Android idle with Google apps	check-android.sh	nfr3_the_idle_time_with_google_apps_is_measured_on_the_booted_image	-
+looks at the memory Android takes	check-android.sh	nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted_image	-
+opens an app	boot-android.sh	drew_a_window	-
+connects with adb	boot-android.sh	trim_through_adb	-
+shares a folder of the computer with Android	boot-android.sh	share_a_folder	-
+uses every service of Android	boot-android.sh	services_are_there	-
+gets a whole report of a crash	boot-android.sh	crash_with_many_threads	-
+installs an app from its APK	boot-android.ps1	Invoke-Dsa install $App	-
+sees each app under its own name on Windows	boot-android.ps1	Test-AppGroup	-

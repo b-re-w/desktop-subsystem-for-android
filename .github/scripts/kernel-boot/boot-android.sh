@@ -149,6 +149,19 @@ say_times() {
     done
 }
 
+# fr29_a_folder_the_user_shares_is_in_androids_storage: a file of the user's is read in Android, and one
+# Android writes is the user's. Android says so once the folder is there.
+share_a_folder() {
+    local there=/sdcard/Host/Pictures
+    grep -Fq -m1 "mounted the host's Pictures" < <(timeout 120 tail -n +1 -f "$stream") \
+        || { problems+=("the user's Pictures folder was not mounted in Android"); return; }
+    [[ "$(timeout 60 "$adb" -s "$address" shell cat "$there/from-the-computer.txt" | tr -d '\r')" == "from the computer" ]] \
+        || problems+=("Android does not read a file of the folder the user shares")
+    timeout 60 "$adb" -s "$address" shell "echo from Android > $there/from-android.txt" || true
+    [[ "$(cat ~/Pictures/from-android.txt 2> /dev/null)" == "from Android" ]] \
+        || problems+=("what Android writes in the folder the user shares does not reach the computer")
+}
+
 # nfr5_the_crash_of_a_process_with_many_threads_leaves_a_whole_tombstone: tombstoned waits 10
 # seconds for a tombstone, so a slower crash_dump loses the crash report of system_server. The shell user may
 # not make system_server crash, so a program as large does it by itself (dsa-crash-probe). What
@@ -171,6 +184,12 @@ services_are_there() {
 boot() {
     local from=$SECONDS
     dsa settings set developer-mode on || { problems+=("developer mode was not turned on"); return; }
+    # A folder of the user's with a file in it, as their desktop names it.
+    mkdir -p ~/Pictures ~/.config
+    echo "from the computer" > ~/Pictures/from-the-computer.txt
+    grep -qs XDG_PICTURES_DIR ~/.config/user-dirs.dirs || echo 'XDG_PICTURES_DIR="$HOME/Pictures"' >> ~/.config/user-dirs.dirs
+    dsa settings set shared-folders Pictures || { problems+=("the shared folder was not chosen"); return; }
+    dsa settings set file-sharing on || { problems+=("file sharing was not turned on"); return; }
     follow_starts_log logcat-stream
     dsa start --wait --timeout "$start_timeout" || { problems+=("Android did not start"); return; }
     android_runs=1
@@ -182,6 +201,7 @@ boot() {
     drew_a_window
     picture_of_the_window window
     trim_through_adb
+    share_a_folder
     services_are_there "the first start"
     say_times "before the crash" too
     crash_with_many_threads

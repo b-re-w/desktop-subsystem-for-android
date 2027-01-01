@@ -7,7 +7,7 @@ forbidden	Failed to setup verity for '/odm'	odm was not mounted with dm-verity
 forbidden	Failed to create bow device	the kernel has no dm-bow, so /data cannot keep a checkpoint
 forbidden	Failed to add bow target	the kernel has no dm-bow, so /data cannot keep a checkpoint
 forbidden	failed to create temporary tombstone	a program that hung or crashed left no trace, as /data refused the file
-forbidden	Unable to write to file '/sys/kernel/security/dsa_su/control'	the su guard was not told where su is, so every app finds it
+required	dsa_su: su is hidden	the su guard was never told where su is, so every app finds it and none gets root
 forbidden	controller cpuset is not found	the cpuset controller Android mounts is missing
 forbidden	swapon_all	init started a swap on the kernel process
 forbidden	Added device: zram	the kernel process has a zram
