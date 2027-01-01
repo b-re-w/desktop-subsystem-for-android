@@ -60,6 +60,7 @@ pub mod color;
 #[cfg(windows)]
 #[path = "com_apartment.mingw.rs"]
 pub mod com_apartment;
+pub mod coverage;
 pub mod crc32;
 #[cfg(target_os = "linux")]
 #[path = "dbus.linux.rs"]
@@ -100,6 +101,9 @@ pub mod secret;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
+#[cfg(target_os = "linux")]
+#[path = "text.linux.rs"]
+pub mod text;
 pub mod ui_language;
 pub mod ui_text;
 #[cfg(windows)]
