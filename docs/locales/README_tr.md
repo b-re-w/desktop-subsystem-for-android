@@ -37,7 +37,9 @@ kaynaklıdır, bu nedenle herkes onu sürdürebilir.
 **Durum.** DSA, Windows 11'de x64 ve ARM64 bilgisayarlarda çalışır. Diğer ana bilgisayarlar
 üzerinde çalışılıyor (bkz. [Desteklenen platformlar](#desteklenen-platformlar)).
 
-**DSA 1.0 çıktı.** İlk kararlı sürüm, Android uygulamalarını Windows masaüstüne geri getiriyor. [Tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
+**DSA 2.0 çıktı.** Sanal makine kullanmayan yeni bir mimarisi var: uygulamalar gerçek Linux çekirdeği üzerinde sıradan ana bilgisayar işlemleri olarak çalışır ve ana bilgisayarın belleğini, dosyalarını ve aygıtlarını kullanır. Mimariyi anlatan makale arXiv'de yayımlanacak.
+
+**DSA 1.0, 1.2 ile sona eriyor.** Sonrasında, DSA güncel Android sürümlerine desteği bitirene kadar yalnızca hata düzeltme sürümleri yayımlanır. [1.0 tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Desteklenen platformlar
 
@@ -481,6 +483,8 @@ ya da olmasın her rapor yardımcı olur.
   Ne yaptığınızı ve ne olduğunu, Windows derlemeniz (`winver`) ve DSA ile Android sürümleriyle
   (`dsa status`) birlikte yazın. `dsa logs collect -o diag.zip` ile alınan bir tanılama paketi,
   bir hatanın izini sürmeyi çok kolaylaştırır.
+- **Sorumlu kişiyi etiketleyin.** Hata bildirirken ilgili bölümden sorumlu kişiden bahsedin:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Önce sormak veya sadece konuşmak mı istiyorsunuz?**
   [DSA Discord](https://discord.gg/MtpQnR4eQQ)'a gelin. Sorular, çalıştırmaya çalıştığınız şeyler
   ve erken geri bildirimler orada memnuniyetle karşılanır.
