@@ -33,6 +33,13 @@ SHARED = ("dsx/", "apps/setup/", "apps/settings/common/")
 # Of the lines of two files of one name, how many have to be the same for one to be a copy of the other, and
 # how many lines a file has to have: short ones of one kind are alike by nature.
 ALIKE, SHORTEST = 0.7, 10
+# A copy may have another name, or be one part of a longer file. So every source file of a subsystem is also
+# looked at in runs of this many lines, and is a copy when this share of its runs is in one shared file. The
+# copies there were had 0.44 and more, and files that are merely of one kind 0.33 at most. Lines of a few
+# characters (braces) make no run, and a file with fewer runs says too little.
+RUN, RUNS_ALIKE, FEWEST_RUNS, TELLING = 5, 0.4, 20, 4
+SOURCES = {".rs", ".cs", ".kt", ".java", ".swift", ".c", ".h", ".cpp", ".cc", ".xaml", ".sh", ".ps1", ".py",
+           ".targets", ".props", ".cmake"}
 # Every package has to have these itself, and they are alike by nature.
 OWN = {"Cargo.toml", "Cargo.lock", "build.rs"}
 
@@ -90,6 +97,36 @@ for path in paths:
     for other in shared[name]:
         its = lines(other)
         if its and 2 * (own & its).total() / (own.total() + its.total()) >= ALIKE:
+            copies[path] = other
+
+
+def runs(path):
+    told = [line.strip() for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines()]
+    told = [line for line in told if len(line) >= TELLING]
+    return Counter(tuple(told[at:at + RUN]) for at in range(len(told) - RUN + 1))
+
+
+def is_source(path):
+    # What a generator wrote is alike wherever it wrote it.
+    return PurePosixPath(path).suffix in SOURCES and "/generated/" not in path
+
+
+shares = defaultdict(set)
+for path in paths:
+    if path.startswith(SHARED) and is_source(path):
+        for run in runs(path):
+            shares[run].add(path)
+for path in paths:
+    if not path.startswith("subsystems/") or not is_source(path) or path in copies:
+        continue
+    own = runs(path)
+    found = Counter()
+    for run, times in own.items():
+        for other in shares.get(run, ()):
+            found[other] += times
+    if own.total() >= FEWEST_RUNS and found:
+        other, times = found.most_common(1)[0]
+        if times >= RUNS_ALIKE * own.total():
             copies[path] = other
 
 left = Path("scripts/tests/core-layout.copies.txt")
