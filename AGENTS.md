@@ -8,20 +8,21 @@ Desktop Subsystem for Android (DSA) runs Android in a dedicated lightweight VM a
 each Android task as a real desktop window. Windows comes first; the protocol and the
 guest are platform neutral so Linux and macOS hosts can follow.
 
-- `dsa/`: all code. Nothing that builds lives outside it.
+- `dsx/`, `subsystems/`, `apps/`, `patches/`: all code ("Repositories" 2). Nothing that builds lives
+  outside them.
   - `dsx/protocol/` (in the shared core): the single definition of the guest-host control
     messages, and the generator for every language that speaks them.
-  - `dsa/host/core/`: the platform-neutral host (Rust): sessions, the app registry, the
+  - `subsystems/dsa/host/core/`: the platform-neutral host (Rust): sessions, the app registry, the
     lifecycle policy.
-  - `dsa/host/platform/windows/`: the Windows host: the Android VM (HCS), hvsocket, the
+  - `subsystems/dsa/host/platform/windows/`: the Windows host: the Android VM (HCS), hvsocket, the
     Win32 and DirectComposition compositor, TSF, shell integration. `unix/` holds what the
     Linux and macOS hosts share (the local API over Unix sockets); the rest of those hosts
     is planned.
-  - `dsa/graphics/`: the Vulkan remoting path (C++), starting from gfxstream.
-  - `dsa/guest/`: the Android side: the agent (a system app), the hwcomposer, the HAL
+  - `subsystems/dsa/graphics/`: the Vulkan remoting path (C++), starting from gfxstream.
+  - `subsystems/dsa/guest/`: the Android side: the agent (a system app), the hwcomposer, the HAL
     clients, and the image configuration.
-  - `dsa/kernel/`: the guest kernel configuration (binder built in) and its build.
-  - `dsa/apps/`: the default apps the image ships, as patches over pinned upstream sources
+  - `subsystems/dsa/kernel/`: the guest kernel configuration (binder built in) and its build.
+  - `subsystems/dsa/apps/`: the default apps the image ships, as patches over pinned upstream sources
     (LineageOS apps and AOSP DocumentsUI) and the scripts that fetch and build them.
 - `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
@@ -33,8 +34,8 @@ guest are platform neutral so Linux and macOS hosts can follow.
   with the old IDs that existing test names use.
 - `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
 
-The layout above is the agreed shape. Most of those folders do not exist yet; a folder is
-created by the first change that puts real code in it.
+The layout above is the agreed shape. A folder is created by the first change that puts real
+code in it.
 
 ## Repositories
 
@@ -61,9 +62,8 @@ This file is shared by both repositories and kept identical in them (rule 5).
    | `apps/` | apps taken from outside for the Android image, and DSA's settings for them | settings the subsystems share |
    | `patches/` | patches to the libraries DSA depends on | patches to the libraries DSX depends on |
 
-   Until the code moves, DSA's code stays in `dsa/` as described under "Project". The move
-   is its own task, and each folder above appears with the change that moves real code
-   into it.
+   DSA's code moved from `dsa/` into these folders in December 2026; the last of it, Android's
+   kernel options, on 2027-01-02. The 1.x branches still have `dsa/`.
 3. **The core (`dsx/`) is made of layers, one folder each.** The layers are those of the
    architecture shared by every subsystem, except the user's store services:
 
@@ -307,20 +307,20 @@ Job names are English sentence case and say briefly what the job does. Matrix jo
    Propose it first: what it is, why it is needed, and why no existing directory can hold
    it. Then wait for the answer.
 2. The approved root entries are:
-   - folders: `.github/`, `dsa/`, `docs/`, `scripts/`, and the target layout of
+   - folders: `.github/`, `docs/`, `scripts/`, and the target layout of
      "Repositories" 2: `dsx/`, `subsystems/`, `apps/`, `patches/` (approved by the owner on
      2026-12-13; each is created by the change that moves real code into it);
    - files: `.gitignore`, `CHANGELOG.md`, `LICENSE`, `README.md`, `AGENTS.md`, `PROJECT.md`.
 
    A workspace manifest (`Cargo.toml`, `Cargo.lock`) is not approved yet. Rust crates keep
-   their manifests inside `dsa/` until the owner agrees to a root workspace.
+   their manifests inside `dsx/` and `subsystems/` until the owner agrees to a root workspace.
 
    Ignored local directories (`.claude/`, `.scratch/`, `target/`, `build/`, `out/`) are not
    part of the tree and are covered by "Where files go" above.
 3. A crate, library or tool that needs a home goes inside the folder it belongs to
-   (`dsa/host/core/`, `dsx/protocol/codegen/`), not beside it.
+   (`subsystems/dsa/host/core/`, `dsx/protocol/codegen/`), not beside it.
 4. Scripts that only CI runs live in `.github/scripts/`. `scripts/tests/` is the one test
-   folder outside `dsa/`.
+   folder outside the code's own folders.
 
 ## Background agents
 
@@ -399,7 +399,7 @@ These bind the agent and whoever dispatches it equally.
 ## Window behaviour changes
 
 Window sizing, maximize, restore, snap, edge drags, moves between monitors and the
-compositor that draws them (`dsa/host/core/src/compositor/`, the platform compositors and
+compositor that draws them (`subsystems/dsa/host/core/src/compositor/`, the platform compositors and
 window code) share one code path, so a fix for one case easily breaks another. These rules
 come from 2026-11-22, when a dozen window pull requests in two days, each from a different
 agent with its own idea of the original behaviour, left the windows worse than 1.0.
@@ -710,14 +710,14 @@ Never introduce anything that violates these. If a task seems to require it, sto
   round-trip composition through a guest keyboard.
 - **Lifecycle (D7).** Doze is the idle state. Freeze is opt-in. Do not add a code path that
   freezes the guest by default.
-- **Platform neutral core (D13).** The protocol, the guest and `dsa/host/core/` never name a
-  host OS API. Everything platform specific is under `dsa/host/platform/<os>/`. In the
+- **Platform neutral core (D13).** The protocol, the guest and `subsystems/dsa/host/core/` never name a
+  host OS API. Everything platform specific is under `subsystems/dsa/host/platform/<os>/`. In the
   shared core (`dsx/`), the same line runs between a layer's plain file and its suffixed
   files ("Repositories" 4): the plain file is the core, the suffixed files are the adapters.
 - **Policy in core, adapters thin (D13).** A behaviour that does not depend on the OS lives
-  once in `dsa/host/core/`, and every platform calls it. Examples are resize pacing, title bar
+  once in `subsystems/dsa/host/core/`, and every platform calls it. Examples are resize pacing, title bar
   rules and layout, memory sizing and growth, image selection, boot planning and session
-  lifecycle. `dsa/host/platform/<os>/` holds only what must touch that OS: its window system,
+  lifecycle. `subsystems/dsa/host/platform/<os>/` holds only what must touch that OS: its window system,
   its hypervisor, its devices, its files and its service manager. It turns those into the
   core's types and calls.
 
@@ -764,7 +764,7 @@ Never introduce anything that violates these. If a task seems to require it, sto
 
 ## Verification
 
-- **Every supported Android release, not only the newest.** `dsa/android-versions.json`
+- **Every supported Android release, not only the newest.** `subsystems/dsa/android-versions.json`
   lists them (16 and 17), and a release makes the images of each for x86_64 and arm64. A
   Development build makes only the newest Android's image for one architecture, so a change
   to the image, its SELinux policy or its file lists that works there can still break the

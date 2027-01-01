@@ -7,9 +7,9 @@ from pathlib import Path
 
 
 HOSTED_CONFIG = Path(__file__).with_name("hosted.config")
-HOSTED_ARCH = Path(__file__).resolve().parents[2] / "dsx" / "kernel" / "linux" / "arch" / "hosted"
+HOSTED_ARCH = Path(__file__).resolve().parents[3] / "dsx" / "kernel" / "linux" / "arch" / "hosted"
 CORE_CONFIG = HOSTED_ARCH / "configs" / "hosted.config"
-IMAGE = Path(__file__).resolve().parents[2] / "subsystems" / "dsa" / "guest" / "image"
+IMAGE = Path(__file__).resolve().parents[1] / "guest" / "image"
 
 
 def fragment_lines(path):
@@ -181,7 +181,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # The kernel that runs as a host process has no ashmem driver either: without this,
         # Android 16's system_server stops with "Failed to create ashmem".
         self.assertIn("CONFIG_HOSTED_MEMFD_ASHMEM=y", fragment_lines(HOSTED_CONFIG))
-        arch = Path(__file__).resolve().parents[2] / "dsx/kernel/linux/arch/hosted"
+        arch = Path(__file__).resolve().parents[3] / "dsx/kernel/linux/arch/hosted"
         self.assertIn("config HOSTED_MEMFD_ASHMEM", (arch / "Kconfig").read_text())
         self.assertIn("#define sys_ioctl hosted_sys_ioctl", (arch / "kernel/syscall_table.c").read_text())
         source = (arch / "kernel/memfd_ashmem.c").read_text()

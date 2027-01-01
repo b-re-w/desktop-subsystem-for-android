@@ -114,9 +114,9 @@ Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
 
 - penginstal: `subsystems/dsa/host/platform/windows/installer/README.md`
 - host Windows: `subsystems/dsa/host/platform/windows/README.md`
-- kernel guest: `dsa/kernel/`
+- kernel guest: `subsystems/dsa/kernel/`
 - image Android dan komponen guest: `subsystems/dsa/guest/`
-- jalur grafis: `dsa/graphics/`
+- jalur grafis: `subsystems/dsa/graphics/`
 
 Proyek upstream (AOSP, gfxstream, kernel) tidak di-vendor: skrip mengambil revisi yang
 dipatok dan menerapkan patch yang disimpan di sini. Alat Python dijalankan dengan `uv run`.
@@ -467,9 +467,9 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 | `subsystems/dsa/host/cli/` | Perintah `dsa` |
 | `subsystems/dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |
 | `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Host Linux dan macOS serta bagian yang mereka gunakan bersama |
-| `dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
+| `subsystems/dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
 | `subsystems/dsa/guest/` | Agen, hwcomposer, layanan HAL, dan konfigurasi image |
-| `dsa/kernel/` | Konfigurasi dan build kernel guest |
+| `subsystems/dsa/kernel/` | Konfigurasi dan build kernel guest |
 | `scripts/tests/` | Pemeriksaan repositori |
 | `.github/` | Alur kerja CI, skrip rilis, dan aset README |
 

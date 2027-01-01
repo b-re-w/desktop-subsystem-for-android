@@ -178,7 +178,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-
@@ -654,7 +654,7 @@ jobs:
             runner: ubuntu-24.04-arm
             image: core-kernel-arm64-image
             arch: arm64
-            config: dsa/kernel/hosted.config
+            config: subsystems/dsa/kernel/hosted.config
             ccache: build-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -763,7 +763,7 @@ jobs:
       PLAIN: ${{ inputs.each_plain }}
       DSX_KERNEL_ARCH: ${{ matrix.arch }}
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-${{ matrix.arch }}
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/subsystems/dsa/kernel/hosted.config
       DSX_KERNEL_TEST_INIT: "1"
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -899,7 +899,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-arm64-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-arm64-
@@ -910,7 +910,7 @@ jobs:
       - name: Configure the kernel
         run: |
           # Its first programs hold memory by io_uring (plain.c), which Android's kernel does without.
-          { cat dsa/kernel/hosted.config; echo CONFIG_IO_URING=y; } > "$DSX_KERNEL_CONFIG"
+          { cat subsystems/dsa/kernel/hosted.config; echo CONFIG_IO_URING=y; } > "$DSX_KERNEL_CONFIG"
           dsx/kernel/linux/build.sh config
           grep -c '=y' "$DSX_KERNEL_OUT/.config"
 
@@ -1024,7 +1024,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-macos-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/macos/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-macos-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/macos/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-macos-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-macos-
@@ -1035,7 +1035,7 @@ jobs:
       - name: Configure the kernel
         run: |
           # Its first programs hold memory by io_uring (plain.c), which Android's kernel does without.
-          { cat dsa/kernel/hosted.config; echo CONFIG_IO_URING=y; } > "$DSX_KERNEL_CONFIG"
+          { cat subsystems/dsa/kernel/hosted.config; echo CONFIG_IO_URING=y; } > "$DSX_KERNEL_CONFIG"
           dsx/kernel/linux/build.sh config
           grep -c '=y' "$DSX_KERNEL_OUT/.config"
           grep -qx 'CONFIG_HOSTED_GRANULE_16K=y' "$DSX_KERNEL_OUT/.config" \
@@ -1675,7 +1675,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-tests-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-tests-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-tests-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-tests-
@@ -1757,7 +1757,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-locks-${{ matrix.arch }}-
@@ -1857,8 +1857,8 @@ jobs:
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
-      DSX_KERNEL_TEST_INIT: ${{ github.workspace }}/dsa/kernel/tests/binder.S
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/subsystems/dsa/kernel/hosted.config
+      DSX_KERNEL_TEST_INIT: ${{ github.workspace }}/subsystems/dsa/kernel/tests/binder.S
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -1894,7 +1894,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'subsystems/dsa/kernel/**') }}
           restore-keys: |
             core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-
             core-kernel-ccache-build-android-

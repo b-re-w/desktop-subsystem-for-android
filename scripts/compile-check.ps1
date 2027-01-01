@@ -104,8 +104,8 @@ try {
         $arguments = @('check', (& $wslPath $worktree), '--arch', $Arch)
         # The other repository with the core has no options of DSA's. Its files are compiled with those of the
         # checkout that this script is in, so the build environment is not configured anew at each turn.
-        if (-not (Test-Path -LiteralPath (Join-Path $worktree 'dsa/kernel/hosted.config'))) {
-            $arguments += @('--options', (& $wslPath (Join-Path $PSScriptRoot '../dsa/kernel/hosted.config')))
+        if (-not (Test-Path -LiteralPath (Join-Path $worktree 'subsystems/dsa/kernel/hosted.config'))) {
+            $arguments += @('--options', (& $wslPath (Join-Path $PSScriptRoot '../subsystems/dsa/kernel/hosted.config')))
         }
         if ($All) {
             $arguments += '--all'

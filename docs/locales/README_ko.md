@@ -114,7 +114,7 @@ cargo build -p dsa-host-windows --release
 
 - 설치 프로그램: `subsystems/dsa/host/platform/windows/installer/README.md`
 - Windows 호스트: `subsystems/dsa/host/platform/windows/README.md`
-- 게스트 커널: `dsa/kernel/`
+- 게스트 커널: `subsystems/dsa/kernel/`
 - Android 이미지와 게스트 구성 요소: `subsystems/dsa/guest/`
 - 그래픽 경로: `subsystems/dsa/graphics/`(게스트 드라이버)와 `dsx/hal/graphics/`(호스트 렌더러와 둘이 함께 쓰는 헤더)
 
@@ -455,7 +455,7 @@ Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고
 | `dsx/hal/graphics/` | gfxstream에서 시작한 Vulkan 원격의 호스트 쪽 |
 | `subsystems/dsa/graphics/` | 게스트 Vulkan 드라이버의 빌드와 그 검사 |
 | `subsystems/dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
-| `dsa/kernel/` | 게스트 커널 구성과 빌드 |
+| `subsystems/dsa/kernel/` | 게스트 커널 구성과 빌드 |
 | `scripts/tests/` | 저장소 검사 |
 | `.github/` | CI 워크플로, 릴리스 스크립트, README 자료 |
 
