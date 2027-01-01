@@ -29,7 +29,7 @@ use dsx_syscall::channel::Back;
 use dsx_syscall::stop as stops;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread, ALL_WENT};
 use inside::{Inside, Next};
-use spent::{clock, Applying, Asked, Passed, Spent, Timed};
+use spent::{clock, Applying, Asked, Emptying, Emptyings, Passed, Spent, Timed};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -322,6 +322,8 @@ struct Process {
     empties: bool,
     /// The stacks of the threads that stay when the program is another one, but for the program's own.
     stay: Mutex<Vec<stack::Whose>>,
+    /// Where the time went in which it emptied itself, in a build that says so.
+    emptyings: Mutex<Emptyings>,
     /// Its threads that the kernel began after the first, until they ended, where another program may come.
     began: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// The process's own first thread, and whether it ended as a thread of the guest's.
@@ -508,6 +510,11 @@ impl Process {
             self.pool.shown_pieces() + memory.0.file_views()
         };
         self.spent().say(&self.applying(), pieces);
+        self.emptyings().say();
+    }
+
+    fn emptyings(&self) -> MutexGuard<'_, Emptyings> {
+        (self.emptyings.lock()).unwrap_or_else(|held| held.into_inner())
     }
 
     /// Keeps in mind that `space` has a page left out as the host refused memory for it, for the
@@ -636,13 +643,16 @@ impl Process {
         Ok(())
     }
 
-    /// The calling thread stays for the next child's program ([`Process::empty`]).
-    fn stays(&self) -> std::io::Result<()> {
+    /// The calling thread stays for the next child's program ([`Process::empty`]). It says with what this
+    /// returns that it works, behind each of its waits and before the next: its stack is wiped only then.
+    fn stays(&self) -> std::io::Result<stack::Works> {
+        let whose = stack::Whose::mine()?;
+        let works = whose.works();
         if self.empties {
             let mut stay = self.stay.lock().unwrap_or_else(|held| held.into_inner());
-            stay.push(stack::Whose::mine()?);
+            stay.push(whose);
         }
-        Ok(())
+        Ok(works)
     }
 
     /// Lets go of all that was the program's, whose last thread this was, but for what this thread's
@@ -662,12 +672,16 @@ impl Process {
         if !self.empties {
             return Err("the kernel asked a process to empty itself that is one program's".into());
         }
+        let mut steps = self.emptyings();
+        let step = clock();
         let others = self.alone();
+        let step = steps.did(Emptying::Alone, step);
         let _awake = self.compartment.awake()?;
         thread.begin_anew(registers::START, registers::START)?;
         if others {
             thread.blanks_others()?;
         }
+        let step = steps.did(Emptying::Registers, step);
         let mut memory = self.memory.first();
         let none = Arc::new(Changes::none());
         self.next_queue(&none);
@@ -698,7 +712,9 @@ impl Process {
         went.sort_unstable();
         went.dedup();
         self.refused.store(false, Ordering::Release);
+        let step = steps.did(Emptying::Memory, step);
         self.compartment.shed()?;
+        let step = steps.did(Emptying::Tables, step);
         channel.forget();
         let numbers: Option<Vec<u32>> = (went.iter())
             .map(|&at| u32::try_from(at / VIEW).ok())
@@ -708,6 +724,7 @@ impl Process {
             // More than can be named: none stays then.
             memory.0.lets_go_of_all(&*self.compartment)?;
         }
+        steps.did(Emptying::Pieces, step);
         Ok(named)
     }
 
@@ -716,8 +733,13 @@ impl Process {
     #[inline(never)]
     fn wipe(&self) -> std::io::Result<()> {
         let stay = self.stay.lock().unwrap_or_else(|held| held.into_inner());
+        let mut steps = self.emptyings();
+        let step = clock();
         stack::wipe(&stay)?;
+        let step = steps.did(Emptying::Stacks, step);
         heap::give_back();
+        steps.did(Emptying::Heap, step);
+        steps.say_often();
         Ok(())
     }
 
@@ -942,6 +964,7 @@ fn run(
         spent: Mutex::default(),
         empties,
         stay: Mutex::default(),
+        emptyings: Mutex::default(),
         began: Mutex::default(),
         first: std::thread::current().id(),
         first_over: Default::default(),
@@ -959,17 +982,19 @@ fn run(
         .stack_size(HOST_STACK)
         .spawn(move || {
             Ahead::always();
-            if let Err(error) = asked.stays() {
+            let works = asked.stays().unwrap_or_else(|error| {
                 cannot_run(&error);
                 crate::crash::leave(FAILED)
-            }
+            });
             loop {
+                works.say();
                 let stops::Asked {
                     places,
                     apply,
                     leave,
                     lost,
                 } = stops.next();
+                works.say();
                 if lost {
                     asked.lost();
                 }
@@ -1029,12 +1054,15 @@ fn ends(process: &Process, ended: Result<Option<i32>, Failure>) {
 
 /// The control's thread, from when the compartment is made: it waits for the kernel's word.
 fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
-    if let Err(error) = starts.stays() {
+    let works = starts.stays().unwrap_or_else(|error| {
         cannot_run(&error);
         crate::crash::leave(FAILED)
-    }
+    });
     loop {
-        let started = match control.request(Request::Spawned) {
+        works.say();
+        let asked = control.request(Request::Spawned);
+        works.say();
+        let started = match asked {
             Some(Reply::Spawn(handles)) => spawn(starts, handles),
             // The kernel took something away while a thread of the process runs its code.
             // The thread is taken out of the compartment to forget it, and goes on.

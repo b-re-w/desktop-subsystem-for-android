@@ -1002,14 +1002,34 @@ fn x_fr33_the_kernels_code_writes_to_a_page_that_it_just_gave_the_program() {
 }
 
 /// The process has more pieces to name than there is room for, and only the kernel's process can make
-/// some. The program reads a page that is not there: the kernel's process hears of it at once. The thread
-/// applied nothing over and over instead, and read again.
+/// some. What the program does then is heard of at once. The thread applied nothing over and over instead,
+/// and did it again. A read of a page that is not there is the kernel's code's in the compartment, whose
+/// registers go to a piece that the process asks for. Code that is taken from a page that holds none is the
+/// kernel's process's own.
 #[test]
 fn x_fr33_a_read_of_a_page_that_is_not_there_is_heard_with_no_room_for_a_name() {
     if !Compartment::available() {
         eprintln!("skipped: this computer's hypervisor is off");
         return;
     }
+    let taken = Request::Memory {
+        address: NO_CODE_AT,
+        write: false,
+        execute: true,
+    };
+    for (begins, asks) in [
+        (CODE_AT, Request::Piece { from: 3 * VIEW }),
+        (NO_CODE_AT, taken),
+    ] {
+        is_heard_with_no_room_for_a_name(begins, asks);
+    }
+}
+
+/// A page that the program may read, and that it takes no instruction from.
+const NO_CODE_AT: u64 = 0x80_0000;
+
+/// A thread of the program begins at `begins`, and the kernel's process hears that it `asks` for this.
+fn is_heard_with_no_room_for_a_name(begins: u64, asks: Request) {
     const READ_AT: u64 = 0x70_0000;
     const MORE: u64 = 40;
     let (data, more) = (3 * VIEW, 4 * VIEW);
@@ -1033,6 +1053,12 @@ fn x_fr33_a_read_of_a_page_that_is_not_there_is_heard_with_no_room_for_a_name() 
         at: 2 * PAGE,
         access: Access::READ_EXECUTE,
     }));
+    assert!(guest.changes.push(Change::Map {
+        guest: NO_CODE_AT,
+        pages: 1,
+        at: 3 * PAGE,
+        access: Access::READ,
+    }));
     for at in (0..MORE).map(|piece| more + piece * VIEW) {
         let (handle, made) = pool.piece(at).unwrap();
         let handle = guest.give_piece(at, handle, made).unwrap();
@@ -1054,23 +1080,16 @@ fn x_fr33_a_read_of_a_page_that_is_not_there_is_heard_with_no_room_for_a_name() 
         return;
     }
     let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (begins, 2);
     channel.reply(Reply::SetFrame(frame));
     let (heard, hears) = mpsc::channel();
-    let asks = channel.clone();
+    let hearing = channel.clone();
     std::thread::spawn(move || {
         // Nobody is there to hear once the test is over.
-        let _ = heard.send(asks.next());
+        let _ = heard.send(hearing.next());
     });
     let asked = hears.recv_timeout(Duration::from_secs(10));
-    assert_eq!(
-        asked,
-        Ok(Some(Request::Memory {
-            address: READ_AT,
-            write: false,
-            execute: false,
-        }))
-    );
+    assert_eq!(asked, Ok(Some(asks)));
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }

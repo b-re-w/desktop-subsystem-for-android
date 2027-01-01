@@ -35,6 +35,7 @@
 #define pr_fmt(fmt) "hosted_loop: " fmt
 
 #include <linux/blkdev.h>
+#include <linux/cred.h>
 #include <linux/dax.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -539,12 +540,66 @@ int __wrap_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super)
 	return hosted_ext4_tree(fc, fill_ext4, __real_get_tree_bdev);
 }
 
+#ifdef CONFIG_OVERLAY_FS
+/* fs/overlayfs/overlayfs.h, which is made for overlayfs's own files alone. What the first answers is unused. */
+unsigned int ovl_path_realdata(struct dentry *dentry, struct path *path);
+const struct cred *ovl_override_creds(struct super_block *sb);
+
+/*
+ * A file of an overlayfs is a file of one of its layers, and an EROFS is mounted from no file system that
+ * lies on another one. It does not even ask for a file system then, since overlayfs reads no pages of its own.
+ * So it gets the layer's own file, opened as overlayfs opens it itself, for who made the overlayfs, once who
+ * mounts the EROFS could open the file of the overlayfs. NULL leaves any other file to the EROFS, and a layer
+ * that lies on another file system itself.
+ */
+static struct file *open_in_layer(const char *source)
+{
+	struct file *file, *own = NULL;
+	const struct cred *before;
+	struct path path = {};
+
+	file = filp_open(source, O_RDONLY | O_LARGEFILE, 0);
+	if (IS_ERR(file))
+		return NULL;
+	if (S_ISREG(file_inode(file)->i_mode) && file_inode(file)->i_sb->s_magic == OVERLAYFS_SUPER_MAGIC) {
+		ovl_path_realdata(file->f_path.dentry, &path);
+		if (path.dentry && !path.dentry->d_sb->s_stack_depth) {
+			before = ovl_override_creds(file_inode(file)->i_sb);
+			own = dentry_open(&path, O_RDONLY | O_LARGEFILE, current_cred());
+			revert_creds(before);
+		}
+	}
+	fput(file);
+	return own;
+}
+#else
+static struct file *open_in_layer(const char *source)
+{
+	return NULL;
+}
+#endif
+
 int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super, unsigned int flags)
 {
+	struct erofs_sb_info *sbi;
+	struct file *own;
+	int error;
+
 	if (strcmp(fc->fs_type->name, "erofs"))
 		return __real_get_tree_bdev_flags(fc, fill_super, flags);
 	WRITE_ONCE(erofs_fill, fill_super);
-	return __real_get_tree_bdev_flags(fc, fill_erofs, flags);
+	error = __real_get_tree_bdev_flags(fc, fill_erofs, flags);
+	/* What is no disk is a file, which the EROFS opens itself after this. */
+	if (error != -ENOTBLK || !IS_ENABLED(CONFIG_EROFS_FS_BACKED_BY_FILE) || !fc->source)
+		return error;
+	own = open_in_layer(fc->source);
+	if (IS_ERR(own))
+		return PTR_ERR(own);
+	if (!own)
+		return error;
+	sbi = fc->s_fs_info;
+	sbi->dif0.file = own;
+	return __real_get_tree_nodev(fc, fill_erofs);
 }
 
 /* An EROFS that is mounted from a file. */

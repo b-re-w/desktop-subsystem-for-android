@@ -3005,6 +3005,20 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The kernel's own threads share the record of what signals do until one wants a signal.
+          if ! grep -a "hosted_handlers: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel's threads do not share what signals do, or get signals they do not want" >&2
+            grep -a "hosted_handlers" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What the kernel finds by number takes little, and what programs see of the memory too.
+          if ! grep -a "hosted_numbers: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "what the kernel finds by number takes more than it should, or is not found" >&2
+            grep -a "hosted_numbers" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # And the blocks of its disks that say where files are.
           if ! grep -a "hosted_let_go_blocks: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "blocks of a disk that nothing used stayed as nobody looked, or others went" >&2

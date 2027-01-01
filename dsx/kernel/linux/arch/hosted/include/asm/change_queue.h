@@ -135,6 +135,11 @@ struct hosted_change {
 	unsigned long flags;
 };
 
+/* A guest's system is in few files. The pages of any other the host has the process get. */
+#define HOSTED_QUEUE_FILES	4
+/* Bits for the pieces of 64 KiB of the kernel's memory: that of a piece is its number, modulo as many as there are. */
+#define HOSTED_QUEUE_SHOWN	4096
+
 struct hosted_queue {
 	/* How many changes were queued since the queue was made, and how many of them are applied. */
 	unsigned long written;
@@ -168,6 +173,22 @@ struct hosted_queue {
 	 * pages the process is to give back that no thread leaves the compartment for (hosted_queue_gone()).
 	 */
 	unsigned long entered, left, took, owed;
+	/*
+	 * Files of the host's that the process has a handle of, to read them: what the kernel called each as it had
+	 * the host show it (file_show), and the process's handle. A place with no name is free. The host writes them
+	 * with the lock of the queue, and takes one out before the process loses the handle.
+	 */
+	struct hosted_queue_file {
+		unsigned long name;
+		unsigned long handle;
+	} files[HOSTED_QUEUE_FILES];
+	/*
+	 * In which pieces of the kernel's memory there are pages that the kernel's code had the program have by itself
+	 * (HOSTED_CHANGE_SHOWN). The host knows of no other use that the process has for such a piece, and looks here,
+	 * with the lock of the queue, before it takes one that seems to have none. A bit stays for as long as the queue
+	 * is this program's, also once the page is gone: a piece may stay longer than it has to, and never goes too early.
+	 */
+	unsigned long shown[HOSTED_QUEUE_SHOWN / 64];
 	struct hosted_change changes[];
 };
 
@@ -190,12 +211,17 @@ struct hosted_offers {
 
 /* What a change is: pages that the process gets, as asm/host.h has the access. */
 #define HOSTED_CHANGE_MAP	(1UL << 8)
+/* They are a file's, from byte `at` of it on. The process's handle of it is in the upper half. */
+#define HOSTED_CHANGE_FILE	(1UL << 9)
 /* They are the process's own, at this place of its own memory, in pages. */
 #define HOSTED_CHANGE_OWN	(1UL << 10)
 #define HOSTED_CHANGE_SLOT	32
 /* The process's own pages at that place are free: their memory is the host's again. They are nowhere by then. */
 #define HOSTED_CHANGE_DROP	(1UL << 12)
-/* The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then. */
+/*
+ * The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then.
+ * With HOSTED_CHANGE_FILE it holds the page from byte `guest` of the file whose handle is in the upper half.
+ */
 #define HOSTED_CHANGE_COPY	(1UL << 17)
 /* What is there is not written any more. */
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
@@ -212,6 +238,12 @@ struct hosted_offers {
 #define HOSTED_CHANGE_WHOLE	(1UL << 20)
 /* With it: the process is to have memory for the pages of the piece behind that one, which it touches next. */
 #define HOSTED_CHANGE_FILLED	(1UL << 21)
+/*
+ * With HOSTED_CHANGE_MAP: the page is the kernel's, and the kernel's code saw to it by itself that the process has the
+ * piece it is in. The host may have taken that before this change: the page is left out then, as if it was never told
+ * of, and comes the host's way when the program touches it again.
+ */
+#define HOSTED_CHANGE_SHOWN	(1UL << 22)
 /* How large such a piece is, the least that a host gives room for at once. */
 #define HOSTED_WHOLE_SHIFT	16
 /* Nothing is there any more. */
@@ -863,6 +895,85 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 	return done;
 }
 
+/* The process's handle of the file that the kernel called `name`, or 0. In the lock, or for a guess. */
+HOSTED_STATIC unsigned long hosted_queue_handle(const struct hosted_queue *queue, unsigned long name)
+{
+	unsigned int at;
+
+	for (at = 0; name && at < HOSTED_QUEUE_FILES; at++)
+		if (HOSTED_LOAD(queue->files[at].name) == name)
+			return HOSTED_LOAD(queue->files[at].handle);
+	return 0;
+}
+
+/*
+ * Has the process get the `pages` pages from byte `from` of the file that the kernel called `name` at `guest`, as
+ * `access` says, which is not to write. The process makes the view that they are in, so its thread leaves its
+ * compartment for them, and nobody in the kernel's process is woken. False when the host is to be told.
+ */
+HOSTED_STATIC bool hosted_queue_of_file(struct hosted_queue *queue, unsigned long name, unsigned long guest,
+					unsigned long pages, unsigned long from, unsigned int access)
+{
+	unsigned long written, handle;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	handle = hosted_queue_handle(queue, name);
+	done = handle && hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, guest, pages, from,
+				 access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process fill its own page at `at` of the kernel's memory, which is new and nowhere yet, with the page from
+ * byte `from` of the file that the kernel called `name`. False when the host is to be told.
+ */
+HOSTED_STATIC bool hosted_queue_copied_file(struct hosted_queue *queue, unsigned long at, unsigned long name,
+					    unsigned long from)
+{
+	unsigned long written, handle;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	handle = hosted_queue_handle(queue, name);
+	done = handle && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	       hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, from, 1, at,
+				 HOSTED_CHANGE_COPY | HOSTED_CHANGE_FILE | handle << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process have the kernel's `pages` pages from `at`, all of one piece, at `guest`, as `access` says. The
+ * caller touched one of them just before, so that the process was given the piece. False when there is no room for that, or on a host whose processes
+ * have the kernel's memory in another way.
+ */
+HOSTED_STATIC bool hosted_queue_shows(struct hosted_queue *queue, unsigned long guest, unsigned long pages,
+				      unsigned long at, unsigned int access)
+{
+	unsigned long piece = (at >> HOSTED_WHOLE_SHIFT) % HOSTED_QUEUE_SHOWN, written;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	done = HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	       hosted_queue_has_room(queue, written);
+	if (done) {
+		/* First: who finds the change queued finds the bit as well. */
+		HOSTED_STORE(queue->shown[piece / 64], HOSTED_LOAD(queue->shown[piece / 64]) | 1UL << piece % 64);
+		hosted_queue_put(queue, written, guest, pages, at, access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_SHOWN);
+	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
 /* Has the process write nothing in the `pages` pages from `guest` any more, as hosted_queue_range(). */
 HOSTED_INLINE bool hosted_queue_no_writes(struct hosted_queue *queue, unsigned long guest,
 					  unsigned long pages)
@@ -941,6 +1052,21 @@ HOSTED_INLINE bool hosted_queue_behind(const struct hosted_queue *queue)
 {
 	return HOSTED_LOAD(queue->open) &&
 	       (long)(HOSTED_LOAD(queue->needed) - HOSTED_LOAD(queue->applied)) > 0;
+}
+
+/*
+ * Has the program have nothing at `guest`, where the kernel's code can take that at once, as `taken` says then. Where
+ * it cannot, what is there stays until something comes in its place. But where the entry went and somebody came
+ * meanwhile, be it this very thread after an interrupt, that is not noted, and the process is told to take it away: it
+ * would find the next page there in place of one that it knows nothing of. False when there is no room to tell it. The
+ * caller is the only thread of the program.
+ */
+HOSTED_STATIC bool hosted_queue_clears(struct hosted_queue *queue, unsigned long guest, bool *taken)
+{
+	unsigned long took = HOSTED_LOAD(queue->took);
+
+	*taken = hosted_queue_takes(queue, guest, 1, 1);
+	return *taken || HOSTED_LOAD(queue->took) == took || hosted_queue_nothing(queue, guest, 1);
 }
 
 #endif /* HOSTED_QUEUE_CODE */

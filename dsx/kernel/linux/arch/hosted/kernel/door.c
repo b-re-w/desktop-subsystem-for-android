@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * A program's system calls in its own compartment, its writes to pages it does not have, and its
+ * A program's system calls in its own compartment, its touches of pages it does not have, and its
  * processor's interrupts while it runs: the kernel's code runs for them there, on the task's own kernel
  * stack, while the processor that runs the task waits in the host.
  *
@@ -400,6 +400,7 @@ void __noreturn __wrap_do_group_exit(int code);
 
 void __noreturn __wrap_do_group_exit(int code)
 {
+	hosted_step(HOSTED_STEP_CODE);
 	hosted_go_outside();
 	__real_do_group_exit(code);
 }

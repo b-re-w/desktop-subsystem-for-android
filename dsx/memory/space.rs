@@ -132,6 +132,18 @@ pub enum Change {
     /// `from` holds now. The process copies it itself, in its turn among the changes, and nobody
     /// waits for that. The page is mapped by a change after this one, if at all.
     Copy { at: u64, from: u64 },
+    /// The same with the page from byte `from` of a file, which the process has the handle `file` of
+    /// ([`Change::MapFile`]).
+    CopyFile { at: u64, file: u32, from: u64 },
+    /// As [`Change::Map`], queued by the kernel's code in the process's compartment, which saw to it that the
+    /// process has the piece the pages are in. Where that went before this, the pages are left out: the program
+    /// comes back for them.
+    Shown {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        access: Access,
+    },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
     /// `handle` is its own handle of it, which it is to close, or on macOS the number it was sent
     /// as ([`crate::Peer::send_piece`]). It comes before any change that has the process reach a
@@ -185,6 +197,9 @@ impl Change {
         match *self {
             Change::Map {
                 guest, pages, at, ..
+            }
+            | Change::Shown {
+                guest, pages, at, ..
             } => guest % PAGE == 0 && in_pool(at, pages) && fits(guest, pages),
             Change::MapFile {
                 guest, pages, at, ..
@@ -228,6 +243,9 @@ impl Change {
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
+            Change::CopyFile { at, file, from } => {
+                in_pool(at, 1) && file != 0 && from % PAGE == 0 && fits(from, 1)
+            }
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
             Change::Unmap { guest, pages }
             | Change::ReadOnly { guest, pages }

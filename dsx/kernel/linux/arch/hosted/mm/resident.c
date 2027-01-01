@@ -13,7 +13,8 @@
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
- * be made again from the files, and by what their mappings are, with how many mappings there are; how many threads and cgroups there are, and what each takes; and the
+ * be made again from the files, and by what their mappings are, with how many mappings there are; how many threads and cgroups there are, and what each takes;
+ * what the kernel's own threads are for; where sysfs and the cgroups have many files; and the
  * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
@@ -24,8 +25,12 @@
 
 #include <linux/alloc_tag.h>
 #include <linux/bitmap.h>
+#include <linux/cgroup.h>
 #include <linux/cpumask.h>
 #include <linux/fs.h>
+#include <linux/kernfs.h>
+#include <linux/kobject.h>
+#include <linux/kthread.h>
 #include <linux/log2.h>
 #include <linux/memcontrol.h>
 #include <linux/memory_hotplug.h>
@@ -58,6 +63,7 @@
 #include <asm/tlbflush.h>
 
 #include "../fs/places.h"
+#include "../../../fs/kernfs/kernfs-internal.h"
 #include "../../../mm/slab.h"
 
 enum use {
@@ -645,6 +651,78 @@ static void say_counts(void)
 	pr_info("resident: records of pages of files of the host: %lu KiB there\n", places_records() >> 10);
 }
 
+/* The kernel's own threads by what they are for, as each has a record, a stack and its signals like any other. */
+static void say_threads(void)
+{
+	unsigned int bound = 0, rescuers = 0, workers = 0, others = 0;
+	struct task_struct *task;
+
+	rcu_read_lock();
+	for_each_process(task) {
+		if (!(task->flags & PF_KTHREAD))
+			continue;
+		if (strstarts(task->comm, "kworker/R-"))
+			rescuers++;
+		else if (task->flags & PF_WQ_WORKER)
+			workers++;
+		else if (kthread_is_per_cpu(task))
+			bound++;
+		else
+			others++;
+	}
+	rcu_read_unlock();
+	pr_info("resident: the kernel's own threads: %u of one processor each, %u that wait for a queue without memory, %u that work for queues, %u others\n",
+		bound, rescuers, workers, others);
+}
+
+/* What is worth a line of its own among the files of sysfs and of the cgroups, and how deep such lines go. */
+#define MANY_FILES	300
+#define DEEPEST		5
+
+static struct kernfs_node *next_file(const struct kernfs_node *top, struct kernfs_node *at)
+{
+	struct rb_node *next = kernfs_type(at) == KERNFS_DIR ? rb_first(&at->dir.children) : NULL;
+
+	while (!next) {
+		if (at == top)
+			return NULL;
+		next = rb_next(&at->rb);
+		if (!next)
+			at = kernfs_parent(at);
+	}
+	return rb_entry(next, struct kernfs_node, rb);
+}
+
+/* The files in a folder and below it, and the same for each folder in it that has many. */
+static void say_files(const char *of, struct kernfs_node *folder, int depth)
+{
+	unsigned long count = 0;
+	struct kernfs_node *at;
+	struct rb_node *next;
+	char path[96];
+
+	for (at = folder; at; at = next_file(folder, at))
+		count++;
+	if (count < MANY_FILES)
+		return;
+	kernfs_path(folder, path, sizeof(path));
+	pr_info("resident: %6lu files and folders of %s in %s\n", count, of, path);
+	if (depth == DEEPEST)
+		return;
+	for (next = rb_first(&folder->dir.children); next; next = rb_next(next)) {
+		at = rb_entry(next, struct kernfs_node, rb);
+		if (kernfs_type(at) == KERNFS_DIR)
+			say_files(of, at, depth + 1);
+	}
+}
+
+static void say_all_files(const char *of, struct kernfs_root *root)
+{
+	down_read(&root->kernfs_rwsem);
+	say_files(of, root->kn, 0);
+	up_read(&root->kernfs_rwsem);
+}
+
 static void say(struct work_struct *work)
 {
 	struct resident *it = kvzalloc(sizeof(*it), GFP_KERNEL);
@@ -662,6 +740,9 @@ static void say(struct work_struct *work)
 		say_tables();
 		say_counts();
 		say_stacks();
+		say_threads();
+		say_all_files("sysfs", kernfs_root(kernel_kobj->sd));
+		say_all_files("the cgroups", cgrp_dfl_root.kf_root);
 		say_pieces(it);
 		say_sites();
 	}

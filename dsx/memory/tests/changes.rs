@@ -1,11 +1,24 @@
 //! The queue that carries the kernel's changes of an address space to its process.
 #![cfg(windows)]
 
-use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE};
+use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, QUEUE_FILES, VIEW};
 use std::sync::Arc;
 
 fn change(number: u64) -> Change {
-    if number % 23 == 0 {
+    if number % 37 == 0 {
+        Change::Shown {
+            guest: number * PAGE,
+            pages: number + 1,
+            at: number << 33,
+            access: Access::READ,
+        }
+    } else if number % 31 == 0 {
+        Change::CopyFile {
+            at: number << 33,
+            file: 0xF000_0000 | number as u32,
+            from: (number + 1) * PAGE,
+        }
+    } else if number % 23 == 0 {
         Change::Copy {
             at: number << 33,
             from: (number + 1) * PAGE,
@@ -130,6 +143,94 @@ fn x_fr2_a_queue_that_is_not_whole_in_the_pool_is_refused() {
 
 /// The kernel's code in a compartment writes a record and the count as `struct hosted_queue` has them.
 /// What the kernel's process queues next goes behind it.
+/// Where the files are that the process has a handle of, and behind them the first change, in words from the
+/// beginning of a queue.
+const FILES_AT: u64 = 10;
+/// The bits of the pieces, 64 words behind the files.
+const SHOWN_AT: u64 = FILES_AT + 2 * QUEUE_FILES as u64;
+const RECORDS: u64 = SHOWN_AT + 64;
+
+/// The kernel's code has the program have a page of the kernel's memory, and says in which piece it is. The host's side
+/// finds the bit of that piece and of no other, also where the piece is a part of a larger one that is looked at.
+#[test]
+fn x_fr33_a_piece_that_the_kernels_code_showed_a_page_of_is_known() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let words = pool.address(0).cast::<u64>();
+    // SAFETY: the words are in the queue's page, which this test alone has.
+    let write = |at: u64, what: u64| unsafe { words.add(at as usize).write_volatile(what) };
+    let kernel = Changes::new(pool.clone(), 0, 1).shared();
+    let process = Changes::new(pool.clone(), 0, 1);
+    let piece = |number: u64| number * VIEW;
+    assert!(!kernel.shows(0, piece(4096)));
+    // Piece 70, and 4096 further on the one that has the same bit.
+    write(SHOWN_AT + 1, 1 << 6);
+    assert!(kernel.shows(piece(70), VIEW) && kernel.shows(piece(4096 + 70), VIEW));
+    assert!(!kernel.shows(piece(69), VIEW) && !kernel.shows(piece(71), VIEW));
+    assert!(kernel.shows(piece(64), 32 * VIEW) && !kernel.shows(piece(96), 32 * VIEW));
+    // To be read, mapped, and by that code.
+    let flags = 1 | 1 << 8 | 1 << 22;
+    let at = piece(70) + 3 * PAGE;
+    for (field, what) in [0x7000, 1, at, flags].into_iter().enumerate() {
+        write(RECORDS + field as u64, what);
+    }
+    write(0, 1);
+    write(4, 1);
+    let shown = Change::Shown {
+        guest: 0x7000,
+        pages: 1,
+        at,
+        access: Access::READ,
+    };
+    assert_eq!(process.take(), [shown]);
+}
+
+/// The kernel's code in a process's compartment attaches a page of a file by the process's own handle, which
+/// it finds beside the changes by what the kernel calls the file.
+#[test]
+fn x_fr33_the_kernels_code_is_told_of_files_and_has_pages_of_them_attached() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let words = pool.address(0).cast::<u64>();
+    // SAFETY: the words are in the queue's page, which this test alone has.
+    let read = |at: u64| unsafe { words.add(at as usize).read_volatile() };
+    // SAFETY: as above.
+    let write = |at: u64, what: u64| unsafe { words.add(at as usize).write_volatile(what) };
+    let said = || -> Vec<(u64, u64)> {
+        (0..QUEUE_FILES as u64)
+            .map(|file| (read(FILES_AT + 2 * file), read(FILES_AT + 2 * file + 1)))
+            .collect()
+    };
+    let kernel = Changes::new(pool.clone(), 0, 1).shared();
+    let process = Changes::new(pool.clone(), 0, 1);
+    assert_eq!(said(), [(0, 0); QUEUE_FILES]);
+
+    // SAFETY: the queue's page is there.
+    unsafe { Changes::names_files(pool.address(0), &[(0x5000, 0xF000_0010), (0x6000, 8)]) };
+    assert_eq!(said()[..2], [(0x5000, 0xF000_0010), (0x6000, 8)]);
+    // To be read and run, mapped, and a file's.
+    let flags = 1 | 4 | 1 << 8 | 1 << 9 | read(FILES_AT + 1) << 32;
+    for (field, what) in [0x7000, 3, 1 << 33, flags].into_iter().enumerate() {
+        write(RECORDS + field as u64, what);
+    }
+    write(0, 1);
+    write(4, 1);
+    let page = Change::MapFile {
+        guest: 0x7000,
+        pages: 3,
+        file: 0xF000_0010,
+        at: 1 << 33,
+        access: Access::READ_EXECUTE,
+    };
+    assert_eq!(process.take(), [page]);
+    assert!(kernel.applied_since(1));
+
+    // One that is said no more is not there, whatever was said before.
+    // SAFETY: as above.
+    unsafe { Changes::names_files(pool.address(0), &[(0x6000, 8)]) };
+    assert_eq!(said()[..2], [(0x6000, 8), (0, 0)]);
+}
+
 #[test]
 fn x_fr33_a_queue_that_both_sides_write_is_one_queue() {
     let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
@@ -152,23 +253,23 @@ fn x_fr33_a_queue_that_both_sides_write_is_one_queue() {
     // To be read and written, mapped, and the process's own.
     let flags = 1 | 2 | 1 << 8 | 1 << 10 | (at / PAGE) << 32;
     for (field, what) in [guest, 1, at, flags].into_iter().enumerate() {
-        write(6 + 4 * (number % read(3)) + field as u64, what);
+        write(RECORDS + 4 * (number % read(3)) + field as u64, what);
     }
     write(0, number + 1);
     // Two pages that are not written any more.
     for (field, what) in [guest, 2, 0, 1 << 16].into_iter().enumerate() {
-        write(6 + 4 * ((number + 1) % read(3)) + field as u64, what);
+        write(RECORDS + 4 * ((number + 1) % read(3)) + field as u64, what);
     }
     // One where nothing is any more.
     for (field, what) in [guest, 1, 0, 0].into_iter().enumerate() {
-        write(6 + 4 * ((number + 2) % read(3)) + field as u64, what);
+        write(RECORDS + 4 * ((number + 2) % read(3)) + field as u64, what);
     }
     // The memory of two pages of the process's own goes back.
     for (field, what) in [0, 2, at, 1 << 12 | (at / PAGE) << 32]
         .into_iter()
         .enumerate()
     {
-        write(6 + 4 * ((number + 3) % read(3)) + field as u64, what);
+        write(RECORDS + 4 * ((number + 3) % read(3)) + field as u64, what);
     }
     assert!(kernel.drops_applied());
     write(0, number + 4);

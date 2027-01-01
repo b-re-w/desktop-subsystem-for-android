@@ -198,8 +198,7 @@ pub mod symbolic_icons;
 pub mod task_frames;
 pub mod task_windows;
 #[cfg(target_os = "linux")]
-#[path = "compositor/text.linux.rs"]
-pub mod text;
+pub use dsx_base::text;
 pub mod title_bar;
 pub mod toplevel;
 #[cfg(windows)]

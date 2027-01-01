@@ -692,8 +692,7 @@ static void free_each(unsigned long pfn, unsigned long pages)
 		__free_page(pfn_to_page(pfn++));
 }
 
-/* Whether the kernel's code gives the process of `mm` its new pages by itself. */
-static bool has_rooms(const struct mm_struct *mm)
+bool hosted_page_rooms(const struct mm_struct *mm)
 {
 	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
 
@@ -724,7 +723,7 @@ static struct page *room_page(void)
 	struct page *page = NULL, *made;
 	unsigned long spare = 0, left = 0;
 
-	if (!has_rooms(mm))
+	if (!hosted_page_rooms(mm))
 		return NULL;
 	if (!READ_ONCE(mm->context.room_left)) {
 		made = alloc_pages(GFP_HIGHUSER_MOVABLE | __GFP_NORETRY | __GFP_NOWARN, ROOM_ORDER);
@@ -794,6 +793,11 @@ void hosted_room_ends(struct mm_struct *mm, bool ending)
 	free_each(pfn, left);
 }
 #else
+bool hosted_page_rooms(const struct mm_struct *mm)
+{
+	return false;
+}
+
 static struct page *room_page(void)
 {
 	return NULL;
@@ -1348,6 +1352,51 @@ bool hosted_page_filled_here(void *to, unsigned long from, const void *page)
 #else
 	return false;
 #endif
+}
+
+bool hosted_page_filled_of_file(void *to, const void *from)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	unsigned long at = __pa(to);
+
+	if (!current->thread.copies_file || !hosted_page_fills(to, PAGE_SIZE) ||
+	    at < current->thread.room_from || at + PAGE_SIZE > current->thread.room_to ||
+	    !hosted_queue_copy_file(current->mm, at, __pa(from)))
+		return false;
+	current->thread.filled = at;
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool hosted_page_filled_of_kernels(void *to, const void *from)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	struct thread_struct *thread = &current->thread;
+	unsigned long at = __pa(to), guest = thread->touched;
+	struct mm_struct *mm = current->mm;
+	bool begun, there;
+
+	if (!hosted_is_inside() || !thread->copies_file || !guest || !hosted_page_fills(to, PAGE_SIZE) ||
+	    at < thread->room_from || at + PAGE_SIZE > thread->room_to || __pa(from) >= hosted_host->memory_size ||
+	    hosted_page_elsewhere(from))
+		return false;
+	if (hosted_queue_fill_of_kernels(mm, guest, at, from, &begun, &there)) {
+		thread->filled = at;
+		thread->copied_there = there;
+		return true;
+	}
+	/* What the program had is there again before the new page is as new as it was. */
+	if (there)
+		hosted_space_sync(mm, guest, guest + PAGE_SIZE);
+	if (there || begun) {
+		hosted_owner_goes(at, mm->context.space - 1, 0);
+		hosted_host->page_drop(at, 1);
+		clear_for_one(to);
+	}
+#endif
+	return false;
 }
 
 bool hosted_page_filled(void *to, const void *from)
