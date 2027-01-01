@@ -267,6 +267,56 @@ fn x_fr33_a_piece_is_taken_out_of_a_process_from_outside() {
     give(&pool, &there, 0);
 }
 
+/// Whether this process holds the page at `at`.
+fn holds(at: *const u8) -> bool {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    };
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut asked: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+    asked.VirtualAddress = at.cast_mut().cast();
+    let size = std::mem::size_of_val(&asked) as u32;
+    // SAFETY: the buffer is `asked`, of the size given. The call reads nothing at the address.
+    let told = unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), (&raw mut asked).cast(), size) };
+    assert_ne!(told, 0);
+    // SAFETY: the call filled the word, whose first bit says it.
+    unsafe { asked.VirtualAttributes.Flags & 1 != 0 }
+}
+
+/// What the kernel noted of programs that sleep is held by nobody once the guest rests, and is there when it is
+/// wanted: a page that it also shows at a second address, and its window's own memory, as well.
+#[test]
+fn nfr1_the_process_that_made_the_pool_holds_none_of_it_at_rest() {
+    let (pool, window) = both(16 * VIEW);
+    window.own(0, 2 * VIEW).unwrap();
+    window.commit(VIEW, PAGE).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    pool.commit(3 * VIEW, PAGE).unwrap();
+    (window.show(8 * VIEW, &pool, PAGE, PAGE, Access::READ_WRITE)).unwrap();
+    let second = BEHIND + 8 * VIEW;
+    let places = [0, 2 * PAGE, 3 * VIEW, BEHIND + VIEW, second];
+    for (number, at) in (1..).zip(places) {
+        // SAFETY: a committed page, or one that shows a committed page, which this test alone uses.
+        unsafe { pool.address(at).write_volatile(number) };
+    }
+    let holds_any = || places.iter().any(|&at| holds(pool.address(at)));
+    assert!(places.iter().all(|&at| holds(pool.address(at))));
+
+    // The user opened an app meanwhile.
+    assert!(!pool.rest_all(&|| false).unwrap().1);
+    assert!(places.iter().all(|&at| holds(pool.address(at))));
+
+    assert!(pool.rest_all(&|| true).unwrap().1);
+    assert!(!holds_any());
+    assert!(pool.held_pieces().is_empty());
+    for (number, at) in (1..).zip(places) {
+        // SAFETY: as above.
+        assert_eq!(unsafe { pool.address(at).read_volatile() }, number);
+    }
+    // SAFETY: as above. Both addresses are one page.
+    assert_eq!(unsafe { pool.address(PAGE).read_volatile() }, 5);
+}
+
 /// What a compartment is asked to let go of.
 struct Nothing;
 

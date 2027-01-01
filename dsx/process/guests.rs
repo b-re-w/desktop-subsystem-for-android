@@ -2915,6 +2915,23 @@ impl<H: Host> Guests<H> {
             Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {}
             Err(why) => eprintln!("memory: the kernel's process keeps what it has: {why}"),
         }
+        // And the memory of the guest's kernel, which the processes let go of before ([`Guests::rest_once`]) and
+        // this one holds as well: all that it noted of programs that sleep now.
+        let Some(memory) = self.memory.get() else {
+            return;
+        };
+        let began = std::time::Instant::now();
+        match memory.rest_all(&goes_on) {
+            Ok((bytes, whole)) => eprintln!(
+                "memory: {} KiB of the guest's kernel's memory, which the kernel's process held since the last \
+                 rest, are held no more{}, in {} us",
+                bytes >> 10,
+                if whole { "" } else { " as an app was opened" },
+                began.elapsed().as_micros()
+            ),
+            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(why) => eprintln!("memory: the kernel's process holds the kernel's memory: {why}"),
+        }
     }
 
     /// Has each process let go of files' pages, the next when the one before is through. One that

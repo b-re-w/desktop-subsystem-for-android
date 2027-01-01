@@ -1264,6 +1264,39 @@ impl Pool {
         Ok(())
     }
 
+    /// Has the process that made the pool hold no page of it, of the window that lies behind it or of the table
+    /// behind that, for as long as `goes_on` says so: for a guest that rests. The pages keep what is in them,
+    /// and the process has each again as it touches it, so what it holds after this is what the guest's
+    /// kernel works with while nothing goes on. The files shown in the room are left alone.
+    ///
+    /// A page is in use to Windows for as long as a process that touched it once holds it, and it takes none
+    /// away while it has enough memory. So what the kernel noted of a program that sleeps was in
+    /// use for as long as the program lived. What nobody holds stays in the computer's memory until
+    /// something else needs the room, and is written to the paging file before that.
+    ///
+    /// Returns how many bytes fewer the process holds, and whether it came to the end.
+    /// [`ErrorKind::Unsupported`] elsewhere: Linux and macOS find such pages by themselves.
+    pub fn rest_all(&self, goes_on: &dyn Fn() -> bool) -> Result<(u64, bool)> {
+        #[cfg(windows)]
+        {
+            let range = |from: u64, to: u64| {
+                let start = self.address(0) as usize;
+                start + from as usize..start + to as usize
+            };
+            let behind = self.len + self.room;
+            let all = [
+                range(0, self.len),
+                range(behind, self.inside_len().max(behind)),
+            ];
+            Ok(crate::held::rest_views(&all, goes_on))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = goes_on;
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host

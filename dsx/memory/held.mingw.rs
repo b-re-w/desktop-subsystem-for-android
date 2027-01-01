@@ -2,8 +2,15 @@
 //! host for as long as they are there.
 
 use crate::{PAGE, VIEW};
+use std::ffi::c_void;
+use std::ops::Range;
+use windows_sys::Win32::System::Memory::{
+    VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED, PAGE_GUARD,
+    PAGE_NOACCESS,
+};
 use windows_sys::Win32::System::ProcessStatus::{
-    K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    GetProcessMemoryInfo, K32QueryWorkingSetEx, PROCESS_MEMORY_COUNTERS,
+    PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -44,6 +51,60 @@ pub(crate) fn held(bases: &[*const u8]) -> [u16; FEW] {
         }
     }
     pages
+}
+
+/// How many bytes are in this process's working set, or nothing where the host does not say.
+fn working_set() -> Option<u64> {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut read: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&read) as u32;
+    // SAFETY: the buffer is `read`, of the size given, and the process is this one.
+    let told = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut read, size) };
+    (told != 0).then_some(read.WorkingSetSize as u64)
+}
+
+/// Has this process hold no page of the sections and files that it shows at the addresses of `ranges`, for as
+/// long as `goes_on` says so, which is asked before each of its views. What is in them stays, and a page is
+/// held again as it is touched, which may be while this goes on.
+///
+/// Returns by how much the working set got smaller, and whether it came to the end.
+pub(crate) fn rest_views(ranges: &[Range<usize>], goes_on: &dyn Fn() -> bool) -> (u64, bool) {
+    let before = working_set();
+    let mut whole = true;
+    'all: for range in ranges {
+        let mut at = range.start;
+        while at < range.end {
+            if !goes_on() {
+                whole = false;
+                break 'all;
+            }
+            // SAFETY: zeros are a value of the type, and the call fills it.
+            let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the call only asks about an address, whatever is there.
+            let told =
+                unsafe { VirtualQuery(at as *const c_void, &mut about, size_of_val(&about)) };
+            if told == 0 {
+                break;
+            }
+            let end = (about.BaseAddress as usize + about.RegionSize).min(range.end);
+            let shown = about.State == MEM_COMMIT
+                && about.Type == MEM_MAPPED
+                && about.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0;
+            if shown {
+                // Unlocking pages that are not locked takes them out of the working set. The call then says
+                // that they were not locked, and fails where the view went meanwhile: neither matters here.
+                // SAFETY: the call changes only which pages this process holds. They stay readable, and
+                // keep what is in them.
+                unsafe { VirtualUnlock(at as *const c_void, end - at) };
+            }
+            at = end;
+        }
+    }
+    let gone = match (before, working_set()) {
+        (Some(before), Some(after)) => before.saturating_sub(after),
+        _ => 0,
+    };
+    (gone, whole)
 }
 
 /// Says for each page from `at` on whether this process holds it: 1 in `held` when it does.
