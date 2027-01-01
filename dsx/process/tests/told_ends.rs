@@ -11,8 +11,8 @@ mod stands;
 
 use dsx_kernel::spaces::{Left, Spaces};
 use dsx_process::contain::{Contained, Container};
+use dsx_process::endings;
 use dsx_process::told_ends::{follow, keep, Ends, Kept};
-use dsx_setup::endings;
 use dsx_syscall::Compartment;
 use spins::Spins;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

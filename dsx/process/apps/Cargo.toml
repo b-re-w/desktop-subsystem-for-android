@@ -15,7 +15,7 @@ default = ["admin", "consent"]
 # The small service. A subsystem whose own service has an administrator's rights leaves it out.
 admin = ["dep:dsx-admin-protocol", "dep:dsx-transport"]
 # Windows Hello, the credential prompt and User Account Control.
-consent = ["dep:windows", "dep:windows-core", "dep:windows-future"]
+consent = ["windows/Security_Credentials", "windows/Storage_Streams", "dep:windows-core", "dep:windows-future"]
 
 # Not a part of `dsx-process`: the kernel's program and every guest process have that one, and none of this.
 [dependencies]
@@ -29,7 +29,6 @@ dsx-exe-resources.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-process.workspace = true
-dsx-setup = { path = "../../../apps/setup" }
 # What the programs of an app were made from, and by what that is known.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -51,6 +50,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows = { version = "0.62", optional = true, features = ["Security_Credentials", "Storage_Streams"] }
+# The firewall's rules are COM objects, which windows-sys does not describe.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 windows-core = { version = "0.62", optional = true }
 windows-future = { version = "0.3", optional = true }

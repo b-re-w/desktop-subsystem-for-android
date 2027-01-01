@@ -5,7 +5,7 @@
 
 use dsx_base::hex::encode as hex;
 use dsx_files::safe_paths::is_device_name;
-use dsx_setup::endings::mark;
+use dsx_process::endings::mark;
 use sha2::{Digest, Sha256};
 
 /// The longest name of a program, in the units Windows counts, before `.exe`.
