@@ -5021,8 +5021,10 @@ fn run_from(
             // The table of who has which page is in the kernel's reach there too.
             let tables = crate::owners::Owners::table_len(len).next_multiple_of(dsx_memory::VIEW);
             // What the kernel maps begins and ends at a whole GiB of addresses, which its tables for
-            // the compartments need: up to two more, of addresses alone.
-            Pool::for_kernel_with_window(len, room, map_range + (2 << 30), tables, block)
+            // the compartments need. Up to two are lost to that, by where the host has the range begin, and the
+            // records of all pages are in the first. With one more, all of addresses alone, the kernel has
+            // two or three of them wherever that is, and not one at a time and two at another.
+            Pool::for_kernel_with_window(len, room, map_range + (3 << 30), tables, block)
         }
         _ => Pool::for_kernel(len, room, block).and_then(beside),
     };
