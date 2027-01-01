@@ -771,14 +771,15 @@ class CollectTests(unittest.TestCase):
 
     def _product(self, root, machine):
         product = root / "product"
-        for installed in {**framework_lock.OUTPUTS, **framework_lock.KEYMINT_OUTPUTS}.values():
+        # Android 17's, which has all of Android 16's.
+        for installed in framework_lock.built_outputs("android17").values():
             (product / installed).parent.mkdir(parents=True, exist_ok=True)
             (product / installed).write_bytes(self._elf(machine, installed.encode()))
         return product
 
     def _tree(self, root):
         top = root / "tree"
-        for path in framework_lock.KEYMINT_SOURCES.values():
+        for path in framework_lock.tree_sources("android17").values():
             (top / path).parent.mkdir(parents=True, exist_ok=True)
             (top / path).write_text(f"<manifest>{path}</manifest>\n")
         return top
@@ -794,10 +795,37 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(written["build_id"], "16373615")
             self.assertEqual(written["arch"], "arm64")
             self.assertEqual(written["version"], framework_lock.build_version(version))
-            self.assertEqual(sorted(written["files"]), sorted(list(framework_lock.OUTPUTS) + framework_lock.KEYMINT_FILES))
+            self.assertEqual(sorted(written["files"]), sorted(list(framework_lock.OUTPUTS) + framework_lock.KEYMINT_FILES
+                                                            + framework_lock.SERIAL_FILES))
             for name, entry in written["files"].items():
                 data = (out / name).read_bytes()
                 self.assertEqual(entry, {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+
+    def test_fr26_usb_device_with_a_serial_port_is_opened_by_android_17s_own_service(self):
+        lock = framework_lock.load()
+        outputs = {android: framework_lock.built_outputs(android) for android in ("android16", "android17")}
+        self.assertEqual(outputs["android17"][framework_lock.SERIAL_BINARY], "system/system_ext/bin/serialservice")
+        # Android 16 has neither the service nor the API, so its build is not asked for it.
+        self.assertNotIn(framework_lock.SERIAL_BINARY, outputs["android16"])
+        for android in ("android16", "android17"):
+            projects = {project["path"]: project for project in framework_lock.version_entry(lock, android)["projects"]}
+            wanted = android in framework_lock.SERIAL_ANDROIDS
+            self.assertEqual("system/libueventd-rs" in projects, wanted, android)
+            self.assertEqual("services/serialservice/rust" in projects["frameworks/native"]["cone"], wanted, android)
+            # Upstream's build file requires an overlay built against framework-res, so a stand-in takes its place.
+            stand_in = (REPO / ".github/scripts/framework/stand-ins" / android
+                        / "frameworks/native/services/serialservice/Android.bp")
+            self.assertEqual(stand_in.is_file(), wanted, android)
+            self.assertEqual("services/serialservice/Android.bp" in projects["frameworks/native"].get("exclude", []),
+                             wanted, android)
+            if wanted:
+                self.assertNotIn("required:", stand_in.read_text(encoding="utf-8"))
+        # And a build of Android 16 is collected without it.
+        version = framework_lock.version_entry(lock, "android16")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            collected = collect.collect(version, "x86_64", self._product(root, 62), root / "out", top=self._tree(root))
+            self.assertFalse(set(framework_lock.SERIAL_FILES) & set(collected["files"]))
 
     def test_nfr5_collect_refuses_a_file_built_for_another_architecture(self):
         version = framework_lock.version_entry(framework_lock.load(), "android16")
@@ -1463,7 +1491,7 @@ class KeyMintLockTests(unittest.TestCase):
         return found[0].read_text()
 
     def test_fr36_the_build_makes_the_keymint_the_image_takes(self):
-        outputs = subprocess.run([sys.executable, "-I", str(HERE / "framework_lock.py"), "outputs"],
+        outputs = subprocess.run([sys.executable, "-I", str(HERE / "framework_lock.py"), "outputs", "android16"],
                                  capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(outputs, list(framework_lock.OUTPUTS.values()) + list(framework_lock.KEYMINT_OUTPUTS.values()))
         self.assertIn("vendor/bin/hw/dsa-keymint", outputs)

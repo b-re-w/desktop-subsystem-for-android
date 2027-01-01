@@ -1804,15 +1804,16 @@ def toast_frame():
     )
 
 
-def framework_overlay_sources(dest, record=None):
+def framework_overlay_sources(dest, record=None, serial=False):
     """Writes the framework overlay's manifest, values and layouts into `dest`, with what it
-    was built against when `record` says."""
+    was built against when `record` says. `serial`: the image has the service that opens serial
+    ports (SERIAL_OVERLAY_BOOLEANS)."""
     (dest / "res/values").mkdir(parents=True, exist_ok=True)
     (dest / "AndroidManifest.xml").write_text(overlay_manifest(FRAMEWORK_OVERLAY_PACKAGE, "android"))
     integers = "".join(f'    <integer name="{name}">{value}</integer>\n'
                        for name, value in FRAMEWORK_OVERLAY_INTEGERS.items())
     booleans = "".join(f'    <bool name="{name}">{str(value).lower()}</bool>\n'
-                       for name, value in FRAMEWORK_OVERLAY_BOOLEANS.items())
+                       for name, value in framework_overlay_booleans(serial).items())
     strings = "".join(f'    <string name="{name}" translatable="false">{value}</string>\n'
                       for name, value in FRAMEWORK_OVERLAY_STRINGS.items())
     (dest / "res/values/dsa.xml").write_text(
@@ -1831,22 +1832,27 @@ def framework_overlay_sources(dest, record=None):
     write_overlay_record(dest, record)
 
 
-def framework_overlaid():
+def framework_overlay_booleans(serial=False):
+    """The booleans the framework overlay sets."""
+    return {**FRAMEWORK_OVERLAY_BOOLEANS, **(SERIAL_OVERLAY_BOOLEANS if serial else {})}
+
+
+def framework_overlaid(serial=False):
     """Every framework resource the framework overlay replaces, by name: it has no resource
     map, so the framework matches its resources to its own by name."""
     return ([f"integer/{name}" for name in FRAMEWORK_OVERLAY_INTEGERS]
-            + [f"bool/{name}" for name in FRAMEWORK_OVERLAY_BOOLEANS]
+            + [f"bool/{name}" for name in framework_overlay_booleans(serial)]
             + [f"string/{name}" for name in FRAMEWORK_OVERLAY_STRINGS]
             + [f"dimen/{name}" for name in STATUS_BAR_DIMENS]
             + [f"dimen/{name}" for name in NAVIGATION_BAR_DIMENS]
             + FRAMEWORK_DESIGN_OVERLAID)
 
 
-def build_framework_overlay(aapt2, framework_res, work, record=None):
+def build_framework_overlay(aapt2, framework_res, work, record=None, serial=False):
     """Builds the framework overlay APK (unsigned; signing gives it the platform key)."""
     sources = work / "framework-overlay"
     shutil.rmtree(sources, ignore_errors=True)
-    framework_overlay_sources(sources, record)
+    framework_overlay_sources(sources, record, serial)
     return build_overlay(aapt2, framework_res, sources, sources / "DsaFrameworkOverlay.apk")
 
 
@@ -2177,10 +2183,10 @@ def build_design_overlay(aapt2, framework_res, work, apk, record=None):
     return build_overlay(aapt2, framework_res, sources, sources / apk)
 
 
-def overlaid_resources(apk):
+def overlaid_resources(apk, serial=False):
     """The resources ("type/name") the overlay file `apk` replaces in the package it overlays."""
     if apk == "DsaFrameworkOverlay.apk":
-        return framework_overlaid()
+        return framework_overlaid(serial)
     if apk == "DsaSettingsOverlay.apk":
         return list(settings_overlay_map())
     return list(design_overlay_resources(apk)[1])
@@ -2592,10 +2598,10 @@ def system_overlay_targets(z, otatools, work, env, replaced=None):
     return tables
 
 
-def system_overlay_sources(dest, apk, record=None):
+def system_overlay_sources(dest, apk, record=None, serial=False):
     """Writes the sources of the system screen overlay file `apk` into `dest`."""
     if apk == "DsaFrameworkOverlay.apk":
-        framework_overlay_sources(dest, record)
+        framework_overlay_sources(dest, record, serial)
     elif apk == "DsaSettingsOverlay.apk":
         settings_overlay_sources(dest, record)
     else:
@@ -2643,7 +2649,7 @@ def framework_fold_problems(names, read):
             "waits for idmap2" for name, _ in fold_overlays.static_overlays(names, read)]
 
 
-def build_system_overlays(aapt2, framework_res, work, tables, fold=None):
+def build_system_overlays(aapt2, framework_res, work, tables, fold=None, serial=False):
     """Builds every system screen overlay against `framework_res`, each first checked against
     the resource table of the package it overlays (`tables`, by overlay file): an overlay
     that would replace a resource the package lacks was written for another build, and the
@@ -2651,17 +2657,18 @@ def build_system_overlays(aapt2, framework_res, work, tables, fold=None):
     ({file name: APK}).
 
     `fold` is given the framework overlay once it is built, puts it into `framework_res` and returns
-    that one's resource table. The others are built against that, and no framework overlay is returned."""
+    that one's resource table. The others are built against that, and no framework overlay is returned.
+    `serial`: the image has the service that opens serial ports."""
     framework_table = tables["DsaFrameworkOverlay.apk"]
     records = {}
     unlinkable = []
     for overlay in SYSTEM_OVERLAYS:
         apk = overlay["apk"]
-        missing = missing_overlaid(overlaid_resources(apk), tables[apk])
+        missing = missing_overlaid(overlaid_resources(apk, serial), tables[apk])
         if missing:
             raise ValueError(f"{apk} replaces {', '.join(missing)}, which {overlay['target']} in this "
                              "image does not have: the overlay was written for another build of it")
-        refused = overlayable_problems(overlay, overlaid_resources(apk), tables[apk])
+        refused = overlayable_problems(overlay, overlaid_resources(apk, serial), tables[apk])
         if refused:
             raise ValueError(f"{apk} would never be applied, so {overlay['without']}: {'; '.join(refused)}")
         records[apk] = overlay_record(overlay["target"], framework_table, tables[apk])
@@ -2669,13 +2676,13 @@ def build_system_overlays(aapt2, framework_res, work, tables, fold=None):
         # all, where aapt2 would stop at the first.
         sources = Path(work) / "overlay-references" / Path(apk).stem
         shutil.rmtree(sources, ignore_errors=True)
-        system_overlay_sources(sources, apk)
+        system_overlay_sources(sources, apk, serial=serial)
         unlinkable += [f"{apk}: {problem}" for problem in framework_reference_problems(sources, framework_table)]
         shutil.rmtree(sources, ignore_errors=True)
     if unlinkable:
         raise ValueError("the overlays name framework resources that cannot be linked against this image's "
                          "framework-res:\n  " + "\n  ".join(unlinkable))
-    framework_overlay = build_framework_overlay(aapt2, framework_res, work, records["DsaFrameworkOverlay.apk"])
+    framework_overlay = build_framework_overlay(aapt2, framework_res, work, records["DsaFrameworkOverlay.apk"], serial)
     if fold is not None:
         framework_table = fold(framework_overlay)
         framework_overlay = None
@@ -2737,6 +2744,8 @@ def system_overlay_problems(names, read):
                     problems.append(f"{path}: {'; '.join(found)}, so an app that pads by the navigation bar's "
                                     "height leaves an empty band along the window's bottom edge")
                 try:
+                    problems += [f"{path}: {problem}"
+                                 for problem in native_serial_overlay_problems(table, SERIAL_BINARY in names)]
                     found = adaptive_brightness_overlay_problems(table)
                 except (ValueError, IndexError, struct.error):
                     found = ["its resource table cannot be read"]
@@ -5256,6 +5265,15 @@ KEYMINT_FILES = list(framework_lock.KEYMINT_FILES)
 KEYMINT_ELF_FILES = list(framework_lock.KEYMINT_OUTPUTS)
 KEYMINT_BINARY = framework_lock.KEYMINT_BINARY
 KEYMINT_RC = "VENDOR/etc/init/dsa-keymint.rc"
+# The service that opens serial ports for apps, and its init script, from the same build on Android 17. The
+# published policy has its domain and labels its program, and lets it read a USB device's numbers where
+# sysfs has the label of USB devices: SERIAL_POLICY gives that to the host's. A framework build of Android
+# 16, or from before it, has neither file, and apps then see no serial port.
+SERIAL_FILES = list(framework_lock.SERIAL_FILES)
+SERIAL_BINARY = framework_lock.SERIAL_BINARY
+SERIAL_FS_CONFIG = ["system_ext/bin/serialservice 0 2000 755 capabilities=0x0",
+                    "system_ext/etc/init/serialservice.rc 0 0 644 capabilities=0x0"]
+SERIAL_LABEL = re.compile(r"^/\S*system_ext\S*/bin/serialservice\s+u:object_r:serialservice_exec:s0$", re.M)
 KEYMINT_RC_SOURCE = HERE / "dsa-keymint.rc"
 KEYMINT_CONTEXT = "/vendor/bin/hw/dsa-keymint u:object_r:hal_keymint_default_exec:s0"
 KEYMINT_APEX_MODULE = "com.android.hardware.keymint"
@@ -5276,6 +5294,38 @@ LLNDK_LIBRARIES = {
     "libmediandk.so", "libvulkan.so", "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so",
     "libGLESv3.so", "libstatssocket.so",
 }
+
+
+def framework_has_serial(names):
+    """Whether a framework build's files (their target_files names) carry the serial service."""
+    return SERIAL_BINARY in names
+
+
+def serial_service_problems(names, read):
+    """What is wrong with the service that opens serial ports in a target_files whose names are `names`
+    and whose files `read` reads: a part of it without the others, or a policy that does not know it."""
+    problems = [f"{name} is missing, so no app can open a serial port" for name in SERIAL_FILES if name not in names]
+    contexts = [name for name in ("SYSTEM/etc/selinux/plat_file_contexts",
+                                  "SYSTEM_EXT/etc/selinux/system_ext_file_contexts") if name in names]
+    if contexts and not any(SERIAL_LABEL.search(read(name).decode(errors="replace")) for name in contexts):
+        problems.append("no policy file labels the serial service's program, so init does not start it")
+    policy = "SYSTEM/etc/selinux/plat_sepolicy.cil"
+    if policy in names and SERIAL_LABEL_RULE not in read(policy).decode(errors="replace"):
+        problems.append("the host's USB devices are not labelled as such, so the serial service cannot read "
+                        "which device a port is of")
+    return problems
+
+
+def native_serial_overlay_problems(table, serial):
+    """What is wrong with what the framework's resource table says of the serial service, for an image
+    that has it (`serial`) or not."""
+    said = arsc_booleans(table).get(NATIVE_SERIAL_SERVICE)
+    if serial and (not said or not all(said)):
+        return [f"{NATIVE_SERIAL_SERVICE} is not true, so apps see no serial port"]
+    if not serial and said and any(said):
+        return [f"{NATIVE_SERIAL_SERVICE} is true, and the image has no serial service, so the system server "
+                "waits for it for ever"]
+    return []
 
 
 def framework_has_keymint(names):
@@ -5439,7 +5489,7 @@ def framework_problems(description, build_id, android_major, arch, read):
             continue
         if len(data) != entry.get("size") or hashlib.sha256(data).hexdigest() != entry.get("sha256"):
             problems.append(f"the framework's {name} is not the file framework.json describes")
-        if name in FRAMEWORK_FILES + KEYMINT_ELF_FILES and elf_machine(data[:64]) != machine:
+        if name in FRAMEWORK_FILES + KEYMINT_ELF_FILES + [SERIAL_BINARY] and elf_machine(data[:64]) != machine:
             problems.append(f"the framework's {name} is built for ELF machine {elf_machine(data[:64])}, "
                             f"not {arch} ({machine})")
         if name in FRAMEWORK_JAVA_FILES and not dex_jar(data):
@@ -5496,10 +5546,12 @@ def jar_has_hidden_api_flags(data):
 def framework_names(files):
     """The files a framework build must have, given the names its framework.json lists: the
     framework's (FRAMEWORK_FILES), the KeyMint's when it has any of them (a build from before the KeyMint
-    has none), and services.jar and the jars built with it when it has one (FRAMEWORK_JAVA_FILES)."""
+    has none), the serial service's when it has any (Android 16's has none), and services.jar and the jars built with it when it has one (FRAMEWORK_JAVA_FILES)."""
     names = list(FRAMEWORK_FILES)
     if any(name in KEYMINT_FILES for name in files):
         names += KEYMINT_FILES
+    if any(name in SERIAL_FILES for name in files):
+        names += SERIAL_FILES
     if any(name in FRAMEWORK_JAVA_FILES for name in files):
         names += FRAMEWORK_JAVA_FILES
     return names
@@ -5611,6 +5663,11 @@ def check_framework(manifest, names, read):
         problems.append(f"image.json's framework names {sorted(files)}, not {sorted(wanted)}")
     if framework_has_keymint(files):
         problems += keymint_problems(manifest, entry, names, read)
+    if framework_has_serial(files):
+        problems += serial_service_problems(names, read)
+        for name in SERIAL_FILES:
+            if name in names and hashlib.sha256(read(name)).hexdigest() != files.get(name):
+                problems.append(f"{name} is not the framework build's file that image.json names")
     machine = ARCHES.get(arch, {}).get("elf_machine")
     for name in FRAMEWORK_FILES:
         if name not in names:
@@ -7316,6 +7373,11 @@ FRAMEWORK_OVERLAY_BOOLEANS = {
     # dsa-watchlist.rc fills, instead of reading every app.
     "config_watchlistUseFileHashesCache": True,
 }
+# With the service that opens serial ports (framework_lock.SERIAL_BINARY), android.hardware.serial asks it.
+# The published framework says there is none, as its build has none, and then shows apps no port. Said of an
+# image without the service, the system server would wait for it for ever.
+NATIVE_SERIAL_SERVICE = "config_supportNativeSerialService"
+SERIAL_OVERLAY_BOOLEANS = {NATIVE_SERIAL_SERVICE: True}
 # The device configurator: the package the framework lets write DeviceConfig, Android's server
 # flags (WRITE_DEVICE_CONFIG and WRITE_ALLOWLISTED_DEVICE_CONFIG are "configurator"
 # permissions). On a phone with Google Play it is Google Play services, whose platform
@@ -8276,6 +8338,8 @@ WIDEVINE_POLICY = HERE / "sepolicy/widevine.cil"
 WIDEVINE_HAL_POLICY = HERE / "sepolicy/widevine-hal.cil"
 GPU_RESET_POLICY = HERE / "sepolicy/gpu-reset.cil"
 ON_CALL_POLICY = HERE / "sepolicy/on-call.cil"
+SERIAL_POLICY = HERE / "sepolicy/serial.cil"
+SERIAL_LABEL_RULE = '(genfscon sysfs "/devices/host-usb" (u object_r sysfs_usb ((s0) (s0))))'
 SU_POLICY = HERE / "sepolicy/su.cil"
 CACERTS_POLICY = HERE / "sepolicy/cacerts.cil"
 APK_HASHES_POLICY = HERE / "sepolicy/apk-hashes.cil"
@@ -9161,6 +9225,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         if reach:
             for config, rules in ARM_TRANSLATION_REACH_FS_CONFIG.items():
                 added_fs_config.setdefault(config, []).extend(rules)
+        if framework is not None and framework_has_serial(framework):
+            added_fs_config.setdefault(SYSTEM_EXT_FS_CONFIG, []).extend(SERIAL_FS_CONFIG)
         for folder in added_gapps_folders:
             config = GAPPS_PARTITION_FS_CONFIG[folder.split("/", 1)[0]]
             added_fs_config.setdefault(config, []).append(f"{fs_config_path(folder)} 0 0 755 capabilities=0x0")
@@ -9214,6 +9280,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 plat_patched += "\n" + GPU_RESET_POLICY.read_text()
                 # servicemanager ending and starting the services that run while they are used.
                 plat_patched += "\n" + ON_CALL_POLICY.read_text()
+                if framework_has_serial(framework):
+                    # The serial service reading which USB device a port is of.
+                    plat_patched += "\n" + SERIAL_POLICY.read_text()
             if channeld_payload is not None:
                 # Its rules name the domain they declare, so they go in whole.
                 plat_patched += "\n" + CHANNELD_POLICY.read_text()
@@ -9703,6 +9772,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     zout.writestr(name, framework[name])
                     replaced_framework.add(name)
             zout.writestr(KEYMINT_RC, KEYMINT_RC_SOURCE.read_bytes())
+        for name in SERIAL_FILES if framework is not None and framework_has_serial(framework) else []:
+            if name not in replaced_framework:
+                zout.writestr(name, framework[name])
+                replaced_framework.add(name)
         if VENDOR_SERVICE_CONTEXTS not in names:
             contexts = update_vendor_service_contexts(
                 "", codec2=has_codec2, channeld=channeld_payload is not None, camera=has_camera,
@@ -12753,7 +12826,8 @@ def main():
             framework_res.write_bytes(z.read(FRAMEWORK_RES))
             tables = system_overlay_targets(z, otatools, work, env, replaced=default_apps_payloads)
         framework_overlay, settings_overlay, design_overlays = build_system_overlays(
-            aapt2, framework_res, work, tables, fold=fold)
+            aapt2, framework_res, work, tables, fold=fold,
+            serial=framework_payloads is not None and framework_has_serial(framework_payloads))
     else:
         fold(None)
         print("no aapt2, so the image has none of the system screen overlays", flush=True)

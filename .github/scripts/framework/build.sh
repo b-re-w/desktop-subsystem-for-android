@@ -66,7 +66,7 @@ for stand_ins in "$here/stand-ins/common" "$here/stand-ins/$android"; do
 done
 
 targets=()
-for installed in $(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" outputs); do
+for installed in $(uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" outputs "$android"); do
   targets+=("out/target/product/$product/$installed")
 done
 printf '%s\n' "${targets[@]}" > "$top/.dsa-targets"

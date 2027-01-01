@@ -1,0 +1,56 @@
+// The modules of upstream's file the image takes, without its tests and its fuzzer, and without the
+// resource overlay upstream's service requires: an overlay is built against framework-res, which
+// this tree has not. The image says what that overlay says in its own framework overlay
+// (make-image.py).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+rust_defaults {
+    name: "serialservice_defaults",
+    proc_macros: [
+        "libasync_trait",
+    ],
+    rustlibs: [
+        "android.hardware.serialservice-rust",
+        "libanyhow",
+        "libatrace_rust",
+        "libbinder_rs",
+        "libbinder_tokio_rs",
+        "libfutures",
+        "liblog_rust",
+        "liblogger",
+        "libmockall",
+        "libnix",
+        "librustutils",
+        "libtokio",
+        "libtokio_stream",
+        "libtracing",
+        "libueventd",
+    ],
+}
+
+rust_binary {
+    name: "serialservice",
+    srcs: ["rust/service.rs"],
+    system_ext_specific: true,
+    defaults: ["serialservice_defaults"],
+    init_rc: ["serialservice.rc"],
+    rustlibs: [
+        "libandroid_hardware_serial_flags_rust",
+        "libatrace_tracing_subscriber",
+        "libserialservice",
+        "libtracing_subscriber",
+    ],
+    prefer_rlib: true,
+}
+
+rust_library {
+    name: "libserialservice",
+    crate_name: "serialservice",
+    crate_root: "rust/lib.rs",
+    system_ext_specific: true,
+    defaults: ["serialservice_defaults"],
+    init_rc: ["serialservice.rc"],
+}

@@ -109,7 +109,7 @@ def collect(version, arch, product_out, out, sources=None, patches=None, top=Non
         raise SystemExit("the KeyMint's VINTF fragments and feature file come from the tree: give --top")
     product_out, out, top = Path(product_out), Path(out), Path(top)
     files = {}
-    for name, installed in {**framework_lock.OUTPUTS, **framework_lock.KEYMINT_OUTPUTS}.items():
+    for name, installed in framework_lock.built_outputs(version["android"]).items():
         source = product_out / installed
         if not source.is_file():
             raise SystemExit(f"the build did not make {installed} (looked in {product_out})")
@@ -121,7 +121,7 @@ def collect(version, arch, product_out, out, sources=None, patches=None, top=Non
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         files[name] = {"size": target.stat().st_size, "sha256": sha256(target)}
-    for name, source_path in framework_lock.KEYMINT_SOURCES.items():
+    for name, source_path in framework_lock.tree_sources(version["android"]).items():
         source = top / source_path
         if not source.is_file():
             raise SystemExit(f"the tree has no {source_path} (looked in {top})")

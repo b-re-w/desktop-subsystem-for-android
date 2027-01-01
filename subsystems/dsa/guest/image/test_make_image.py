@@ -11526,6 +11526,68 @@ class FrameworkImageTests(unittest.TestCase):
             # An image without a framework has nothing to check.
             self.assertEqual(make_image.check_framework({"arch": "x86_64"}, [], None), [])
 
+    LABEL = "/(system_ext|system/system_ext)/bin/serialservice            u:object_r:serialservice_exec:s0\n"
+
+    def _with_serial(self, root, machine=62):
+        folder = self._framework(root)
+        described = json.loads((folder / "framework.json").read_text())
+        for name in make_image.SERIAL_FILES:
+            data = self._elf(machine, b"serial") if "/bin/" in name else b"service native_serial\n"
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+            described["files"][name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        (folder / "framework.json").write_text(json.dumps(described))
+        return folder
+
+    def test_fr26_usb_device_with_a_serial_port_has_the_service_that_opens_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payloads, description = make_image.checked_framework(self._with_serial(root), "16373615", 17, "x86_64")
+            source = self._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr("META/system_ext_filesystem_config.txt", "system_ext/bin 0 2000 751 capabilities=0x0\n")
+                archive.writestr("SYSTEM/etc/selinux/plat_file_contexts", self.LABEL)
+            modified = root / "modified.zip"
+            make_image.modify(source, modified, framework=payloads)
+            manifest = {"arch": "x86_64", "source": {"build_id": "16373615"},
+                        "framework": make_image.framework_entry(description)}
+            with zipfile.ZipFile(modified) as archive:
+                names = archive.namelist()
+                for name in make_image.SERIAL_FILES:
+                    self.assertEqual(names.count(name), 1, name)
+                    self.assertEqual(archive.read(name), payloads[name])
+                config = archive.read("META/system_ext_filesystem_config.txt").decode().splitlines()
+                for line in make_image.SERIAL_FS_CONFIG:
+                    self.assertIn(line, config)
+                self.assertIn(make_image.SERIAL_LABEL_RULE,
+                              archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
+                self.assertEqual(make_image.check_framework(manifest, names, archive.read), [])
+                without = [name for name in names if name != make_image.SERIAL_BINARY]
+                problems = make_image.check_framework(manifest, without, archive.read)
+            self.assertTrue(any("no app can open a serial port" in problem for problem in problems), problems)
+
+    def test_fr26_usb_device_serial_service_of_another_processor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(SystemExit, "serialservice is built for ELF machine 183"):
+                make_image.checked_framework(self._with_serial(Path(tmp), machine=183), "16373615", 17, "x86_64")
+
+    def test_fr26_usb_device_serial_service_is_asked_only_where_the_image_has_it(self):
+        name = make_image.NATIVE_SERIAL_SERVICE
+        # Android 16's framework has no such resource, so the overlay names it only with the service.
+        self.assertNotIn(f"bool/{name}", make_image.framework_overlaid())
+        self.assertIn(f"bool/{name}", make_image.framework_overlaid(serial=True))
+        for serial in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                make_image.framework_overlay_sources(Path(tmp), serial=serial)
+                values = (Path(tmp) / "res/values/dsa.xml").read_text()
+            self.assertEqual(f'<bool name="{name}">true</bool>' in values, serial)
+        plain = framework_overlay_table()
+        said = framework_overlay_table(booleans=make_image.framework_overlay_booleans(serial=True))
+        self.assertEqual(make_image.native_serial_overlay_problems(plain, False), [])
+        self.assertEqual(make_image.native_serial_overlay_problems(said, True), [])
+        self.assertIn("apps see no serial port", make_image.native_serial_overlay_problems(plain, True)[0])
+        self.assertIn("waits for it", make_image.native_serial_overlay_problems(said, False)[0])
+
     def _pointer_place(self, daemon, library):
         files = {"VENDOR/bin/dsa-channeld": b"\x7fELF" + daemon, make_image.INPUT_LIBRARY: b"\x7fELF" + library}
         return make_image.pointer_place_problems(list(files), files.__getitem__)

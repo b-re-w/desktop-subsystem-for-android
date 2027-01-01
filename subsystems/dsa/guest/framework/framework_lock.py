@@ -29,9 +29,9 @@ a project fetched in part) and fetched by .github/scripts/translator/fetch-sourc
     framework_lock.py check-manifest <android> <manifest.xml>
                                                    fails unless every pinned commit is the one
                                                    the build's manifest names
-    framework_lock.py outputs                      where the build installs the files the image
-                                                   takes (the framework's, then the KeyMint's),
-                                                   one per line
+    framework_lock.py outputs <android>            where the build installs the files the image
+                                                   takes (the framework's, then the KeyMint's,
+                                                   then the serial service's), one per line
     framework_lock.py java-outputs                 services.jar's and framework.jar's
                                                    target_files names and where the services
                                                    build installs them, one pair per line
@@ -135,6 +135,29 @@ KEYMINT_SOURCES = {
         f"{KEYMINT_DIR}/android.hardware.hardware_keystore.xml",
 }
 KEYMINT_FILES = list(KEYMINT_OUTPUTS) + list(KEYMINT_SOURCES)
+
+# The service Android opens serial ports with, for the apps that use android.hardware.serial. Android 17
+# has it, and the published build of it leaves it out; Android 16 has neither the service nor the API. It is
+# built as it is upstream, and its init script is taken as the tree has it: init starts it when the system
+# server first asks for it, so it does not run while no app uses a serial port. Without a partition
+# of its own in the build's product, system_ext is a folder of system there.
+SERIAL_BINARY = "SYSTEM_EXT/bin/serialservice"
+SERIAL_OUTPUTS = {SERIAL_BINARY: "system/system_ext/bin/serialservice"}
+SERIAL_SOURCES = {"SYSTEM_EXT/etc/init/serialservice.rc": "frameworks/native/services/serialservice/serialservice.rc"}
+SERIAL_FILES = list(SERIAL_OUTPUTS) + list(SERIAL_SOURCES)
+SERIAL_ANDROIDS = ("android17",)
+
+
+def built_outputs(android):
+    """What the build makes for `android`: where each file is in target_files, and where the
+    build installs it."""
+    return {**OUTPUTS, **KEYMINT_OUTPUTS, **(SERIAL_OUTPUTS if android in SERIAL_ANDROIDS else {})}
+
+
+def tree_sources(android):
+    """What the image takes from the tree as it was fetched: where each is in target_files, and in
+    the tree."""
+    return {**KEYMINT_SOURCES, **(SERIAL_SOURCES if android in SERIAL_ANDROIDS else {})}
 
 # The window manager, package manager, WebView service, display manager and activity manager
 # with DSA's changes (the patches to frameworks/base/services in
@@ -589,8 +612,8 @@ def main(argv):
         print(json.dumps([v["android"] for v in lock["versions"]]))
     elif len(argv) == 3 and argv[1] == "version":
         print(build_version(version_entry(lock, argv[2])))
-    elif argv[1:] == ["outputs"]:
-        print("\n".join(list(OUTPUTS.values()) + list(KEYMINT_OUTPUTS.values())))
+    elif len(argv) == 3 and argv[1] == "outputs":
+        print("\n".join(built_outputs(version_entry(lock, argv[2])["android"]).values()))
     elif argv[1:] == ["java-outputs"]:
         print("\n".join(f"{name} {installed}" for name, installed in JAVA_OUTPUTS.items()))
     elif argv[1:] == ["apex-java-outputs"]:

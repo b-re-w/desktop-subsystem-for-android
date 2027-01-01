@@ -383,6 +383,12 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the
   notification assistant is bound again by the next notification, which is posted without waiting
   for it and adjusted once it is there, and the text classifier by the next request.
+- The same Framework build makes Android 17's `serialservice`, which opens the host's serial ports for
+  apps that use `android.hardware.serial` (`SerialManager`). The published build leaves it out and says so
+  (`config_supportNativeSerialService`). The image puts it in `/system_ext/bin`, says that it is there, and
+  `sepolicy/serial.cil` labels the host's USB devices in sysfs so that it can read which device a port
+  is of. init starts it when an app first asks for serial ports. Android 16 has no such service and no such
+  API.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its

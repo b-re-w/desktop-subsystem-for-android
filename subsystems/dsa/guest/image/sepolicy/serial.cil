@@ -1,0 +1,4 @@
+; Desktop Subsystem for Android (DSA)
+; The host's USB devices, which the kernel has below /sys/devices/host-usb. Android's policy lets its
+; serial service and the system server read what sysfs says of USB devices by this label.
+(genfscon sysfs "/devices/host-usb" (u object_r sysfs_usb ((s0) (s0))))
