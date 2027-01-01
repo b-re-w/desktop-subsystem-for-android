@@ -4,11 +4,11 @@
 use crate::{PAGE, VIEW};
 use std::ffi::c_void;
 use std::ops::Range;
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
     VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_MAPPED, PAGE_GUARD,
     PAGE_NOACCESS,
 };
-use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, K32QueryWorkingSetEx, PROCESS_MEMORY_COUNTERS,
     PSAPI_WORKING_SET_EX_INFORMATION,
