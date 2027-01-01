@@ -18,7 +18,7 @@ use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::spaces::Ring;
-use dsx_memory::file::Held;
+use dsx_memory::file::{Held, Shown, POOL};
 use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
@@ -57,6 +57,8 @@ pub struct Guest {
     pool_at: u64,
     /// What it is given at once ([`Start::block`]), to read alone.
     block: std::ops::Range<u64>,
+    /// What of that is the kernel's memory and not its image file: no process holds a page of that alone.
+    shares: std::ops::Range<u64>,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// How much the process had worked ([`Peer::worked`]) before it was last made to hold no page of
@@ -604,6 +606,7 @@ impl Waiting {
             own_at: self.start.own_at,
             pool_at: self.start.pool_at,
             block: self.start.block.all.clone(),
+            shares: self.start.block.file_end..self.start.block.all.end,
             pieces: Mutex::new(pieces),
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
@@ -806,7 +809,7 @@ impl Guest {
     /// The pages that the process holds of files, by its own handles of them, and of the kernel's
     /// memory. It is asked on its
     /// control channel, which is answered also while its compartment rests.
-    pub fn held(&self) -> Result<Vec<Held>> {
+    pub fn shown(&self) -> Result<Vec<Shown>> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
@@ -815,6 +818,26 @@ impl Guest {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         held::hear(&mut std::fs::File::from(ours))
+    }
+
+    /// The pages the process holds now of the parts of files it has `shown`, and of the kernel's memory it
+    /// was given. The process sleeps on: the host says it, and this process knows where it put each piece.
+    pub fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        let at_once = self.shares.clone().step_by(VIEW as usize);
+        let pool = shown.iter().find(|one| one.file == POOL);
+        let mut all: Vec<Shown> = (pool.into_iter())
+            .flat_map(|pool| {
+                let pieces = self.given().into_iter().chain(at_once.clone());
+                pieces.map(|at| Shown {
+                    file: POOL,
+                    len: VIEW as u32,
+                    at,
+                    base: pool.base.wrapping_add(at),
+                })
+            })
+            .collect();
+        all.extend_from_slice(shown);
+        self.peer.held(&all)
     }
 
     /// Has the process hold no page of the files it only reads, until it touches it again. Returns
@@ -1020,8 +1043,12 @@ impl crate::guests::Process for Guest {
         true
     }
 
-    fn held(&self) -> Result<Vec<Held>> {
-        Guest::held(self)
+    fn shown(&self) -> Result<Vec<Shown>> {
+        Guest::shown(self)
+    }
+
+    fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        Guest::held(self, shown)
     }
 
     fn rest_files(&self) -> std::io::Result<()> {

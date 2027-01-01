@@ -22,7 +22,7 @@ use crate::Start;
 use crate::{held, names, stack};
 use dsx_base::{heap, wiped_heap};
 use dsx_kernel::spaces::WORD_LOAD;
-use dsx_memory::file::Held;
+use dsx_memory::file::{Shown, POOL};
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::channel::no_way;
 use dsx_syscall::channel::Back;
@@ -541,16 +541,21 @@ impl Process {
         }
     }
 
-    /// The pages of files and of the kernel's memory that the process holds.
-    fn held(&self) -> Vec<Held> {
-        let mut held = self.pool.held_pieces();
+    /// Where the process has the kernel's memory, and which parts of files it shows where.
+    fn shown(&self) -> Vec<Shown> {
+        let mut shown = vec![Shown {
+            file: POOL,
+            len: 0,
+            at: 0,
+            base: self.pool.address(0) as u64,
+        }];
         let mut done = None;
         loop {
             // Whoever applies changes waits for a few views at most.
             let memory = self.memory.last();
-            done = memory.0.held_files(done, &mut held);
+            done = memory.0.shown_files(done, &mut shown);
             if done.is_none() {
-                return held;
+                return shown;
             }
         }
     }
@@ -1092,7 +1097,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {
-                tell_held(starts, pipe);
+                tell_shown(starts, pipe);
                 Ok(())
             }
             Some(Reply::LetGo(pipe)) => {
@@ -1109,10 +1114,9 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
     }
 }
 
-/// Says over `pipe` which pages of files and of the kernel's memory the process holds, on a thread
-/// that ends with it: the kernel may want the control's meanwhile. The kernel's side sees the end
+/// Says over `pipe` which parts of files the process shows and where, on a thread that ends with it: the kernel may want the control's meanwhile. The kernel's side sees the end
 /// at once when there is no such thread.
-fn tell_held(process: &Arc<Process>, pipe: usize) {
+fn tell_shown(process: &Arc<Process>, pipe: usize) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
     let mut pipe = unsafe { names::open(pipe) };
     let process = process.clone();
@@ -1120,7 +1124,7 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
         .name("files".into())
         .stack_size(HOST_STACK)
         .spawn(move || {
-            let told = held::tell(&process.held(), &mut pipe);
+            let told = held::tell(&process.shown(), &mut pipe);
             // Whoever asked has the answer by the end of the pipe, and does not wait for this.
             drop(pipe);
             #[cfg(feature = "settle-dump")]

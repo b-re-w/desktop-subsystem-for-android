@@ -16,6 +16,7 @@ use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
 const CODE_AT: u64 = 0x40_0000;
@@ -838,7 +839,7 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     let (guest, _second, _pool) = two_threads();
     let held = || {
         let (pool, files): (Vec<_>, Vec<_>) =
-            (guest.held().unwrap().into_iter()).partition(|one| one.file == POOL);
+            (guest.held(&guest.shown().unwrap()).into_iter()).partition(|one| one.file == POOL);
         // The queue of changes, which it reads, is in the kernel's memory.
         assert!(!pool.is_empty());
         files
@@ -857,8 +858,26 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     assert_eq!(now.len(), 1, "{now:?}");
     assert_eq!((now[0].file, now[0].at), (theirs[0], 16 * PAGE));
     assert_ne!(now[0].pages, 0);
+    // What it said it shows is enough from then on: to count again does not wake it.
+    let shown = guest.shown().unwrap();
+    let of_files = || (guest.held(&shown).into_iter()).filter(|one| one.file != POOL);
+    let sleeps = || {
+        let began = std::time::Instant::now();
+        loop {
+            let worked = guest.worked();
+            std::thread::sleep(Duration::from_millis(50));
+            if guest.worked() == worked {
+                return worked;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "it goes on");
+        }
+    };
+    let worked = sleeps();
+    assert_eq!(of_files().collect::<Vec<_>>(), now);
+    assert_eq!(guest.worked(), worked);
     // Told so, it holds none once it says that it is through, with its compartment as it was.
     guest.rest_files().unwrap();
+    assert_eq!(of_files().count(), 0);
     assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));

@@ -23,7 +23,7 @@
 
 use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
-use crate::file::Held;
+use crate::file::Shown;
 use crate::file::{View, SHOWN};
 use crate::gone::Gone;
 use crate::own::Own;
@@ -56,7 +56,7 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     })
 }
 
-/// How far [`AddressSpace::rest_files`] or [`AddressSpace::held_files`] came.
+/// How far [`AddressSpace::rest_files`] or [`AddressSpace::shown_files`] came.
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy)]
 pub struct FilesTo(ViewKey);
@@ -458,26 +458,22 @@ impl AddressSpace {
         last
     }
 
-    /// Adds to `held` the pages the process holds of the next few views of files, those after
-    /// `done`, and says how far it came. `None` once there are no more.
+    /// Adds the next few views of files to `shown`, those after `done`, and says how far it came. `None`
+    /// once there are no more. Views come and go only as changes of the kernel's are applied.
     #[cfg(windows)]
-    pub fn held_files(&self, done: Option<FilesTo>, held: &mut Vec<Held>) -> Option<FilesTo> {
-        let few: Vec<(ViewKey, &View)> = self.next_views(done).collect();
-        // No further than each view goes: what lies behind a short one is something else.
-        let (places, bases): (Vec<(u32, u64)>, Vec<*const u8>) = (few.iter())
-            .flat_map(|&((file, at, _), view)| {
-                (0..view.len()).step_by(VIEW as usize).map(move |part| {
-                    let base = view.base().cast_const().wrapping_add(part as usize);
-                    ((file, at + part), base)
-                })
-            })
-            .unzip();
-        for (&(file, at), pages) in places.iter().zip(crate::held::held(&bases)) {
-            if pages != 0 {
-                held.push(Held { file, at, pages });
-            }
+    pub fn shown_files(&self, done: Option<FilesTo>, shown: &mut Vec<Shown>) -> Option<FilesTo> {
+        let mut last = None;
+        for (key, view) in self.next_views(done) {
+            shown.push(Shown {
+                file: key.0,
+                // No further than the view goes: what lies behind a short one is something else.
+                len: view.len() as u32,
+                at: key.1,
+                base: view.base() as u64,
+            });
+            last = Some(FilesTo(key));
         }
-        few.last().map(|&(key, _)| FilesTo(key))
+        last
     }
 
     /// The next few views of files after `done`.

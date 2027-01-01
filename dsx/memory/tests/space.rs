@@ -2,6 +2,8 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
+use dsx_memory::file::{Held, Shown};
+use dsx_memory::Peer;
 use dsx_memory::{
     Access, AddressSpace, Attach, Change, Changes, FileMemory, Memory, Pool, PAGE, VIEW,
 };
@@ -10,6 +12,24 @@ use std::ops::Range;
 use std::sync::Arc;
 
 const AT: u64 = 0x40_0000;
+
+/// The views of files that `space` has.
+fn views_of(space: &AddressSpace) -> Vec<Shown> {
+    let (mut shown, mut done) = (Vec::new(), None);
+    loop {
+        done = space.shown_files(done, &mut shown);
+        if done.is_none() {
+            return shown;
+        }
+    }
+}
+
+/// The pages of them that this process holds, as another one would ask the host.
+fn held(shown: &[Shown]) -> Vec<Held> {
+    // SAFETY: the handle that stands for this process is always there.
+    let this = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(-1isize as _) };
+    Peer::of(&this).unwrap().held(shown)
+}
 
 /// A compartment that only writes down what it is asked to do.
 #[derive(Default)]
@@ -745,15 +765,7 @@ fn nfr1_a_process_that_rests_holds_no_page_of_a_file_it_only_reads() {
     assert!(same());
     assert!(pages.iter().all(|&page| holds(page)));
 
-    let held = || {
-        let (mut held, mut done) = (Vec::new(), None);
-        loop {
-            done = space.held_files(done, &mut held);
-            if done.is_none() {
-                return held;
-            }
-        }
-    };
+    let held = || held(&views_of(&space));
     let all = held();
     assert_eq!(
         all.len() as u64,
@@ -825,15 +837,7 @@ fn nfr4_pages_of_a_file_that_lie_near_each_other_share_a_view() {
         assert_eq!(word, u32::from_ne_bytes([page as u8; 4]));
     }
     assert!(space.apply(&compartment, [show(pages, 1)]).is_err());
-    let held = || {
-        let (mut held, mut done) = (Vec::new(), None);
-        loop {
-            done = space.held_files(done, &mut held);
-            if done.is_none() {
-                return held;
-            }
-        }
-    };
+    let held = || held(&views_of(&space));
     let parts: Vec<(u64, u16)> = held().iter().map(|one| (one.at, one.pages)).collect();
     assert_eq!(parts[..4], [0, 1, 2, 3].map(|part| (part * VIEW, u16::MAX)));
     assert_eq!(parts[5], (5 * VIEW, 0b111), "none behind the file's end");

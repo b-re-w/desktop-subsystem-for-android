@@ -1,6 +1,7 @@
 //! Handing a handle to another process on Windows: a duplicate made straight into the other
 //! process's handle table.
 
+use crate::file::{Held, Shown};
 use crate::{PAGE, VIEW};
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
@@ -382,6 +383,30 @@ impl Peer {
             }
         }
         Ok((gone, false))
+    }
+
+    pub(crate) fn held(&self, shown: &[Shown]) -> Vec<Held> {
+        let parts: Vec<(u32, u64, *const u8)> = (shown.iter())
+            .flat_map(|one| {
+                (0..u64::from(one.len)).step_by(VIEW as usize).map(|part| {
+                    // The peer says what it likes: past the last address there is nothing.
+                    let base = one.base.wrapping_add(part) as *const u8;
+                    (one.file, one.at.wrapping_add(part), base)
+                })
+            })
+            .collect();
+        let mut held = Vec::new();
+        for few in parts.chunks(crate::held::FEW) {
+            let bases: Vec<_> = few.iter().map(|&(_, _, base)| base).collect();
+            for (&(file, at, _), pages) in
+                (few.iter()).zip(crate::held::held_by(self.process, &bases))
+            {
+                if pages != 0 {
+                    held.push(Held { file, at, pages });
+                }
+            }
+        }
+        held
     }
 
     pub(crate) fn worked(&self) -> Option<u64> {

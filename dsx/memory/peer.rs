@@ -181,6 +181,13 @@ impl Peer {
         self.0.put_all_away(goes_on)
     }
 
+    /// The pages that the peer holds in the computer's memory of the parts it has `shown`, as the host counts
+    /// them now. None of its threads runs for it. What is not there any more, it does not hold.
+    #[cfg(windows)]
+    pub fn held(&self, shown: &[crate::file::Shown]) -> Vec<crate::file::Held> {
+        self.0.held(shown)
+    }
+
     /// How much the peer has worked, as the host counts it. The same number twice says that none of its
     /// threads ran between, so it holds no page that it did not hold before. `None` when the host does not
     /// say.
