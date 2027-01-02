@@ -622,9 +622,13 @@ pub trait Spaces: Sync {
     /// from inside the kernel's scheduler.
     fn waits(&self, _maker: u64) {}
 
-    /// None of the kernel's processors has anything to do. Called from the last of them that ran out
-    /// of it.
+    /// None of the kernel's processors has anything to do, and no task waits for what ends by itself. Called
+    /// from the last of them that ran out of it.
     fn rests(&self) {}
+
+    /// Whether a host process waits that [`Spaces::rests`] would end: one for a program's next child, or for the
+    /// app that the user opened.
+    fn expects(&self) -> bool;
 
     /// The host's memory runs `low`, or does no more. Called when that changes, on a host that says
     /// so by itself.
@@ -1143,6 +1147,11 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    /// It has no process of a host's.
+    fn expects(&self) -> bool {
+        false
+    }
+
     fn branches(&self) -> u32 {
         0
     }
@@ -1283,6 +1292,11 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
+    /// It makes no process of a host's.
+    fn expects(&self) -> bool {
+        false
+    }
+
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
             let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));

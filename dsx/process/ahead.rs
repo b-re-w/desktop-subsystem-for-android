@@ -18,7 +18,8 @@
 //! was opened last. One of them that is not used goes when its maker ends, goes on with another program,
 //! has a child of another name or waits for something while it has no child ([`Ahead::waits`]), when
 //! another app is opened, when nothing of the guest runs ([`Ahead::rests`]) and when the host's memory
-//! runs low ([`Ahead::low`]). Each of these is told by whoever sees it happen: nothing here looks at a
+//! runs low ([`Ahead::low`]). A moment in which a task waits for a disk, or for other work that ends by itself,
+//! is no rest: the kernel says nothing of it, and the rest comes after that is over. Each of these is told by whoever sees it happen: nothing here looks at a
 //! clock, and no thread is there while a process waits.
 //!
 //! A maker whose guess nobody took has to start twice as many children before the next one, up to

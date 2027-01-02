@@ -7059,6 +7059,10 @@ impl<H: Host> Spaces for Guests<H> {
         self.ahead.waits(maker);
     }
 
+    fn expects(&self) -> bool {
+        self.ahead.guesses()
+    }
+
     fn rests(&self) {
         if !self.ahead.guesses() {
             return;

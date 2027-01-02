@@ -1625,6 +1625,9 @@ impl OneCall {
 }
 
 impl Spaces for OneCall {
+    fn expects(&self) -> bool {
+        false
+    }
     fn begin(&self, _memory: &Arc<Pool>) {}
     fn branches(&self) -> u32 {
         0
