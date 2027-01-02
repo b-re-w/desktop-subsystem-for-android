@@ -19,7 +19,7 @@ impl super::HostFacts for ComputerFacts {
 /// and Windows does not say how many they are.
 pub fn held_for_this_process() -> String {
     use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -28,7 +28,7 @@ pub fn held_for_this_process() -> String {
         ..Default::default()
     };
     // SAFETY: a structure of `size` bytes that Windows fills in.
-    if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut now, size) } == 0 {
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut now, size) } == 0 {
         return format!("Windows does not say: {}", std::io::Error::last_os_error());
     }
     format!(
