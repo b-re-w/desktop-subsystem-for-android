@@ -162,6 +162,14 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// Makes processor `index`, one where none is.
     fn make(&self, index: u32) -> Result<(), Error>;
 
+    /// What has the hypervisor make processor `index`, for another thread to do: the part of it that takes long.
+    /// [`Hypervisor::made_aside`] follows on whichever thread takes the processor, and the partition stays until
+    /// both are over. `None` where a processor is its maker's alone.
+    fn makes_aside(&self, index: u32) -> Option<Makes>;
+
+    /// The rest of [`Hypervisor::make`] after that.
+    fn made_aside(&self, index: u32) -> Result<(), Error>;
+
     /// Undoes [`Hypervisor::make`], on the host thread that made the processor. Only a
     /// [`Hypervisor::BOUND`] hypervisor's processors go before their partition.
     fn unmake(&self, index: u32) -> Result<(), Error>;
@@ -385,6 +393,9 @@ pub struct Settling {
     pub unfilled: u64,
 }
 
+/// What a thread of its own does to make a processor ([`Hypervisor::makes_aside`]).
+pub type Makes = Box<dyn FnOnce() -> Result<(), Error> + Send>;
+
 /// Keeps the compartment from resting.
 pub(crate) struct Awake<'a, H: Hypervisor>(
     #[allow(dead_code)] RwLockReadGuard<'a, Option<Partition<H>>>,
@@ -400,8 +411,9 @@ const MANY: usize = 4;
 
 /// The hypervisor's part of a compartment.
 pub(crate) struct Partition<H> {
-    pub(crate) hypervisor: H,
+    // Goes before the hypervisor's part: another thread may still make one ([`Hypervisor::makes_aside`]).
     processors: Processors,
+    pub(crate) hypervisor: H,
     /// The [`Hypervisor::clock`] when the partition was made.
     clock_made: u64,
     /// The one when the code last asked for the time ([`Thread::wants_clock`]), or [`UNSET`].
@@ -1684,6 +1696,7 @@ mod tests {
     use crate::x86_64::{TABLES_AT, X64};
     use crate::Pages;
     use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
 
     /// What a test does as a partition is made.
     type Meanwhile = Box<dyn FnOnce()>;
@@ -1696,6 +1709,8 @@ mod tests {
         static MADE: Cell<u32> = const { Cell::new(0) };
         /// What a test does as a processor is made.
         static MAKING: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
+        /// What another thread does as it makes the next processor.
+        static ASIDE: RefCell<Option<Makes>> = const { RefCell::new(None) };
         /// The most processors of a partition, and whether the host refuses to make one.
         static MOST: Cell<u32> = const { Cell::new(1) };
         static REFUSES: Cell<bool> = const { Cell::new(false) };
@@ -1763,6 +1778,12 @@ mod tests {
                 }),
                 false => Ok(()),
             }
+        }
+        fn makes_aside(&self, _: u32) -> Option<Makes> {
+            ASIDE.take()
+        }
+        fn made_aside(&self, _: u32) -> Result<(), Error> {
+            Ok(())
         }
         fn unmake(&self, _: u32) -> Result<(), Error> {
             Ok(())
@@ -2134,6 +2155,68 @@ mod tests {
         assert_eq!(second.sit().unwrap().index, 1);
         assert!(MAKING.take().is_none());
         assert_eq!(compartment.processors(), 2);
+    }
+
+    /// What another thread is to do as it makes the next processor: it says that it began, and goes on once it
+    /// is told.
+    fn made_by_another() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let (go, goes) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        ASIDE.set(Some(Box::new(move || {
+            let _ = tell.send(());
+            let _ = goes.recv();
+            Ok(())
+        })));
+        (go, told)
+    }
+
+    /// A thread that has one made does not wait for it where another comes to rest sooner. The one that was made is
+    /// for the next one who needs it, and the partition stays until the hypervisor is through with it.
+    #[test]
+    fn nfr4_who_has_a_processor_made_does_not_wait_for_it_where_another_rests() {
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        let [first, second, third, fourth] = [(); 4].map(|()| compartment.thread().unwrap());
+        // The first processor rested for a moment alone as the other thread comes, so that has another one made, and
+        // takes the first all the same. A test that the host kept from running in between tries again.
+        fn in_turns<'a>(
+            one: &'a Thread<'_, Fake<false>>,
+            other: &'a Thread<'_, Fake<false>>,
+        ) -> Held<'a, Fake<false>> {
+            loop {
+                drop(one.sit().unwrap());
+                let held = other.sit().unwrap();
+                if ASIDE.with_borrow(Option::is_none) {
+                    return held;
+                }
+            }
+        }
+        let (go, told) = made_by_another();
+        let used = in_turns(&first, &second);
+        assert_eq!((used.index, compartment.processors()), (0, 1));
+        told.recv().unwrap();
+        go.send(()).unwrap();
+        let other = third.sit().unwrap();
+        assert_eq!((other.index, compartment.processors()), (1, 2));
+
+        let (go, told) = made_by_another();
+        drop(used);
+        assert_eq!(in_turns(&second, &fourth).index, 0);
+        told.recv().unwrap();
+        drop(other);
+        let over = Arc::new(AtomicBool::new(false));
+        let says = over.clone();
+        let tells = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            says.store(true, Ordering::SeqCst);
+            go.send(()).unwrap();
+        });
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        assert!(
+            over.load(Ordering::SeqCst),
+            "the partition went while it was used"
+        );
+        tells.join().unwrap();
     }
 
     /// The hypervisor gives back what it keeps for processors only with the partition. So one that has many that

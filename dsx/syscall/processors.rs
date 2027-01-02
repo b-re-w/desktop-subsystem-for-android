@@ -292,8 +292,25 @@ impl Soon {
 #[derive(Default)]
 struct Looks {
     soon: Soon,
-    /// Somebody makes a processor now, and does not look meanwhile.
+    /// Somebody makes a processor now, or one that was made aside has nobody yet.
     making: bool,
+    /// What came of the one that a thread of its own made.
+    made: Option<Result<(), Error>>,
+    /// Whether that thread still uses the partition.
+    aside: bool,
+}
+
+/// What those who look for a processor hold, and wait at. The thread that makes one aside has it too.
+#[derive(Default)]
+struct Desk {
+    looking: Mutex<Looks>,
+    rested: Condvar,
+}
+
+impl Desk {
+    fn looking(&self) -> MutexGuard<'_, Looks> {
+        self.looking.lock().unwrap_or_else(|held| held.into_inner())
+    }
 }
 
 /// How many threads the host runs at once.
@@ -327,11 +344,10 @@ pub struct Processors {
     /// The processors that were made, from the lowest index up.
     made: [OnceLock<Box<Processor>>; ROOM],
     count: AtomicU32,
-    /// Held by the one who looks for a processor that is not its own.
-    looking: Mutex<Looks>,
+    /// Where the one who looks for a processor that is not its own does so.
+    desk: Arc<Desk>,
     /// How many wait for any processor to rest, because every one that can be is used.
     waiting: AtomicU32,
-    rested: Condvar,
     /// Whether one that is made later remembers what the others are still to forget
     /// ([`Hypervisor::LATER_ONES_REMEMBER`]).
     later_ones_remember: bool,
@@ -340,6 +356,16 @@ pub struct Processors {
     /// The last of those that asked a processor in use for it, and the last whose pass is over.
     asked: AtomicU64,
     passed: AtomicU64,
+}
+
+/// The partition goes after this, and nobody may use it then.
+impl Drop for Processors {
+    fn drop(&mut self) {
+        let mut looking = self.looking();
+        while looking.aside {
+            looking = (self.desk.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+        }
+    }
 }
 
 impl Processors {
@@ -353,9 +379,8 @@ impl Processors {
             live: AtomicU32::new(0),
             made: [const { OnceLock::new() }; ROOM],
             count: AtomicU32::new(0),
-            looking: Mutex::default(),
+            desk: Arc::default(),
             waiting: AtomicU32::new(0),
-            rested: Condvar::new(),
             later_ones_remember: H::LATER_ONES_REMEMBER,
             wanted: AtomicU64::new(0),
             asked: AtomicU64::new(0),
@@ -387,7 +412,36 @@ impl Processors {
     }
 
     fn looking(&self) -> MutexGuard<'_, Looks> {
-        self.looking.lock().unwrap_or_else(|held| held.into_inner())
+        self.desk.looking()
+    }
+
+    /// Has a thread of its own have the hypervisor make the processor after the last one. `false` where whoever
+    /// wants the processor is to do it.
+    ///
+    /// Every fourth or fifth one takes Windows 10 ms, and the others 0.3 (measured on build 26300): the hypervisor
+    /// is given memory by 2 MiB then. What the partition does else goes on meanwhile, so a processor that comes to
+    /// rest is had sooner. None is made that nobody needed.
+    fn makes_aside<H: Hypervisor>(&self, hypervisor: &H, looking: &mut Looks) -> bool {
+        let index = self.made() as u32;
+        // For the first one there is nobody to wait for.
+        let Some(makes) = (index != 0)
+            .then(|| hypervisor.makes_aside(index))
+            .flatten()
+        else {
+            return false;
+        };
+        let desk = self.desk.clone();
+        let begun = std::thread::Builder::new()
+            .name("a processor made".into())
+            .spawn(move || {
+                let made = makes();
+                let mut looking = desk.looking();
+                (looking.made, looking.aside) = (Some(made), false);
+                drop(looking);
+                desk.rested.notify_all();
+            });
+        looking.aside = begun.is_ok();
+        begun.is_ok()
     }
 
     /// The processor with this index, which was made.
@@ -575,7 +629,7 @@ impl Processors {
     fn rests(&self) {
         if self.waiting.load(Ordering::SeqCst) != 0 {
             drop(self.looking());
-            self.rested.notify_all();
+            self.desk.rested.notify_all();
         }
     }
 
@@ -623,6 +677,16 @@ impl Processors {
         let mut waits = false;
         let mut refused = false;
         let found = loop {
+            if let Some(made) = looking.made.take() {
+                looking.making = false;
+                let index = self.made() as u32;
+                if made.and_then(|()| hypervisor.made_aside(index)).is_ok() {
+                    self.add(index, seat);
+                    break Ok(index);
+                }
+                // As below: the threads share those there are.
+                refused = true;
+            }
             let full = refused || self.made() == self.most as usize;
             let now = self.now();
             // While somebody makes one, whichever comes to rest first is had sooner than another one.
@@ -649,6 +713,9 @@ impl Processors {
             if !full && !looking.making {
                 looking.soon = Soon::default();
                 looking.making = true;
+                if self.makes_aside(hypervisor, &mut looking) {
+                    continue;
+                }
                 drop(looking);
                 let index = self.made() as u32;
                 let made = hypervisor.make(index);
@@ -659,7 +726,7 @@ impl Processors {
                 }
                 // Those who waited meanwhile may have one made themselves now.
                 if self.waiting.load(Ordering::SeqCst) != 0 {
-                    self.rested.notify_all();
+                    self.desk.rested.notify_all();
                 }
                 match made {
                     // The host has nothing left for one more. The threads share those there are.
@@ -676,7 +743,7 @@ impl Processors {
                 waits = true;
                 continue;
             }
-            looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+            looking = (self.desk.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
             // The host may have something again by now.
             refused = false;
         };
@@ -726,7 +793,7 @@ impl Processors {
                 waits = true;
                 continue;
             }
-            looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+            looking = (self.desk.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
         };
         if waits {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
@@ -930,7 +997,7 @@ impl Processors {
                     error => break error,
                 }
             }
-            looking = (self.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
+            looking = (self.desk.rested.wait(looking)).unwrap_or_else(|held| held.into_inner());
         };
         if waits {
             self.waiting.fetch_sub(1, Ordering::SeqCst);

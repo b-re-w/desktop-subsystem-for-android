@@ -980,6 +980,20 @@ unsafe impl partition::Hypervisor for Partition {
                 }),
             )
         })?;
+        partition::Hypervisor::made_aside(self, index)
+    }
+
+    fn makes_aside(&self, index: u32) -> Option<partition::Makes> {
+        let handle = self.handle;
+        Some(Box::new(move || {
+            // SAFETY: the call takes plain values, and the partition is there until it returned.
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(handle, index, 0)
+            })
+        }))
+    }
+
+    fn made_aside(&self, index: u32) -> Result<(), Error> {
         let on = stays_on(controls());
         if on != 0 {
             self.set_word(index, WHvX64RegisterSpecCtrl, on)?;
