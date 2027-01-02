@@ -31,7 +31,7 @@ import io.github.thisisthepy.dsa.agent.accessibility.RangeInfo
 import io.github.thisisthepy.dsa.agent.accessibility.TextLink
 import io.github.thisisthepy.dsa.agent.accessibility.WindowInfo
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.NodeAction
+import io.github.thisisthepy.dsx.control.v1.NodeAction
 import java.util.concurrent.ConcurrentHashMap
 
 /**

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use dsa_guest_channeld::router::{Peer, Router};
 use dsa_guest_channeld::su_relay::{ConfigApplier, GuardControl, Outcome, SuRelay};
-use dsa_protocol::control::envelope::Body;
+use dsa_protocol::android;
 use dsa_protocol::control::{Envelope, RootApp, RootElevationConfig, RootLevel, SuDecision};
 
 /// The kernel's control file, as the writes made to it, each a list of commands.
@@ -60,7 +60,7 @@ fn daemon() -> (Router, Arc<SuRelay>, Guard, Arc<Mutex<Vec<String>>>) {
 /// The config as the host sends it: by package, with no uid.
 fn config(enabled: bool, apps: &[(&str, RootLevel)]) -> Vec<u8> {
     dsa_protocol::encode(&Envelope {
-        body: Some(Body::RootElevationConfig(RootElevationConfig {
+        body: Some(android!(RootElevationConfig(RootElevationConfig {
             enabled,
             apps: apps
                 .iter()
@@ -70,7 +70,7 @@ fn config(enabled: bool, apps: &[(&str, RootLevel)]) -> Vec<u8> {
                     level: (*level).into(),
                 })
                 .collect(),
-        })),
+        }))),
     })
 }
 
@@ -182,11 +182,11 @@ fn fr35_the_hosts_decision_reaches_the_waiting_su_call() {
     router.from_host(&config(true, &[("com.ask", RootLevel::Ask)]));
     let (request_id, _frame, waiting) = relay.begin("com.ask", 10100, vec!["id".into()], false);
     router.from_host(&dsa_protocol::encode(&Envelope {
-        body: Some(Body::SuDecision(SuDecision {
+        body: Some(android!(SuDecision(SuDecision {
             request_id,
             approved: true,
             reason: String::new(),
-        })),
+        }))),
     }));
     assert_eq!(waiting.recv().unwrap(), Outcome::Approved);
 }
@@ -285,7 +285,7 @@ fn fr35_a_late_helper_receives_the_latest_root_config() {
     };
     assert_eq!(
         dsa_protocol::decode(&bytes[8..]).unwrap().body,
-        Some(Body::RootElevationConfig(latest))
+        Some(android!(RootElevationConfig(latest)))
     );
     // Off: the helper answers it, as the real one does once the guard has it, and only then
     // is it stopped.
@@ -372,12 +372,12 @@ fn stand_in_helper(
             interactive: false,
         };
         conn.send(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::SuRequest(request)),
+            body: Some(android!(SuRequest(request))),
         }))
         .unwrap();
     }
     while let Ok(bytes) = conn.recv() {
-        let Some(Body::RootElevationConfig(config)) = dsa_protocol::decode(&bytes)
+        let Some(android!(RootElevationConfig(config))) = dsa_protocol::decode(&bytes)
             .ok()
             .and_then(|envelope| envelope.body)
         else {
@@ -620,7 +620,7 @@ fn fr35_the_helper_is_handed_the_config_with_the_apps_uids() {
     let offset = u32::from_be_bytes(packet[4..8].try_into().unwrap());
     assert_eq!((total, offset), (packet.len() - 8, 0));
     match dsa_protocol::decode(&packet[8..]).unwrap().body {
-        Some(Body::RootElevationConfig(config)) => assert_eq!(config, resolved(true)),
+        Some(android!(RootElevationConfig(config))) => assert_eq!(config, resolved(true)),
         other => panic!("the helper was sent {other:?}"),
     }
     assert_eq!(*calls.lock().unwrap(), vec![true]);

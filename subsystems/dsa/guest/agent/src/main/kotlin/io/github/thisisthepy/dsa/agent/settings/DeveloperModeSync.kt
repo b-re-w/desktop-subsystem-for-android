@@ -1,7 +1,7 @@
 package io.github.thisisthepy.dsa.agent.settings
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 
 /**
  * Android's own adb setting. The platform's is
@@ -27,8 +27,8 @@ class DeveloperModeSync(
 ) {
     /** Takes the host's DeveloperMode. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (!envelope.hasDeveloperMode()) return false
-        val on = envelope.developerMode.on
+        if (!envelope.system.hasDeveloperMode()) return false
+        val on = envelope.system.developerMode.on
         try {
             port.setAdbEnabled(on)
             log.info("Android's adb setting is ${if (on) "on" else "off"}, as developer mode is")

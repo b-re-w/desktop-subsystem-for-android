@@ -284,7 +284,9 @@ impl<S> Client<S> {
 
     /// Asks the caller's guest to end a task, as when the user closes its window.
     pub fn close_task(&mut self, task_id: i32) -> Result<(), ClientError<S>> {
-        self.done(request::Body::CloseTask(types::CloseTask { task_id }))
+        self.done(request::Body::CloseGuestWindow(types::CloseGuestWindow {
+            task_id,
+        }))
     }
 
     /// Asks the caller's guest to end every process of an app and give its memory back,
@@ -448,9 +450,9 @@ impl<S> Client<S> {
     /// Asks the caller's guest for the current frame of a task whose window has none yet:
     /// it is sent even when nothing in it changed.
     pub fn request_task_frame(&mut self, task_id: i32) -> Result<(), ClientError<S>> {
-        self.done(request::Body::RequestTaskFrame(types::RequestTaskFrame {
-            task_id,
-        }))
+        self.done(request::Body::RequestGuestWindowFrame(
+            types::RequestGuestWindowFrame { task_id },
+        ))
     }
 
     /// Asks the caller's guest to start one of an app's shortcuts in a task of its own, as
@@ -793,9 +795,12 @@ pub struct LanguageServiceStream<S> {
 }
 
 impl<S> LanguageServiceStream<S> {
-    /// The guest's next request, waiting at most `timeout`. `Ok(None)` means none came in
-    /// time; an error means the connection has ended.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError<S>> {
+    /// The guest's next request, in the envelope `E` of the guest's system, waiting at most
+    /// `timeout`. `Ok(None)` means none came in time; an error means the connection has ended.
+    pub fn next<E: dsx_protocol::Message + Default>(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<E>, ClientError<S>> {
         let frame = match self.connection.recv(wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
@@ -804,7 +809,7 @@ impl<S> LanguageServiceStream<S> {
         match decode(&frame) {
             Ok(Envelope {
                 body: Some(Body::LanguageServiceFrame(frame)),
-            }) => dsx_protocol::decode(&frame.control)
+            }) => dsx_protocol::decode_as(&frame.control)
                 .map(Some)
                 .map_err(|error| ClientError::Malformed(error.to_string())),
             Ok(_) => Err(ClientError::Malformed(
@@ -816,7 +821,7 @@ impl<S> LanguageServiceStream<S> {
 
     /// Sends an answer to the guest. Nothing is awaited. An error means the connection has
     /// ended, and a new one is needed.
-    pub fn send(&mut self, answer: &control::Envelope) -> Result<(), ClientError<S>> {
+    pub fn send<E: dsx_protocol::Message>(&mut self, answer: &E) -> Result<(), ClientError<S>> {
         let frame = Body::LanguageServiceFrame(types::LanguageServiceFrame {
             control: dsx_protocol::encode(answer),
         });
@@ -1150,7 +1155,10 @@ impl<S> StreamSender<S> {
     }
 
     /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.
-    pub fn send_language(&mut self, answer: &control::Envelope) -> Result<(), ClientError<S>> {
+    pub fn send_language<E: dsx_protocol::Message>(
+        &mut self,
+        answer: &E,
+    ) -> Result<(), ClientError<S>> {
         self.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
             control: dsx_protocol::encode(answer),
         }))

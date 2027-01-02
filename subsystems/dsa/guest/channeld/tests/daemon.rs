@@ -270,7 +270,7 @@ fn fr5_a_frame_for_the_host_does_not_wait_for_the_hosts_next_frame() {
 
 #[test]
 fn fr5_the_daemon_answers_a_clock_probe_itself_with_the_guests_clock() {
-    use dsa_protocol::control::envelope::Body;
+    use dsa_protocol::android;
     use dsa_protocol::control::{ClockProbe, Envelope};
 
     let (mut listener, mut connector) = memory::pair();
@@ -296,14 +296,14 @@ fn fr5_the_daemon_answers_a_clock_probe_itself_with_the_guests_clock() {
     let mut host = host_accepts(&mut listener);
     let before = dsa_guest_channeld::guest_monotonic();
     host.send(&dsa_protocol::encode(&Envelope {
-        body: Some(Body::ClockProbe(ClockProbe {
+        body: Some(android!(ClockProbe(ClockProbe {
             host_sent_ns: 1_234_567,
-        })),
+        }))),
     }))
     .unwrap();
     let answer = dsa_protocol::decode(&host.recv(Some(WAIT)).unwrap()).unwrap();
     let after = dsa_guest_channeld::guest_monotonic();
-    let Some(Body::ClockAnswer(answer)) = answer.body else {
+    let Some(android!(ClockAnswer(answer))) = answer.body else {
         panic!("the daemon did not answer the probe: {answer:?}");
     };
     assert_eq!(answer.host_sent_ns, 1_234_567);
@@ -337,13 +337,14 @@ fn fr5_only_a_clock_probe_gets_an_answer() {
 
 #[test]
 fn fr10_the_daemon_writes_the_guests_data_and_answers_before_the_host_sleeps() {
-    use dsa_protocol::control::{envelope::Body, Envelope, GuestSleepReady, HostSleep};
+    use dsa_protocol::android;
+    use dsa_protocol::control::{Envelope, GuestSleepReady, HostSleep};
     let frame = |asleep: bool, ms: u64| {
         dsa_protocol::encode(&Envelope {
-            body: Some(Body::HostSleep(HostSleep {
+            body: Some(android!(HostSleep(HostSleep {
                 asleep,
                 host_unix_time_ms: ms,
-            })),
+            }))),
         })
     };
     let written = AtomicBool::new(false);
@@ -354,7 +355,7 @@ fn fr10_the_daemon_writes_the_guests_data_and_answers_before_the_host_sleeps() {
     assert!(written.load(Ordering::Relaxed), "the data is written first");
     assert_eq!(
         dsa_protocol::decode(&answer).unwrap().body,
-        Some(Body::GuestSleepReady(GuestSleepReady {}))
+        Some(android!(GuestSleepReady(GuestSleepReady {})))
     );
     // The word that the host woke, with its clock, goes on to the agent.
     let woke = AtomicBool::new(false);

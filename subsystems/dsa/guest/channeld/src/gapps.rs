@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::GappsState;
 
@@ -87,8 +88,8 @@ impl Gapps {
     /// the host. Any other message is not this module's: `None`.
     pub fn handle(&self, body: &Body) -> Option<GappsState> {
         let progress = match body {
-            Body::GappsRemove(_) => self.store.remove(),
-            Body::GappsQuery(_) => Default::default(),
+            android!(GappsRemove(_)) => self.store.remove(),
+            android!(GappsQuery(_)) => Default::default(),
             _ => return None,
         };
         Some(GappsState {

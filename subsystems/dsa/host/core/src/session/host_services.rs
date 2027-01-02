@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::control::{self, envelope::Body, BackupStatus, PasskeyStatus};
 use dsa_transport::{Connection, Listener};
 
@@ -98,9 +99,9 @@ impl Shared {
     /// no backups tells it off, so Android's backup manager never backs up to it.
     pub(super) fn backup_setting_body(&self) -> Body {
         let backup = self.services().backup.clone();
-        Body::BackupSetting(control::BackupSetting {
+        android!(BackupSetting(control::BackupSetting {
             enabled: backup.is_some_and(|backup| backup.enabled()),
-        })
+        }))
     }
 
     /// What the guest's control daemon is told of the root certificates added on the host: each
@@ -109,7 +110,7 @@ impl Shared {
     pub(super) fn host_certificates_body(&self) -> Body {
         let services = self.services();
         let enabled = !services.host_certificates_off;
-        Body::HostCertificates(control::HostCertificates {
+        android!(HostCertificates(control::HostCertificates {
             enabled,
             certificates: if enabled {
                 services
@@ -120,7 +121,7 @@ impl Shared {
             } else {
                 Vec::new()
             },
-        })
+        }))
     }
 
     /// Tells a running guest the root certificates added on the host now. A guest that cannot
@@ -154,13 +155,13 @@ impl Shared {
     /// for.
     pub(super) fn host_services_message(&self, body: Body, reply: impl Fn(Body)) -> bool {
         match body {
-            body @ (Body::BackupUpload(_)
-            | Body::BackupCommit(_)
-            | Body::BackupDiscard(_)
-            | Body::BackupClear(_)
-            | Body::BackupQuery(_)
-            | Body::BackupFetch(_)
-            | Body::BackupRunResult(_)) => {
+            body @ (android!(BackupUpload(_))
+            | android!(BackupCommit(_))
+            | android!(BackupDiscard(_))
+            | android!(BackupClear(_))
+            | android!(BackupQuery(_))
+            | android!(BackupFetch(_))
+            | android!(BackupRunResult(_))) => {
                 let backup = self.services().backup.clone();
                 match backup {
                     Some(backup) => backup.guest_message(body),
@@ -170,7 +171,7 @@ impl Shared {
                     }
                 }
             }
-            Body::HostLockRequest(request) => {
+            android!(HostLockRequest(request)) => {
                 let lock = self.services().host_lock.clone();
                 let answer = match lock {
                     Some(lock) => lock.answer(request.request_id),
@@ -194,19 +195,19 @@ impl Shared {
                         "and the credential for Android's goes with the answer"
                     }
                 );
-                reply(Body::HostLock(answer));
+                reply(android!(HostLock(answer)));
                 true
             }
-            Body::PasskeyRequest(request) => {
+            android!(PasskeyRequest(request)) => {
                 let passkeys = self.services().passkeys.clone();
                 match passkeys {
                     Some(passkeys) => passkeys.request(request),
-                    None => reply(Body::PasskeyResponse(control::PasskeyResponse {
+                    None => reply(android!(PasskeyResponse(control::PasskeyResponse {
                         request_id: request.request_id,
                         status: PasskeyStatus::Unavailable as i32,
                         response_json: String::new(),
                         message: "this computer has no passkeys DSA can use".into(),
-                    })),
+                    }))),
                 }
                 true
             }
@@ -370,7 +371,7 @@ impl Session {
             send_quietly(
                 &self.shared,
                 &self.commands,
-                Body::BackupSetting(control::BackupSetting { enabled: false }),
+                android!(BackupSetting(control::BackupSetting { enabled: false })),
             );
         }
         let report = backup
@@ -518,7 +519,7 @@ impl Session {
         }
         let result = backup
             .run_in_guest(
-                |request_id| Body::BackupRun(control::BackupRun { request_id }),
+                |request_id| android!(BackupRun(control::BackupRun { request_id })),
                 |body| {
                     self.send(dsa_protocol::encode(&control::Envelope {
                         body: Some(body),
@@ -595,11 +596,11 @@ impl Session {
         let result = backup
             .run_in_guest(
                 |request_id| {
-                    Body::BackupRestore(control::BackupRestore {
+                    android!(BackupRestore(control::BackupRestore {
                         request_id,
                         token,
                         packages: wanted,
-                    })
+                    }))
                 },
                 |body| {
                     self.send(dsa_protocol::encode(&control::Envelope {

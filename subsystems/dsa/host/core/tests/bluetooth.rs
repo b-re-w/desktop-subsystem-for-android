@@ -22,7 +22,7 @@ use dsa_host_core::bluetooth::{
 use dsa_host_core::bluetooth::{
     central_link_security, read_protection, write_protection, LinkSecurity,
 };
-use dsa_protocol::control::{self, envelope::Body};
+use dsx_protocol::control::{self, envelope::Body};
 
 const WAIT: Duration = Duration::from_secs(10);
 

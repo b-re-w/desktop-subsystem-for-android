@@ -57,14 +57,14 @@ pub struct Task {
     pub min_width: u32,
     pub min_height: u32,
     /// Whether the task's app asked for a light status bar (dark icons) or a dark one.
-    pub status_bar: StatusBarAppearance,
+    pub status_bar: TopBarAppearance,
     /// The status bar color the app set, as 0xAARRGGBB; 0 when none.
     pub status_bar_color: u32,
     /// The colour the app gives the task as its own (its task description's primary colour),
     /// as 0xAARRGGBB; 0 when none. The title bar's key map accent follows it.
     pub primary_color: u32,
     /// The orientation the task's top activity is locked to, if any.
-    pub orientation: TaskOrientation,
+    pub orientation: GuestWindowOrientation,
     /// Which kind of full screen the task's app asks for, if any.
     pub fullscreen_request: FullScreenRequest,
     /// Whether the task's app went into picture-in-picture.
@@ -141,7 +141,7 @@ pub const OVERLAY_ID_BASE: i32 = 0x4000_0000;
 
 /// The orientation a task's top activity asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum TaskOrientation {
+pub enum GuestWindowOrientation {
     /// Not locked, or unknown.
     #[default]
     Unspecified,
@@ -167,7 +167,7 @@ pub enum FullScreenRequest {
 
 /// What an app told the system about its status bar's icons.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum StatusBarAppearance {
+pub enum TopBarAppearance {
     /// The app did not say, or the agent could not read it.
     #[default]
     Unspecified,

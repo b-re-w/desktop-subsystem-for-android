@@ -1,7 +1,7 @@
 package io.github.thisisthepy.dsa.agent.input
 
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
 
 /** The display's frames, as the thread that asks sees them. */
 fun interface FrameSource {

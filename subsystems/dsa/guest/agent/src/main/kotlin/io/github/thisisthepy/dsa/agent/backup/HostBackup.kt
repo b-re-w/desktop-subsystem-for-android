@@ -13,7 +13,8 @@ import io.github.thisisthepy.dsa.control.v1.BackupPackage
 import io.github.thisisthepy.dsa.control.v1.BackupQuery
 import io.github.thisisthepy.dsa.control.v1.BackupStatus
 import io.github.thisisthepy.dsa.control.v1.BackupUpload
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.InputStream
 
 /**
@@ -217,16 +218,16 @@ class HostBackup(
     fun clear(packageName: String): Int {
         val id = calls.nextId()
         val request = Envelope.newBuilder()
-            .setBackupClear(BackupClear.newBuilder().setRequestId(id).setPackage(packageName))
+            .setSystem(SystemMessage.newBuilder().setBackupClear(BackupClear.newBuilder().setRequestId(id).setPackage(packageName)))
             .build()
-        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.hasBackupAnswer() }?.backupAnswer
+        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.system.hasBackupAnswer() }?.system?.backupAnswer
         return code(answer?.status, answer?.message, "clearing $packageName's backup")
     }
 
     private fun commitThenApks(app: AppFacts, commit: BackupCommit.Builder, what: String): Int {
         val id = commit.requestId
-        val request = Envelope.newBuilder().setBackupCommit(commit).build()
-        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.hasBackupAnswer() }?.backupAnswer
+        val request = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupCommit(commit)).build()
+        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.system.hasBackupAnswer() }?.system?.backupAnswer
         if (answer == null) discard(id)
         val result = code(answer?.status, answer?.message, "keeping ${app.packageName}'s $what")
         if (result != TransportCodes.OK || answer == null) return result
@@ -271,8 +272,8 @@ class HostBackup(
                 .setVersionCode(app.versionCode)
                 .setApkName(apk.name)
                 .addAllApkNames(names)
-            val answer = calls.call(id, Envelope.newBuilder().setBackupCommit(commit).build(), commitWaitMillis)
-                ?.takeIf { it.hasBackupAnswer() }?.backupAnswer
+            val answer = calls.call(id, Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupCommit(commit)).build(), commitWaitMillis)
+                ?.takeIf { it.system.hasBackupAnswer() }?.system?.backupAnswer
             if (code(answer?.status, answer?.message, "keeping ${app.packageName}'s ${apk.name}") != TransportCodes.OK) {
                 return
             }
@@ -294,14 +295,14 @@ class HostBackup(
             .setRequestId(id)
             .setOffset(offset)
             .setData(ByteString.copyFrom(data, start, length))
-        val answer = calls.call(id, Envelope.newBuilder().setBackupUpload(piece).build(), pieceWaitMillis)
-            ?.takeIf { it.hasBackupAnswer() }?.backupAnswer
+        val answer = calls.call(id, Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupUpload(piece)).build(), pieceWaitMillis)
+            ?.takeIf { it.system.hasBackupAnswer() }?.system?.backupAnswer
         if (answer == null) discard(id)
         return code(answer?.status, answer?.message, "sending a backup to the host")
     }
 
     private fun discard(id: Long) {
-        calls.tell(Envelope.newBuilder().setBackupDiscard(BackupDiscard.newBuilder().setRequestId(id)).build())
+        calls.tell(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupDiscard(BackupDiscard.newBuilder().setRequestId(id))).build())
     }
 
     /** The transport's code for what the host said; null is no answer at all. */
@@ -326,8 +327,8 @@ class HostBackup(
     /** What the host's backup holds; null when it cannot be read. */
     private fun query(): Pair<RestoreSetFacts, List<BackupPackage>>? {
         val id = calls.nextId()
-        val request = Envelope.newBuilder().setBackupQuery(BackupQuery.newBuilder().setRequestId(id)).build()
-        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.hasBackupContents() }?.backupContents
+        val request = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupQuery(BackupQuery.newBuilder().setRequestId(id))).build()
+        val answer = calls.call(id, request, commitWaitMillis)?.takeIf { it.system.hasBackupContents() }?.system?.backupContents
         if (answer == null) {
             log.warn("the host did not say what its backup holds")
             return null
@@ -504,8 +505,8 @@ class HostBackup(
             .setPackage(packageName)
             .setKind(kind)
             .setOffset(offset)
-        val answer = calls.call(id, Envelope.newBuilder().setBackupFetch(request).build(), pieceWaitMillis)
-            ?.takeIf { it.hasBackupFetchData() }?.backupFetchData
+        val answer = calls.call(id, Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupFetch(request)).build(), pieceWaitMillis)
+            ?.takeIf { it.system.hasBackupFetchData() }?.system?.backupFetchData
         if (answer == null) {
             discard(id)
             log.warn("the host did not send $packageName's backup")

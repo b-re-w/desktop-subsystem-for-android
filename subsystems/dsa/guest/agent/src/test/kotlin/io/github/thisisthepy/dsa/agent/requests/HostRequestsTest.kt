@@ -6,13 +6,14 @@ import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.tasks.Messages
 import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.control.v1.AppSettingsPage
-import io.github.thisisthepy.dsa.control.v1.CloseTask
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.CloseGuestWindow
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.LaunchApp
 import io.github.thisisthepy.dsa.control.v1.OpenAppSettings
 import io.github.thisisthepy.dsa.control.v1.ResizeTask
 import io.github.thisisthepy.dsa.control.v1.SetTaskCaption
 import io.github.thisisthepy.dsa.control.v1.SetTaskDensity
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,23 +24,23 @@ class HostRequestsTest {
     private val requests = HostRequests(AGENT, actions) { it in reported }
 
     private fun launch(packageName: String) =
-        Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(packageName)).build().toByteArray()
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(packageName))).build().toByteArray()
 
     private fun close(taskId: Int) =
-        Envelope.newBuilder().setCloseTask(CloseTask.newBuilder().setTaskId(taskId)).build().toByteArray()
+        Envelope.newBuilder().setCloseGuestWindow(CloseGuestWindow.newBuilder().setTaskId(taskId)).build().toByteArray()
 
     private fun resize(taskId: Int, width: Int, height: Int, live: Boolean = false) = Envelope.newBuilder()
-        .setResizeTask(ResizeTask.newBuilder().setTaskId(taskId).setWidth(width).setHeight(height).setLive(live))
+        .setSystem(SystemMessage.newBuilder().setResizeTask(ResizeTask.newBuilder().setTaskId(taskId).setWidth(width).setHeight(height).setLive(live)))
         .build().toByteArray()
 
     private fun density(taskId: Int, densityDpi: Int) = Envelope.newBuilder()
-        .setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(taskId).setDensityDpi(densityDpi))
+        .setSystem(SystemMessage.newBuilder().setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(taskId).setDensityDpi(densityDpi)))
         .build().toByteArray()
 
     private fun launchShortcut(packageName: String, shortcutId: String) = Envelope.newBuilder()
-        .setLaunchShortcut(
+        .setSystem(SystemMessage.newBuilder().setLaunchShortcut(
             io.github.thisisthepy.dsa.control.v1.LaunchShortcut.newBuilder().setPackageName(packageName).setShortcutId(shortcutId),
-        )
+        ))
         .build().toByteArray()
 
     @Test
@@ -88,16 +89,16 @@ class HostRequestsTest {
     fun fr4_a_density_asked_for_with_forced_is_handed_back_forced() {
         reported += 3
         val frame = Envelope.newBuilder()
-            .setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(3).setDensityDpi(262).setForced(true))
+            .setSystem(SystemMessage.newBuilder().setSetTaskDensity(SetTaskDensity.newBuilder().setTaskId(3).setDensityDpi(262).setForced(true)))
             .build().toByteArray()
 
         assertEquals(RequestResult.Density(3, 262, forced = true), requests.handle(frame))
     }
 
     private fun overlayDensity(overlayId: Int, densityDpi: Int) = Envelope.newBuilder()
-        .setSetOverlayDensity(
+        .setSystem(SystemMessage.newBuilder().setSetOverlayDensity(
             io.github.thisisthepy.dsa.control.v1.SetOverlayDensity.newBuilder().setOverlayId(overlayId).setDensityDpi(densityDpi),
-        )
+        ))
         .build().toByteArray()
 
     @Test
@@ -121,16 +122,16 @@ class HostRequestsTest {
     }
 
     private fun caption(taskId: Int, height: Int) = Envelope.newBuilder()
-        .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(taskId).setHeight(height))
+        .setSystem(SystemMessage.newBuilder().setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(taskId).setHeight(height)))
         .build().toByteArray()
 
     @Test
     fun fr30_where_a_tasks_full_screen_shows_is_handed_back_for_a_reported_task() {
         val frame = { taskId: Int, inWindow: Boolean ->
             Envelope.newBuilder()
-                .setSetTaskFullScreen(
+                .setSystem(SystemMessage.newBuilder().setSetTaskFullScreen(
                     io.github.thisisthepy.dsa.control.v1.SetTaskFullScreen.newBuilder().setTaskId(taskId).setInWindow(inWindow),
-                )
+                ))
                 .build().toByteArray()
         }
         assertTrue(requests.handle(frame(5, true)) is RequestResult.SizeRefused)
@@ -143,10 +144,10 @@ class HostRequestsTest {
     fun fr30_the_size_a_task_returns_to_is_handed_back_for_a_reported_task() {
         val frame = { taskId: Int, width: Int, height: Int ->
             Envelope.newBuilder()
-                .setSetTaskReturnSize(
+                .setSystem(SystemMessage.newBuilder().setSetTaskReturnSize(
                     io.github.thisisthepy.dsa.control.v1.SetTaskReturnSize.newBuilder()
                         .setTaskId(taskId).setWidth(width).setHeight(height),
-                )
+                ))
                 .build().toByteArray()
         }
         assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
@@ -160,10 +161,10 @@ class HostRequestsTest {
     fun fr30_the_size_a_task_turns_to_is_handed_back_for_a_reported_task() {
         val frame = { taskId: Int, width: Int, height: Int ->
             Envelope.newBuilder()
-                .setSetTaskTurnSize(
+                .setSystem(SystemMessage.newBuilder().setSetTaskTurnSize(
                     io.github.thisisthepy.dsa.control.v1.SetTaskTurnSize.newBuilder()
                         .setTaskId(taskId).setWidth(width).setHeight(height),
-                )
+                ))
                 .build().toByteArray()
         }
         assertTrue(requests.handle(frame(5, 1197, 671)) is RequestResult.SizeRefused)
@@ -177,9 +178,9 @@ class HostRequestsTest {
     fun fr22_the_apps_that_start_below_the_title_bar_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()
-                .setCaptionCompat(
+                .setSystem(SystemMessage.newBuilder().setCaptionCompat(
                     io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder().addAllBelowTitleBar(packages),
-                )
+                ))
                 .build().toByteArray()
         }
         assertEquals(
@@ -194,11 +195,11 @@ class HostRequestsTest {
     fun fr44_the_apps_that_keep_their_focus_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()
-                .setCaptionCompat(
+                .setSystem(SystemMessage.newBuilder().setCaptionCompat(
                     io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
                         .addBelowTitleBar("com.example.player")
                         .addAllKeepFocus(packages),
-                )
+                ))
                 .build().toByteArray()
         }
         assertEquals(
@@ -216,11 +217,11 @@ class HostRequestsTest {
     fun fr22_the_apps_with_the_title_bar_contract_forced_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()
-                .setCaptionCompat(
+                .setSystem(SystemMessage.newBuilder().setCaptionCompat(
                     io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
                         .addBelowTitleBar("com.example.player")
                         .addAllTitleBarContract(packages),
-                )
+                ))
                 .build().toByteArray()
         }
         assertEquals(
@@ -238,11 +239,11 @@ class HostRequestsTest {
     fun fr22_the_apps_given_the_desktop_caption_insets_are_handed_back() {
         val frame = { packages: List<String> ->
             Envelope.newBuilder()
-                .setCaptionCompat(
+                .setSystem(SystemMessage.newBuilder().setCaptionCompat(
                     io.github.thisisthepy.dsa.control.v1.CaptionCompat.newBuilder()
                         .addTitleBarContract("org.mozilla.firefox")
                         .addAllDesktopCaption(packages),
-                )
+                ))
                 .build().toByteArray()
         }
         assertEquals(
@@ -262,7 +263,7 @@ class HostRequestsTest {
             io.github.thisisthepy.dsa.control.v1.DensityCaption.newBuilder()
                 .setDensityDpi(density).setHeight(height).setStartWidth(start).setEndWidth(end)
         val frame = Envelope.newBuilder()
-            .setCaptionGeometry(
+            .setSystem(SystemMessage.newBuilder().setCaptionGeometry(
                 io.github.thisisthepy.dsa.control.v1.CaptionGeometry.newBuilder()
                     .addCaption(band(130, 32, 48, 138))
                     .addCaption(band(262, 64, 96, 276).setAppDrawnHeight(69))
@@ -270,7 +271,7 @@ class HostRequestsTest {
                     .addCaption(band(0, 32, 48, 138))
                     .addCaption(band(196, 48, -1, 207))
                     .addCaption(band(320, 80, 120, 345).setAppDrawnHeight(-1)),
-            )
+            ))
             .build().toByteArray()
 
         assertEquals(
@@ -288,23 +289,23 @@ class HostRequestsTest {
     fun fr22_the_reach_of_a_windows_icon_and_buttons_is_handed_back_with_its_height() {
         reported += 3
         val frame = Envelope.newBuilder()
-            .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(31).setStartWidth(40).setEndWidth(138))
+            .setSystem(SystemMessage.newBuilder().setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(31).setStartWidth(40).setEndWidth(138)))
             .build().toByteArray()
 
         assertEquals(RequestResult.Caption(3, 31, 40, 138), requests.handle(frame))
         val past = Envelope.newBuilder()
-            .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(31).setStartWidth(-1))
+            .setSystem(SystemMessage.newBuilder().setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(31).setStartWidth(-1)))
             .build().toByteArray()
         assertTrue(requests.handle(past) is RequestResult.Malformed)
         // The band over an app that draws in the title bar comes with it.
         val drawn = Envelope.newBuilder()
-            .setSetTaskCaption(
+            .setSystem(SystemMessage.newBuilder().setSetTaskCaption(
                 SetTaskCaption.newBuilder().setTaskId(3).setHeight(58).setStartWidth(80).setEndWidth(276).setAppDrawnHeight(69),
-            )
+            ))
             .build().toByteArray()
         assertEquals(RequestResult.Caption(3, 58, 80, 276, 69), requests.handle(drawn))
         val pastDrawn = Envelope.newBuilder()
-            .setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(58).setAppDrawnHeight(-1))
+            .setSystem(SystemMessage.newBuilder().setSetTaskCaption(SetTaskCaption.newBuilder().setTaskId(3).setHeight(58).setAppDrawnHeight(-1)))
             .build().toByteArray()
         assertTrue(requests.handle(pastDrawn) is RequestResult.Malformed)
     }
@@ -400,9 +401,9 @@ class HostRequestsTest {
 
     @Test
     fun fr3_task_messages_of_other_guest_clients_are_not_requests() {
-        val result = requests.handle(Messages.taskUpdated(appTask(5)))
+        val result = requests.handle(Messages.guestWindowUpdated(appTask(5)))
 
-        assertEquals(RequestResult.NotForTheAgent(Envelope.BodyCase.TASK_UPDATED), result)
+        assertEquals(RequestResult.NotForTheAgent(Envelope.BodyCase.GUEST_WINDOW_UPDATED), result)
         assertTrue(actions.launched.isEmpty() && actions.closed.isEmpty())
     }
 
@@ -416,15 +417,15 @@ class HostRequestsTest {
     }
 
     private fun settings(packageName: String) = Envelope.newBuilder()
-        .setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName(packageName))
+        .setSystem(SystemMessage.newBuilder().setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName(packageName)))
         .build().toByteArray()
 
     private fun settings(packageName: String, page: AppSettingsPage) = Envelope.newBuilder()
-        .setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName(packageName).setPage(page))
+        .setSystem(SystemMessage.newBuilder().setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName(packageName).setPage(page)))
         .build().toByteArray()
 
     private fun newWindow(packageName: String) = Envelope.newBuilder()
-        .setLaunchApp(LaunchApp.newBuilder().setPackageName(packageName).setNewWindow(true))
+        .setSystem(SystemMessage.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName(packageName).setNewWindow(true)))
         .build().toByteArray()
 
     @Test
@@ -487,7 +488,7 @@ class HostRequestsTest {
     @Test
     fun fr22_a_settings_page_this_build_does_not_know_opens_the_apps_info() {
         val unknown = Envelope.newBuilder()
-            .setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName("com.example.notes").setPageValue(99))
+            .setSystem(SystemMessage.newBuilder().setOpenAppSettings(OpenAppSettings.newBuilder().setPackageName("com.example.notes").setPageValue(99)))
             .build().toByteArray()
 
         assertEquals(RequestResult.SettingsOpened("com.example.notes"), requests.handle(unknown))

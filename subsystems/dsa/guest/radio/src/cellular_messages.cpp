@@ -3,11 +3,11 @@
 
 #include "cellular_messages.h"
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 
 namespace dsa::radio {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 

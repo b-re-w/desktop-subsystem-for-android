@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_protocol::control::envelope::Body;
+use dsa_protocol::android;
 use dsa_protocol::control::{Envelope, RootElevationConfig};
 
 use crate::su_packet::{peer_uid, Packet};
@@ -178,7 +178,7 @@ fn serve_daemon(daemon: Arc<Packet>, state: &Mutex<State>, relay: &SuRelay, cont
     }
     while let Ok(bytes) = daemon.recv() {
         match dsa_protocol::decode(&bytes).ok().and_then(|e| e.body) {
-            Some(Body::RootElevationConfig(config)) => {
+            Some(android!(RootElevationConfig(config))) => {
                 relay.apply_config(&config);
                 let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 state.config = None;
@@ -192,14 +192,14 @@ fn serve_daemon(daemon: Arc<Packet>, state: &Mutex<State>, relay: &SuRelay, cont
                 state.terminate_disallowed();
                 if daemon
                     .send(&dsa_protocol::encode(&Envelope {
-                        body: Some(Body::RootElevationConfig(config)),
+                        body: Some(android!(RootElevationConfig(config))),
                     }))
                     .is_err()
                 {
                     break;
                 }
             }
-            Some(Body::SuDecision(decision)) => {
+            Some(android!(SuDecision(decision))) => {
                 relay.decide(&decision);
             }
             _ => break,
@@ -371,6 +371,7 @@ fn call_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_protocol::control::envelope::Body;
 
     #[test]
     fn fr35_too_many_su_calls_do_not_spawn_unbounded_workers() {
@@ -444,8 +445,8 @@ mod tests {
                     level: level.into(),
                 }],
             };
-            self.send(Body::RootElevationConfig(config.clone()));
-            let Body::RootElevationConfig(held) = self.hear() else {
+            self.send(android!(RootElevationConfig(config.clone())));
+            let android!(RootElevationConfig(held)) = self.hear() else {
                 panic!("the helper says which configuration holds")
             };
             assert_eq!(held, config);
@@ -469,18 +470,18 @@ mod tests {
                 payload: [vec![0, 1, 0, 0, 0, 0], b"id".to_vec()].concat(),
             };
             su_wire::write_frame(&mut app, &start).unwrap();
-            let Body::SuRequest(asked) = self.hear() else {
+            let android!(SuRequest(asked)) = self.hear() else {
                 panic!("the host is asked")
             };
             assert_eq!(
                 (asked.package.as_str(), asked.uid),
                 ("com.example.app", uid())
             );
-            self.send(Body::SuDecision(dsa_protocol::control::SuDecision {
+            self.send(android!(SuDecision(dsa_protocol::control::SuDecision {
                 request_id: asked.request_id,
                 approved: approve,
                 reason: String::from(if approve { "" } else { "the user refused" }),
-            }));
+            })));
             let said = su_wire::read_frame(&mut app).unwrap().payload;
             let exit = su_wire::read_frame(&mut app).unwrap().payload;
             call.join().unwrap().unwrap();
@@ -560,7 +561,7 @@ mod tests {
             (app, call)
         };
         let (mut app, call) = open();
-        let Body::SuRequest(asked) = served.hear() else {
+        let android!(SuRequest(asked)) = served.hear() else {
             panic!("the host is asked")
         };
 
@@ -569,11 +570,11 @@ mod tests {
         assert!(guard.ends_with("disable\n"), "{guard}");
         assert!(!guard.contains("allow"), "{guard}");
 
-        served.send(Body::SuDecision(dsa_protocol::control::SuDecision {
+        served.send(android!(SuDecision(dsa_protocol::control::SuDecision {
             request_id: asked.request_id,
             approved: true,
             reason: String::new(),
-        }));
+        })));
         let said = su_wire::read_frame(&mut app).unwrap();
         assert_eq!(said.kind, su_wire::STDERR);
         let exit = su_wire::read_frame(&mut app).unwrap();
@@ -590,10 +591,10 @@ mod tests {
     fn fr34_no_setting_holds_where_the_kernel_has_no_guard() {
         let mut served = Served::new("no-guard");
         std::fs::remove_file(&served.control).unwrap();
-        served.send(Body::RootElevationConfig(RootElevationConfig {
+        served.send(android!(RootElevationConfig(RootElevationConfig {
             enabled: true,
             apps: Vec::new(),
-        }));
+        })));
         served.daemon.take().unwrap().join().unwrap();
         // The helper let the connection go, and never said the setting holds.
         assert!(served.host.as_ref().unwrap().recv().is_err());
@@ -651,7 +652,7 @@ mod tests {
         )
         .unwrap();
         let request = dsa_protocol::decode(&host.recv().unwrap()).unwrap();
-        let Some(Body::SuRequest(request)) = request.body else {
+        let Some(android!(SuRequest(request))) = request.body else {
             panic!("expected a root request")
         };
         assert_eq!(request.package, "com.example.ask");
@@ -713,7 +714,7 @@ mod tests {
         )
         .unwrap();
         let request = dsa_protocol::decode(&host.recv().unwrap()).unwrap();
-        let Some(Body::SuRequest(request)) = request.body else {
+        let Some(android!(SuRequest(request))) = request.body else {
             panic!("expected a root request")
         };
         relay.decide(&SuDecision {
@@ -776,7 +777,7 @@ mod tests {
         )
         .unwrap();
         let request = dsa_protocol::decode(&host.recv().unwrap()).unwrap();
-        let Some(Body::SuRequest(request)) = request.body else {
+        let Some(android!(SuRequest(request))) = request.body else {
             panic!("expected a root request")
         };
         state.lock().unwrap().generation += 1;
@@ -862,7 +863,7 @@ echo done
         )
         .unwrap();
         let request = dsa_protocol::decode(&host.recv().unwrap()).unwrap();
-        let Some(Body::SuRequest(request)) = request.body else {
+        let Some(android!(SuRequest(request))) = request.body else {
             panic!("expected a root request")
         };
         assert_eq!(

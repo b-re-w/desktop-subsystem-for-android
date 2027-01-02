@@ -27,8 +27,9 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{self, envelope::Body, Envelope, Hello};
+use dsa_protocol::control::{self, Envelope, Hello};
 use dsa_protocol::handshake::{guest_connect, HandshakeError};
 use dsa_transport::{Connection, Connector, TransportError};
 
@@ -202,9 +203,9 @@ pub fn ask(
         }
     }
     let request = dsa_protocol::encode(&Envelope {
-        body: Some(Body::KeymintRootKeyRequest(
+        body: Some(android!(KeymintRootKeyRequest(
             control::KeyMintRootKeyRequest {},
-        )),
+        ))),
     });
     connection
         .send(&request)
@@ -221,7 +222,7 @@ pub fn ask(
     };
     match dsa_protocol::decode(&frame) {
         Ok(Envelope {
-            body: Some(Body::KeymintRootKey(answer)),
+            body: Some(android!(KeymintRootKey(answer))),
         }) => {
             if answer.key.is_empty() {
                 return Ok(RootKey::None(if answer.message.is_empty() {

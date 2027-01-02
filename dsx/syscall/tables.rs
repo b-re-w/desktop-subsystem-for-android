@@ -423,6 +423,7 @@ impl<F: Format> Tables<F> {
     /// Takes away the entries from `guest` to `end`, all of which count as there. The kernel's code may have taken
     /// some of them out already, where it could not go on with it by itself: those count no more either. Whether
     /// there was one.
+    #[cfg(any(test, target_arch = "x86_64"))]
     pub fn gone(&mut self, guest: u64, end: u64) -> bool {
         let mut any = false;
         let mut at = guest;

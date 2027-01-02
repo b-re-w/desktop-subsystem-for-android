@@ -1,8 +1,10 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallCheck
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * What the verifier needs from Android: answering a verification, and the setting that makes
@@ -93,9 +95,9 @@ class InstallVerification(
 
     /** Takes the host's verdicts and its word on whether installs are restricted. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.INSTALL_VERDICT -> {
-                val verdict = envelope.installVerdict
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.INSTALL_VERDICT -> {
+                val verdict = envelope.system.installVerdict
                 val install = pending.remove(verdict.requestId)
                 if (install == null) {
                     log.info("install verification: the host answered request ${verdict.requestId}, which nothing waits for")
@@ -106,8 +108,8 @@ class InstallVerification(
                 }
                 port.answer(install.verificationId, verdict.allowed)
             }
-            Envelope.BodyCase.INSTALL_POLICY_STATE -> {
-                val restricted = envelope.installPolicyState.restricted
+            SystemMessage.BodyCase.INSTALL_POLICY_STATE -> {
+                val restricted = envelope.system.installPolicyState.restricted
                 if (restricted != port.restricted()) {
                     log.info("install verification: installs are ${if (restricted) "restricted" else "not restricted"} now")
                 }
@@ -143,7 +145,7 @@ class InstallVerification(
     }
 
     private fun envelopeOf(id: Long, install: InstallToCheck): Envelope = Envelope.newBuilder()
-        .setInstallCheck(
+        .setSystem(SystemMessage.newBuilder().setInstallCheck(
             InstallCheck.newBuilder()
                 .setRequestId(id)
                 .setPackageName(install.packageName)
@@ -153,6 +155,6 @@ class InstallVerification(
                 .setInstallerPackage(install.installerPackage)
                 .setInstallerSystem(install.installerSystem)
                 .addAllInstallerSigners(install.installerSigners),
-        )
+        ))
         .build()
 }

@@ -21,7 +21,7 @@ endif()
 
 get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
-set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
+set(PROTOCOL_CPP "${REPO_DIR}/subsystems/dsa/protocol/cpp/generated")
 # The hwcomposer's list of the platform calls a HAL service makes, which the NDK's copy of
 # libbinder_ndk leaves out.
 set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
@@ -88,6 +88,9 @@ add_executable(dsa-audio
     src/audio_messages.cpp
     ${AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
+    ${PROTOCOL_CPP}/envelope.pb.cc
+    ${PROTOCOL_CPP}/system.pb.cc
+    ${PROTOCOL_CPP}/android.pb.cc
 )
 
 target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)

@@ -2,8 +2,9 @@ package io.github.thisisthepy.dsa.agent.files
 
 import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.FileSharing
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 import java.nio.file.Files
 import org.junit.After
@@ -23,9 +24,9 @@ class SharedFoldersTest {
         storage.deleteRecursively()
     }
 
-    private fun sharing(on: Boolean, vararg names: String) = Envelope.newBuilder().setFileSharing(
+    private fun sharing(on: Boolean, vararg names: String) = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setFileSharing(
         FileSharing.newBuilder().setOn(on).setPort(5590).setLocation("Host").addAllFolders(names.toList()),
-    ).build()
+    )).build()
 
     private fun mount(name: String) {
         val folder = File(File(storage, "Host"), name)

@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_guest_channeld::keymint_key::{self, fetch, run, store, Retry, RootKey, FILE_NAME};
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{envelope::Body, Envelope, KeyMintRootKey, Role};
+use dsa_protocol::control::{Envelope, KeyMintRootKey, Role};
 use dsa_protocol::handshake::{host_accept, local_hello};
 use dsa_transport::memory::{self, MemoryConnector, MemoryListener};
 use dsa_transport::{Connection, Connector, Listener, TransportError};
@@ -56,12 +57,12 @@ fn host_answers(listener: &mut MemoryListener, answer: KeyMintRootKey) {
     assert!(matches!(
         dsa_protocol::decode(&request),
         Ok(Envelope {
-            body: Some(Body::KeymintRootKeyRequest(_))
+            body: Some(android!(KeymintRootKeyRequest(_)))
         })
     ));
     connection
         .send(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::KeymintRootKey(answer)),
+            body: Some(android!(KeymintRootKey(answer))),
         }))
         .unwrap();
 }

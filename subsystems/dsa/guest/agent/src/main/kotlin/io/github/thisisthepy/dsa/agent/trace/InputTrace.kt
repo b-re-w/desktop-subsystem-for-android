@@ -1,8 +1,8 @@
 package io.github.thisisthepy.dsa.agent.trace
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter

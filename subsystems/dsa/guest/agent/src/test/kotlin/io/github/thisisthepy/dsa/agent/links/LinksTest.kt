@@ -10,8 +10,9 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.LinkHandling
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -52,12 +53,12 @@ class LinksTest {
 
     private fun linksStayInGuest(inGuest: Boolean) {
         daemon.deliver(
-            Envelope.newBuilder().setLinkHandling(LinkHandling.newBuilder().setInGuest(inGuest)).build().toByteArray(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setLinkHandling(LinkHandling.newBuilder().setInGuest(inGuest))).build().toByteArray(),
         )
         scheduler.runDue()
     }
 
-    private fun linksSent(): List<String> = daemon.sentMessages().filter { it.hasOpenLink() }.map { it.openLink.url }
+    private fun linksSent(): List<String> = daemon.sentMessages().filter { it.system.hasOpenLink() }.map { it.system.openLink.url }
 
     @Test
     fun fr9_a_web_link_an_app_opens_goes_to_the_host() {

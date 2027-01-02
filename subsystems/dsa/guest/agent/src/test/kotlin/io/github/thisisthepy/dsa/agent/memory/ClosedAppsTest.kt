@@ -33,7 +33,7 @@ class FakeProcesses : AppProcesses {
     }
 
     /** Ends the package's processes the way removing its task does, before the agent stops it. */
-    fun taskRemoved(packageName: String) {
+    fun guestWindowRemoved(packageName: String) {
         free += running.remove(packageName)?.values?.sum() ?: 0L
     }
 
@@ -89,7 +89,7 @@ class ClosedAppsTest {
         processes.running["org.example.game"] = mutableMapOf(77 to 900L * 1024)
         apps.tasks(setOf("org.example.game"))
         apps.closing("org.example.game")
-        processes.taskRemoved("org.example.game")
+        processes.guestWindowRemoved("org.example.game")
         scheduler.advance(300)
         apps.tasks(emptySet())
         scheduler.advance(ClosedApps.SETTLE_MILLIS)

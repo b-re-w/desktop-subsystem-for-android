@@ -2,10 +2,11 @@ package io.github.thisisthepy.dsa.agent.lock
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostLockRequest
 import io.github.thisisthepy.dsa.control.v1.UserAuthKind
 import io.github.thisisthepy.dsa.control.v1.UserAuthRequest
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * Android's lock settings of user 0, as the agent uses them. A credential is the host's
@@ -138,10 +139,10 @@ class HostLock(
     private val following = Any()
 
     private fun question(id: Long): Envelope =
-        Envelope.newBuilder().setHostLockRequest(HostLockRequest.newBuilder().setRequestId(id)).build()
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostLockRequest(HostLockRequest.newBuilder().setRequestId(id))).build()
 
     private fun stateOf(envelope: Envelope): HostLockState? =
-        envelope.takeIf { it.hasHostLock() }?.hostLock
+        envelope.takeIf { it.system.hasHostLock() }?.system?.hostLock
             ?.let { HostLockState(it.secured, it.credential.toByteArray(), it.message) }
 
     /** The host's answer now; null when it did not answer. Blocks. */
@@ -271,8 +272,8 @@ class HostLock(
             .setTitle(request.title)
             .setDescription(request.description)
             .setKind(if (request.biometric) UserAuthKind.USER_AUTH_KIND_BIOMETRIC else UserAuthKind.USER_AUTH_KIND_CREDENTIAL)
-        val answer = calls.call(id, Envelope.newBuilder().setUserAuthRequest(message).build(), confirmWaitMillis)
-            ?.takeIf { it.hasUserAuthResult() }?.userAuthResult
+        val answer = calls.call(id, Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setUserAuthRequest(message)).build(), confirmWaitMillis)
+            ?.takeIf { it.system.hasUserAuthResult() }?.system?.userAuthResult
             ?: return Confirmed.No("this computer did not answer")
         if (!answer.approved) return Confirmed.No(answer.reason.ifEmpty { "the check was not passed" })
         if (request.biometric) return Confirmed.Touched

@@ -84,8 +84,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{ClockAnswer, Envelope, GuestSleepReady, Hello, RejectReason};
 use dsa_protocol::handshake::{guest_connect, HandshakeError};
 use dsa_transport::{Connection, Connector, FrameSender, Stop, TransportError};
@@ -132,16 +132,16 @@ pub fn guest_monotonic() -> Duration {
 /// goes on to the guest's clients as before.
 pub fn clock_answer(frame: &[u8], guest_now: Duration) -> Option<Vec<u8>> {
     let Ok(Envelope {
-        body: Some(Body::ClockProbe(probe)),
+        body: Some(android!(ClockProbe(probe))),
     }) = dsa_protocol::decode(frame)
     else {
         return None;
     };
     Some(dsa_protocol::encode(&Envelope {
-        body: Some(Body::ClockAnswer(ClockAnswer {
+        body: Some(android!(ClockAnswer(ClockAnswer {
             host_sent_ns: probe.host_sent_ns,
             guest_mono_ns: guest_now.as_nanos() as u64,
-        })),
+        }))),
     }))
 }
 
@@ -165,7 +165,7 @@ pub fn sync_disks() {}
 /// clock, is one of those, for the agent to set the guest's time.
 pub fn sleep_answer(frame: &[u8], write: impl FnOnce()) -> Option<Vec<u8>> {
     let Ok(Envelope {
-        body: Some(Body::HostSleep(sleep)),
+        body: Some(android!(HostSleep(sleep))),
     }) = dsa_protocol::decode(frame)
     else {
         return None;
@@ -175,7 +175,7 @@ pub fn sleep_answer(frame: &[u8], write: impl FnOnce()) -> Option<Vec<u8>> {
     }
     write();
     Some(dsa_protocol::encode(&Envelope {
-        body: Some(Body::GuestSleepReady(GuestSleepReady {})),
+        body: Some(android!(GuestSleepReady(GuestSleepReady {}))),
     }))
 }
 

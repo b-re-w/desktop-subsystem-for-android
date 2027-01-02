@@ -520,9 +520,9 @@ dependencies = [
  "dsa-ext4",
  "dsa-host-core",
  "dsa-logd",
+ "dsa-protocol",
  "dsx-files",
  "dsx-process",
- "dsx-protocol",
  "dsx-protocol-schema",
  "dsx-shell",
  "dsx-transport",
@@ -536,6 +536,7 @@ dependencies = [
  "chacha20poly1305",
  "dsa-host-core",
  "dsa-logd",
+ "dsa-protocol",
  "dsx-api",
  "dsx-base",
  "dsx-files",
@@ -577,6 +578,7 @@ version = "0.1.0"
 dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
+ "dsa-protocol",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -584,7 +586,6 @@ dependencies = [
  "dsx-kernel",
  "dsx-memory",
  "dsx-process",
- "dsx-protocol",
  "dsx-transport",
  "dsx-window",
  "libc",
@@ -606,6 +607,7 @@ dependencies = [
  "dispatch2",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsa-protocol",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -613,7 +615,6 @@ dependencies = [
  "dsx-kernel",
  "dsx-memory",
  "dsx-process",
- "dsx-protocol",
  "dsx-transport",
  "dsx-window",
  "libc",
@@ -628,10 +629,10 @@ name = "dsa-host-unix"
 version = "0.1.0"
 dependencies = [
  "dsa-host-core",
+ "dsa-protocol",
  "dsx-hal",
  "dsx-kernel",
  "dsx-process",
- "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",
  "libc",
@@ -644,6 +645,7 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
  "dsa-host-windows-base",
+ "dsa-protocol",
  "dsx-api",
  "dsx-apps",
  "dsx-base",
@@ -653,7 +655,6 @@ dependencies = [
  "dsx-kernel",
  "dsx-memory",
  "dsx-process",
- "dsx-protocol",
  "dsx-setup",
  "dsx-transport",
  "dsx-window",
@@ -689,7 +690,16 @@ dependencies = [
 name = "dsa-logd"
 version = "0.1.0"
 dependencies = [
+ "dsa-protocol",
+]
+
+[[package]]
+name = "dsa-protocol"
+version = "0.1.0"
+dependencies = [
  "dsx-protocol",
+ "dsx-protocol-schema",
+ "prost",
 ]
 
 [[package]]
@@ -731,7 +741,6 @@ dependencies = [
  "dsx-exe-resources",
  "dsx-files",
  "dsx-process",
- "dsx-setup",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -844,7 +853,6 @@ dependencies = [
  "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
- "dsx-setup",
  "dsx-syscall",
  "dsx-transport",
  "libc",

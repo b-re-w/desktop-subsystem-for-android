@@ -2,9 +2,10 @@ package io.github.thisisthepy.dsa.agent.memory
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.Scheduler
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GuestMemory
 import io.github.thisisthepy.dsa.control.v1.ProcessMemory
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * One process's share of the guest's memory, in KiB. [swapPssKb] is the part of [pssKb] that
@@ -366,7 +367,7 @@ class MemoryReporter(
             emptyList()
         }
         return Envelope.newBuilder()
-            .setGuestMemory(guestMemory(meminfo, zram, processes, memOnline, pageReporting, memoryMap))
+            .setSystem(SystemMessage.newBuilder().setGuestMemory(guestMemory(meminfo, zram, processes, memOnline, pageReporting, memoryMap)))
             .build()
             .toByteArray()
     }

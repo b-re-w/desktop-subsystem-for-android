@@ -1,9 +1,10 @@
 package io.github.thisisthepy.dsa.agent.settings
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ScreenState
 import io.github.thisisthepy.dsa.control.v1.SystemSettings
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,7 +50,7 @@ class SystemSettingsSyncTest {
 
     private fun seoul(dark: Boolean = true, accent: Int = 0xFF0078D4.toInt()): ByteArray =
         Envelope.newBuilder()
-            .setSystemSettings(
+            .setSystem(SystemMessage.newBuilder().setSystemSettings(
                 SystemSettings.newBuilder()
                     .setTimeZone("Asia/Seoul")
                     .addLocales("ko-KR")
@@ -59,7 +60,7 @@ class SystemSettingsSyncTest {
                     .setFirstDayOfWeek(7)
                     .setDarkMode(dark)
                     .setAccentColor(accent),
-            )
+            ))
             .build()
             .toByteArray()
 
@@ -139,8 +140,8 @@ class SystemSettingsSyncTest {
     /** The host's settings with a font scale for a Windows text size of [percent]. */
     private fun textSize(percent: Int): ByteArray {
         val envelope = Envelope.parseFrom(seoul())
-        val settings = envelope.systemSettings.toBuilder().setFontScale(percent / 100f)
-        return envelope.toBuilder().setSystemSettings(settings).build().toByteArray()
+        val settings = envelope.system.systemSettings.toBuilder().setFontScale(percent / 100f)
+        return envelope.toBuilder().setSystem(SystemMessage.newBuilder().setSystemSettings(settings)).build().toByteArray()
     }
 
     @Test
@@ -171,7 +172,7 @@ class SystemSettingsSyncTest {
         // Other settings still apply meanwhile.
         sync.handle(
             Envelope.parseFrom(textSize(125)).toBuilder()
-                .setSystemSettings(Envelope.parseFrom(textSize(125)).systemSettings.toBuilder().setDarkMode(false))
+                .setSystemSettings(Envelope.parseFrom(textSize(125)).system.systemSettings.toBuilder().setDarkMode(false))
                 .build().toByteArray(),
         )
         assertEquals(listOf("dark false"), calls)

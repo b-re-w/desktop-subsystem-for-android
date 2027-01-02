@@ -2,8 +2,10 @@ package io.github.thisisthepy.dsa.agent.install
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.PackageState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** What the package manager has of an installed package. */
 data class InstalledPackage(
@@ -37,8 +39,8 @@ class PackageQueries(
 ) {
     /** Takes a QueryPackage frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.QUERY_PACKAGE) return false
-        val query = envelope.queryPackage
+        if (envelope.saidCase != SystemMessage.BodyCase.QUERY_PACKAGE) return false
+        val query = envelope.system.queryPackage
         val installed = try {
             packages.query(query.packageName)
         } catch (e: Exception) {
@@ -52,7 +54,7 @@ class PackageQueries(
                 .setVersionName(installed.versionName)
             installed.signerSha256.forEach { state.addSignerSha256(ByteString.copyFrom(it)) }
         }
-        send(Envelope.newBuilder().setPackageState(state).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setPackageState(state)).build().toByteArray())
         return true
     }
 }

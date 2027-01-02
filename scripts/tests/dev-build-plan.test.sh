@@ -30,7 +30,7 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs installer dsx/hal/names/lib.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsx/api/update.rs)" == true ]] || fail "a change to the core's local API layer does not make the installer"
 [[ "$(needs installer dsx/window/ime.rs)" == true ]] || fail "a change to the core's window layer does not make the installer"
-[[ "$(needs installer apps/setup/firewall.mingw.rs)" == true ]] || fail "a change to the setup the subsystems share does not make the installer"
+[[ "$(needs installer apps/setup/installer.mingw.rs)" == true ]] || fail "a change to the setup the subsystems share does not make the installer"
 # The installer carries the kernel dsa-kernel.exe runs, so what it is built from makes the installer.
 [[ "$(needs installer dsx/kernel/linux/arch/hosted/kernel/setup.c)" == true ]] || fail "a change to the core's kernel does not make the installer"
 [[ "$(needs installer dsx/syscall/lib.rs)" == true ]] || fail "a change to the core's system call layer does not make the installer"
@@ -40,6 +40,8 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
     || fail "a settings app change does not make the installer"
 for part in image installer; do
     [[ "$(needs "$part" dsx/protocol/control.proto)" == true ]] || fail "a protocol change does not make the $part"
+    [[ "$(needs "$part" subsystems/dsa/protocol/android.proto)" == true ]] \
+        || fail "a change to Android's messages does not make the $part"
     [[ "$(needs "$part" .github/workflows/release-image.yml)" == true ]] || fail "a release workflow change does not make the $part"
     [[ "$(needs "$part" subsystems/dsa/Cargo.lock)" == true ]] || fail "a Cargo.lock change does not make the $part"
     # Documents and tests change nothing that is built.

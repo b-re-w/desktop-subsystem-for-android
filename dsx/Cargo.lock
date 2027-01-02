@@ -520,7 +520,6 @@ dependencies = [
  "dsx-exe-resources",
  "dsx-files",
  "dsx-process",
- "dsx-setup",
  "dsx-transport",
  "serde",
  "serde_json",
@@ -662,7 +661,6 @@ dependencies = [
  "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
- "dsx-setup",
  "dsx-syscall",
  "dsx-transport",
  "libc",
@@ -719,15 +717,6 @@ dependencies = [
  "dsx-transport",
  "dsx-window",
  "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dsx-setup"
-version = "0.1.0"
-dependencies = [
- "dsx-base",
- "windows",
  "windows-sys 0.61.2",
 ]
 

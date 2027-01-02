@@ -15,6 +15,7 @@ use dsa_host_core::guest_log::{
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -145,25 +146,25 @@ fn fr21_a_reader_that_falls_behind_loses_records_and_is_told_how_many_in_order()
 #[test]
 fn fr21_a_malformed_record_is_an_error_never_a_panic() {
     let bad_buffer = encode(&Envelope {
-        body: Some(Body::LogRecords(control::LogRecords {
+        body: Some(android!(LogRecords(control::LogRecords {
             records: vec![control::LogRecord {
                 buffer: 99,
                 priority: 4,
                 ..Default::default()
             }],
             ..Default::default()
-        })),
+        }))),
     });
     assert!(read_log_frame(&bad_buffer).is_err());
     let bad_priority = encode(&Envelope {
-        body: Some(Body::LogRecords(control::LogRecords {
+        body: Some(android!(LogRecords(control::LogRecords {
             records: vec![control::LogRecord {
                 buffer: 1,
                 priority: 200,
                 ..Default::default()
             }],
             ..Default::default()
-        })),
+        }))),
     });
     assert!(read_log_frame(&bad_priority).is_err());
     assert!(read_log_frame(b"\xff\xff\xff").is_err());
@@ -179,20 +180,20 @@ fn fr21_a_malformed_record_is_an_error_never_a_panic() {
         "android/",
     ] {
         let file = encode(&Envelope {
-            body: Some(Body::DiagnosticsFile(control::DiagnosticsFile {
+            body: Some(android!(DiagnosticsFile(control::DiagnosticsFile {
                 request_id: 1,
                 name: name.into(),
                 data: Vec::new(),
                 last: true,
-            })),
+            }))),
         });
         assert!(read_log_frame(&file).is_err(), "{name} was taken");
     }
     let good = encode(&Envelope {
-        body: Some(Body::LogRecords(control::LogRecords {
+        body: Some(android!(LogRecords(control::LogRecords {
             records: vec![entry(LogBuffer::Main, INFO, "t", "m").to_control()],
             ..Default::default()
-        })),
+        }))),
     });
     assert!(matches!(
         read_log_frame(&good),
@@ -381,10 +382,10 @@ impl Guest {
     fn boot(&mut self) {
         self.control
             .send(&encode(&Envelope {
-                body: Some(Body::GuestBoot(control::GuestBoot {
+                body: Some(android!(GuestBoot(control::GuestBoot {
                     boot_completed: true,
                     agent_connected: true,
-                })),
+                }))),
             }))
             .unwrap();
         assert!(self.session.wait_for(SessionState::Active, WAIT));
@@ -412,7 +413,7 @@ impl Guest {
 
     fn next_stream(&mut self) -> control::LogStream {
         self.next(|body| match body {
-            Body::LogStream(stream) => Some(stream),
+            android!(LogStream(stream)) => Some(stream),
             _ => None,
         })
     }
@@ -433,12 +434,12 @@ impl Guest {
 
 fn send_records(log: &mut Box<dyn Connection>, request_id: u32, records: &[LogEntry], end: bool) {
     log.send(&encode(&Envelope {
-        body: Some(Body::LogRecords(control::LogRecords {
+        body: Some(android!(LogRecords(control::LogRecords {
             request_id,
             records: records.iter().map(LogEntry::to_control).collect(),
             end,
             error: String::new(),
-        })),
+        }))),
     }))
     .unwrap();
 }
@@ -518,8 +519,8 @@ fn fr21_a_reader_that_comes_while_android_boots_has_its_log_asked_for() {
     // The host says which tasks are shown once it has told the daemon about the log's readers,
     // of whom there are none.
     guest.next(|body| match body {
-        Body::LogStream(_) => panic!("nobody reads the log yet"),
-        Body::TasksShown(_) => Some(()),
+        android!(LogStream(_)) => panic!("nobody reads the log yet"),
+        android!(TasksShown(_)) => Some(()),
         _ => None,
     });
     assert_eq!(guest.session.state(), SessionState::Starting);
@@ -536,14 +537,14 @@ fn fr21_a_malformed_record_closes_only_the_log_connection() {
     assert!(guest.next_stream().on);
     let mut log = guest.connect_log();
     log.send(&encode(&Envelope {
-        body: Some(Body::LogRecords(control::LogRecords {
+        body: Some(android!(LogRecords(control::LogRecords {
             records: vec![control::LogRecord {
                 buffer: 42,
                 priority: 4,
                 ..Default::default()
             }],
             ..Default::default()
-        })),
+        }))),
     }))
     .unwrap();
     // The host closes the log connection...
@@ -562,7 +563,7 @@ fn fr21_a_malformed_record_closes_only_the_log_connection() {
     guest
         .control
         .send(&encode(&Envelope {
-            body: Some(Body::DeviceIdle(control::DeviceIdle { idle: false })),
+            body: Some(android!(DeviceIdle(control::DeviceIdle { idle: false }))),
         }))
         .unwrap();
     let mut again = guest.connect_log();
@@ -602,7 +603,7 @@ fn fr21_a_dump_sends_what_the_guest_holds_then_ends() {
         })
         .unwrap();
     let dump = guest.next(|body| match body {
-        Body::LogDump(dump) => Some(dump),
+        android!(LogDump(dump)) => Some(dump),
         _ => None,
     });
     assert_eq!(dump.min_priority, u32::from(WARN));
@@ -629,24 +630,24 @@ fn fr21_the_guest_diagnostics_arrive_on_the_log_port() {
     let mut guest = running_guest();
     let events = guest.session.collect_diagnostics().unwrap();
     let request = guest.next(|body| match body {
-        Body::CollectDiagnostics(request) => Some(request),
+        android!(CollectDiagnostics(request)) => Some(request),
         _ => None,
     });
     let mut log = guest.connect_log();
     log.send(&encode(&Envelope {
-        body: Some(Body::DiagnosticsFile(control::DiagnosticsFile {
+        body: Some(android!(DiagnosticsFile(control::DiagnosticsFile {
             request_id: request.request_id,
             name: "android/pstore/console-ramoops-0".into(),
             data: b"panic".to_vec(),
             last: true,
-        })),
+        }))),
     }))
     .unwrap();
     log.send(&encode(&Envelope {
-        body: Some(Body::DiagnosticsDone(control::DiagnosticsDone {
+        body: Some(android!(DiagnosticsDone(control::DiagnosticsDone {
             request_id: request.request_id,
             error: String::new(),
-        })),
+        }))),
     }))
     .unwrap();
     assert_eq!(
@@ -726,7 +727,7 @@ fn fr21_the_local_api_gives_each_caller_only_their_own_androids_log() {
     // Bob's Android is never asked for its log.
     if let Ok(frame) = bob.control.recv(Some(Duration::from_millis(300))) {
         assert!(
-            !matches!(decode(&frame).unwrap().body, Some(Body::LogStream(_))),
+            !matches!(decode(&frame).unwrap().body, Some(android!(LogStream(_)))),
             "bob's Android was asked for its log"
         );
     }
@@ -770,21 +771,21 @@ fn fr21_the_local_api_saves_the_diagnostics_as_one_zip() {
         archive
     });
     let request = alice.next(|body| match body {
-        Body::CollectDiagnostics(request) => Some(request),
+        android!(CollectDiagnostics(request)) => Some(request),
         _ => None,
     });
     let mut log = alice.connect_log();
     for body in [
-        Body::DiagnosticsFile(control::DiagnosticsFile {
+        android!(DiagnosticsFile(control::DiagnosticsFile {
             request_id: request.request_id,
             name: "android/logcat.txt".into(),
             data: b"a line\n".to_vec(),
             last: true,
-        }),
-        Body::DiagnosticsDone(control::DiagnosticsDone {
+        })),
+        android!(DiagnosticsDone(control::DiagnosticsDone {
             request_id: request.request_id,
             error: String::new(),
-        }),
+        })),
     ] {
         log.send(&encode(&Envelope { body: Some(body) })).unwrap();
     }

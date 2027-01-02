@@ -14,7 +14,8 @@ import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.control.v1.ClipboardImage
 import io.github.thisisthepy.dsa.control.v1.ClipboardSharing
 import io.github.thisisthepy.dsa.control.v1.ClipboardText
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -96,12 +97,12 @@ class ClipboardSyncTest {
     }
 
     private fun fromHost(text: String) {
-        daemon.deliver(Envelope.newBuilder().setClipboardText(ClipboardText.newBuilder().setText(text)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardText(ClipboardText.newBuilder().setText(text))).build().toByteArray())
         scheduler.runDue()
     }
 
     private fun sharing(on: Boolean) {
-        daemon.deliver(Envelope.newBuilder().setClipboardSharing(ClipboardSharing.newBuilder().setOn(on)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardSharing(ClipboardSharing.newBuilder().setOn(on))).build().toByteArray())
         scheduler.runDue()
     }
 
@@ -111,7 +112,7 @@ class ClipboardSyncTest {
     }
 
     private fun sentToHost(): List<String> =
-        daemon.sentMessages().filter { it.hasClipboardText() }.map { it.clipboardText.text }
+        daemon.sentMessages().filter { it.system.hasClipboardText() }.map { it.system.clipboardText.text }
 
     @Test
     fun fr13_text_copied_on_the_host_becomes_the_guests_primary_clip() {
@@ -175,7 +176,7 @@ class ClipboardSyncTest {
         scheduler.runDue()
         assertEquals(
             listOf("after the reconnection"),
-            restarted.sentMessages().filter { it.hasClipboardText() }.map { it.clipboardText.text },
+            restarted.sentMessages().filter { it.system.hasClipboardText() }.map { it.system.clipboardText.text },
         )
     }
 
@@ -221,7 +222,7 @@ class ClipboardSyncTest {
                 .setSize(png.size.toLong())
                 .setOffset(offset.toLong())
                 .setData(ByteString.copyFrom(png, offset, end - offset))
-            daemon.deliver(Envelope.newBuilder().setClipboardImage(piece).build().toByteArray())
+            daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardImage(piece)).build().toByteArray())
             offset = end
         } while (offset < png.size)
         scheduler.runDue()
@@ -231,8 +232,8 @@ class ClipboardSyncTest {
     private fun imagesSentToHost(): List<ByteArray> {
         val images = mutableListOf<ByteArray>()
         var current: java.io.ByteArrayOutputStream? = null
-        for (message in daemon.sentMessages().filter { it.hasClipboardImage() }) {
-            val piece = message.clipboardImage
+        for (message in daemon.sentMessages().filter { it.system.hasClipboardImage() }) {
+            val piece = message.system.clipboardImage
             assertTrue(piece.data.size() <= ClipboardSync.IMAGE_PIECE_BYTES)
             if (piece.offset == 0L) current = java.io.ByteArrayOutputStream()
             piece.data.writeTo(current!!)
@@ -262,7 +263,7 @@ class ClipboardSyncTest {
         val sent = imagesSentToHost()
         assertEquals(1, sent.size)
         assertArrayEquals(image, sent[0])
-        assertTrue(daemon.sentMessages().count { it.hasClipboardImage() } > 1)
+        assertTrue(daemon.sentMessages().count { it.system.hasClipboardImage() } > 1)
     }
 
     @Test
@@ -284,10 +285,10 @@ class ClipboardSyncTest {
         assertEquals(0, imagesSentToHost().size)
         // The host says its image is longer than the cap: none of its pieces are kept.
         daemon.deliver(
-            Envelope.newBuilder().setClipboardImage(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardImage(
                 ClipboardImage.newBuilder().setClipId(3).setSize(huge.size.toLong()).setOffset(0)
                     .setData(ByteString.copyFrom(huge, 0, 1024)),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
         scheduler.runDue()
         assertEquals(0, clipboard.setImages.size)
@@ -327,11 +328,11 @@ class ClipboardSyncTest {
         started()
         val image = png(ClipboardSync.IMAGE_PIECE_BYTES + 10)
         daemon.deliver(
-            Envelope.newBuilder().setClipboardImage(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardImage(
                 ClipboardImage.newBuilder().setClipId(1).setSize(image.size.toLong())
                     .setOffset(ClipboardSync.IMAGE_PIECE_BYTES.toLong())
                     .setData(ByteString.copyFrom(image, ClipboardSync.IMAGE_PIECE_BYTES, 10)),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
         scheduler.runDue()
         assertEquals(0, clipboard.setImages.size)

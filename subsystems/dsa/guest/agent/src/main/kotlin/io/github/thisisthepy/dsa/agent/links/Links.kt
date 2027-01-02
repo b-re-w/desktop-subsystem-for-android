@@ -1,8 +1,10 @@
 package io.github.thisisthepy.dsa.agent.links
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.OpenLink
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** Where a web link an app opened goes. */
 sealed interface LinkDecision {
@@ -72,8 +74,8 @@ class Links(
 
     /** Takes the host's word on where links go. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.LINK_HANDLING) return false
-        val wanted = envelope.linkHandling.inGuest
+        if (envelope.saidCase != SystemMessage.BodyCase.LINK_HANDLING) return false
+        val wanted = envelope.system.linkHandling.inGuest
         if (wanted != inGuest) {
             inGuest = wanted
             log.info(if (wanted) "web links open in the guest" else "web links open on the host")
@@ -87,7 +89,7 @@ class Links(
         val decision = decide(url, connected, inGuest)
         when (decision) {
             is LinkDecision.ToHost -> {
-                val frame = Envelope.newBuilder().setOpenLink(OpenLink.newBuilder().setUrl(decision.url)).build()
+                val frame = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setOpenLink(OpenLink.newBuilder().setUrl(decision.url))).build()
                 if (!send(frame.toByteArray())) {
                     log.warn("the host did not take a link; opening it in the guest")
                     openInGuest(decision.url)

@@ -2,7 +2,8 @@ package io.github.thisisthepy.dsa.agent.language
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.RecognitionError
 import io.github.thisisthepy.dsa.control.v1.RecognitionEvent
 import io.github.thisisthepy.dsa.control.v1.RecognitionEventKind
@@ -14,6 +15,7 @@ import io.github.thisisthepy.dsa.control.v1.SpeechVoices
 import io.github.thisisthepy.dsa.control.v1.SpellingMistake as WireMistake
 import io.github.thisisthepy.dsa.control.v1.SpellingResult
 import io.github.thisisthepy.dsa.control.v1.SpellingText
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertArrayEquals
@@ -39,10 +41,10 @@ class HostLanguageTest {
     )
 
     /** Waits for the agent to send a frame of [case], and returns it. */
-    private fun awaitSent(case: Envelope.BodyCase): Envelope {
+    private fun awaitSent(case: Enum<*>): Envelope {
         val deadline = System.currentTimeMillis() + 5_000
         while (System.currentTimeMillis() < deadline) {
-            sent.firstOrNull { it.bodyCase == case }?.let { return it }
+            sent.firstOrNull { it.saidCase == case }?.let { return it }
             Thread.sleep(5)
         }
         throw AssertionError("the agent sent no $case: $sent")
@@ -57,13 +59,13 @@ class HostLanguageTest {
         }
     }
 
-    private fun voices() = Envelope.newBuilder().setSpeechVoices(
+    private fun voices() = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setSpeechVoices(
         SpeechVoices.newBuilder()
             .setAvailable(true)
             .setDefaultVoiceId("aria")
             .addVoices(SpeechVoice.newBuilder().setId("aria").setName("Microsoft Aria").setLanguageTag("en-US").setNatural(true))
             .addVoices(SpeechVoice.newBuilder().setId("heami").setName("Microsoft Heami").setLanguageTag("ko-KR")),
-    ).build()
+    )).build()
 
     private class Sound : SpeechSink {
         val format = mutableListOf<Pair<Int, Int>>()
@@ -81,7 +83,7 @@ class HostLanguageTest {
     @Test
     fun fr36_tts_speaks_through_the_host() {
         val listed = inThread { language.voices(5_000) }
-        awaitSent(Envelope.BodyCase.LIST_SPEECH_VOICES)
+        awaitSent(SystemMessage.BodyCase.LIST_SPEECH_VOICES)
         assertTrue(language.handle(voices()))
         val heard = listed()
         assertTrue(heard.available)
@@ -96,7 +98,7 @@ class HostLanguageTest {
         val spoken = inThread {
             language.speak(SpeakRequest("안녕하세요.", "heami", "ko-KR", rate = 1.5f, pitch = 0.8f), sound)
         }
-        val request = awaitSent(Envelope.BodyCase.SPEAK_TEXT).speakText
+        val request = awaitSent(SystemMessage.BodyCase.SPEAK_TEXT).system.speakText
         assertEquals("안녕하세요.", request.text)
         assertEquals("heami", request.voiceId)
         assertEquals("ko-KR", request.languageTag)
@@ -104,10 +106,10 @@ class HostLanguageTest {
         assertEquals(0.8f, request.pitch)
         for (piece in listOf(byteArrayOf(1, 0, 2, 0), byteArrayOf(3, 0))) {
             language.handle(
-                Envelope.newBuilder().setSpeechAudio(
+                Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setSpeechAudio(
                     SpeechAudio.newBuilder().setRequestId(request.requestId).setSampleRateHz(24_000)
                         .setChannelCount(1).setPcm(ByteString.copyFrom(piece)),
-                ).build(),
+                )).build(),
             )
         }
         language.handle(done(request.requestId, SpeechOutcome.SPEECH_OUTCOME_DONE))
@@ -119,14 +121,14 @@ class HostLanguageTest {
     }
 
     private fun done(id: Int, outcome: SpeechOutcome, message: String = "") = Envelope.newBuilder()
-        .setSpeechDone(SpeechDone.newBuilder().setRequestId(id).setOutcome(outcome).setMessage(message))
+        .setSystem(SystemMessage.newBuilder().setSpeechDone(SpeechDone.newBuilder().setRequestId(id).setOutcome(outcome).setMessage(message)))
         .build()
 
     @Test
     fun fr36_a_text_the_host_played_itself_ends_with_no_sound() {
         val sound = Sound()
         val spoken = inThread { language.speak(SpeakRequest("Hi.", "", "en-US", 1f, 1f), sound) }
-        val request = awaitSent(Envelope.BodyCase.SPEAK_TEXT).speakText
+        val request = awaitSent(SystemMessage.BodyCase.SPEAK_TEXT).system.speakText
         language.handle(done(request.requestId, SpeechOutcome.SPEECH_OUTCOME_DONE))
         val result = spoken()
         assertEquals(SpeechEnd.DONE, result.end)
@@ -137,16 +139,16 @@ class HostLanguageTest {
     @Test
     fun fr36_stopping_speech_stops_it_on_the_host() {
         val spoken = inThread { language.speak(SpeakRequest("A long text.", "", "en-US", 1f, 1f), Sound()) }
-        val request = awaitSent(Envelope.BodyCase.SPEAK_TEXT).speakText
+        val request = awaitSent(SystemMessage.BodyCase.SPEAK_TEXT).system.speakText
         language.stopSpeaking()
         assertEquals(SpeechEnd.STOPPED, spoken().end)
-        assertEquals(request.requestId, awaitSent(Envelope.BodyCase.STOP_SPEAKING).stopSpeaking.requestId)
+        assertEquals(request.requestId, awaitSent(SystemMessage.BodyCase.STOP_SPEAKING).system.stopSpeaking.requestId)
     }
 
     @Test
     fun fr36_speech_the_host_cannot_give_fails_with_its_reason() {
         val spoken = inThread { language.speak(SpeakRequest("Bonjour.", "", "fr-FR", 1f, 1f), Sound()) }
-        val request = awaitSent(Envelope.BodyCase.SPEAK_TEXT).speakText
+        val request = awaitSent(SystemMessage.BodyCase.SPEAK_TEXT).system.speakText
         language.handle(done(request.requestId, SpeechOutcome.SPEECH_OUTCOME_UNAVAILABLE, "no French voice"))
         val result = spoken()
         assertEquals(SpeechEnd.UNAVAILABLE, result.end)
@@ -188,7 +190,7 @@ class HostLanguageTest {
     fun fr36_speech_recognition_comes_from_the_host() {
         val heard = Heard()
         val id = language.startRecognition(ListenRequest("en-US", partialResults = true, maxResults = 3, preferOffline = true), true, heard)
-        val start = awaitSent(Envelope.BodyCase.START_RECOGNITION).startRecognition
+        val start = awaitSent(SystemMessage.BodyCase.START_RECOGNITION).system.startRecognition
         assertEquals(id, start.requestId)
         assertEquals("en-US", start.languageTag)
         assertTrue(start.partialResults && start.preferOffline)
@@ -203,7 +205,7 @@ class HostLanguageTest {
             // Nothing after the end reaches the app.
             recognition(id, RecognitionEventKind.RECOGNITION_EVENT_KIND_PARTIAL, "late"),
         )) {
-            assertTrue(language.handle(Envelope.newBuilder().setRecognitionEvent(event).build()))
+            assertTrue(language.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRecognitionEvent(event)).build()))
         }
         assertEquals(
             listOf("ready", "began", "partial hello", "ended", "results [hello world, yellow world] [0.9, 0.4]"),
@@ -215,13 +217,13 @@ class HostLanguageTest {
     fun fr36_speech_recognition_with_the_hosts_microphone_blocked_ends_with_an_error() {
         val heard = Heard()
         val id = language.startRecognition(ListenRequest("", false, 1, false), true, heard)
-        awaitSent(Envelope.BodyCase.START_RECOGNITION)
+        awaitSent(SystemMessage.BodyCase.START_RECOGNITION)
         language.handle(
-            Envelope.newBuilder().setRecognitionEvent(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRecognitionEvent(
                 recognition(id, RecognitionEventKind.RECOGNITION_EVENT_KIND_ERROR)
                     .setError(RecognitionError.RECOGNITION_ERROR_DENIED)
                     .setMessage("the microphone is off in the privacy settings"),
-            ).build(),
+            )).build(),
         )
         assertEquals(listOf("failed DENIED"), heard.events)
         assertEquals(LanguageRules.ERROR_INSUFFICIENT_PERMISSIONS, LanguageRules.recognitionError(RecognitionFailure.DENIED))
@@ -232,19 +234,19 @@ class HostLanguageTest {
         val heard = Heard()
         language.startRecognition(ListenRequest("", false, 1, false), false, heard)
         assertEquals(listOf("failed DENIED"), heard.events)
-        assertTrue(sent.none { it.bodyCase == Envelope.BodyCase.START_RECOGNITION })
+        assertTrue(sent.none { it.saidCase == SystemMessage.BodyCase.START_RECOGNITION })
     }
 
     @Test
     fun fr36_spell_checking_comes_from_the_host() {
         val texts = listOf("I saw teh cat.", "All good.")
         val answer = inThread { language.checkSpelling("en-US", texts, 3, 5_000) }
-        val check = awaitSent(Envelope.BodyCase.CHECK_SPELLING).checkSpelling
+        val check = awaitSent(SystemMessage.BodyCase.CHECK_SPELLING).system.checkSpelling
         assertEquals("en-US", check.languageTag)
         assertEquals(texts, check.textsList)
         assertEquals(3, check.maxSuggestions)
         language.handle(
-            Envelope.newBuilder().setSpellingResult(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setSpellingResult(
                 SpellingResult.newBuilder()
                     .setRequestId(check.requestId)
                     .setSupported(true)
@@ -255,7 +257,7 @@ class HostLanguageTest {
                         ),
                     )
                     .addTexts(SpellingText.getDefaultInstance()),
-            ).build(),
+            )).build(),
         )
         val result = answer()!!
         assertTrue(result.supported)
@@ -279,9 +281,9 @@ class HostLanguageTest {
     @Test
     fun nfr5_a_new_connection_ends_what_the_last_one_carried() {
         val spoken = inThread { language.speak(SpeakRequest("Hello.", "", "en-US", 1f, 1f), Sound()) }
-        awaitSent(Envelope.BodyCase.SPEAK_TEXT)
+        awaitSent(SystemMessage.BodyCase.SPEAK_TEXT)
         val checked = inThread { language.checkSpelling("en-US", listOf("teh"), 3, 5_000) }
-        awaitSent(Envelope.BodyCase.CHECK_SPELLING)
+        awaitSent(SystemMessage.BodyCase.CHECK_SPELLING)
         val heard = Heard()
         language.startRecognition(ListenRequest("", false, 1, false), true, heard)
         sent.clear()
@@ -289,7 +291,7 @@ class HostLanguageTest {
         assertEquals(SpeechEnd.FAILED, spoken().end)
         assertNull(checked())
         assertEquals(listOf("failed UNAVAILABLE"), heard.events)
-        awaitSent(Envelope.BodyCase.LIST_SPEECH_VOICES)
+        awaitSent(SystemMessage.BodyCase.LIST_SPEECH_VOICES)
     }
 
     @Test

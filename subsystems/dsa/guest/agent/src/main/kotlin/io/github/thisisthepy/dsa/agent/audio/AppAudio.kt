@@ -1,9 +1,9 @@
 package io.github.thisisthepy.dsa.agent.audio
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.AppAudioStream
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.AppAudio as AppAudioMessage
+import io.github.thisisthepy.dsx.control.v1.AppAudioStream
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.AppAudio as AppAudioMessage
 import kotlin.math.abs
 import kotlin.math.roundToInt
 

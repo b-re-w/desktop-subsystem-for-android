@@ -38,7 +38,7 @@ int main() {
         [tasks, composer](const std::vector<uint8_t>& frame) {
             const ChannelEvent event = decodeChannelFrame(frame.data(), frame.size());
             if (const auto* update = std::get_if<TaskUpdate>(&event)) {
-                tasks->taskUpdated(*update);
+                tasks->guestWindowUpdated(*update);
             } else if (const auto* end = std::get_if<TaskEnd>(&event)) {
                 tasks->taskEnded(end->id);
             } else if (const auto* request = std::get_if<FrameRequest>(&event)) {

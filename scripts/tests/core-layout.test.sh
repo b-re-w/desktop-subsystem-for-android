@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# dsx/ has the folders that were agreed on and no other, its README tells of each, and no subsystem keeps a
+# dsx/ has the folders that were agreed on and no other and depends on nothing outside, its README tells of each, and no subsystem keeps a
 # copy of a file that all of them share. Both repositories have this same test. The copies that are left in
 # a repository are in core-layout.copies.txt beside it, which may only get shorter.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 python3 - <<'PY'
+import posixpath
 import re
 import subprocess
 import sys
@@ -23,7 +24,7 @@ FOLDERS = {
            "render_gpu sensors tests",
     "window": "app_window compositor examples input notice ui_text widget_windows wm",
     "base": "exe-resources ui_text",
-    "protocol": "admin codegen cpp generated guest_windows java schema tests transport vectors",
+    "protocol": "admin codegen generated guest_windows schema tests transport vectors",
     "api": "tests tools update web",
 }
 FILES = {"Cargo.toml", "Cargo.lock", "README.md"}
@@ -51,6 +52,13 @@ for name, known in FOLDERS.items():
     inside = {parts[1] for parts in core if parts[0] == name and len(parts) > 2}
     for other in sorted(inside ^ set(known.split())):
         failed.append(f"dsx/{name}/{other}/ is new or gone: change the list of this test, if it belongs there")
+
+# The core stands on nothing of this repository but itself.
+for manifest in (path for path in paths if path.startswith("dsx/") and path.endswith("/Cargo.toml")):
+    for place in re.findall(r'^[^#\n]*?\bpath\s*=\s*"([^"]+)"', Path(manifest).read_text(encoding="utf-8"), re.M):
+        there = posixpath.normpath(posixpath.join(posixpath.dirname(manifest), place))
+        if not there.startswith("dsx/") or place.startswith("/"):
+            failed.append(f"{manifest} needs {there}, which is outside dsx/: what the core needs is in the core")
 
 readme = Path("dsx/README.md").read_text(encoding="utf-8")
 table = re.search(r"^\| Folder \|.*?\n\n", readme, re.M | re.S)
@@ -96,4 +104,4 @@ for why in failed:
     print(f"fail: {why}", file=sys.stderr)
 sys.exit(bool(failed))
 PY
-echo "ok    dsx/ has its own folders alone, and no subsystem has a copy of a shared file"
+echo "ok    dsx/ has its own folders alone and needs nothing outside, and no subsystem has a copy of a shared file"
