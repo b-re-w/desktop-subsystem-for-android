@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use dsa_protocol::android;
 use dsa_protocol::control::{
     self, envelope::Body, RecognitionEventKind, SpeechOutcome, SpellingResult,
 };
@@ -50,9 +51,9 @@ pub struct Relay {
 /// The kind and number of a request that waits for an answer, if `body` is one.
 fn waits(body: &Body) -> Option<(Kind, u32)> {
     match body {
-        Body::SpeakText(speak) => Some((Kind::Speak, speak.request_id)),
-        Body::StartRecognition(start) => Some((Kind::Recognize, start.request_id)),
-        Body::CheckSpelling(check) => Some((Kind::Spell, check.request_id)),
+        android!(SpeakText(speak)) => Some((Kind::Speak, speak.request_id)),
+        android!(StartRecognition(start)) => Some((Kind::Recognize, start.request_id)),
+        android!(CheckSpelling(check)) => Some((Kind::Spell, check.request_id)),
         _ => None,
     }
 }
@@ -61,13 +62,13 @@ fn waits(body: &Body) -> Option<(Kind, u32)> {
 pub fn is_request(body: &Body) -> bool {
     matches!(
         body,
-        Body::ListSpeechVoices(_)
-            | Body::SpeakText(_)
-            | Body::StopSpeaking(_)
-            | Body::StartRecognition(_)
-            | Body::StopRecognition(_)
-            | Body::CancelRecognition(_)
-            | Body::CheckSpelling(_)
+        android!(ListSpeechVoices(_))
+            | android!(SpeakText(_))
+            | android!(StopSpeaking(_))
+            | android!(StartRecognition(_))
+            | android!(StopRecognition(_))
+            | android!(CancelRecognition(_))
+            | android!(CheckSpelling(_))
     )
 }
 
@@ -75,45 +76,45 @@ pub fn is_request(body: &Body) -> bool {
 pub fn is_answer(body: &Body) -> bool {
     matches!(
         body,
-        Body::SpeechVoices(_)
-            | Body::SpeechAudio(_)
-            | Body::SpeechDone(_)
-            | Body::RecognitionEvent(_)
-            | Body::SpellingResult(_)
+        android!(SpeechVoices(_))
+            | android!(SpeechAudio(_))
+            | android!(SpeechDone(_))
+            | android!(RecognitionEvent(_))
+            | android!(SpellingResult(_))
     )
 }
 
 /// The answer that tells the guest its request `kind` `id` failed for `why`.
 fn failure(kind: Kind, id: u32, why: &str) -> Body {
     match kind {
-        Kind::Speak => Body::SpeechDone(control::SpeechDone {
+        Kind::Speak => android!(SpeechDone(control::SpeechDone {
             request_id: id,
             outcome: SpeechOutcome::Unavailable as i32,
             message: why.to_string(),
-        }),
-        Kind::Recognize => Body::RecognitionEvent(control::RecognitionEvent {
+        })),
+        Kind::Recognize => android!(RecognitionEvent(control::RecognitionEvent {
             request_id: id,
             kind: RecognitionEventKind::Error as i32,
             error: control::RecognitionError::Unavailable as i32,
             message: why.to_string(),
             ..Default::default()
-        }),
-        Kind::Spell => Body::SpellingResult(SpellingResult {
+        })),
+        Kind::Spell => android!(SpellingResult(SpellingResult {
             request_id: id,
             texts: Vec::new(),
             supported: false,
-        }),
+        })),
     }
 }
 
 /// What tells the guest its request `body` cannot be served, if it waits for an answer.
 pub fn unavailable(body: &Body) -> Option<Body> {
-    if let Body::ListSpeechVoices(_) = body {
-        return Some(Body::SpeechVoices(control::SpeechVoices {
+    if let android!(ListSpeechVoices(_)) = body {
+        return Some(android!(SpeechVoices(control::SpeechVoices {
             voices: Vec::new(),
             default_voice_id: String::new(),
             available: false,
-        }));
+        })));
     }
     waits(body).map(|(kind, id)| failure(kind, id, NOBODY))
 }
@@ -169,13 +170,13 @@ impl Relay {
     pub fn from_guest(&mut self, body: Body) -> Vec<Body> {
         // A stop or a cancel goes to the client that has the request, and to nobody else.
         let follow_up = match &body {
-            Body::StopSpeaking(stop) => Some((Kind::Speak, stop.request_id)),
-            Body::StopRecognition(stop) => Some((Kind::Recognize, stop.request_id)),
-            Body::CancelRecognition(cancel) => Some((Kind::Recognize, cancel.request_id)),
+            android!(StopSpeaking(stop)) => Some((Kind::Speak, stop.request_id)),
+            android!(StopRecognition(stop)) => Some((Kind::Recognize, stop.request_id)),
+            android!(CancelRecognition(cancel)) => Some((Kind::Recognize, cancel.request_id)),
             _ => None,
         };
         if let Some(key) = follow_up {
-            let cancel = matches!(body, Body::CancelRecognition(_));
+            let cancel = matches!(body, android!(CancelRecognition(_)));
             let holder = if cancel {
                 self.pending.remove(&key)
             } else {
@@ -211,7 +212,7 @@ impl Relay {
         let holds =
             |relay: &Relay, kind: Kind, id: u32| relay.pending.get(&(kind, id)) == Some(&server);
         match body {
-            Body::SpeechVoices(mut voices) => {
+            android!(SpeechVoices(mut voices)) => {
                 voices.voices.truncate(MAX_VOICES);
                 for voice in &mut voices.voices {
                     voice.id = cut(&voice.id, 512);
@@ -219,9 +220,9 @@ impl Relay {
                     voice.language_tag = cut(&voice.language_tag, 64);
                 }
                 voices.default_voice_id = cut(&voices.default_voice_id, 512);
-                Ok(Some(Body::SpeechVoices(voices)))
+                Ok(Some(android!(SpeechVoices(voices))))
             }
-            Body::SpeechAudio(audio) => {
+            android!(SpeechAudio(audio)) => {
                 if !holds(self, Kind::Speak, audio.request_id) {
                     return Ok(None);
                 }
@@ -238,17 +239,17 @@ impl Relay {
                         audio.channel_count
                     ));
                 }
-                Ok(Some(Body::SpeechAudio(audio)))
+                Ok(Some(android!(SpeechAudio(audio))))
             }
-            Body::SpeechDone(mut done) => {
+            android!(SpeechDone(mut done)) => {
                 if !holds(self, Kind::Speak, done.request_id) {
                     return Ok(None);
                 }
                 self.pending.remove(&(Kind::Speak, done.request_id));
                 done.message = cut(&done.message, 1024);
-                Ok(Some(Body::SpeechDone(done)))
+                Ok(Some(android!(SpeechDone(done))))
             }
-            Body::RecognitionEvent(mut event) => {
+            android!(RecognitionEvent(mut event)) => {
                 if !holds(self, Kind::Recognize, event.request_id) {
                     return Ok(None);
                 }
@@ -263,9 +264,9 @@ impl Relay {
                 }
                 event.confidences.truncate(event.texts.len());
                 event.message = cut(&event.message, 1024);
-                Ok(Some(Body::RecognitionEvent(event)))
+                Ok(Some(android!(RecognitionEvent(event))))
             }
-            Body::SpellingResult(mut result) => {
+            android!(SpellingResult(mut result)) => {
                 if !holds(self, Kind::Spell, result.request_id) {
                     return Ok(None);
                 }
@@ -280,7 +281,7 @@ impl Relay {
                         }
                     }
                 }
-                Ok(Some(Body::SpellingResult(result)))
+                Ok(Some(android!(SpellingResult(result))))
             }
             other => Err(format!("{} is not an answer", body_name(&other))),
         }
@@ -311,9 +312,11 @@ impl Relay {
         let pending: Vec<((Kind, u32), u64)> = self.pending.drain().collect();
         for ((kind, id), server) in pending {
             let stop = match kind {
-                Kind::Speak => Body::StopSpeaking(control::StopSpeaking { request_id: id }),
+                Kind::Speak => android!(StopSpeaking(control::StopSpeaking { request_id: id })),
                 Kind::Recognize => {
-                    Body::CancelRecognition(control::CancelRecognition { request_id: id })
+                    android!(CancelRecognition(control::CancelRecognition {
+                        request_id: id
+                    }))
                 }
                 Kind::Spell => continue,
             };
@@ -333,47 +336,47 @@ mod tests {
     use super::*;
 
     fn speak(id: u32) -> Body {
-        Body::SpeakText(control::SpeakText {
+        android!(SpeakText(control::SpeakText {
             request_id: id,
             text: "hello".into(),
             rate: 1.0,
             pitch: 1.0,
             ..Default::default()
-        })
+        }))
     }
 
     fn audio(id: u32) -> Body {
-        Body::SpeechAudio(control::SpeechAudio {
+        android!(SpeechAudio(control::SpeechAudio {
             request_id: id,
             sample_rate_hz: 22050,
             channel_count: 1,
             pcm: vec![0, 1, 2, 3],
-        })
+        }))
     }
 
     #[test]
     fn fr36_a_request_nobody_serves_fails_at_once() {
         let mut relay = Relay::new();
         match relay.from_guest(speak(1)).as_slice() {
-            [Body::SpeechDone(done)] => {
+            [android!(SpeechDone(done))] => {
                 assert_eq!(done.request_id, 1);
                 assert_eq!(done.outcome, SpeechOutcome::Unavailable as i32);
             }
             other => panic!("{other:?}"),
         }
         match relay
-            .from_guest(Body::ListSpeechVoices(control::ListSpeechVoices {}))
+            .from_guest(android!(ListSpeechVoices(control::ListSpeechVoices {})))
             .as_slice()
         {
-            [Body::SpeechVoices(voices)] => assert!(!voices.available),
+            [android!(SpeechVoices(voices))] => assert!(!voices.available),
             other => panic!("{other:?}"),
         }
-        let check = Body::CheckSpelling(control::CheckSpelling {
+        let check = android!(CheckSpelling(control::CheckSpelling {
             request_id: 4,
             ..Default::default()
-        });
+        }));
         match relay.from_guest(check).as_slice() {
-            [Body::SpellingResult(result)] => assert!(!result.supported),
+            [android!(SpellingResult(result))] => assert!(!result.supported),
             other => panic!("{other:?}"),
         }
     }
@@ -386,7 +389,7 @@ mod tests {
         assert!(relay.from_guest(speak(7)).is_empty());
         assert!(matches!(
             first.requests.try_recv().unwrap().body,
-            Some(Body::SpeakText(_))
+            Some(android!(SpeakText(_)))
         ));
         assert!(
             second.requests.try_recv().is_err(),
@@ -394,11 +397,11 @@ mod tests {
         );
         assert_eq!(relay.answer(second.id, audio(7)), Ok(None));
         assert!(matches!(relay.answer(first.id, audio(7)), Ok(Some(_))));
-        let done = Body::SpeechDone(control::SpeechDone {
+        let done = android!(SpeechDone(control::SpeechDone {
             request_id: 7,
             outcome: SpeechOutcome::Done as i32,
             message: String::new(),
-        });
+        }));
         assert!(matches!(relay.answer(first.id, done.clone()), Ok(Some(_))));
         assert_eq!(
             relay.answer(first.id, done),
@@ -414,17 +417,17 @@ mod tests {
         let first = relay.serve();
         let second = relay.serve();
         relay.from_guest(speak(1));
-        relay.from_guest(Body::StartRecognition(control::StartRecognition {
+        relay.from_guest(android!(StartRecognition(control::StartRecognition {
             request_id: 2,
             ..Default::default()
-        }));
+        })));
         let failures = relay.server_gone(first.id);
         assert_eq!(failures.len(), 2, "{failures:?}");
         drop(first);
         assert!(relay.from_guest(speak(3)).is_empty());
         assert!(matches!(
             second.requests.try_recv().unwrap().body,
-            Some(Body::SpeakText(_))
+            Some(android!(SpeakText(_)))
         ));
     }
 
@@ -434,16 +437,16 @@ mod tests {
         let first = relay.serve();
         relay.from_guest(speak(5));
         let _ = first.requests.try_recv();
-        let stop = Body::StopSpeaking(control::StopSpeaking { request_id: 5 });
+        let stop = android!(StopSpeaking(control::StopSpeaking { request_id: 5 }));
         assert!(relay.from_guest(stop).is_empty());
         assert!(matches!(
             first.requests.try_recv().unwrap().body,
-            Some(Body::StopSpeaking(_))
+            Some(android!(StopSpeaking(_)))
         ));
         relay.guest_gone();
         assert!(matches!(
             first.requests.try_recv().unwrap().body,
-            Some(Body::StopSpeaking(_))
+            Some(android!(StopSpeaking(_)))
         ));
         assert_eq!(relay.answer(first.id, audio(5)), Ok(None));
     }
@@ -453,19 +456,19 @@ mod tests {
         let mut relay = Relay::new();
         let first = relay.serve();
         relay.from_guest(speak(1));
-        let big = Body::SpeechAudio(control::SpeechAudio {
+        let big = android!(SpeechAudio(control::SpeechAudio {
             request_id: 1,
             sample_rate_hz: 22050,
             channel_count: 1,
             pcm: vec![0; MAX_PCM_PIECE + 2],
-        });
+        }));
         assert!(relay.answer(first.id, big).is_err());
-        let odd = Body::SpeechAudio(control::SpeechAudio {
+        let odd = android!(SpeechAudio(control::SpeechAudio {
             request_id: 1,
             sample_rate_hz: 22050,
             channel_count: 1,
             pcm: vec![0; 3],
-        });
+        }));
         assert!(relay.answer(first.id, odd).is_err());
     }
 }

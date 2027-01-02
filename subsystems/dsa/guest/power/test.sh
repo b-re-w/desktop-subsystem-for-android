@@ -6,7 +6,7 @@
 #   subsystems/dsa/guest/power/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
-# the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
+# the protoc that generated subsystems/dsa/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
 # libcrypto (Debian: libssl-dev), which stands in for the device's BoringSSL: the fingerprint
 # HAL calls only functions both declare alike.
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
@@ -27,14 +27,16 @@ rm -rf "$out"
 mkdir -p "$out"
 
 # The generated codec is not ours to warn about.
-"$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
-    "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
+for part in control envelope system android; do
+    "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
+        "$protocol/cpp/generated/$part.pb.cc" -o "$out/$part.pb.o"
+done
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/power_messages.cpp" "$here/src/battery.cpp" "$here/src/power_modes.cpp" \
-    "$here/tests/power_test.cpp" "$out/control.pb.o" \
+    "$here/tests/power_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -pthread -o "$out/power_test"
 "$out/power_test" "$protocol"
 "$cxx" "${flags[@]}" -DOPENSSL_SUPPRESS_DEPRECATED -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
-    "$here/src/fingerprint_core.cpp" "$here/tests/fingerprint_test.cpp" "$out/control.pb.o" \
+    "$here/src/fingerprint_core.cpp" "$here/tests/fingerprint_test.cpp" "$out"/{control,envelope,system,android}.pb.o \
     -lprotobuf-lite -lcrypto -pthread -o "$out/fingerprint_test"
 "$out/fingerprint_test"

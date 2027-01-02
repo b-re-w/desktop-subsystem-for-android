@@ -22,7 +22,8 @@ use std::sync::{Arc, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_protocol::control::{self, envelope::Body};
+use dsa_protocol::android;
+use dsa_protocol::control::{self};
 use dsa_transport::{Closer, Connection, FrameSender};
 
 use super::{Command, Shared, Worker, EXIT_POLL};
@@ -198,7 +199,7 @@ fn limited(
 /// The host's message that stops Android.
 fn message(at_once: bool) -> Vec<u8> {
     dsa_protocol::encode(&control::Envelope {
-        body: Some(Body::PowerOff(control::PowerOff { at_once })),
+        body: Some(android!(PowerOff(control::PowerOff { at_once }))),
     })
 }
 

@@ -10,7 +10,7 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -79,7 +79,7 @@ class NativeLibraryCrashesTest {
         scheduler.runDue()
     }
 
-    private fun reported() = daemon.sentMessages().filter { it.hasNativeLibraryCrash() }.map { it.nativeLibraryCrash }
+    private fun reported() = daemon.sentMessages().filter { it.system.hasNativeLibraryCrash() }.map { it.system.nativeLibraryCrash }
 
     @Test
     fun fr25_only_apps_that_ended_for_want_of_a_native_library_are_reported() {

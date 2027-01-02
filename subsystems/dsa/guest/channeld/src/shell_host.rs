@@ -35,6 +35,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, ShellExited, ShellInputTaken, ShellOpen, ShellOutput};
 use dsa_protocol::SHELL_INPUT_WINDOW;
@@ -72,11 +73,11 @@ fn body(frame: &[u8]) -> Option<Body> {
 }
 
 fn exited(shell_id: u64, exit_code: i32, error: String) -> Vec<u8> {
-    frame(Body::ShellExited(ShellExited {
+    frame(android!(ShellExited(ShellExited {
         shell_id,
         exit_code,
         error,
-    }))
+    })))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -165,7 +166,7 @@ impl Terminals {
     /// Takes a request for a shell from the host, and returns at once: the control channel's
     /// other messages wait for nothing here. Returns false when `body` is no such request.
     pub fn from_host(self: &Arc<Self>, body: &Body) -> bool {
-        let Body::ShellOpen(open) = body else {
+        let android!(ShellOpen(open)) = body else {
             return false;
         };
         let (terminals, open, id) = (Arc::clone(self), open.clone(), open.shell_id);
@@ -186,7 +187,7 @@ impl Terminals {
 
     fn open(self: &Arc<Self>, open: ShellOpen) {
         let id = open.shell_id;
-        let asked = frame(Body::ShellOpen(open));
+        let asked = frame(android!(ShellOpen(open)));
         let connected = (self.connect)().and_then(|socket| {
             let mut first = borrowed(&socket).map_err(|why| why.to_string())?;
             first.send(&asked).map_err(|why| why.to_string())?;
@@ -384,7 +385,7 @@ pub fn run(socket: &Path) -> io::Result<()> {
             // A daemon that is gone hears nothing, and ends this program.
             move || drop(lock(&ends).send(&[], None))
         };
-        let (Some(Body::ShellOpen(open)), Some(socket)) = (body(&asked), socket) else {
+        let (Some(android!(ShellOpen(open))), Some(socket)) = (body(&asked), socket) else {
             ended();
             continue;
         };
@@ -410,15 +411,15 @@ fn serve(open: ShellOpen, socket: OwnedFd) -> io::Result<()> {
     let sender = Mutex::new(sender);
     let say = move |said| {
         let frame = match said {
-            Said::Output { data, stderr } => frame(Body::ShellOutput(ShellOutput {
+            Said::Output { data, stderr } => frame(android!(ShellOutput(ShellOutput {
                 shell_id: id,
                 data,
                 stderr,
-            })),
-            Said::Taken(count) => frame(Body::ShellInputTaken(ShellInputTaken {
+            }))),
+            Said::Taken(count) => frame(android!(ShellInputTaken(ShellInputTaken {
                 shell_id: id,
                 count: count as u32,
-            })),
+            }))),
             Said::Exited(code) => exited(id, code, String::new()),
         };
         lock(&sender).send(&frame).map_err(io::Error::other)
@@ -442,18 +443,18 @@ fn serve(open: ShellOpen, socket: OwnedFd) -> io::Result<()> {
             Err(_) => break,
         };
         match body(&frame) {
-            Some(Body::ShellInput(input)) => {
+            Some(android!(ShellInput(input))) => {
                 if let Err(why) = shell.write(&input.data) {
                     eprintln!("a shell of the host's terminal is hung up: {why}");
                     break;
                 }
             }
             // One that ended meanwhile has no size.
-            Some(Body::ShellResize(size)) => {
+            Some(android!(ShellResize(size))) => {
                 let _ = shell.resize(cells(size.rows), cells(size.cols));
             }
-            Some(Body::ShellClose(close)) if close.hang_up => break,
-            Some(Body::ShellClose(_)) => shell.end_input(),
+            Some(android!(ShellClose(close))) if close.hang_up => break,
+            Some(android!(ShellClose(_))) => shell.end_input(),
             _ => {}
         }
     }

@@ -143,6 +143,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
@@ -195,9 +196,9 @@ use crate::screenshot::CaptureAsk;
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{
-    AppInfo, AppSettingsPage, AppShortcut, Bounds, FullScreenRequest, OverlayWindow,
-    PinShortcutRequest, StatusBarAppearance, Task, TaskEvent, TaskOrientation, TaskRequest,
-    TaskTable, TaskWatch,
+    AppInfo, AppSettingsPage, AppShortcut, Bounds, FullScreenRequest, GuestWindowOrientation,
+    OverlayWindow, PinShortcutRequest, Task, TaskEvent, TaskRequest, TaskTable, TaskWatch,
+    TopBarAppearance,
 };
 use crate::widgets::{
     self, AppIcon, Placement, Widget, WidgetEvent, WidgetFrame, WidgetGallery, WidgetPreview,
@@ -1340,13 +1341,13 @@ impl Shared {
             let shared = held.shared();
             folders.retain(|name| shared.contains(name));
         }
-        Some(Body::FileSharing(control::FileSharing {
+        Some(android!(FileSharing(control::FileSharing {
             on: sharing.on,
             // No port of the host's serves the folders: they are the kernel's own.
             port: 0,
             location,
             folders,
-        }))
+        })))
     }
 
     fn held_folders(&self) -> Option<Arc<HeldFolders>> {
@@ -1367,7 +1368,7 @@ impl Shared {
             return None;
         }
         now.sent = Some(config.clone());
-        Some(Body::RootElevationConfig(config))
+        Some(android!(RootElevationConfig(config)))
     }
 
     /// Notes whether a boot runs, and with the switch as it stands as that boot's.
@@ -1656,7 +1657,11 @@ impl Shared {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
-        send_quietly(self, commands, Body::RefreshApps(control::RefreshApps {}));
+        send_quietly(
+            self,
+            commands,
+            android!(RefreshApps(control::RefreshApps {})),
+        );
         arrived.recv_timeout(timeout).is_ok()
     }
 
@@ -1710,7 +1715,7 @@ impl Shared {
             stream.tail = tail;
         }
         let frame = dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::LogStream(stream)),
+            body: Some(android!(LogStream(stream))),
         });
         Some(sender.send(&frame).map_err(SessionError::Transport))
     }
@@ -2415,7 +2420,7 @@ impl Session {
             send_quietly(
                 &self.shared,
                 &self.commands,
-                Body::DeveloperMode(control::DeveloperMode { on }),
+                android!(DeveloperMode(control::DeveloperMode { on })),
             );
         }
         Ok(())
@@ -2688,7 +2693,9 @@ impl Session {
             send_quietly(
                 &self.shared,
                 &self.commands,
-                Body::InstallPolicyState(control::InstallPolicyState { restricted }),
+                android!(InstallPolicyState(control::InstallPolicyState {
+                    restricted
+                })),
             );
         }
     }
@@ -2978,7 +2985,7 @@ impl Session {
     /// Needs an active session.
     pub fn request_guest_memory(&self) -> Result<(), SessionError> {
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::RequestGuestMemory(control::RequestGuestMemory {})),
+            body: Some(android!(RequestGuestMemory(control::RequestGuestMemory {}))),
         }))
     }
 
@@ -3099,7 +3106,7 @@ impl Session {
         let size = install.size;
         let name = install.name.clone();
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::InstallApk(install)),
+            body: Some(android!(InstallApk(install))),
         }))?;
         let window = apk::CHUNK_BYTES as u64 * apk::CHUNKS_IN_FLIGHT;
         let mut sent = 0u64;
@@ -3116,11 +3123,11 @@ impl Session {
                     )));
                 }
                 if let Err(error) = self.send(dsa_protocol::encode(&control::Envelope {
-                    body: Some(Body::ApkChunk(control::ApkChunk {
+                    body: Some(android!(ApkChunk(control::ApkChunk {
                         transfer_id,
                         offset: sent,
                         data,
-                    })),
+                    }))),
                 })) {
                     self.cancel_install(transfer_id, events);
                     return Err(error);
@@ -3172,9 +3179,9 @@ impl Session {
     /// Asks the guest's control daemon to remove the ARM translation package's image an older
     /// DSA left on the user's disk.
     pub fn remove_arm_translation(&self) -> Result<GuestArmTranslation, SessionError> {
-        let state = self.arm_translation_exchange(Body::ArmTranslationRemove(
+        let state = self.arm_translation_exchange(android!(ArmTranslationRemove(
             control::ArmTranslationRemove {},
-        ))?;
+        )))?;
         if state.error.is_empty() {
             Ok(guest_arm_translation(state))
         } else {
@@ -3189,8 +3196,10 @@ impl Session {
         if !matches!(state, SessionState::Active | SessionState::Dozing) {
             return Err(SessionError::NotActive(state));
         }
-        self.arm_translation_exchange(Body::ArmTranslationQuery(control::ArmTranslationQuery {}))
-            .map(guest_arm_translation)
+        self.arm_translation_exchange(android!(ArmTranslationQuery(
+            control::ArmTranslationQuery {}
+        )))
+        .map(guest_arm_translation)
     }
 
     /// Sends `body` to the control daemon and waits for its ArmTranslationState.
@@ -3228,7 +3237,7 @@ impl Session {
     /// Asks the guest's control daemon to remove the Google apps' image an older DSA left on
     /// the user's disk.
     pub fn remove_gapps(&self) -> Result<GuestGapps, SessionError> {
-        let state = self.gapps_exchange(Body::GappsRemove(control::GappsRemove {}))?;
+        let state = self.gapps_exchange(android!(GappsRemove(control::GappsRemove {})))?;
         if state.error.is_empty() {
             Ok(guest_gapps(state))
         } else {
@@ -3245,7 +3254,7 @@ impl Session {
             return Err(SessionError::NotActive(state));
         }
         let mut guest = self
-            .gapps_exchange(Body::GappsQuery(control::GappsQuery {}))
+            .gapps_exchange(android!(GappsQuery(control::GappsQuery {})))
             .map(guest_gapps)?;
         if guest.active {
             guest.device_id = self.google_device_id();
@@ -3263,7 +3272,9 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let sent = self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::GoogleDeviceIdQuery(control::GoogleDeviceIdQuery {})),
+            body: Some(android!(GoogleDeviceIdQuery(
+                control::GoogleDeviceIdQuery {}
+            ))),
         }));
         let id = match sent {
             Ok(()) => answers.recv_timeout(DEVICE_ID_WAIT).unwrap_or_default(),
@@ -3302,11 +3313,11 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let sent = self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::AddonImageRead(control::AddonImageRead {
+            body: Some(android!(AddonImageRead(control::AddonImageRead {
                 image: image as i32,
                 offset,
                 length,
-            })),
+            }))),
         }));
         let answer = sent.and_then(|()| loop {
             match parts.recv_timeout(CHUNK_TIMEOUT) {
@@ -3356,7 +3367,9 @@ impl Session {
     /// has dropped it, so the next install does not start beside it.
     fn cancel_install(&self, transfer_id: u32, events: &Receiver<InstallEvent>) {
         let cancel = dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::CancelInstall(control::CancelInstall { transfer_id })),
+            body: Some(android!(CancelInstall(control::CancelInstall {
+                transfer_id
+            }))),
         });
         if self.send(cancel).is_err() {
             return;
@@ -3971,7 +3984,11 @@ impl Session {
     /// Passes a message of client `server`'s to the guest, if it is one the host sends and the
     /// client serves the guest now. Anything the host never sends is an error, and reaches
     /// nobody.
-    pub fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+    pub fn bluetooth_answer(
+        &self,
+        server: u64,
+        envelope: dsx_protocol::control::Envelope,
+    ) -> Result<(), String> {
         let Some(body) = envelope.body else {
             return Err("an empty message".into());
         };
@@ -4053,7 +4070,7 @@ impl Session {
             return Ok(());
         }
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::ShareResult(outcome.to_control(share_id))),
+            body: Some(android!(ShareResult(outcome.to_control(share_id)))),
         }))
     }
 
@@ -4293,10 +4310,10 @@ impl Session {
             send_quietly(
                 &self.shared,
                 &self.commands,
-                Body::AccessibilityListening(control::AccessibilityListening {
+                android!(AccessibilityListening(control::AccessibilityListening {
                     task_id,
                     listening: true,
-                }),
+                })),
             );
         }
         let shared = Arc::clone(&self.shared);
@@ -4335,10 +4352,10 @@ impl Session {
                 send_quietly(
                     &shared,
                     &commands,
-                    Body::AccessibilityListening(control::AccessibilityListening {
+                    android!(AccessibilityListening(control::AccessibilityListening {
                         task_id,
                         listening: false,
-                    }),
+                    })),
                 );
             }
         })
@@ -4370,10 +4387,10 @@ impl Session {
                 send_quietly(
                     &listen_shared,
                     &listen_commands,
-                    Body::AccessibilityListening(control::AccessibilityListening {
+                    android!(AccessibilityListening(control::AccessibilityListening {
                         task_id,
                         listening,
-                    }),
+                    })),
                 );
             }
         })
@@ -4452,13 +4469,13 @@ impl Session {
             FileAction::Send => control::FileAction::Send,
         };
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::OpenFile(control::OpenFile {
+            body: Some(android!(OpenFile(control::OpenFile {
                 transfer_id,
                 name: file.name.clone(),
                 size,
                 action: action as i32,
                 package: file.package.clone(),
-            })),
+            }))),
         }))?;
         let window = files::CHUNK_BYTES as u64 * files::CHUNKS_IN_FLIGHT;
         let mut sent = 0u64;
@@ -4468,11 +4485,11 @@ impl Session {
             while sent < size && sent < stored + window {
                 let end = (sent + files::CHUNK_BYTES as u64).min(size);
                 self.send(dsa_protocol::encode(&control::Envelope {
-                    body: Some(Body::FileChunk(control::FileChunk {
+                    body: Some(android!(FileChunk(control::FileChunk {
                         transfer_id,
                         offset: sent,
                         data: file.content[sent as usize..end as usize].to_vec(),
-                    })),
+                    }))),
                 }))?;
                 sent = end;
             }
@@ -4534,7 +4551,9 @@ impl Session {
             TaskRequest::WindowsShown { shown } => return self.windows_shown(shown),
             TaskRequest::TasksShown { task_ids } => return self.tasks_shown(task_ids),
             TaskRequest::GraphicsWaits { process_ids } => return self.graphics_waits(process_ids),
-            TaskRequest::Close { task_id } => Body::CloseTask(control::CloseTask { task_id }),
+            TaskRequest::Close { task_id } => {
+                Body::CloseGuestWindow(control::CloseGuestWindow { task_id })
+            }
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
@@ -4549,34 +4568,34 @@ impl Session {
                 )
             }
             TaskRequest::CaptionGeometry { bands } => return self.caption_geometry(bands),
-            TaskRequest::Launch { package_name } => Body::LaunchApp(control::LaunchApp {
+            TaskRequest::Launch { package_name } => android!(LaunchApp(control::LaunchApp {
                 package_name,
                 new_window: false,
-            }),
-            TaskRequest::NewWindow { package_name } => Body::LaunchApp(control::LaunchApp {
+            })),
+            TaskRequest::NewWindow { package_name } => android!(LaunchApp(control::LaunchApp {
                 package_name,
                 new_window: true,
-            }),
+            })),
             TaskRequest::OpenAppSettings { package_name, page } => {
                 return self.open_app_settings_page(Some(&package_name), page)
             }
             TaskRequest::StopApp { package_name } => {
-                Body::StopApp(control::StopApp { package_name })
+                android!(StopApp(control::StopApp { package_name }))
             }
             TaskRequest::LaunchShortcut {
                 package_name,
                 shortcut_id,
-            } => Body::LaunchShortcut(control::LaunchShortcut {
+            } => android!(LaunchShortcut(control::LaunchShortcut {
                 package_name,
                 shortcut_id,
-            }),
+            })),
             TaskRequest::AnswerPinShortcut {
                 request_id,
                 accepted,
-            } => Body::PinShortcutAnswer(control::PinShortcutAnswer {
+            } => android!(PinShortcutAnswer(control::PinShortcutAnswer {
                 request_id,
                 accepted,
-            }),
+            })),
             TaskRequest::Resize {
                 task_id,
                 width,
@@ -4594,57 +4613,60 @@ impl Session {
                 task_id,
                 density_dpi,
                 forced,
-            } => Body::SetTaskDensity(control::SetTaskDensity {
+            } => android!(SetTaskDensity(control::SetTaskDensity {
                 task_id,
                 density_dpi,
                 // The task takes the density as Android gives it; the agent is never asked to
                 // recreate its activity on top of that.
                 recreate: false,
                 forced,
-            }),
+            })),
             TaskRequest::SetOverlayDensity {
                 overlay_id,
                 density_dpi,
-            } => Body::SetOverlayDensity(control::SetOverlayDensity {
+            } => android!(SetOverlayDensity(control::SetOverlayDensity {
                 overlay_id,
                 density_dpi,
-            }),
+            })),
             TaskRequest::SetCaption {
                 task_id,
                 height,
                 start_width,
                 end_width,
                 app_drawn_height,
-            } => Body::SetTaskCaption(control::SetTaskCaption {
+            } => android!(SetTaskCaption(control::SetTaskCaption {
                 task_id,
                 height,
                 start_width,
                 end_width,
                 app_drawn_height,
-            }),
+            })),
             TaskRequest::SetFullScreen { task_id, in_window } => {
-                Body::SetTaskFullScreen(control::SetTaskFullScreen { task_id, in_window })
+                android!(SetTaskFullScreen(control::SetTaskFullScreen {
+                    task_id,
+                    in_window
+                }))
             }
             TaskRequest::SetReturnSize {
                 task_id,
                 width,
                 height,
-            } => Body::SetTaskReturnSize(control::SetTaskReturnSize {
+            } => android!(SetTaskReturnSize(control::SetTaskReturnSize {
                 task_id,
                 width,
                 height,
-            }),
+            })),
             TaskRequest::SetTurnSize {
                 task_id,
                 width,
                 height,
-            } => Body::SetTaskTurnSize(control::SetTaskTurnSize {
+            } => android!(SetTaskTurnSize(control::SetTaskTurnSize {
                 task_id,
                 width,
                 height,
-            }),
+            })),
             TaskRequest::RequestFrame { task_id } => {
-                Body::RequestTaskFrame(control::RequestTaskFrame { task_id })
+                Body::RequestGuestWindowFrame(control::RequestGuestWindowFrame { task_id })
             }
             // Where the host's screen is in its refresh, for the hwcomposer's vsync. It goes at
             // once: how long ago the screen refreshed is true only now.
@@ -4692,7 +4714,7 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .step(resize.task_id, resize.live, Instant::now());
         let frame = dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::ResizeTask(resize)),
+            body: Some(android!(ResizeTask(resize))),
         });
         if !changed {
             return self.send(frame);
@@ -4802,10 +4824,10 @@ impl Session {
             .insert(request_id, tx);
         let result = self
             .send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::QueryPackage(control::QueryPackage {
+                body: Some(android!(QueryPackage(control::QueryPackage {
                     request_id,
                     package_name: package.to_string(),
-                })),
+                }))),
             }))
             .and_then(|()| {
                 answer.recv_timeout(timeout).map_err(|_| {
@@ -4841,14 +4863,14 @@ impl Session {
             .insert(request_id, tx);
         let result = self
             .send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::DragOut(control::DragOut {
+                body: Some(android!(DragOut(control::DragOut {
                     request_id,
                     task_id: out.task_id,
                     x: out.x,
                     y: out.y,
                     tool: out.tool,
                     pointer_id: out.pointer_id,
-                })),
+                }))),
             }))
             .and_then(|()| {
                 answer.recv_timeout(timeout).map_err(|_| {
@@ -4903,13 +4925,13 @@ impl Session {
             .insert(request_id, tx);
         let result = self
             .send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::DragRead(control::DragRead {
+                body: Some(android!(DragRead(control::DragRead {
                     request_id,
                     drag_id: read.drag_id,
                     item: read.item,
                     offset: read.offset,
                     length,
-                })),
+                }))),
             }))
             .and_then(|()| {
                 answer.recv_timeout(timeout).map_err(|_| {
@@ -4945,7 +4967,7 @@ impl Session {
     /// it read and gives back its access to the drag's content.
     pub fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), SessionError> {
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::DragEnd(control::DragEnd { drag_id, dropped })),
+            body: Some(android!(DragEnd(control::DragEnd { drag_id, dropped }))),
         }))
     }
 
@@ -4967,7 +4989,7 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::RefreshApps(control::RefreshApps {})),
+            body: Some(android!(RefreshApps(control::RefreshApps {}))),
         }))?;
         answer.recv_timeout(timeout).map_err(|_| {
             SessionError::NoAnswer(format!(
@@ -4998,10 +5020,10 @@ impl Session {
             AppSettingsPage::Notifications => control::AppSettingsPage::Notifications,
         };
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::OpenAppSettings(control::OpenAppSettings {
+            body: Some(android!(OpenAppSettings(control::OpenAppSettings {
                 package_name: package.unwrap_or_default().to_string(),
                 page: page as i32,
-            })),
+            }))),
         }))
     }
 
@@ -5025,10 +5047,10 @@ impl Session {
             .insert(request_id, tx);
         let result = self
             .send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::UninstallApp(control::UninstallApp {
+                body: Some(android!(UninstallApp(control::UninstallApp {
                     request_id,
                     package_name: package.to_string(),
-                })),
+                }))),
             }))
             .and_then(|()| {
                 answer.recv_timeout(timeout).map_err(|_| {
@@ -5084,12 +5106,12 @@ impl Session {
         eprintln!("apps: installing {package} again for {abi} (erase data: {erase_data})");
         let result = self
             .send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::ReinstallApp(control::ReinstallApp {
+                body: Some(android!(ReinstallApp(control::ReinstallApp {
                     request_id,
                     package_name: package.to_string(),
                     abi: abi.to_string(),
                     erase_data,
-                })),
+                }))),
             }))
             .and_then(|()| {
                 answer.recv_timeout(timeout).map_err(|_| {
@@ -5134,10 +5156,12 @@ impl Session {
         let (request_id, answers) = self.widget_request();
         let result = (|| {
             self.send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::ListWidgetProviders(control::ListWidgetProviders {
-                    request_id,
-                    lazy_previews,
-                })),
+                body: Some(android!(ListWidgetProviders(
+                    control::ListWidgetProviders {
+                        request_id,
+                        lazy_previews,
+                    }
+                ))),
             }))?;
             let deadline = Instant::now() + timeout;
             let mut providers: Vec<WidgetProvider> = Vec::new();
@@ -5212,10 +5236,10 @@ impl Session {
         let (request_id, answers) = self.widget_request();
         let result = (|| {
             self.send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::GetWidgetPreviews(control::GetWidgetPreviews {
+                body: Some(android!(GetWidgetPreviews(control::GetWidgetPreviews {
                     request_id,
                     providers: asked.clone(),
-                })),
+                }))),
             }))?;
             let deadline = Instant::now() + timeout;
             let mut drawn: Vec<WidgetPreview> = Vec::new();
@@ -5263,10 +5287,10 @@ impl Session {
         let (request_id, answers) = self.widget_request();
         let result = (|| {
             self.send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::AddWidget(control::AddWidget {
+                body: Some(android!(AddWidget(control::AddWidget {
                     request_id,
                     provider: provider.to_string(),
-                })),
+                }))),
             }))?;
             let deadline = Instant::now() + timeout;
             loop {
@@ -5333,10 +5357,10 @@ impl Session {
         let (request_id, answers) = self.widget_request();
         let result = (|| {
             self.send(dsa_protocol::encode(&control::Envelope {
-                body: Some(Body::ReconfigureWidget(control::ReconfigureWidget {
+                body: Some(android!(ReconfigureWidget(control::ReconfigureWidget {
                     request_id,
                     widget_id,
-                })),
+                }))),
             }))?;
             let deadline = Instant::now() + timeout;
             loop {
@@ -5367,7 +5391,7 @@ impl Session {
     /// active session to reach the guest.
     pub fn remove_widget(&self, widget_id: i32) -> Result<(), SessionError> {
         let result = self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::RemoveWidget(control::RemoveWidget { widget_id })),
+            body: Some(android!(RemoveWidget(control::RemoveWidget { widget_id }))),
         }));
         // The window goes at once; the agent's list confirms it.
         let mut hub = self
@@ -5448,7 +5472,7 @@ impl Session {
     /// session.
     pub fn ime(&self, event: &ImeEvent) -> Result<(), SessionError> {
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(event.to_control()),
+            body: Some(event.to_control().into()),
         }))
     }
 
@@ -5464,7 +5488,7 @@ impl Session {
             }
         }
         self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(event.to_control()),
+            body: Some(event.to_control().into()),
         }))
     }
 }
@@ -5547,11 +5571,11 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .begin_dump(filter);
         let sent = self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::LogDump(control::LogDump {
+            body: Some(android!(LogDump(control::LogDump {
                 request_id,
                 buffers,
                 min_priority: u32::from(least.min(crate::guest_log::FATAL)),
-            })),
+            }))),
         }));
         if let Err(error) = sent {
             self.shared
@@ -5574,9 +5598,9 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .begin_diagnostics();
         let sent = self.send(dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::CollectDiagnostics(control::CollectDiagnostics {
+            body: Some(android!(CollectDiagnostics(control::CollectDiagnostics {
                 request_id,
-            })),
+            }))),
         }));
         if let Err(error) = sent {
             self.shared
@@ -5878,7 +5902,7 @@ fn take_shell(
         .recv(Some(LOG_HANDSHAKE_TIMEOUT))
         .map_err(|error| error.to_string())?;
     let first = dsa_protocol::decode(&first).map_err(|error| error.to_string())?;
-    let Some(Body::ShellOpen(open)) = first.body else {
+    let Some(android!(ShellOpen(open))) = first.body else {
         return Err("it does not say which shell it is for".into());
     };
     let closer = connection.closer().map_err(|error| error.to_string())?;
@@ -5924,7 +5948,7 @@ fn ask_for_log(shared: &Shared, commands: &Sender<Command>) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .stream();
-            send_quietly(shared, commands, Body::LogStream(stream));
+            send_quietly(shared, commands, android!(LogStream(stream)));
         }
     }
 }
@@ -6030,9 +6054,9 @@ fn give_adb_key(shared: &Shared, commands: &Sender<Command>, key: String) -> Res
         shared,
         commands,
         dsa_protocol::encode(&control::Envelope {
-            body: Some(Body::AdbKey(control::AdbKey {
+            body: Some(android!(AdbKey(control::AdbKey {
                 public_key: key.clone(),
-            })),
+            }))),
         }),
     );
     let deadline = Instant::now() + ADB_KEY_WAIT;
@@ -6068,8 +6092,10 @@ fn connected_guest_hears(state: SessionState) -> bool {
 /// the agent asks its first questions before the boot ends, and nobody would ask them again.
 /// A frame for a guest that is not running is dropped; what it said is sent again when the
 /// agent connects.
-fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: Body) {
-    let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
+fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: impl Into<Body>) {
+    let frame = dsa_protocol::encode(&control::Envelope {
+        body: Some(body.into()),
+    });
     match shared.send_to_connected(&frame) {
         Some(Ok(())) => {}
         Some(Err(error)) => {
@@ -6952,10 +6978,10 @@ impl Worker {
             return;
         }
         eprintln!("lifecycle: the host is going to sleep; asking the guest to write its data");
-        self.send_body(Body::HostSleep(control::HostSleep {
+        self.send_body(android!(HostSleep(control::HostSleep {
             asleep: true,
             host_unix_time_ms: 0,
-        }));
+        })));
         self.sleep_waiters.push(reply);
     }
 
@@ -7020,10 +7046,10 @@ impl Worker {
             .duration_since(UNIX_EPOCH)
             .map(|since| since.as_millis() as u64)
             .unwrap_or(0);
-        self.send_body(Body::HostSleep(control::HostSleep {
+        self.send_body(android!(HostSleep(control::HostSleep {
             asleep: false,
             host_unix_time_ms,
-        }));
+        })));
     }
 
     fn prints(&self) -> std::sync::MutexGuard<'_, print::Assembler> {
@@ -7139,14 +7165,14 @@ impl Worker {
         };
         if let Some(why) = failed {
             eprintln!("share: refused share {share_id} from the guest: {why}");
-            self.send_body(Body::ShareResult(
+            self.send_body(android!(ShareResult(
                 ShareOutcome::Failed(why).to_control(share_id),
-            ));
+            )));
             if share_id != 0 {
-                self.send_body(Body::DragEnd(control::DragEnd {
+                self.send_body(android!(DragEnd(control::DragEnd {
                     drag_id: share_id,
                     dropped: false,
-                }));
+                })));
             }
         }
     }
@@ -7261,12 +7287,12 @@ impl Worker {
                 let request_id = self.shared.next_reinstall();
                 self.offered_reinstalls.insert(request_id, package.clone());
                 eprintln!("apps: installing {package} again as ARM, as the user asked");
-                self.send_body(Body::ReinstallApp(control::ReinstallApp {
+                self.send_body(android!(ReinstallApp(control::ReinstallApp {
                     request_id,
                     package_name: package,
                     abi: native_abi::ARM64.to_string(),
                     erase_data: false,
-                }));
+                })));
             }
             native_abi::Notice::Done => {
                 self.lifecycle.touched(Instant::now());
@@ -7274,10 +7300,10 @@ impl Worker {
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
                 }
-                self.send_body(Body::LaunchApp(control::LaunchApp {
+                self.send_body(android!(LaunchApp(control::LaunchApp {
                     package_name: package.clone(),
                     new_window: false,
-                }));
+                })));
                 self.launcher.app_opens(&package);
             }
             native_abi::Notice::NeedsErase
@@ -7359,11 +7385,11 @@ impl Worker {
             Verdict::Allowed => String::new(),
             Verdict::Refused(why) => why.clone(),
         };
-        self.send_body(Body::InstallVerdict(control::InstallVerdict {
+        self.send_body(android!(InstallVerdict(control::InstallVerdict {
             request_id: check.request_id,
             allowed: verdict.allowed(),
             reason,
-        }));
+        })));
         if !verdict.allowed() {
             let language =
                 crate::ui_language::UiLanguage::from_tag_or_english(&self.shared.prompt_language());
@@ -7402,11 +7428,11 @@ impl Worker {
                  administrator",
                 request.package, request.request_id
             );
-            self.send_body(Body::SuDecision(control::SuDecision {
+            self.send_body(android!(SuDecision(control::SuDecision {
                 request_id: request.request_id,
                 approved: false,
                 reason: "this computer cannot ask its administrator for root approval".to_string(),
-            }));
+            })));
             return;
         };
         let shared = Arc::clone(&self.shared);
@@ -7416,15 +7442,15 @@ impl Worker {
             .spawn(move || {
                 let approval_request = su_approval_request(&shared, &commands, &request);
                 let decision = approval.answer(&approval_request);
-                send_quietly(&shared, &commands, Body::SuDecision(decision));
+                send_quietly(&shared, &commands, android!(SuDecision(decision)));
             });
         if let Err(error) = spawned {
             eprintln!("root: refused su request {request_id}: no thread to ask on: {error}");
-            self.send_body(Body::SuDecision(control::SuDecision {
+            self.send_body(android!(SuDecision(control::SuDecision {
                 request_id,
                 approved: false,
                 reason: "the computer could not ask its administrator".to_string(),
-            }));
+            })));
         }
     }
 
@@ -7446,9 +7472,9 @@ impl Worker {
             let app = self.shared.installed_app(&request.package);
             let asked =
                 crate::host_lock::user_auth_request(&request, app, &self.shared.prompt_language());
-            self.send_body(Body::UserAuthResult(crate::host_lock::confirm_user(
+            self.send_body(android!(UserAuthResult(crate::host_lock::confirm_user(
                 None, asked,
-            )));
+            ))));
             return;
         };
         let shared = Arc::clone(&self.shared);
@@ -7471,11 +7497,11 @@ impl Worker {
             });
         if let Err(error) = spawned {
             eprintln!("user check: refused request {request_id}: no thread to ask on: {error}");
-            self.send_body(Body::UserAuthResult(control::UserAuthResult {
+            self.send_body(android!(UserAuthResult(control::UserAuthResult {
                 request_id,
                 approved: false,
                 reason: "the computer could not check that its user is at it".to_string(),
-            }));
+            })));
         }
     }
 
@@ -7700,9 +7726,9 @@ impl Worker {
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
                 }
-                self.send_body(Body::NotificationClicked(control::NotificationClicked {
-                    key,
-                }));
+                self.send_body(android!(NotificationClicked(
+                    control::NotificationClicked { key }
+                )));
             }
             NotificationAction::Button {
                 key,
@@ -7725,14 +7751,14 @@ impl Worker {
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
                 }
-                self.send_body(Body::NotificationButtonClicked(
+                self.send_body(android!(NotificationButtonClicked(
                     control::NotificationButtonClicked {
                         key,
                         button,
                         title,
                         reply_text: notifications::cut_reply(reply),
                     },
-                ));
+                )));
             }
             NotificationAction::Dismiss { key } => {
                 if !clearable {
@@ -7745,9 +7771,9 @@ impl Worker {
                     // Not worth waking the guest for; it hears of it when it is thawed.
                     self.dismissals.push(key);
                 } else {
-                    self.send_body(Body::NotificationDismissed(
+                    self.send_body(android!(NotificationDismissed(
                         control::NotificationDismissed { key },
-                    ));
+                    )));
                 }
             }
         }
@@ -7807,11 +7833,11 @@ impl Worker {
                 } else {
                     self.thaw_for_work();
                 }
-                Body::BackgroundAppAction(control::BackgroundAppAction {
+                android!(BackgroundAppAction(control::BackgroundAppAction {
                     package_name,
                     command: command as i32,
                     action,
-                })
+                }))
             }
             BackgroundRequest::Media(package_name, command) => {
                 let known = self
@@ -7827,10 +7853,10 @@ impl Worker {
                     return Ok(());
                 }
                 self.thaw_for_work();
-                Body::MediaControl(control::MediaControl {
+                android!(MediaControl(control::MediaControl {
                     package_name,
                     command: command.to_control() as i32,
-                })
+                }))
             }
         };
         if !self.running() {
@@ -7858,9 +7884,9 @@ impl Worker {
     /// Sends the dismissals that waited for the guest to be thawed.
     fn send_dismissals(&mut self) {
         for key in std::mem::take(&mut self.dismissals) {
-            self.send_body(Body::NotificationDismissed(
+            self.send_body(android!(NotificationDismissed(
                 control::NotificationDismissed { key },
-            ));
+            )));
         }
     }
 
@@ -7897,12 +7923,12 @@ impl Worker {
         self.clipboard_last = Some(clip.clone());
         match clip {
             clipboard::Clip::Text(text) => {
-                self.send_body(Body::ClipboardText(control::ClipboardText { text }))
+                self.send_body(android!(ClipboardText(control::ClipboardText { text })))
             }
             clipboard::Clip::Image(png) => {
                 self.clipboard_image_out = self.clipboard_image_out.wrapping_add(1);
                 for piece in clipboard::image_pieces(self.clipboard_image_out, &png) {
-                    self.send_body(Body::ClipboardImage(piece));
+                    self.send_body(android!(ClipboardImage(piece)));
                 }
             }
         }
@@ -7952,7 +7978,7 @@ impl Worker {
         self.clipboard_image_in.reset();
         eprintln!("clipboard: sharing is {}", if on { "on" } else { "off" });
         if self.running() && self.lifecycle.agent_connected() {
-            self.send_body(Body::ClipboardSharing(control::ClipboardSharing { on }));
+            self.send_body(android!(ClipboardSharing(control::ClipboardSharing { on })));
         }
     }
 
@@ -7967,7 +7993,9 @@ impl Worker {
             if on { "in Android" } else { "on the host" }
         );
         if self.running() && self.lifecycle.agent_connected() {
-            self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: on }));
+            self.send_body(android!(LinkHandling(control::LinkHandling {
+                in_guest: on
+            })));
         }
     }
 
@@ -8006,8 +8034,10 @@ impl Worker {
 
     /// Sends a message of the lifecycle to the guest, in any running state. A frame that does
     /// not go out is logged; a lost channel is noticed by the next read.
-    fn send_body(&mut self, body: Body) {
-        let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
+    fn send_body(&mut self, body: impl Into<Body>) {
+        let frame = dsa_protocol::encode(&control::Envelope {
+            body: Some(body.into()),
+        });
         let Some(result) = self.send_on_channel(&frame) else {
             return;
         };
@@ -8060,20 +8090,20 @@ impl Worker {
         }
         if std::mem::take(&mut self.host_memory_pending) {
             let low = self.host_memory_low;
-            self.send_body(Body::HostMemory(control::HostMemory { low }));
+            self.send_body(android!(HostMemory(control::HostMemory { low })));
         }
         if std::mem::take(&mut self.disk_pending) {
             self.look_at_storage();
         }
         for port in std::mem::take(&mut self.device_ports_pending) {
-            self.send_body(Body::DevicePortListening(control::DevicePortListening {
-                port,
-            }));
+            self.send_body(android!(DevicePortListening(
+                control::DevicePortListening { port }
+            )));
         }
         self.ask_for_file_server();
         if std::mem::take(&mut self.tasks_shown_pending) {
             if let Some(task_ids) = self.tasks_shown.clone() {
-                self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
+                self.send_body(android!(TasksShown(control::TasksShown { task_ids })));
             }
         }
         if std::mem::take(&mut self.graphics_waits_pending) {
@@ -8210,7 +8240,10 @@ impl Worker {
         self.display_asked = Some((width, height));
         // The display holds the task area and the strip the guest's mouse pointer parks in.
         let (width, height) = crate::guest_display::display_for_area((width, height));
-        self.send_body(Body::DisplaySize(control::DisplaySize { width, height }));
+        self.send_body(android!(DisplaySize(control::DisplaySize {
+            width,
+            height
+        })));
     }
 
     /// Tells the guest its display refresh rate, if it changed since it was last told and the
@@ -8240,7 +8273,7 @@ impl Worker {
                     if resizing { "on" } else { "off" }
                 );
                 self.refresh_sent = Some(hz);
-                self.send_body(Body::DisplayRefresh(control::DisplayRefresh { hz }));
+                self.send_body(android!(DisplayRefresh(control::DisplayRefresh { hz })));
             }
             SessionState::Frozen => self.refresh_pending = true,
             _ => {}
@@ -8255,7 +8288,7 @@ impl Worker {
                 if self.system_settings.as_ref() == Some(&settings) {
                     return;
                 }
-                let body = Body::SystemSettings(settings.to_control());
+                let body = android!(SystemSettings(settings.to_control()));
                 self.system_settings = Some(settings);
                 body
             }
@@ -8263,7 +8296,7 @@ impl Worker {
                 if !self.gamepads.apply(&event) {
                     return;
                 }
-                event.to_control()
+                event.to_control().into()
             }
         };
         match self.state() {
@@ -8286,7 +8319,7 @@ impl Worker {
     /// Gives an agent that has just come the host's system settings.
     fn replay_system_settings(&mut self) {
         if let Some(settings) = &self.system_settings {
-            let body = Body::SystemSettings(settings.to_control());
+            let body = android!(SystemSettings(settings.to_control()));
             self.send_body(body);
         }
     }
@@ -8306,9 +8339,9 @@ impl Worker {
             return;
         }
         eprintln!("devices: the host listens on device port {port}; telling the guest");
-        self.send_body(Body::DevicePortListening(control::DevicePortListening {
-            port,
-        }));
+        self.send_body(android!(DevicePortListening(
+            control::DevicePortListening { port }
+        )));
     }
 
     /// Has the guest start the server of its files if the host's file view waits for it. A frozen
@@ -8317,9 +8350,9 @@ impl Worker {
         if !self.file_server_pending || self.state() == SessionState::Frozen {
             return;
         }
-        let body = Body::DevicePortListening(control::DevicePortListening {
+        let body = android!(DevicePortListening(control::DevicePortListening {
             port: dsx_files::guest_view::SERVER_PORT,
-        });
+        }));
         let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
         if let Some(Ok(())) = self.send_on_channel(&frame) {
             self.file_server_pending = false;
@@ -8346,7 +8379,7 @@ impl Worker {
                         "lifecycle: the host is short of memory; asking the guest to give some back"
                     );
                 }
-                self.send_body(Body::HostMemory(control::HostMemory { low }));
+                self.send_body(android!(HostMemory(control::HostMemory { low })));
             }
             SessionState::Frozen => self.host_memory_pending = true,
             _ => {}
@@ -8373,7 +8406,7 @@ impl Worker {
     /// the window manager has said.
     fn send_caption_compat(&mut self) {
         if let Some(compat) = self.caption_compat.clone() {
-            self.send_body(Body::CaptionCompat(compat));
+            self.send_body(android!(CaptionCompat(compat)));
         }
     }
 
@@ -8396,7 +8429,7 @@ impl Worker {
     /// Tells the guest the title bar band at each density, once the window manager has said.
     fn send_caption_geometry(&mut self) {
         if let Some(geometry) = self.caption_geometry.clone() {
-            self.send_body(Body::CaptionGeometry(geometry));
+            self.send_body(android!(CaptionGeometry(geometry)));
         }
     }
 
@@ -8411,7 +8444,7 @@ impl Worker {
             | SessionState::Stalled
             | SessionState::Active
             | SessionState::Dozing => {
-                self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
+                self.send_body(android!(TasksShown(control::TasksShown { task_ids })));
             }
             SessionState::Frozen => self.tasks_shown_pending = true,
             _ => {}
@@ -8442,9 +8475,9 @@ impl Worker {
 
     /// Tells the guest which of its processes the graphics renderer waits for.
     fn send_graphics_waits(&mut self) {
-        self.send_body(Body::GraphicsWaits(control::GraphicsWaits {
+        self.send_body(android!(GraphicsWaits(control::GraphicsWaits {
             process_ids: self.graphics_waits.clone(),
-        }));
+        })));
     }
 
     /// Freezes the running guest, turning its screen off first so it wakes as a device whose
@@ -8536,9 +8569,11 @@ impl Worker {
             && self.shared.first_boot().is_some_and(|first| first.asks())
         {
             // The control daemon answers these itself, before the agent's word on the data.
-            self.send_body(Body::GappsQuery(control::GappsQuery {}));
-            self.send_body(Body::ArmTranslationQuery(control::ArmTranslationQuery {}));
-            self.send_body(Body::CheckData(control::CheckData {}));
+            self.send_body(android!(GappsQuery(control::GappsQuery {})));
+            self.send_body(android!(ArmTranslationQuery(
+                control::ArmTranslationQuery {}
+            )));
+            self.send_body(android!(CheckData(control::CheckData {})));
         }
         // A new agent takes the screen to be on, so what the last one said of Doze is over.
         if !self.lifecycle.agent(boot.agent_connected, now) {
@@ -8563,7 +8598,7 @@ impl Worker {
                 .clear();
             self.update_refresh();
             if self.host_memory_low {
-                self.send_body(Body::HostMemory(control::HostMemory { low: true }));
+                self.send_body(android!(HostMemory(control::HostMemory { low: true })));
             }
             // The host's system settings become the guest's, and its controllers are there.
             self.replay_system_settings();
@@ -8576,7 +8611,7 @@ impl Worker {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             if let Some(name) = source.and_then(|source| source()) {
-                self.send_body(Body::DeviceName(control::DeviceName { name }));
+                self.send_body(android!(DeviceName(control::DeviceName { name })));
             }
             if !self.lifecycle.screen_on() {
                 self.send_body(Body::ScreenState(control::ScreenState { on: false }));
@@ -8585,12 +8620,14 @@ impl Worker {
             self.send_clock();
             // A new agent takes links to go to the host.
             if self.links_in_android {
-                self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: true }));
+                self.send_body(android!(LinkHandling(control::LinkHandling {
+                    in_guest: true
+                })));
             }
             // A guest boots with adbd stopped.
             if self.shared.developer_mode_told.load(Ordering::SeqCst) {
                 let on = self.shared.developer_mode.load(Ordering::SeqCst);
-                self.send_body(Body::DeveloperMode(control::DeveloperMode { on }));
+                self.send_body(android!(DeveloperMode(control::DeveloperMode { on })));
             }
             // A guest boots with no host folder mounted.
             {
@@ -8598,7 +8635,7 @@ impl Worker {
                 let telling = shared.telling_folders.lock();
                 let mut told = telling.unwrap_or_else(|e| e.into_inner());
                 *told = shared.file_sharing_body();
-                if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
+                if let Some(body @ android!(FileSharing(control::FileSharing { on: true, .. }))) =
                     told.clone()
                 {
                     self.send_body(body);
@@ -8609,18 +8646,18 @@ impl Worker {
             for (target, listening) in self.shared.watched_trees() {
                 self.send_body(Body::AccessibilityWatch(target.to_control_watch(true)));
                 if let (AccessibilityTarget::Task(task_id), true) = (target, listening) {
-                    self.send_body(Body::AccessibilityListening(
+                    self.send_body(android!(AccessibilityListening(
                         control::AccessibilityListening { task_id, listening },
-                    ));
+                    )));
                 }
             }
             // A new agent takes the clipboards to be shared, and has none of the host's clips.
             self.clipboard_image_in.reset();
             self.clipboard_last = None;
             if !self.clipboard_sharing {
-                self.send_body(Body::ClipboardSharing(control::ClipboardSharing {
+                self.send_body(android!(ClipboardSharing(control::ClipboardSharing {
                     on: false,
-                }));
+                })));
             }
             // With the agent there, the package manager knows every app's uid, so the daemon
             // can set up the kernel's su guard for the user's root elevation settings.
@@ -8637,9 +8674,9 @@ impl Worker {
                     .unwrap_or_else(|e| e.into_inner());
                 crate::install_policy::refuses_any(&now.0, now.1)
             };
-            self.send_body(Body::InstallPolicyState(control::InstallPolicyState {
+            self.send_body(android!(InstallPolicyState(control::InstallPolicyState {
                 restricted,
-            }));
+            })));
             // A new agent keeps Android's backup manager from backing up to the host until it
             // hears that the user turned backup on.
             let body = self.shared.backup_setting_body();
@@ -9103,7 +9140,7 @@ impl Worker {
         // The control daemon takes every task to be shown until it is told.
         self.tasks_shown_pending = false;
         if let Some(task_ids) = self.tasks_shown.clone() {
-            self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
+            self.send_body(android!(TasksShown(control::TasksShown { task_ids })));
         }
         // The agent takes nothing to be waited for until it is told.
         self.graphics_waits_pending = false;
@@ -9128,9 +9165,9 @@ impl Worker {
         // when the daemon hears the host listens there.
         self.device_ports_pending.clear();
         for port in self.device_ports.clone() {
-            self.send_body(Body::DevicePortListening(control::DevicePortListening {
-                port,
-            }));
+            self.send_body(android!(DevicePortListening(
+                control::DevicePortListening { port }
+            )));
         }
         self.ask_for_file_server();
         let links = self.launcher.prints_through_links();
@@ -9386,7 +9423,9 @@ impl Worker {
 
     /// Has Android look at its storage's size and free space, which are the host volume's.
     fn look_at_storage(&mut self) {
-        self.send_body(Body::GuestDiskSpaceQuery(control::GuestDiskSpaceQuery {}));
+        self.send_body(android!(GuestDiskSpaceQuery(
+            control::GuestDiskSpaceQuery {}
+        )));
     }
 
     /// Android has booted: the launcher watches the host volume from now until the guest stops.
@@ -9419,7 +9458,7 @@ impl Worker {
         }
         self.next_clock_probe = now + trace.interval;
         let host_sent_ns = trace.clock.now().as_nanos() as u64;
-        self.send_body(Body::ClockProbe(control::ClockProbe { host_sent_ns }));
+        self.send_body(android!(ClockProbe(control::ClockProbe { host_sent_ns })));
     }
 
     /// The guest's daemon answered a clock probe: logs the pairing.
@@ -9451,7 +9490,7 @@ impl Worker {
                     "control channel: dropping unexpected handshake message on active session"
                 );
             }
-            Some(Body::TaskUpdated(update)) => {
+            Some(Body::GuestWindowUpdated(update)) => {
                 // A task the host has not heard of gets a window now; an overlay has no window
                 // the user sizes.
                 if update.overlay.is_none() && !self.shared.has_task(update.task_id) {
@@ -9461,19 +9500,19 @@ impl Worker {
                 }
                 let bounds = update.bounds.unwrap_or_default();
                 let orientation = match update.orientation() {
-                    control::TaskOrientation::Portrait => TaskOrientation::Portrait,
-                    control::TaskOrientation::Landscape => TaskOrientation::Landscape,
-                    control::TaskOrientation::Unspecified => TaskOrientation::Unspecified,
+                    control::GuestWindowOrientation::Portrait => GuestWindowOrientation::Portrait,
+                    control::GuestWindowOrientation::Landscape => GuestWindowOrientation::Landscape,
+                    control::GuestWindowOrientation::Unspecified => GuestWindowOrientation::Unspecified,
                 };
                 let fullscreen_request = match update.fullscreen_request() {
                     control::FullScreenRequest::Explicit => FullScreenRequest::Explicit,
                     control::FullScreenRequest::BarsHidden => FullScreenRequest::BarsHidden,
                     control::FullScreenRequest::None => FullScreenRequest::None,
                 };
-                let status_bar = match update.status_bar_appearance() {
-                    control::StatusBarAppearance::Light => StatusBarAppearance::Light,
-                    control::StatusBarAppearance::Dark => StatusBarAppearance::Dark,
-                    control::StatusBarAppearance::Unspecified => StatusBarAppearance::Unspecified,
+                let status_bar = match update.top_bar_appearance() {
+                    control::TopBarAppearance::Light => TopBarAppearance::Light,
+                    control::TopBarAppearance::Dark => TopBarAppearance::Dark,
+                    control::TopBarAppearance::Unspecified => TopBarAppearance::Unspecified,
                 };
                 self.shared.publish_task(TaskEvent::Updated(Task {
                     task_id: update.task_id,
@@ -9525,20 +9564,20 @@ impl Worker {
                     uid: update.uid,
                 }));
             }
-            Some(Body::TaskRemoved(removed)) => {
+            Some(Body::GuestWindowRemoved(removed)) => {
                 self.shared.publish_task(TaskEvent::Removed {
                     task_id: removed.task_id,
                 });
                 self.shared
                     .memory_moment(crate::power::MemoryMoment::WindowClosed);
             }
-            Some(Body::TaskFrames(frames)) => {
+            Some(Body::GuestWindowFrames(frames)) => {
                 self.shared.publish_task(TaskEvent::Frames {
                     task_id: frames.task_id,
                     display_id: frames.display_id,
                 });
             }
-            Some(Body::AppInfo(app)) => {
+            Some(android!(AppInfo(app))) => {
                 let app = AppInfo {
                     package_name: app.package_name,
                     label: app.label,
@@ -9553,7 +9592,7 @@ impl Worker {
                 }
                 self.shared.publish_task(TaskEvent::App(app));
             }
-            Some(Body::InstalledApp(app)) => {
+            Some(android!(InstalledApp(app))) => {
                 self.shared.app_runs_as(&app);
                 let app = AppInfo {
                     package_name: app.package_name,
@@ -9578,18 +9617,18 @@ impl Worker {
                 }
                 self.shared.describe_installed(app);
             }
-            Some(Body::UnlistedAppIcon(icon)) => {
+            Some(android!(UnlistedAppIcon(icon))) => {
                 if let Some(programs) = self.shared.app_programs() {
                     programs.unlisted_icon(&icon.package_name, icon.icon_png);
                 }
             }
-            Some(Body::InstalledApps(apps)) => {
+            Some(android!(InstalledApps(apps))) => {
                 self.shared.programs_are_of(&apps);
                 self.shared.publish_installed(&apps.package_names);
                 self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
-            Some(Body::AppShortcuts(shortcuts)) => {
+            Some(android!(AppShortcuts(shortcuts))) => {
                 let list = shortcuts
                     .shortcuts
                     .into_iter()
@@ -9597,7 +9636,7 @@ impl Worker {
                     .collect();
                 self.shared.publish_shortcuts(&shortcuts.package_name, list);
             }
-            Some(Body::PinShortcutRequest(request)) => {
+            Some(android!(PinShortcutRequest(request))) => {
                 let Some(shortcut) = request.shortcut else {
                     eprintln!(
                         "apps: {} asked to pin a shortcut but gave none; it is ignored",
@@ -9613,9 +9652,9 @@ impl Worker {
                         shortcut: shortcut_from_control(shortcut),
                     }));
             }
-            Some(Body::ReinstallResult(result)) => self.guest_reinstall_result(result),
-            Some(Body::NativeLibraryCrash(crash)) => self.native_library_crash(crash),
-            Some(Body::UninstallResult(result)) => {
+            Some(android!(ReinstallResult(result))) => self.guest_reinstall_result(result),
+            Some(android!(NativeLibraryCrash(crash))) => self.native_library_crash(crash),
+            Some(android!(UninstallResult(result))) => {
                 let outcome = UninstallOutcome::from_control(&result);
                 let waiting = self
                     .shared
@@ -9662,42 +9701,42 @@ impl Worker {
                     captured: capture.captured,
                 })
             }
-            Some(Body::GuestMemory(memory)) => {
+            Some(android!(GuestMemory(memory))) => {
                 let memory = GuestMemory::from_control(memory);
                 self.shared.set_guest_memory(Some((memory, Instant::now())));
                 self.shared
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
-            Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
-            Some(Body::DozeWakeEnded(_)) => self.done_in_doze(),
-            Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
-            Some(Body::OpenLink(link)) => self.guest_link(link.url),
-            Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),
-            Some(Body::ClipboardText(clip)) => {
+            Some(android!(DeviceIdle(idle))) => self.guest_idle(idle.idle),
+            Some(android!(DozeWakeEnded(_))) => self.done_in_doze(),
+            Some(android!(GuestSleepReady(_))) => self.guest_sleep_ready(),
+            Some(android!(OpenLink(link))) => self.guest_link(link.url),
+            Some(android!(FileProgress(progress))) => self.shared.file_progress(progress),
+            Some(android!(ClipboardText(clip))) => {
                 self.guest_clipboard(clipboard::Clip::Text(clip.text))
             }
-            Some(Body::ClipboardImage(piece)) => self.guest_clipboard_image(piece),
+            Some(android!(ClipboardImage(piece))) => self.guest_clipboard_image(piece),
             Some(Body::GamepadRumble(rumble)) => self
                 .shared
                 .publish_rumble(GamepadRumble::from_control(&rumble)),
-            Some(Body::Notification(notification)) => self.guest_notification(notification),
-            Some(Body::NotificationRemoved(removed)) => {
+            Some(android!(Notification(notification))) => self.guest_notification(notification),
+            Some(android!(NotificationRemoved(removed))) => {
                 self.guest_notification_removed(removed.key)
             }
-            Some(Body::BackgroundApp(app)) => match background::checked_app(app) {
+            Some(android!(BackgroundApp(app))) => match background::checked_app(app) {
                 Ok(app) => self.publish_background(BackgroundEvent::App(app)),
                 Err(why) => eprintln!("background apps: dropped one from the guest: {why}"),
             },
-            Some(Body::BackgroundAppGone(gone)) => {
+            Some(android!(BackgroundAppGone(gone))) => {
                 self.publish_background(BackgroundEvent::AppRemoved {
                     package_name: gone.package_name,
                 })
             }
-            Some(Body::MediaSession(session)) => match background::checked_media(session) {
+            Some(android!(MediaSession(session))) => match background::checked_media(session) {
                 Ok(session) => self.publish_background(BackgroundEvent::Media(session)),
                 Err(why) => eprintln!("background apps: dropped a media session: {why}"),
             },
-            Some(Body::MediaSessionGone(gone)) => {
+            Some(android!(MediaSessionGone(gone))) => {
                 self.publish_background(BackgroundEvent::MediaRemoved {
                     package_name: gone.package_name,
                 })
@@ -9711,12 +9750,12 @@ impl Worker {
                     list,
                     crate::background::valid_package,
                 )),
-            Some(Body::InstallProgress(progress)) => self.shared.install_event(
+            Some(android!(InstallProgress(progress))) => self.shared.install_event(
                 progress.transfer_id,
                 InstallEvent::Progress(progress.received),
             ),
-            Some(Body::ArmTranslationState(state)) => self.shared.arm_translation_event(state),
-            Some(Body::AdbKeyInPlace(answer)) => {
+            Some(android!(ArmTranslationState(state))) => self.shared.arm_translation_event(state),
+            Some(android!(AdbKeyInPlace(answer))) => {
                 let waiting = self
                     .shared
                     .adb_key
@@ -9726,21 +9765,21 @@ impl Worker {
                     let _ = waiting.send(answer);
                 }
             }
-            Some(Body::GappsState(state)) => self.shared.gapps_event(state),
-            Some(Body::AddonImagePart(part)) => self.shared.addon_image_event(part),
-            Some(Body::GoogleDeviceId(id)) => self.shared.device_id_event(id.id),
-            Some(Body::DataChecked(data)) => {
+            Some(android!(GappsState(state))) => self.shared.gapps_event(state),
+            Some(android!(AddonImagePart(part))) => self.shared.addon_image_event(part),
+            Some(android!(GoogleDeviceId(id))) => self.shared.device_id_event(id.id),
+            Some(android!(DataChecked(data))) => {
                 if let Some(first) = self.shared.first_boot() {
                     first.checked(data.file_system, data.apps, &data.problem);
                 }
             }
-            Some(Body::InstallResult(result)) => self.shared.install_event(
+            Some(android!(InstallResult(result))) => self.shared.install_event(
                 result.transfer_id,
                 InstallEvent::Done(InstallOutcome::from_control(&result)),
             ),
-            Some(Body::WidgetProviders(list)) => self.guest_widget_providers(list),
-            Some(Body::WidgetPreviews(list)) => self.guest_widget_previews(list),
-            Some(Body::WidgetAdded(added)) => self.shared.widget_answer(
+            Some(android!(WidgetProviders(list))) => self.guest_widget_providers(list),
+            Some(android!(WidgetPreviews(list))) => self.guest_widget_previews(list),
+            Some(android!(WidgetAdded(added))) => self.shared.widget_answer(
                 added.request_id,
                 WidgetAnswer::Added(if added.widget_id > 0 {
                     Ok(added.widget_id)
@@ -9750,7 +9789,7 @@ impl Worker {
                     Err(added.error.chars().take(512).collect())
                 }),
             ),
-            Some(Body::WidgetReconfigured(answer)) => self.shared.widget_answer(
+            Some(android!(WidgetReconfigured(answer))) => self.shared.widget_answer(
                 answer.request_id,
                 WidgetAnswer::Reconfigured(if answer.finished {
                     Ok(())
@@ -9760,9 +9799,9 @@ impl Worker {
                     Err(answer.error.chars().take(512).collect())
                 }),
             ),
-            Some(Body::WidgetUpdated(updated)) => self.guest_widget(updated),
-            Some(Body::WidgetList(list)) => self.guest_widget_list(list.widget_ids),
-            Some(Body::PackageState(state)) => {
+            Some(android!(WidgetUpdated(updated))) => self.guest_widget(updated),
+            Some(android!(WidgetList(list))) => self.guest_widget_list(list.widget_ids),
+            Some(android!(PackageState(state))) => {
                 let installed = InstalledPackage::from_control(&state);
                 let queries = self
                     .shared
@@ -9780,7 +9819,7 @@ impl Worker {
                     ),
                 }
             }
-            Some(Body::DragOffer(offer)) => {
+            Some(android!(DragOffer(offer))) => {
                 let waiting = self
                     .shared
                     .drag_offers
@@ -9799,14 +9838,14 @@ impl Worker {
                             "drag: Android offered drag {} after the host stopped asking; ending it",
                             late.drag_id
                         );
-                        self.send_body(Body::DragEnd(control::DragEnd {
+                        self.send_body(android!(DragEnd(control::DragEnd {
                             drag_id: late.drag_id,
                             dropped: false,
-                        }));
+                        })));
                     }
                 }
             }
-            Some(Body::DragData(data)) => {
+            Some(android!(DragData(data))) => {
                 let waiting = self
                     .shared
                     .drag_reads
@@ -9818,9 +9857,9 @@ impl Worker {
                 }
             }
             Some(Body::WidgetFrame(frame)) => self.guest_widget_frame(frame),
-            Some(Body::GuestBoot(boot)) => self.guest_boot(boot),
-            Some(Body::ClockAnswer(answer)) => self.clock_answered(answer),
-            Some(Body::AgentConnected(_)) => {
+            Some(android!(GuestBoot(boot))) => self.guest_boot(boot),
+            Some(android!(ClockAnswer(answer))) => self.clock_answered(answer),
+            Some(android!(AgentConnected(_))) => {
                 eprintln!("control channel: dropping a message that stops at the guest's daemon");
             }
             Some(Body::AccessibilityTree(tree)) => {
@@ -9870,42 +9909,42 @@ impl Worker {
                 let step = self.prints().layout_failed(failed);
                 self.print_step(step);
             }
-            Some(Body::PrintJobCancel(cancel)) => {
+            Some(android!(PrintJobCancel(cancel))) => {
                 let step = self.prints().cancel(cancel.job_id);
                 self.print_step(step);
             }
             Some(Body::GeocodeRequest(request)) => self.geocode_request(request),
-            Some(Body::ShareToHost(share)) => self.share_to_host(share),
-            Some(Body::PowerHint(hint)) => match PowerHint::from_control(&hint) {
+            Some(android!(ShareToHost(share))) => self.share_to_host(share),
+            Some(android!(PowerHint(hint))) => match PowerHint::from_control(&hint) {
                 Ok(hint) => self.shared.publish_power(GuestPower::Hint(hint)),
                 Err(why) => eprintln!("power: dropped a hint from the guest: {why}"),
             },
             Some(Body::LocationRequest(request)) => {
                 self.shared.set_location(Wanted::from_control(&request))
             }
-            Some(Body::SuRequest(request)) => self.su_request(request),
+            Some(android!(SuRequest(request))) => self.su_request(request),
             // One that has no connection is refused here; the others say their end on theirs.
-            Some(Body::ShellExited(refused)) => self
+            Some(android!(ShellExited(refused))) => self
                 .shared
                 .shells
                 .opened(refused.shell_id, Err(refused.error)),
-            Some(Body::ShellOutput(_)) | Some(Body::ShellInputTaken(_)) => {
+            Some(android!(ShellOutput(_))) | Some(android!(ShellInputTaken(_))) => {
                 eprintln!(
                     "control channel: dropping a shell's word, which has a connection of its own"
                 );
             }
-            Some(Body::UserAuthRequest(request)) => self.user_auth_request(request),
-            Some(Body::InstallCheck(check)) => self.install_check(check),
+            Some(android!(UserAuthRequest(request))) => self.user_auth_request(request),
+            Some(android!(InstallCheck(check))) => self.install_check(check),
             Some(
-                body @ (Body::BackupUpload(_)
-                | Body::BackupCommit(_)
-                | Body::BackupDiscard(_)
-                | Body::BackupClear(_)
-                | Body::BackupQuery(_)
-                | Body::BackupFetch(_)
-                | Body::BackupRunResult(_)
-                | Body::PasskeyRequest(_)
-                | Body::HostLockRequest(_)),
+                body @ (android!(BackupUpload(_))
+                | android!(BackupCommit(_))
+                | android!(BackupDiscard(_))
+                | android!(BackupClear(_))
+                | android!(BackupQuery(_))
+                | android!(BackupFetch(_))
+                | android!(BackupRunResult(_))
+                | android!(PasskeyRequest(_))
+                | android!(HostLockRequest(_))),
             ) => {
                 let (shared, commands) = (Arc::clone(&self.shared), self.own_commands.clone());
                 let reply = move |body| send_quietly(&shared, &commands, body);
@@ -9913,70 +9952,70 @@ impl Worker {
                     eprintln!("control channel: dropping a message no host service takes");
                 }
             }
-            Some(Body::KeymintRootKeyRequest(_)) => {
+            Some(android!(KeymintRootKeyRequest(_))) => {
                 eprintln!(
                     "control channel: dropping a request for the KeyMint root key, which belongs \
                      on the KeyMint port"
                 );
             }
-            Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
+            Some(android!(DnsQuery(_)) | android!(DnsAnswer(_))) => {
                 eprintln!("control channel: dropping a DNS message, which no guest of this host sends");
             }
             Some(
-                body @ (Body::ListSpeechVoices(_)
-                | Body::SpeakText(_)
-                | Body::StopSpeaking(_)
-                | Body::StartRecognition(_)
-                | Body::StopRecognition(_)
-                | Body::CancelRecognition(_)
-                | Body::CheckSpelling(_)),
+                body @ (android!(ListSpeechVoices(_))
+                | android!(SpeakText(_))
+                | android!(StopSpeaking(_))
+                | android!(StartRecognition(_))
+                | android!(StopRecognition(_))
+                | android!(CancelRecognition(_))
+                | android!(CheckSpelling(_))),
             ) => {
                 let replies = self.shared.language().from_guest(body);
                 for reply in replies {
                     self.send_body(reply);
                 }
             }
-            Some(Body::SpeechVoices(_))
-            | Some(Body::SpeechAudio(_))
-            | Some(Body::SpeechDone(_))
-            | Some(Body::RecognitionEvent(_))
-            | Some(Body::SpellingResult(_)) => {
+            Some(android!(SpeechVoices(_)))
+            | Some(android!(SpeechAudio(_)))
+            | Some(android!(SpeechDone(_)))
+            | Some(android!(RecognitionEvent(_)))
+            | Some(android!(SpellingResult(_))) => {
                 eprintln!(
                     "control channel: dropping a speech or spelling answer only the host sends"
                 );
             }
             Some(Body::ScreenState(_))
-            | Some(Body::TasksShown(_))
-            | Some(Body::GraphicsWaits(_))
+            | Some(android!(TasksShown(_)))
+            | Some(android!(GraphicsWaits(_)))
             | Some(Body::PowerState(_))
             | Some(Body::HostConnection(_))
-            | Some(Body::DisplayRefresh(_))
-            | Some(Body::DisplaySize(_))
+            | Some(android!(DisplayRefresh(_)))
+            | Some(android!(DisplaySize(_)))
             | Some(Body::DisplayVsync(_))
-            | Some(Body::HostMemory(_))
-            | Some(Body::DevicePortListening(_))
-            | Some(Body::PowerOff(_))
-            | Some(Body::GuestDiskSpaceQuery(_))
+            | Some(android!(HostMemory(_)))
+            | Some(android!(DevicePortListening(_)))
+            | Some(android!(PowerOff(_)))
+            | Some(android!(GuestDiskSpaceQuery(_)))
             // What a guest told a host that gave it memory of a fixed size: Android's memory is
             // that of its processes, which the host's system gives and takes itself.
-            | Some(Body::GuestMemoryPressure(_))
+            | Some(android!(GuestMemoryPressure(_)))
             // What a guest answers whose kernel does not ask the host itself.
-            | Some(Body::GuestDiskSpace(_))
-            | Some(Body::GuestDiskRoom(_))
-            | Some(Body::HostSleep(_))
-            | Some(Body::CloseTask(_))
-            | Some(Body::LaunchApp(_))
-            | Some(Body::ResizeTask(_))
-            | Some(Body::RequestTaskFrame(_))
-            | Some(Body::SetTaskDensity(_))
-            | Some(Body::SetOverlayDensity(_))
-            | Some(Body::LaunchPlacement(_))
-            | Some(Body::CaptionCompat(_))
-            | Some(Body::CaptionGeometry(_))
-            | Some(Body::SetTaskCaption(_))
-            | Some(Body::SetTaskFullScreen(_))
-            | Some(Body::SetTaskReturnSize(_))
-            | Some(Body::SetTaskTurnSize(_))
+            | Some(android!(GuestDiskSpace(_)))
+            | Some(android!(GuestDiskRoom(_)))
+            | Some(android!(HostSleep(_)))
+            | Some(Body::CloseGuestWindow(_))
+            | Some(android!(LaunchApp(_)))
+            | Some(android!(ResizeTask(_)))
+            | Some(Body::RequestGuestWindowFrame(_))
+            | Some(android!(SetTaskDensity(_)))
+            | Some(android!(SetOverlayDensity(_)))
+            | Some(android!(LaunchPlacement(_)))
+            | Some(android!(CaptionCompat(_)))
+            | Some(android!(CaptionGeometry(_)))
+            | Some(android!(SetTaskCaption(_)))
+            | Some(android!(SetTaskFullScreen(_)))
+            | Some(android!(SetTaskReturnSize(_)))
+            | Some(android!(SetTaskTurnSize(_)))
             | Some(Body::PointerEvent(_))
             | Some(Body::KeyEvent(_))
             | Some(Body::ImeComposition(_))
@@ -9985,62 +10024,62 @@ impl Worker {
             | Some(Body::ImeSetSelection(_))
             | Some(Body::ImeSetComposingRegion(_))
             | Some(Body::CapturedPointer(_))
-            | Some(Body::LinkHandling(_))
-            | Some(Body::OpenFile(_))
-            | Some(Body::FileChunk(_))
-            | Some(Body::ClipboardSharing(_))
-            | Some(Body::DeveloperMode(_))
-            | Some(Body::AdbKey(_))
-            | Some(Body::FileSharing(_))
-            | Some(Body::DragOut(_))
-            | Some(Body::DragRead(_))
-            | Some(Body::DragEnd(_))
-            | Some(Body::ArmTranslationRemove(_))
-            | Some(Body::ArmTranslationQuery(_))
-            | Some(Body::GappsRemove(_))
-            | Some(Body::AddonImageRead(_))
-            | Some(Body::GappsQuery(_))
-            | Some(Body::GoogleDeviceIdQuery(_))
-            | Some(Body::CheckData(_))
-            | Some(Body::NotificationClicked(_))
-            | Some(Body::NotificationDismissed(_))
-            | Some(Body::NotificationButtonClicked(_))
-            | Some(Body::BackgroundAppAction(_))
-            | Some(Body::MediaControl(_))
-            | Some(Body::InstallApk(_))
-            | Some(Body::ApkChunk(_))
-            | Some(Body::CancelInstall(_))
+            | Some(android!(LinkHandling(_)))
+            | Some(android!(OpenFile(_)))
+            | Some(android!(FileChunk(_)))
+            | Some(android!(ClipboardSharing(_)))
+            | Some(android!(DeveloperMode(_)))
+            | Some(android!(AdbKey(_)))
+            | Some(android!(FileSharing(_)))
+            | Some(android!(DragOut(_)))
+            | Some(android!(DragRead(_)))
+            | Some(android!(DragEnd(_)))
+            | Some(android!(ArmTranslationRemove(_)))
+            | Some(android!(ArmTranslationQuery(_)))
+            | Some(android!(GappsRemove(_)))
+            | Some(android!(AddonImageRead(_)))
+            | Some(android!(GappsQuery(_)))
+            | Some(android!(GoogleDeviceIdQuery(_)))
+            | Some(android!(CheckData(_)))
+            | Some(android!(NotificationClicked(_)))
+            | Some(android!(NotificationDismissed(_)))
+            | Some(android!(NotificationButtonClicked(_)))
+            | Some(android!(BackgroundAppAction(_)))
+            | Some(android!(MediaControl(_)))
+            | Some(android!(InstallApk(_)))
+            | Some(android!(ApkChunk(_)))
+            | Some(android!(CancelInstall(_)))
             | Some(Body::PrintJobResult(_))
             | Some(Body::PrintLayout(_))
             | Some(Body::GeocodeResult(_))
-            | Some(Body::ShareResult(_))
-            | Some(Body::QueryPackage(_))
-            | Some(Body::UninstallApp(_))
-            | Some(Body::ReinstallApp(_))
-            | Some(Body::RefreshApps(_))
-            | Some(Body::OpenAppSettings(_))
-            | Some(Body::RequestGuestMemory(_))
-            | Some(Body::StopApp(_))
-            | Some(Body::LaunchShortcut(_))
-            | Some(Body::PinShortcutAnswer(_))
-            | Some(Body::ListWidgetProviders(_))
-            | Some(Body::GetWidgetPreviews(_))
-            | Some(Body::AddWidget(_))
-            | Some(Body::RemoveWidget(_))
-            | Some(Body::ReconfigureWidget(_))
+            | Some(android!(ShareResult(_)))
+            | Some(android!(QueryPackage(_)))
+            | Some(android!(UninstallApp(_)))
+            | Some(android!(ReinstallApp(_)))
+            | Some(android!(RefreshApps(_)))
+            | Some(android!(OpenAppSettings(_)))
+            | Some(android!(RequestGuestMemory(_)))
+            | Some(android!(StopApp(_)))
+            | Some(android!(LaunchShortcut(_)))
+            | Some(android!(PinShortcutAnswer(_)))
+            | Some(android!(ListWidgetProviders(_)))
+            | Some(android!(GetWidgetPreviews(_)))
+            | Some(android!(AddWidget(_)))
+            | Some(android!(RemoveWidget(_)))
+            | Some(android!(ReconfigureWidget(_)))
             | Some(Body::ResizeWidget(_))
             | Some(Body::WidgetPointer(_))
             | Some(Body::AccessibilityWatch(_))
-            | Some(Body::AccessibilityListening(_))
+            | Some(android!(AccessibilityListening(_)))
             | Some(Body::AccessibilityAction(_))
-            | Some(Body::LogStream(_))
-            | Some(Body::LogDump(_))
-            | Some(Body::CollectDiagnostics(_))
-            | Some(Body::ClockProbe(_))
-            | Some(Body::RootElevationConfig(_))
-            | Some(Body::SuDecision(_))
-            | Some(Body::InstallVerdict(_))
-            | Some(Body::InstallPolicyState(_))
+            | Some(android!(LogStream(_)))
+            | Some(android!(LogDump(_)))
+            | Some(android!(CollectDiagnostics(_)))
+            | Some(android!(ClockProbe(_)))
+            | Some(android!(RootElevationConfig(_)))
+            | Some(android!(SuDecision(_)))
+            | Some(android!(InstallVerdict(_)))
+            | Some(android!(InstallPolicyState(_)))
             | Some(Body::AudioOutputOpen(_))
             | Some(Body::AudioOutputReady(_))
             | Some(Body::AudioPcm(_))
@@ -10058,26 +10097,26 @@ impl Worker {
             | Some(Body::VideoFlushed(_))
             | Some(Body::VideoError(_))
             | Some(Body::VideoSlotReturned(_))
-            | Some(Body::GuestSharedMemory(_))
+            | Some(android!(GuestSharedMemory(_)))
             | Some(Body::LocationStatus(_))
             | Some(Body::LocationFix(_))
-            | Some(Body::SystemSettings(_))
-            | Some(Body::DeviceName(_))
+            | Some(android!(SystemSettings(_)))
+            | Some(android!(DeviceName(_)))
             | Some(Body::GamepadConnected(_))
             | Some(Body::GamepadDisconnected(_))
             | Some(Body::GamepadState(_))
-            | Some(Body::BackupAnswer(_))
-            | Some(Body::BackupContents(_))
-            | Some(Body::BackupFetchData(_))
-            | Some(Body::BackupRun(_))
-            | Some(Body::BackupRestore(_))
-            | Some(Body::PasskeyResponse(_))
-            | Some(Body::HostLock(_))
-            | Some(Body::UserAuthResult(_))
-            | Some(Body::FingerprintTouch(_))
-            | Some(Body::KeymintRootKey(_))
-            | Some(Body::BackupSetting(_))
-            | Some(Body::HostCertificates(_))
+            | Some(android!(BackupAnswer(_)))
+            | Some(android!(BackupContents(_)))
+            | Some(android!(BackupFetchData(_)))
+            | Some(android!(BackupRun(_)))
+            | Some(android!(BackupRestore(_)))
+            | Some(android!(PasskeyResponse(_)))
+            | Some(android!(HostLock(_)))
+            | Some(android!(UserAuthResult(_)))
+            | Some(android!(FingerprintTouch(_)))
+            | Some(android!(KeymintRootKey(_)))
+            | Some(android!(BackupSetting(_)))
+            | Some(android!(HostCertificates(_)))
             | Some(Body::SetAppVolume(_)) => {
                 eprintln!("control channel: dropping a request only the host sends");
             }
@@ -10100,9 +10139,12 @@ impl Worker {
                 | Body::BluetoothServerNotify(_)
                 | Body::BluetoothLinkParameters(_)),
             ) => {
-                let replies = self.shared.bluetooth().from_guest(body);
-                for reply in replies {
-                    self.send_body(reply);
+                // Each of these is a message of the core, so there is always one to hand over.
+                if let Ok(body) = body.try_into() {
+                    let replies = self.shared.bluetooth().from_guest(body);
+                    for reply in replies {
+                        self.send_body(reply);
+                    }
                 }
             }
             Some(Body::HostBluetoothAdapter(_))
@@ -10127,7 +10169,7 @@ impl Worker {
                 | Body::CellularSend(_)),
             ) => {
                 // A guest whose host lends no modem was started without a radio HAL.
-                if let Some(cellular) = self.shared.cellular() {
+                if let (Some(cellular), Ok(body)) = (self.shared.cellular(), body.try_into()) {
                     cellular.heard(&body);
                 }
             }
@@ -10136,10 +10178,10 @@ impl Worker {
             | Some(Body::CellularSent(_)) => {
                 eprintln!("control channel: dropping a modem's message only the host sends");
             }
-            Some(Body::ShellOpen(_))
-            | Some(Body::ShellInput(_))
-            | Some(Body::ShellResize(_))
-            | Some(Body::ShellClose(_)) => {
+            Some(android!(ShellOpen(_)))
+            | Some(android!(ShellInput(_)))
+            | Some(android!(ShellResize(_)))
+            | Some(android!(ShellClose(_))) => {
                 eprintln!("control channel: dropping a shell message only the host sends");
             }
             Some(Body::SensorList(_))
@@ -10161,12 +10203,12 @@ impl Worker {
                     "control channel: dropping a camera message, which belongs on the camera port"
                 );
             }
-            Some(Body::LogRecords(_))
-            | Some(Body::DiagnosticsFile(_))
-            | Some(Body::DiagnosticsDone(_)) => {
+            Some(android!(LogRecords(_)))
+            | Some(android!(DiagnosticsFile(_)))
+            | Some(android!(DiagnosticsDone(_))) => {
                 eprintln!("control channel: dropping a log message, which belongs on the log port");
             }
-            None => {
+            None | Some(Body::System(control::SystemMessage { body: None })) => {
                 eprintln!("control channel: dropping message with unknown body");
             }
         }

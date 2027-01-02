@@ -24,7 +24,7 @@ use dsa_transport::Connector;
 
 use super::boot_animation::{BootAnimation, Frame};
 use super::caption::{caption_tone, CaptionLayout, CaptionTone};
-use crate::tasks::StatusBarAppearance;
+use crate::tasks::TopBarAppearance;
 use crate::ui_language::UiLanguage;
 
 /// The argument that makes a host's window program show the boot animation on its own
@@ -225,7 +225,7 @@ pub fn layout(window: (u32, u32), title_bar_height: u32, dpi: u32) -> SplashLayo
 pub fn title_bar_tone(background: [u8; 3]) -> CaptionTone {
     let [r, g, b] = background;
     let argb = 0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
-    caption_tone(StatusBarAppearance::Unspecified, argb)
+    caption_tone(TopBarAppearance::Unspecified, argb)
 }
 
 /// The animation's background in the user's theme, which the band's glyphs stand on.

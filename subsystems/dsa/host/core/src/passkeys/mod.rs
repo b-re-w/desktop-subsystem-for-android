@@ -69,6 +69,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::control::{self, envelope::Body, PasskeyOperation, PasskeyStatus};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -599,12 +600,12 @@ impl PasskeyService {
         };
         let reply = self.reply.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(reply) = reply {
-            reply(Body::PasskeyResponse(control::PasskeyResponse {
+            reply(android!(PasskeyResponse(control::PasskeyResponse {
                 request_id,
                 status: status as i32,
                 response_json,
                 message,
-            }));
+            })));
         }
     }
 

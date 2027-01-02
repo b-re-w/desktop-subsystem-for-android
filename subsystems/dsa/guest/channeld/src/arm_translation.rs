@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::ArmTranslationState;
 
@@ -70,8 +71,8 @@ impl ArmTranslation {
     /// the host. Any other message is not this module's: `None`.
     pub fn handle(&self, body: &Body) -> Option<ArmTranslationState> {
         let progress = match body {
-            Body::ArmTranslationRemove(_) => self.store.remove(),
-            Body::ArmTranslationQuery(_) => Default::default(),
+            android!(ArmTranslationRemove(_)) => self.store.remove(),
+            android!(ArmTranslationQuery(_)) => Default::default(),
             _ => return None,
         };
         Some(ArmTranslationState {

@@ -1,12 +1,14 @@
 package io.github.thisisthepy.dsa.agent.power
 
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.DeviceIdle
 import io.github.thisisthepy.dsa.control.v1.DozeWakeEnded
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
-import io.github.thisisthepy.dsa.control.v1.PowerState
+import io.github.thisisthepy.dsx.control.v1.PowerState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * The guest's side of the lifecycle. The guest has no screen and no battery of its own, so
@@ -109,14 +111,14 @@ class Lifecycle(
 
     /** Acts on the frame if it is the host's word on the screen or its power. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
+        when (envelope.saidCase) {
             Envelope.BodyCase.SCREEN_STATE -> screen(envelope.screenState.on)
             Envelope.BodyCase.POWER_STATE -> follow(envelope.powerState)
-            Envelope.BodyCase.DISPLAY_REFRESH -> refresh(envelope.displayRefresh.hz)
-            Envelope.BodyCase.HOST_MEMORY -> hostMemory(envelope.hostMemory)
-            Envelope.BodyCase.HOST_SLEEP -> hostSleep(envelope.hostSleep)
-            Envelope.BodyCase.POWER_OFF -> powerOff()
-            Envelope.BodyCase.GUEST_DISK_SPACE_QUERY -> hostVolumeChanged()
+            SystemMessage.BodyCase.DISPLAY_REFRESH -> refresh(envelope.system.displayRefresh.hz)
+            SystemMessage.BodyCase.HOST_MEMORY -> hostMemory(envelope.system.hostMemory)
+            SystemMessage.BodyCase.HOST_SLEEP -> hostSleep(envelope.system.hostSleep)
+            SystemMessage.BodyCase.POWER_OFF -> powerOff()
+            SystemMessage.BodyCase.GUEST_DISK_SPACE_QUERY -> hostVolumeChanged()
             else -> return false
         }
         return true
@@ -219,7 +221,7 @@ class Lifecycle(
             return
         }
         if (idle == reported) return
-        val frame = Envelope.newBuilder().setDeviceIdle(DeviceIdle.newBuilder().setIdle(idle)).build().toByteArray()
+        val frame = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDeviceIdle(DeviceIdle.newBuilder().setIdle(idle))).build().toByteArray()
         if (send(frame)) reported = idle
     }
 
@@ -229,7 +231,7 @@ class Lifecycle(
      * again. It is passed on as it comes, once per wake; nothing is sent while the guest sleeps.
      */
     private fun dozeWakeEnded() {
-        send(Envelope.newBuilder().setDozeWakeEnded(DozeWakeEnded.getDefaultInstance()).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDozeWakeEnded(DozeWakeEnded.getDefaultInstance())).build().toByteArray())
     }
 
     private fun attempt(what: String, action: () -> Unit) {

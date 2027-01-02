@@ -3,10 +3,10 @@ package io.github.thisisthepy.dsa.agent.tasks
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import io.github.thisisthepy.dsa.control.v1.StatusBarAppearance as Wire
+import io.github.thisisthepy.dsx.control.v1.TopBarAppearance as Wire
 
 class SystemBarAppearancesTest {
     private val appearances = SystemBarAppearances()
@@ -62,17 +62,17 @@ class SystemBarAppearancesTest {
         val tasks = listOf(store)
         appearances.report(light())
         reporter.update(appearances.apply(tasks))
-        assertEquals(Wire.STATUS_BAR_APPEARANCE_LIGHT, sent.single().taskUpdated.statusBarAppearance)
+        assertEquals(Wire.TOP_BAR_APPEARANCE_LIGHT, sent.single().guestWindowUpdated.topBarAppearance)
 
         for ((report, wire) in listOf(
-            dark() to Wire.STATUS_BAR_APPEARANCE_DARK,
-            light() to Wire.STATUS_BAR_APPEARANCE_LIGHT,
-            dark() to Wire.STATUS_BAR_APPEARANCE_DARK,
+            dark() to Wire.TOP_BAR_APPEARANCE_DARK,
+            light() to Wire.TOP_BAR_APPEARANCE_LIGHT,
+            dark() to Wire.TOP_BAR_APPEARANCE_DARK,
         )) {
             sent.clear()
             appearances.report(report)
             reporter.update(appearances.apply(tasks))
-            assertEquals(wire, sent.single().taskUpdated.statusBarAppearance)
+            assertEquals(wire, sent.single().guestWindowUpdated.topBarAppearance)
         }
 
         // A read with no report in between sends nothing.
@@ -149,14 +149,14 @@ class SystemBarAppearancesTest {
         appearances.report(light())
         reporter.update(appearances.apply(tasks, mapOf(flo.taskId to TaskBars(described = browsing))))
         assertEquals(
-            Wire.STATUS_BAR_APPEARANCE_LIGHT,
-            sent.single { it.taskUpdated.taskId == flo.taskId }.taskUpdated.statusBarAppearance,
+            Wire.TOP_BAR_APPEARANCE_LIGHT,
+            sent.single { it.guestWindowUpdated.taskId == flo.taskId }.guestWindowUpdated.topBarAppearance,
         )
 
         sent.clear()
         reporter.update(appearances.apply(tasks, mapOf(flo.taskId to TaskBars(described = LIGHT_NAVIGATION_BARS))))
-        assertEquals(Wire.STATUS_BAR_APPEARANCE_DARK, sent.single().taskUpdated.statusBarAppearance)
-        assertEquals(flo.taskId, sent.single().taskUpdated.taskId)
+        assertEquals(Wire.TOP_BAR_APPEARANCE_DARK, sent.single().guestWindowUpdated.topBarAppearance)
+        assertEquals(flo.taskId, sent.single().guestWindowUpdated.taskId)
         // The focused store keeps what the window manager reported of it.
         assertEquals(StatusBarAppearance.LIGHT, appearanceOf(1))
     }

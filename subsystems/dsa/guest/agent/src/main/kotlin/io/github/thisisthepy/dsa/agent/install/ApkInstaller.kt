@@ -1,12 +1,14 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.ApkChunk
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallApk
 import io.github.thisisthepy.dsa.control.v1.InstallProgress
 import io.github.thisisthepy.dsa.control.v1.InstallResult
 import io.github.thisisthepy.dsa.control.v1.InstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** How the guest's package installer ended an install session, as its status broadcast says. */
 data class InstallerResult(
@@ -202,10 +204,10 @@ class ApkInstaller(
 
     /** Takes a frame about an install. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.INSTALL_APK -> begin(envelope.installApk)
-            Envelope.BodyCase.APK_CHUNK -> chunk(envelope.apkChunk)
-            Envelope.BodyCase.CANCEL_INSTALL -> cancel(envelope.cancelInstall.transferId)
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.INSTALL_APK -> begin(envelope.system.installApk)
+            SystemMessage.BodyCase.APK_CHUNK -> chunk(envelope.system.apkChunk)
+            SystemMessage.BodyCase.CANCEL_INSTALL -> cancel(envelope.system.cancelInstall.transferId)
             else -> return false
         }
         return true
@@ -442,17 +444,17 @@ class ApkInstaller(
 
     private fun progress(running: Transfer) {
         send(
-            Envelope.newBuilder().setInstallProgress(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallProgress(
                 InstallProgress.newBuilder().setTransferId(running.id).setReceived(running.received),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
     }
 
     private fun result(id: Int, status: InstallStatus, packageName: String, message: String) {
         send(
-            Envelope.newBuilder().setInstallResult(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallResult(
                 InstallResult.newBuilder().setTransferId(id).setStatus(status).setPackageName(packageName).setMessage(message),
-            ).build().toByteArray(),
+            )).build().toByteArray(),
         )
     }
 

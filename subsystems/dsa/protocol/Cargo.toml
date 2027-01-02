@@ -1,0 +1,18 @@
+[package]
+name = "dsa-protocol"
+version = "0.1.0"
+description = "The control channel between Android's guest and its host: the core's messages and Android's own"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+dsx-protocol.workspace = true
+prost.workspace = true
+
+[dev-dependencies]
+dsa-protocol-schema.workspace = true

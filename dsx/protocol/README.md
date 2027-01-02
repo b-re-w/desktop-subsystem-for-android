@@ -1,33 +1,76 @@
 # protocol
 
-The control channel between the DSA host and the guest, the local API between the DSA
-service and the apps in a user's session, the connection between the window manager and the
-app window hosts, and the connection between the window manager and the graphics renderer
-process: their definitions, the code generated from them,
-the checked-in vectors that keep the languages in step, and the transport that carries
+The control channel between the host and a guest, the local API between a subsystem's service and
+the apps in a user's session, the connection between the window manager and the app window hosts,
+and the connection between the window manager and the graphics renderer process: their
+definitions, the code generated from them, the checked-in vectors, and the transport that carries
 the frames.
+
+## What belongs here
+
+Only what means the same for every guest. A message that one system alone has is in that system's own
+definition, `subsystems/<name>/protocol/`, and travels in the envelope's place for a system
+([One envelope, a place for a system](#one-envelope-a-place-for-a-system)).
+
+- Nothing here is named after a system, and no message of the control channel is here that no code of
+  the core uses. `scripts/tests/core-names.test.sh` fails otherwise. What is still left is in
+  `scripts/tests/core-names.txt` with its reasons, and that list only gets shorter.
+- A new message starts in its system's definition. It moves here when a layer of the core or a second
+  system needs it, under a name that fits every guest.
+
+The reason: this folder was DSA's whole protocol, moved over in one piece, and for weeks each new
+message of Android's was added to it, because nothing said where it belonged.
 
 | Path | What it is |
 |---|---|
-| `control.proto` | The only definition of the messages (proto3) |
-| `schema.sha256` | The schema hash of `control.proto`, written by the generator |
+| `control.proto` | The messages of the control channel that every guest has (proto3) |
+| `envelope.proto` | The one frame of the control channel, which carries them and a system's own |
+| `codegen/system.proto` | A system's place in the envelope when there is no system: empty |
+| `schema.sha256` | The schema hash of `control.proto` and `envelope.proto`, written by the generator |
 | `host_api.proto` | The only definition of the local API's messages (proto3) |
 | `host_api.sha256` | The schema hash of `host_api.proto`, written by the generator |
 | `window_host.proto` | The only definition of the messages between the window manager and the app window hosts (proto3) |
 | `window_host.sha256` | The schema hash of `window_host.proto`, written by the generator |
 | `renderer.proto` | The only definition of the messages between the window manager and the graphics renderer process (proto3) |
 | `renderer.sha256` | The schema hash of `renderer.proto`, written by the generator |
+| `guest_windows/` | The windows of a guest that has windows of its own (`dsx-guest-windows`) |
 | `schema/` | Rust: computes the schema hash (SHA-256 of the definition's tokens) (`dsx-protocol-schema`) |
-| `codegen/` | Rust: the generator for every language (`dsx-protocol-codegen`) |
+| `codegen/`, `generate.sh` | Rust: the generator for every language (`dsx-protocol-codegen`), and the script that runs it for the core and each system |
 | `lib.rs`, `generated/`, `tests/` | Rust: the generated types, the frame codecs and the handshakes of every protocol, and a queue whose waiting reader a transport closer ends (`dsx-protocol`) |
-| `java/` | Java: the generated protobuf-lite classes and the vector test |
-| `cpp/` | C++: the generated protobuf-lite sources and the vector test |
 | `vectors/control.vectors` | Named messages and their exact bytes, which every language must match |
 | `transport/` | Rust: framing, the connection traits, the local API's caller identity and the in-memory fakes (`dsx-transport`) |
 
+The core has no Java and no C++. Only guests speak them, and a guest belongs to a system, so the
+generator writes both into the system's folder, the core's messages included.
+
+## One envelope, a place for a system
+
+`envelope.proto` defines every frame of the control channel once. Its last field, `system`, is a
+`SystemMessage`, and each system gives that message in a `system.proto` of its own: a oneof of the
+messages in its own definition. The generator makes the envelope for a system with that file on the
+import path. So:
+
+- A system's message is encoded and decoded once, in its place, as its own type. It is not bytes
+  inside a message, which would be encoded twice and copied.
+- The core's messages, such as input, frames and sound, have the same bytes in every envelope.
+- The core's own envelope has an empty place. It reads a frame with a system's message as
+  `Body::System` and skips what is in it.
+- A system adds a message in its own two files. Nothing in the core changes.
+- The two ends of a control channel compare a hash of all four definitions. The port of a device,
+  which carries only the core's messages, compares the hash of the core's two.
+
+A system's folder has:
+
+| Path | What it is |
+|---|---|
+| `system.proto` | `SystemMessage`, in the package `dsx.control.v1`. It imports one definition |
+| `<name>.proto` | The system's own messages, in a package of its own (`dsa.control.v1`) |
+| `generated/` | The Rust code: the messages, the envelope, and the conversions from and to the core's envelope |
+| `java/`, `cpp/` | When they exist, the generator fills `java/src/main/java` and `cpp/generated` |
+
 ## Rules
 
-- Generated code is never edited by hand. Change `control.proto` and run the generator.
+- Generated code is never edited by hand. Change the definition and run the generator.
 - Every frame is one `Envelope`. The first frame on a connection is the guest's `Hello`.
   The host refuses a guest whose protocol version or schema hash differs from its own with
   `HelloRejected`, saying which values differ. Otherwise it sends an `AuthChallenge` with a
@@ -55,15 +98,15 @@ the frames.
 
 ## Regenerating
 
-Needs `protoc` 3.21 (Debian and Ubuntu: `protobuf-compiler`). From `dsx/`:
+Needs `protoc` 3.21 (Debian and Ubuntu: `protobuf-compiler`):
 
 ```
-PROTOC=$(command -v protoc) cargo run -p dsx-protocol-codegen
+PROTOC=$(command -v protoc) dsx/protocol/generate.sh
 ```
 
-This rewrites everything under `generated/`, `java/src/main/java/` and
-`cpp/generated/`, and every `.sha256` file. CI runs it and fails when the result differs from
-what is checked in.
+This rewrites everything under `generated/` and every `.sha256` file here, and `generated/`,
+`java/src/main/java/`, `cpp/generated/` and `schema.sha256` in each system's `protocol/`. CI runs it
+and fails when the result differs from what is checked in.
 
 Nobody has to run it for a pull request from a branch of this repository. The "Protocol
 sync" workflow (`.github/workflows/protocol-sync.yml`) regenerates the code on the branch
@@ -74,7 +117,7 @@ side and regenerate, or leave the branch to the workflow. A conflict in a `.prot
 left for a person.
 
 After adding or changing a vector case in `tests/vectors.rs` (and the same case in
-the Java and C++ tests), rewrite the vector file from `dsx/`:
+the Java and C++ tests of the systems that have them), rewrite the vector file from `dsx/`:
 
 ```
 DSA_WRITE_VECTORS=1 cargo test -p dsx-protocol --test vectors
@@ -85,10 +128,8 @@ DSA_WRITE_VECTORS=1 cargo test -p dsx-protocol --test vectors
 From `dsx/`:
 
 - Rust: `cargo test -p dsx-protocol -p dsx-protocol-schema -p dsx-transport`
-- Java: `protocol/java/test.sh` (needs a JDK and the protobuf runtime jar, Debian
-  `libprotobuf-java`; `PROTOBUF_JAVA_JAR` points at another jar)
-- C++: `protocol/cpp/test.sh` (needs a C++17 compiler and protobuf-lite 3.21, Debian
-  `libprotobuf-dev`; `PROTOBUF_PREFIX` points at another installation)
+
+A system's Java and C++ are tested in its own folder, against these vectors and its own.
 
 The generated Java and C++ code must be built against the protobuf runtime of the same
 version as the `protoc` that generated it.

@@ -21,13 +21,13 @@ set -euo pipefail
 branch="$1"
 base="$2"
 subject="Chore: Regenerate the protocol code"
-generated='^dsx/protocol/([a-z_]+\.sha256|generated/|java/src/main/java/|cpp/generated/)'
+generated='^(dsx|subsystems/[a-z]+)/protocol/([a-z_]+\.sha256|generated/|java/src/main/java/|cpp/generated/)'
 
 # Leaves the checkout as the branch was, whatever state the merge is in.
 undo() {
   git merge --abort > /dev/null 2>&1 || true
   git reset -q --hard "origin/$branch"
-  git clean -qfd -- dsx/protocol
+  git clean -qfd -- dsx/protocol 'subsystems/*/protocol'
 }
 
 # Whatever the previous branch left (a merge in progress, files the generator wrote, a run
@@ -69,9 +69,12 @@ if [[ -n "${DSA_PROTOCOL_CODEGEN:-}" ]]; then
   # A stand-in generator, for the script's own test.
   (cd dsx && bash -c "$DSA_PROTOCOL_CODEGEN")
 else
-  (cd dsx && PROTOC="$(command -v protoc)" cargo run -q -p dsx-protocol-codegen)
+  PROTOC="$(command -v protoc)" bash dsx/protocol/generate.sh
 fi
 git add -A -- dsx/protocol
+for place in subsystems/*/protocol; do
+  [[ -d "$place" ]] && git add -A -- "$place"
+done
 
 if [[ "$merged" == clean && "$(git write-tree)" == "$before" ]]; then
   undo

@@ -6,9 +6,9 @@ import io.github.thisisthepy.dsa.agent.FakeInjector
 import io.github.thisisthepy.dsa.agent.FakeMouseChannel
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
-import io.github.thisisthepy.dsa.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerTool
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

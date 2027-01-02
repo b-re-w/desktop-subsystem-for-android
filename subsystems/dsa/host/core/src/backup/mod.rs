@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dsa_protocol::android;
 use dsa_protocol::control::{self, envelope::Body, BackupDataKind, BackupStatus};
 
 use crate::apk;
@@ -258,12 +259,12 @@ fn valid_package(package: &str) -> bool {
 }
 
 fn answer(request_id: u64, status: BackupStatus, message: impl Into<String>) -> Body {
-    Body::BackupAnswer(control::BackupAnswer {
+    android!(BackupAnswer(control::BackupAnswer {
         request_id,
         status: status as i32,
         message: message.into(),
         apks_wanted: false,
-    })
+    }))
 }
 
 impl BackupService {
@@ -407,7 +408,7 @@ impl BackupService {
     /// other message.
     pub fn guest_message(&self, body: Body) -> bool {
         match body {
-            Body::BackupRunResult(result) => {
+            android!(BackupRunResult(result)) => {
                 let waiting = self
                     .runs
                     .lock()
@@ -424,12 +425,12 @@ impl BackupService {
                 }
                 true
             }
-            body @ (Body::BackupUpload(_)
-            | Body::BackupCommit(_)
-            | Body::BackupDiscard(_)
-            | Body::BackupClear(_)
-            | Body::BackupQuery(_)
-            | Body::BackupFetch(_)) => {
+            body @ (android!(BackupUpload(_))
+            | android!(BackupCommit(_))
+            | android!(BackupDiscard(_))
+            | android!(BackupClear(_))
+            | android!(BackupQuery(_))
+            | android!(BackupFetch(_))) => {
                 let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
                 match queue.as_ref() {
                     Some(queue) => {
@@ -753,15 +754,15 @@ impl BackupService {
             return;
         }
         match body {
-            Body::BackupUpload(upload) => reply(self.upload(upload)),
-            Body::BackupCommit(commit) => reply(self.commit(commit)),
-            Body::BackupDiscard(discard) => self.let_go(|state| {
+            android!(BackupUpload(upload)) => reply(self.upload(upload)),
+            android!(BackupCommit(commit)) => reply(self.commit(commit)),
+            android!(BackupDiscard(discard)) => self.let_go(|state| {
                 state.uploads.remove(&discard.request_id);
                 state.fetches.remove(&discard.request_id);
             }),
-            Body::BackupClear(clear) => reply(self.clear(clear)),
-            Body::BackupQuery(query) => reply(self.query(query.request_id)),
-            Body::BackupFetch(fetch) => reply(self.fetch(fetch)),
+            android!(BackupClear(clear)) => reply(self.clear(clear)),
+            android!(BackupQuery(query)) => reply(self.query(query.request_id)),
+            android!(BackupFetch(fetch)) => reply(self.fetch(fetch)),
             _ => {}
         }
     }
@@ -963,12 +964,12 @@ impl BackupService {
             Ok(Ok(apks_wanted))
         });
         match result {
-            Ok(Ok(apks_wanted)) => Body::BackupAnswer(control::BackupAnswer {
+            Ok(Ok(apks_wanted)) => android!(BackupAnswer(control::BackupAnswer {
                 request_id: id,
                 status: BackupStatus::Ok as i32,
                 message: String::new(),
                 apks_wanted,
-            }),
+            })),
             Ok(Err(why)) => answer(id, BackupStatus::Error, why),
             Err(unavailable) => Self::unavailable(id, unavailable),
         }
@@ -1020,32 +1021,32 @@ impl BackupService {
             };
             Ok((folder.metadata.token, name, packages))
         }) {
-            Ok((token, name, packages)) => Body::BackupContents(control::BackupContents {
+            Ok((token, name, packages)) => android!(BackupContents(control::BackupContents {
                 request_id,
                 status: BackupStatus::Ok as i32,
                 message: String::new(),
                 token,
                 name,
                 packages,
-            }),
-            Err(Unavailable(why)) => Body::BackupContents(control::BackupContents {
+            })),
+            Err(Unavailable(why)) => android!(BackupContents(control::BackupContents {
                 request_id,
                 status: BackupStatus::NotAvailable as i32,
                 message: why,
                 ..Default::default()
-            }),
+            })),
         }
     }
 
     fn fetch(&self, fetch: control::BackupFetch) -> Body {
         let id = fetch.request_id;
         let refuse = |status: BackupStatus, why: String| {
-            Body::BackupFetchData(control::BackupFetchData {
+            android!(BackupFetchData(control::BackupFetchData {
                 request_id: id,
                 status: status as i32,
                 message: why,
                 ..Default::default()
-            })
+            }))
         };
         let result = self.with_folder(|state| {
             let wanted = (fetch.package.clone(), fetch.kind, fetch.apk_name.clone());
@@ -1118,15 +1119,17 @@ impl BackupService {
             Ok(Ok((size, offset, data, last)))
         });
         match result {
-            Ok(Ok((size, offset, data, last))) => Body::BackupFetchData(control::BackupFetchData {
-                request_id: id,
-                status: BackupStatus::Ok as i32,
-                message: String::new(),
-                size,
-                offset,
-                data,
-                last,
-            }),
+            Ok(Ok((size, offset, data, last))) => {
+                android!(BackupFetchData(control::BackupFetchData {
+                    request_id: id,
+                    status: BackupStatus::Ok as i32,
+                    message: String::new(),
+                    size,
+                    offset,
+                    data,
+                    last,
+                }))
+            }
             Ok(Err((status, why))) => refuse(status, why),
             Err(Unavailable(why)) => refuse(BackupStatus::NotAvailable, why),
         }
@@ -1137,24 +1140,24 @@ impl BackupService {
 /// request that is answered; `None` for one that is not (a discard).
 pub fn refusal(body: &Body, why: &str) -> Option<Body> {
     let request_id = match body {
-        Body::BackupUpload(control::BackupUpload { request_id, .. })
-        | Body::BackupCommit(control::BackupCommit { request_id, .. })
-        | Body::BackupClear(control::BackupClear { request_id, .. }) => *request_id,
-        Body::BackupQuery(query) => {
-            return Some(Body::BackupContents(control::BackupContents {
+        android!(BackupUpload(control::BackupUpload { request_id, .. }))
+        | android!(BackupCommit(control::BackupCommit { request_id, .. }))
+        | android!(BackupClear(control::BackupClear { request_id, .. })) => *request_id,
+        android!(BackupQuery(query)) => {
+            return Some(android!(BackupContents(control::BackupContents {
                 request_id: query.request_id,
                 status: BackupStatus::NotAvailable as i32,
                 message: why.to_string(),
                 ..Default::default()
-            }))
+            })))
         }
-        Body::BackupFetch(fetch) => {
-            return Some(Body::BackupFetchData(control::BackupFetchData {
+        android!(BackupFetch(fetch)) => {
+            return Some(android!(BackupFetchData(control::BackupFetchData {
                 request_id: fetch.request_id,
                 status: BackupStatus::NotAvailable as i32,
                 message: why.to_string(),
                 ..Default::default()
-            }))
+            })))
         }
         _ => return None,
     };

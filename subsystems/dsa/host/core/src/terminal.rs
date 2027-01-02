@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use dsa_protocol::android;
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_protocol::host_api::types::{self, envelope};
 use dsa_transport::{Connection, FrameSender, TransportError};
@@ -45,13 +46,13 @@ fn encode(body: Body) -> Vec<u8> {
 /// The control frame that opens shell `id` as `spec` says.
 pub fn open_frame(id: u64, spec: &ShellSpec) -> Vec<u8> {
     let (rows, cols) = spec.size();
-    encode(Body::ShellOpen(control::ShellOpen {
+    encode(android!(ShellOpen(control::ShellOpen {
         shell_id: id,
         command: spec.command.clone(),
         rows: rows.into(),
         cols: cols.into(),
         pty: spec.pty,
-    }))
+    })))
 }
 
 /// The way to a shell that was asked for, or why there is none.
@@ -142,19 +143,19 @@ impl ShellLink {
 /// shell's.
 fn to_guest(id: u64, body: Option<envelope::Body>) -> Option<Body> {
     Some(match body? {
-        envelope::Body::ShellInput(input) => Body::ShellInput(control::ShellInput {
+        envelope::Body::ShellInput(input) => android!(ShellInput(control::ShellInput {
             shell_id: id,
             data: input.data,
-        }),
-        envelope::Body::ShellResize(size) => Body::ShellResize(control::ShellResize {
+        })),
+        envelope::Body::ShellResize(size) => android!(ShellResize(control::ShellResize {
             shell_id: id,
             rows: size.rows,
             cols: size.cols,
-        }),
-        envelope::Body::ShellInputEnd(_) => Body::ShellClose(control::ShellClose {
+        })),
+        envelope::Body::ShellInputEnd(_) => android!(ShellClose(control::ShellClose {
             shell_id: id,
             hang_up: false,
-        }),
+        })),
         _ => return None,
     })
 }
@@ -162,14 +163,14 @@ fn to_guest(id: u64, body: Option<envelope::Body>) -> Option<Body> {
 /// What a shell says, as the terminal's program hears it.
 fn to_client(body: Option<Body>) -> Option<envelope::Body> {
     Some(match body? {
-        Body::ShellOutput(output) => envelope::Body::ShellOutput(types::ShellOutput {
+        android!(ShellOutput(output)) => envelope::Body::ShellOutput(types::ShellOutput {
             data: output.data,
             stderr: output.stderr,
         }),
-        Body::ShellInputTaken(taken) => {
+        android!(ShellInputTaken(taken)) => {
             envelope::Body::ShellInputTaken(types::ShellInputTaken { count: taken.count })
         }
-        Body::ShellExited(exited) => envelope::Body::ShellExited(types::ShellExited {
+        android!(ShellExited(exited)) => envelope::Body::ShellExited(types::ShellExited {
             exit_code: exited.exit_code,
             error: exited.error,
         }),
@@ -377,11 +378,11 @@ mod tests {
     }
 
     fn ending(exit_code: i32) -> Vec<u8> {
-        encode(Body::ShellExited(control::ShellExited {
+        encode(android!(ShellExited(control::ShellExited {
             shell_id: 3,
             exit_code,
             error: String::new(),
-        }))
+        })))
     }
 
     #[test]
@@ -409,35 +410,37 @@ mod tests {
         };
         assert_eq!(
             next(),
-            Body::ShellInput(control::ShellInput { shell_id: 3, data })
+            android!(ShellInput(control::ShellInput { shell_id: 3, data }))
         );
         assert_eq!(
             next(),
-            Body::ShellResize(control::ShellResize {
+            android!(ShellResize(control::ShellResize {
                 shell_id: 3,
                 rows: 50,
                 cols: 132
-            })
+            }))
         );
         assert_eq!(
             next(),
-            Body::ShellClose(control::ShellClose {
+            android!(ShellClose(control::ShellClose {
                 shell_id: 3,
                 hang_up: false
-            })
+            }))
         );
         guest
-            .send(&encode(Body::ShellOutput(control::ShellOutput {
+            .send(&encode(android!(ShellOutput(control::ShellOutput {
                 shell_id: 3,
                 data: b"err".to_vec(),
                 stderr: true,
-            })))
+            }))))
             .unwrap();
         guest
-            .send(&encode(Body::ShellInputTaken(control::ShellInputTaken {
-                shell_id: 3,
-                count: 40_000,
-            })))
+            .send(&encode(android!(ShellInputTaken(
+                control::ShellInputTaken {
+                    shell_id: 3,
+                    count: 40_000,
+                }
+            ))))
             .unwrap();
         guest.send(&ending(1)).unwrap();
         assert_eq!(
@@ -569,11 +572,11 @@ mod tests {
         let passing = std::thread::spawn(move || pass(Box::new(client), link));
         for _ in 0..5 {
             guest
-                .send(&encode(Body::ShellOutput(control::ShellOutput {
+                .send(&encode(android!(ShellOutput(control::ShellOutput {
                     shell_id: 3,
                     data: vec![b'y'; 8192],
                     stderr: false,
-                })))
+                }))))
                 .unwrap();
         }
         for taken in 1..=3 {
@@ -592,7 +595,7 @@ mod tests {
         let frame = guest.recv(None).unwrap();
         assert!(matches!(
             dsa_protocol::decode(&frame).unwrap().body,
-            Some(Body::ShellInput(_))
+            Some(android!(ShellInput(_)))
         ));
         drop(program);
         drop(lets);

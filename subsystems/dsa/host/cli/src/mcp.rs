@@ -355,7 +355,7 @@ impl Server<'_, '_> {
                 let size = if flag("window_size") {
                     ScreenshotSize::Window
                 } else {
-                    ScreenshotSize::Android
+                    ScreenshotSize::Guest
                 };
                 let mut client = (self.connect)()?;
                 let task = app_task(&mut client, &package)?;

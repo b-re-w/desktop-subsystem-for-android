@@ -15,10 +15,11 @@ import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.control.v1.ApkChunk
 import io.github.thisisthepy.dsa.control.v1.CancelInstall
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallApk
 import io.github.thisisthepy.dsa.control.v1.InstallPart
 import io.github.thisisthepy.dsa.control.v1.InstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
@@ -125,14 +126,14 @@ class ApkInstallerTest {
     }
 
     private fun install(id: Int, name: String, size: Long) =
-        deliver(Envelope.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(id).setName(name).setSize(size)))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(id).setName(name).setSize(size))))
 
     private fun chunk(id: Int, offset: Long, data: ByteArray) =
-        deliver(Envelope.newBuilder().setApkChunk(ApkChunk.newBuilder().setTransferId(id).setOffset(offset).setData(ByteString.copyFrom(data))))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setApkChunk(ApkChunk.newBuilder().setTransferId(id).setOffset(offset).setData(ByteString.copyFrom(data)))))
 
-    private fun progress() = daemon.sentMessages().filter { it.hasInstallProgress() }.map { it.installProgress }
+    private fun progress() = daemon.sentMessages().filter { it.system.hasInstallProgress() }.map { it.system.installProgress }
 
-    private fun results() = daemon.sentMessages().filter { it.hasInstallResult() }.map { it.installResult }
+    private fun results() = daemon.sentMessages().filter { it.system.hasInstallResult() }.map { it.system.installResult }
 
     private val apk = ByteArray(300) { (it % 251).toByte() }
 
@@ -180,12 +181,12 @@ class ApkInstallerTest {
     /** Sends the notes app as a base, an ABI split and an expansion file, in two pieces that each cross a file's end. */
     private fun sendSplitApp(id: Int = 9) {
         deliver(
-            Envelope.newBuilder().setInstallApk(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(
                 InstallApk.newBuilder().setTransferId(id).setName("notes.xapk").setSize(12).setAbi("x86_64")
                     .addParts(part("base.apk", base.size))
                     .addParts(part("split_config.x86_64.apk", abiSplit.size))
                     .addParts(part("main.42.com.example.notes.obb", obb.size, obb = true)),
-            ),
+            )),
         )
         val content = base + abiSplit + obb
         chunk(id, 0, content.copyOfRange(0, 7))
@@ -243,14 +244,14 @@ class ApkInstallerTest {
     fun fr11_a_cancelled_split_install_drops_its_session_and_expansion_files() {
         started()
         deliver(
-            Envelope.newBuilder().setInstallApk(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(
                 InstallApk.newBuilder().setTransferId(4).setName("notes.xapk").setSize(9)
                     .addParts(part("base.apk", 5))
                     .addParts(part("main.1.com.example.notes.obb", 4, obb = true)),
-            ),
+            )),
         )
         chunk(4, 0, ByteArray(7))
-        deliver(Envelope.newBuilder().setCancelInstall(CancelInstall.newBuilder().setTransferId(4)))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCancelInstall(CancelInstall.newBuilder().setTransferId(4))))
         assertTrue(installer.sessions.single().abandoned)
         assertEquals(listOf("main.1.com.example.notes.obb"), expansions.discarded)
         assertEquals(InstallStatus.INSTALL_STATUS_OTHER, results().single().status)
@@ -271,7 +272,7 @@ class ApkInstallerTest {
             val (parts, size) = case
             val install = InstallApk.newBuilder().setTransferId(20 + index).setName("a.xapk").setSize(size)
             parts.forEach { install.addParts(it) }
-            deliver(Envelope.newBuilder().setInstallApk(install))
+            deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(install)))
         }
         assertTrue(installer.sessions.isEmpty())
         assertEquals(bad.size, results().size)
@@ -292,15 +293,15 @@ class ApkInstallerTest {
     @Test
     fun fr25_the_abi_the_host_chose_is_the_install_sessions_abi_override() {
         started()
-        deliver(Envelope.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(3).setName("game.apk").setSize(10).setAbi("arm64-v8a")))
-        deliver(Envelope.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(4).setName("notes.apk").setSize(10)))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(3).setName("game.apk").setSize(10).setAbi("arm64-v8a"))))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(4).setName("notes.apk").setSize(10))))
         assertEquals(listOf("arm64-v8a", ""), installer.sessions.map { it.abi })
     }
 
     @Test
     fun fr25_an_abi_the_guest_cannot_run_is_refused_before_a_session_opens() {
         started()
-        deliver(Envelope.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(5).setName("old.apk").setSize(10).setAbi("armeabi-v7a")))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(InstallApk.newBuilder().setTransferId(5).setName("old.apk").setSize(10).setAbi("armeabi-v7a"))))
         assertTrue(installer.sessions.isEmpty())
         val result = results().single()
         assertEquals(5, result.transferId)
@@ -315,7 +316,7 @@ class ApkInstallerTest {
         // install itself makes the agent read the apps again.
         launcherApps.installed = listOf(LauncherApp("com.example.notes", "Notes", ByteArray(0)))
         answer(InstallerResult(PackageInstallerStatus.SUCCESS, null, "com.example.notes"))
-        val listed = daemon.sentMessages().filter { it.hasInstalledApps() }.last().installedApps
+        val listed = daemon.sentMessages().filter { it.system.hasInstalledApps() }.last().system.installedApps
         assertEquals(listOf("com.example.notes"), listed.packageNamesList)
     }
 
@@ -400,7 +401,7 @@ class ApkInstallerTest {
         started()
         install(7, "notes.apk", 300)
         chunk(7, 0, apk.copyOfRange(0, 100))
-        deliver(Envelope.newBuilder().setCancelInstall(CancelInstall.newBuilder().setTransferId(7)))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCancelInstall(CancelInstall.newBuilder().setTransferId(7))))
         assertTrue(installer.sessions.single().abandoned)
         assertEquals(InstallStatus.INSTALL_STATUS_OTHER, results().single().status)
     }
@@ -445,7 +446,7 @@ class ApkInstallerTest {
         val size = 2546L * 1024 * 1024
         val install = InstallApk.newBuilder().setTransferId(8).setName("game.xapk").setSize(size)
         install.addParts(part("base.apk", size))
-        deliver(Envelope.newBuilder().setInstallApk(install))
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setInstallApk(install)))
         assertEquals(size, installer.sessions.single().size)
         assertTrue(results().isEmpty())
         val tooBig = ApkInstaller.MAX_APK_BYTES + 1

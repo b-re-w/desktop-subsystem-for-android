@@ -1,9 +1,10 @@
 package io.github.thisisthepy.dsa.agent.language
 
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.CancelRecognition
 import io.github.thisisthepy.dsa.control.v1.CheckSpelling
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.ListSpeechVoices
 import io.github.thisisthepy.dsa.control.v1.RecognitionError
 import io.github.thisisthepy.dsa.control.v1.RecognitionEvent
@@ -14,6 +15,7 @@ import io.github.thisisthepy.dsa.control.v1.SpellingResult
 import io.github.thisisthepy.dsa.control.v1.StartRecognition
 import io.github.thisisthepy.dsa.control.v1.StopRecognition
 import io.github.thisisthepy.dsa.control.v1.StopSpeaking
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
@@ -168,7 +170,7 @@ class HostLanguage(
     fun knownVoices(): HostVoices = voices ?: HostVoices.NONE
 
     private fun askForVoices() {
-        sendLater(Envelope.newBuilder().setListSpeechVoices(ListSpeechVoices.getDefaultInstance()).build())
+        sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setListSpeechVoices(ListSpeechVoices.getDefaultInstance())).build())
     }
 
     /**
@@ -189,7 +191,7 @@ class HostLanguage(
                 .setLanguageTag(request.languageTag)
                 .setRate(request.rate)
                 .setPitch(request.pitch)
-            sendLater(Envelope.newBuilder().setSpeakText(message).build()) {
+            sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setSpeakText(message)).build()) {
                 events.offer(SpeechEvent.Done(SpeechResult(SpeechEnd.UNAVAILABLE, "the text could not reach DSA's host")))
             }
             var started = false
@@ -216,7 +218,7 @@ class HostLanguage(
     fun stopSpeaking() {
         for ((id, events) in speaking) {
             events.offer(SpeechEvent.Done(SpeechResult(SpeechEnd.STOPPED)))
-            sendLater(Envelope.newBuilder().setStopSpeaking(StopSpeaking.newBuilder().setRequestId(id)).build())
+            sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setStopSpeaking(StopSpeaking.newBuilder().setRequestId(id))).build())
         }
     }
 
@@ -238,7 +240,7 @@ class HostLanguage(
             .setPartialResults(request.partialResults)
             .setMaxResults(request.maxResults.coerceIn(1, MAX_RESULTS))
             .setPreferOffline(request.preferOffline)
-        sendLater(Envelope.newBuilder().setStartRecognition(message).build()) {
+        sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setStartRecognition(message)).build()) {
             listening.remove(id)?.failed(RecognitionFailure.UNAVAILABLE, "DSA's host is not connected")
         }
         return id
@@ -247,13 +249,13 @@ class HostLanguage(
     /** The user stopped speaking: the host gives what it recognised. */
     fun stopRecognition(id: Int) {
         if (!listening.containsKey(id)) return
-        sendLater(Envelope.newBuilder().setStopRecognition(StopRecognition.newBuilder().setRequestId(id)).build())
+        sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setStopRecognition(StopRecognition.newBuilder().setRequestId(id))).build())
     }
 
     /** Drops a recognition: its listener hears nothing more. */
     fun cancelRecognition(id: Int) {
         if (listening.remove(id) == null) return
-        sendLater(Envelope.newBuilder().setCancelRecognition(CancelRecognition.newBuilder().setRequestId(id)).build())
+        sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCancelRecognition(CancelRecognition.newBuilder().setRequestId(id))).build())
     }
 
     /**
@@ -271,7 +273,7 @@ class HostLanguage(
                 .setLanguageTag(languageTag)
                 .addAllTexts(texts.take(MAX_SPELLING_TEXTS).map { it.take(MAX_SPELLING_CHARS) })
                 .setMaxSuggestions(maxSuggestions.coerceIn(0, MAX_SUGGESTIONS))
-            sendLater(Envelope.newBuilder().setCheckSpelling(message).build()) { answer.complete(null) }
+            sendLater(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCheckSpelling(message)).build()) { answer.complete(null) }
             return answer.get(timeoutMillis, TimeUnit.MILLISECONDS)
         } catch (e: Exception) {
             return null
@@ -295,9 +297,9 @@ class HostLanguage(
 
     /** Takes the host's answer if the frame is one. Runs on the agent's thread. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.SPEECH_VOICES -> {
-                val heard = envelope.speechVoices
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.SPEECH_VOICES -> {
+                val heard = envelope.system.speechVoices
                 val known = HostVoices(
                     available = heard.available,
                     voices = heard.voicesList.map {
@@ -309,14 +311,14 @@ class HostLanguage(
                 for (waiter in voiceWaiters) waiter.complete(known)
                 log.info("the host has ${known.voices.size} voices${if (known.available) "" else " (no speech synthesis)"}")
             }
-            Envelope.BodyCase.SPEECH_AUDIO -> {
-                val audio = envelope.speechAudio
+            SystemMessage.BodyCase.SPEECH_AUDIO -> {
+                val audio = envelope.system.speechAudio
                 speaking[audio.requestId]?.offer(
                     SpeechEvent.Audio(audio.sampleRateHz, audio.channelCount, audio.pcm.toByteArray()),
                 )
             }
-            Envelope.BodyCase.SPEECH_DONE -> {
-                val done = envelope.speechDone
+            SystemMessage.BodyCase.SPEECH_DONE -> {
+                val done = envelope.system.speechDone
                 val end = when (done.outcome) {
                     SpeechOutcome.SPEECH_OUTCOME_DONE -> SpeechEnd.DONE
                     SpeechOutcome.SPEECH_OUTCOME_STOPPED -> SpeechEnd.STOPPED
@@ -325,9 +327,9 @@ class HostLanguage(
                 }
                 speaking[done.requestId]?.offer(SpeechEvent.Done(SpeechResult(end, done.message)))
             }
-            Envelope.BodyCase.RECOGNITION_EVENT -> recognised(envelope.recognitionEvent)
-            Envelope.BodyCase.SPELLING_RESULT -> {
-                val result = envelope.spellingResult
+            SystemMessage.BodyCase.RECOGNITION_EVENT -> recognised(envelope.system.recognitionEvent)
+            SystemMessage.BodyCase.SPELLING_RESULT -> {
+                val result = envelope.system.spellingResult
                 spelling[result.requestId]?.complete(answerOf(result))
             }
             else -> return false

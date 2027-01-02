@@ -1125,7 +1125,7 @@ impl AndroidApi {
         &self,
         service: &HostApiService,
         peer: &Peer,
-        chosen: Option<types::UseAndroidVersion>,
+        chosen: Option<types::UseGuestVersion>,
     ) -> response::Body {
         use crate::update::versions::{Channel, ChooseError};
         let Some(versions) = &self.versions else {
@@ -1179,7 +1179,7 @@ impl AndroidApi {
                     .guest(&peer.user)
                     .ok()
                     .and_then(|android| android.restart_pending());
-                response::Body::AndroidVersions(versions_to_wire(&report))
+                response::Body::GuestVersions(versions_to_wire(&report))
             }
             Err(body) => body,
         }
@@ -1436,10 +1436,8 @@ impl AndroidApi {
             Some(request::Body::ReportPasskeyCeremony(report)) => {
                 self.report_passkey_ceremony(service, peer, report)
             }
-            Some(request::Body::GetAndroidVersions(_)) => {
-                self.android_versions(service, peer, None)
-            }
-            Some(request::Body::UseAndroidVersion(chosen)) => {
+            Some(request::Body::GetGuestVersions(_)) => self.android_versions(service, peer, None),
+            Some(request::Body::UseGuestVersion(chosen)) => {
                 self.android_versions(service, peer, Some(chosen))
             }
             Some(request::Body::RestartForUpdate(_)) => self.restart_for_update(service, peer),
@@ -1458,11 +1456,11 @@ impl AndroidApi {
                     response::Body::Memory(snapshot_to_wire(&memory))
                 }
             },
-            Some(request::Body::GetAndroidFiles(_)) => match service.guests().guest(&peer.user) {
+            Some(request::Body::GetGuestFiles(_)) => match service.guests().guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => match android.android_files() {
                     Ok(url) => {
-                        response::Body::AndroidFiles(types::AndroidFilesLocation { location: url })
+                        response::Body::GuestFiles(types::GuestFilesLocation { location: url })
                     }
                     Err(why) => {
                         eprintln!("files: Android's files for {}: {why}", peer.user);
@@ -1474,7 +1472,7 @@ impl AndroidApi {
                 self.uninstall_app(service, peer, &uninstall.package_name)
             }
             Some(request::Body::ListGamepads(_)) => self.gamepads(service, peer, None),
-            Some(request::Body::SetGamepadAndroid(set)) => self.gamepads(service, peer, Some(set)),
+            Some(request::Body::GiveGamepad(set)) => self.gamepads(service, peer, Some(set)),
             Some(request::Body::TestGamepadRumble(test)) => self.test_gamepad_rumble(peer, test),
             Some(request::Body::ListKeyMaps(_)) => self.key_maps(service, peer, None),
             Some(request::Body::SetKeyMap(set)) => {
@@ -1623,8 +1621,8 @@ fn carry_language(
 /// the file before it starts, so a gap this long means it is stuck or gone.
 const FILE_CHUNK_WAIT: Duration = Duration::from_secs(30);
 
-fn versions_to_wire(report: &crate::update::versions::VersionReport) -> types::AndroidVersions {
-    types::AndroidVersions {
+fn versions_to_wire(report: &crate::update::versions::VersionReport) -> types::GuestVersions {
+    types::GuestVersions {
         version: report.version.clone(),
         android_major: report.android_major,
         build: report.build,

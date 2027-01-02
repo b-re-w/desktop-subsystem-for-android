@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::control::{
     self, envelope::Body, RecognitionEventKind, SpeechOutcome, SpellingMistake, SpellingText,
 };
@@ -142,11 +143,11 @@ fn done(
 ) {
     send(
         out,
-        Body::SpeechDone(control::SpeechDone {
+        android!(SpeechDone(control::SpeechDone {
             request_id: id,
             outcome: outcome as i32,
             message: cut(&message, 1024),
-        }),
+        })),
     );
 }
 
@@ -304,14 +305,14 @@ impl LanguageServer {
     /// Lists the host's voices for the guest, as if it had asked.
     pub fn announce_voices(&self) {
         self.handle(control::Envelope {
-            body: Some(Body::ListSpeechVoices(control::ListSpeechVoices {})),
+            body: Some(android!(ListSpeechVoices(control::ListSpeechVoices {}))),
         });
     }
 
     /// Acts on one request of the guest's. One that is no request is dropped.
     pub fn handle(&self, envelope: control::Envelope) {
         match envelope.body {
-            Some(Body::ListSpeechVoices(_)) => {
+            Some(android!(ListSpeechVoices(_))) => {
                 let out = self.out_tx.clone();
                 let ran = self.speech.run(move |speech| {
                     let answer = match speech.voices() {
@@ -335,23 +336,23 @@ impl LanguageServer {
                         }
                         Err(_) => control::SpeechVoices::default(),
                     };
-                    send(&out, Body::SpeechVoices(answer));
+                    send(&out, android!(SpeechVoices(answer)));
                 });
                 if !ran {
                     send(
                         &self.out_tx,
-                        Body::SpeechVoices(control::SpeechVoices::default()),
+                        android!(SpeechVoices(control::SpeechVoices::default())),
                     );
                 }
             }
-            Some(Body::SpeakText(speak)) => self.speak(speak),
-            Some(Body::StopSpeaking(stop)) => {
+            Some(android!(SpeakText(speak))) => self.speak(speak),
+            Some(android!(StopSpeaking(stop))) => {
                 if let Some(flag) = self.speaking().get(&stop.request_id) {
                     flag.set();
                 }
             }
-            Some(Body::StartRecognition(start)) => self.start_recognition(start),
-            Some(Body::StopRecognition(stop)) => {
+            Some(android!(StartRecognition(start))) => self.start_recognition(start),
+            Some(android!(StopRecognition(stop))) => {
                 let id = stop.request_id;
                 self.recognition.run(move |r| {
                     if let Some(active) = r.active.as_mut().filter(|a| a.request_id == id) {
@@ -359,7 +360,7 @@ impl LanguageServer {
                     }
                 });
             }
-            Some(Body::CancelRecognition(cancel)) => {
+            Some(android!(CancelRecognition(cancel))) => {
                 let id = cancel.request_id;
                 self.recognition.run(move |r| {
                     if r.active.as_ref().is_some_and(|a| a.request_id == id) {
@@ -370,7 +371,7 @@ impl LanguageServer {
                     }
                 });
             }
-            Some(Body::CheckSpelling(check)) => self.check_spelling(check),
+            Some(android!(CheckSpelling(check))) => self.check_spelling(check),
             _ => {}
         }
     }
@@ -430,12 +431,12 @@ impl LanguageServer {
                         }
                         send(
                             &out,
-                            Body::SpeechAudio(control::SpeechAudio {
+                            android!(SpeechAudio(control::SpeechAudio {
                                 request_id: id,
                                 sample_rate_hz: pcm.sample_rate_hz,
                                 channel_count: pcm.channels,
                                 pcm: chunk[..whole].to_vec(),
-                            }),
+                            })),
                         );
                     }
                 };
@@ -492,7 +493,11 @@ impl LanguageServer {
                     let why = "the host is already listening for another app".to_string();
                     send(
                         &out,
-                        Body::RecognitionEvent(failure_event(id, RecognitionFailure::Busy, why)),
+                        android!(RecognitionEvent(failure_event(
+                            id,
+                            RecognitionFailure::Busy,
+                            why
+                        ))),
                     );
                     return;
                 }
@@ -515,7 +520,7 @@ impl LanguageServer {
                     sink_over.store(true, Ordering::Relaxed);
                 }
                 let out = sink_out.lock().unwrap_or_else(|e| e.into_inner());
-                send(&out, Body::RecognitionEvent(event));
+                send(&out, android!(RecognitionEvent(event)));
             });
             match r.recognizer.start(&listen, sink) {
                 Ok(listening) => {
@@ -529,7 +534,7 @@ impl LanguageServer {
                     if !over.swap(true, Ordering::Relaxed) {
                         send(
                             &out,
-                            Body::RecognitionEvent(failure_event(id, failure, why)),
+                            android!(RecognitionEvent(failure_event(id, failure, why))),
                         );
                     }
                 }
@@ -538,11 +543,11 @@ impl LanguageServer {
         if !ran {
             send(
                 &self.out_tx,
-                Body::RecognitionEvent(failure_event(
+                android!(RecognitionEvent(failure_event(
                     id,
                     RecognitionFailure::Unavailable,
                     "the host's speech recognition is not running".into(),
-                )),
+                ))),
             );
         }
     }
@@ -582,21 +587,21 @@ impl LanguageServer {
             }
             send(
                 &out,
-                Body::SpellingResult(control::SpellingResult {
+                android!(SpellingResult(control::SpellingResult {
                     request_id: id,
                     texts,
                     supported,
-                }),
+                })),
             );
         });
         if !ran {
             send(
                 &self.out_tx,
-                Body::SpellingResult(control::SpellingResult {
+                android!(SpellingResult(control::SpellingResult {
                     request_id: id,
                     texts: Vec::new(),
                     supported: false,
-                }),
+                })),
             );
         }
     }

@@ -5,11 +5,11 @@
 
 #include <string>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 
 namespace dsa::hwc {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 ChannelEvent decodeChannelFrame(const uint8_t* data, size_t size) {
     v1::Envelope envelope;
@@ -17,18 +17,22 @@ ChannelEvent decodeChannelFrame(const uint8_t* data, size_t size) {
         return std::monostate{};
     }
     switch (envelope.body_case()) {
-        case v1::Envelope::kTaskUpdated: {
-            const v1::TaskUpdated& updated = envelope.task_updated();
+        case v1::Envelope::kGuestWindowUpdated: {
+            const v1::GuestWindowUpdated& updated = envelope.guest_window_updated();
             const v1::Rect& b = updated.bounds();
             return TaskUpdate{updated.task_id(), Rect{b.left(), b.top(), b.right(), b.bottom()},
                               updated.has_overlay()};
         }
-        case v1::Envelope::kTaskRemoved:
-            return TaskEnd{envelope.task_removed().task_id()};
-        case v1::Envelope::kRequestTaskFrame:
-            return FrameRequest{envelope.request_task_frame().task_id()};
-        case v1::Envelope::kDisplaySize:
-            return DisplayGrowth{envelope.display_size().width(), envelope.display_size().height()};
+        case v1::Envelope::kGuestWindowRemoved:
+            return TaskEnd{envelope.guest_window_removed().task_id()};
+        case v1::Envelope::kRequestGuestWindowFrame:
+            return FrameRequest{envelope.request_guest_window_frame().task_id()};
+        case v1::Envelope::kSystem:
+            if (envelope.system().has_display_size()) {
+                const auto& size = envelope.system().display_size();
+                return DisplayGrowth{size.width(), size.height()};
+            }
+            return std::monostate{};
         case v1::Envelope::kDisplayVsync:
             return HostVsync{envelope.display_vsync().since_vblank_ns(),
                              envelope.display_vsync().period_ns()};
@@ -39,7 +43,7 @@ ChannelEvent decodeChannelFrame(const uint8_t* data, size_t size) {
 
 std::vector<uint8_t> encodeTaskFrames(int32_t task, uint32_t displayId) {
     v1::Envelope envelope;
-    v1::TaskFrames* frames = envelope.mutable_task_frames();
+    v1::GuestWindowFrames* frames = envelope.mutable_guest_window_frames();
     frames->set_task_id(task);
     frames->set_display_id(displayId);
     const std::string bytes = envelope.SerializeAsString();

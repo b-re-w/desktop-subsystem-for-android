@@ -190,11 +190,11 @@ bool leavesLastFrame(bool layerMissing, bool hasFrame);
 // bounds changed, since the window's frame must follow the task's new place at once. A report
 // with the bounds it had (a new title, the focus) asks for nothing, which would cost a frame of
 // the whole display each time. A window that needs the task's frame, as one the host reopened
-// after the agent restarted, asks for it itself (RequestTaskFrame).
+// after the agent restarted, asks for it itself (RequestGuestWindowFrame).
 bool reportAsksForFrame(bool boundsChanged);
 
 // The ColorBuffer holding the last frame composed and posted for a task, which the host is sent
-// again when it asks for the task's frame (RequestTaskFrame), so a still app's window shows it
+// again when it asks for the task's frame (RequestGuestWindowFrame), so a still app's window shows it
 // without waiting for SurfaceFlinger. 0 when there is none to send: nothing was posted on this
 // connection, or the last post was the app's own buffer (an overlay shown uncomposed), which the
 // app may have drawn into since. `lastPosted` is the target the last frame was composed into

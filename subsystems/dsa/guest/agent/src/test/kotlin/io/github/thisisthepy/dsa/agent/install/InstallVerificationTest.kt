@@ -1,9 +1,10 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.InstallPolicyState
 import io.github.thisisthepy.dsa.control.v1.InstallVerdict
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,14 +48,14 @@ class InstallVerificationTest {
     )
 
     private fun verdict(requestId: Long, allowed: Boolean) = Envelope.newBuilder()
-        .setInstallVerdict(InstallVerdict.newBuilder().setRequestId(requestId).setAllowed(allowed).setReason("the policy"))
+        .setSystem(SystemMessage.newBuilder().setInstallVerdict(InstallVerdict.newBuilder().setRequestId(requestId).setAllowed(allowed).setReason("the policy")))
         .build()
 
     @Test
     fun fr45_every_install_is_asked_of_the_host_and_answered_with_its_verdict() {
         verification.check(install(7))
         assertEquals(1, sent.size)
-        val check = sent[0].installCheck
+        val check = sent[0].system.installCheck
         assertEquals("com.example.notes", check.packageName)
         assertEquals("org.mozilla.firefox", check.installerPackage)
         assertEquals(listOf("ab".repeat(32)), check.signersList)
@@ -77,7 +78,7 @@ class InstallVerificationTest {
     @Test
     fun fr45_the_hosts_word_on_restriction_is_kept_by_android() {
         val state = Envelope.newBuilder()
-            .setInstallPolicyState(InstallPolicyState.newBuilder().setRestricted(true))
+            .setSystem(SystemMessage.newBuilder().setInstallPolicyState(InstallPolicyState.newBuilder().setRestricted(true)))
             .build()
         assertTrue(verification.handle(state))
         assertTrue(port.restrictedNow)
@@ -100,10 +101,10 @@ class InstallVerificationTest {
     @Test
     fun fr45_an_install_the_last_host_did_not_answer_is_asked_again() {
         verification.check(install(3))
-        val first = sent.single().installCheck.requestId
+        val first = sent.single().system.installCheck.requestId
         verification.connected()
         assertEquals(2, sent.size)
-        val again = sent[1].installCheck.requestId
+        val again = sent[1].system.installCheck.requestId
         assertTrue(again != first)
         verification.handle(verdict(first, allowed = true))
         assertTrue("the old request is no longer waited for", port.answers.isEmpty())

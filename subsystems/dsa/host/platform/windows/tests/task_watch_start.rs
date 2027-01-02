@@ -117,12 +117,12 @@ fn connect_agent(control: &mut MemoryConnector, guest: &Guest) -> Box<dyn Connec
     // The guest has finished booting and its agent has connected, as its daemon reports.
     agent
         .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-            body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+            body: Some(dsa_protocol::android!(GuestBoot(
                 dsa_protocol::control::GuestBoot {
                     boot_completed: true,
                     agent_connected: true,
                 },
-            )),
+            ))),
         }))
         .expect("the host takes the report");
     agent
@@ -188,7 +188,7 @@ fn fr3_a_compositor_started_before_android_opens_a_window_once_android_reports_a
     // the start, so the task reaches it whenever it comes.
     agent
         .send(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::TaskUpdated(control::TaskUpdated {
+            body: Some(Body::GuestWindowUpdated(control::GuestWindowUpdated {
                 task_id: 7,
                 bounds: Some(control::Rect {
                     left: 0,

@@ -7,8 +7,8 @@ use dsx_window::ime::{ImeCursor, ImeEditor};
 use dsx_window::keys::WindowKeys;
 use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{
-    AppShortcut, Bounds, FullScreenRequest, OverlayWindow, PinShortcutRequest, StatusBarAppearance,
-    TableApp, Task, TaskOrientation,
+    AppShortcut, Bounds, FullScreenRequest, GuestWindowOrientation, OverlayWindow,
+    PinShortcutRequest, TableApp, Task, TopBarAppearance,
 };
 
 pub use dsx_window::tasks::TaskEvent as GuestTaskEvent;
@@ -78,17 +78,17 @@ pub fn task_to_wire(task: Task) -> types::Task {
         max_height: task.max_height,
         min_width: task.min_width,
         min_height: task.min_height,
-        status_bar_appearance: match task.status_bar {
-            StatusBarAppearance::Unspecified => types::StatusBarAppearance::Unspecified,
-            StatusBarAppearance::Light => types::StatusBarAppearance::Light,
-            StatusBarAppearance::Dark => types::StatusBarAppearance::Dark,
+        top_bar_appearance: match task.status_bar {
+            TopBarAppearance::Unspecified => types::TopBarAppearance::Unspecified,
+            TopBarAppearance::Light => types::TopBarAppearance::Light,
+            TopBarAppearance::Dark => types::TopBarAppearance::Dark,
         } as i32,
         status_bar_color: task.status_bar_color,
         primary_color: task.primary_color,
         orientation: match task.orientation {
-            TaskOrientation::Unspecified => types::TaskOrientation::Unspecified,
-            TaskOrientation::Portrait => types::TaskOrientation::Portrait,
-            TaskOrientation::Landscape => types::TaskOrientation::Landscape,
+            GuestWindowOrientation::Unspecified => types::GuestWindowOrientation::Unspecified,
+            GuestWindowOrientation::Portrait => types::GuestWindowOrientation::Portrait,
+            GuestWindowOrientation::Landscape => types::GuestWindowOrientation::Landscape,
         } as i32,
         fullscreen,
         fullscreen_request,
@@ -123,15 +123,15 @@ pub fn task_to_wire(task: Task) -> types::Task {
 }
 
 pub fn task_from_wire(task: types::Task) -> Task {
-    let status_bar = match task.status_bar_appearance() {
-        types::StatusBarAppearance::Unspecified => StatusBarAppearance::Unspecified,
-        types::StatusBarAppearance::Light => StatusBarAppearance::Light,
-        types::StatusBarAppearance::Dark => StatusBarAppearance::Dark,
+    let status_bar = match task.top_bar_appearance() {
+        types::TopBarAppearance::Unspecified => TopBarAppearance::Unspecified,
+        types::TopBarAppearance::Light => TopBarAppearance::Light,
+        types::TopBarAppearance::Dark => TopBarAppearance::Dark,
     };
     let orientation = match task.orientation() {
-        types::TaskOrientation::Unspecified => TaskOrientation::Unspecified,
-        types::TaskOrientation::Portrait => TaskOrientation::Portrait,
-        types::TaskOrientation::Landscape => TaskOrientation::Landscape,
+        types::GuestWindowOrientation::Unspecified => GuestWindowOrientation::Unspecified,
+        types::GuestWindowOrientation::Portrait => GuestWindowOrientation::Portrait,
+        types::GuestWindowOrientation::Landscape => GuestWindowOrientation::Landscape,
     };
     let bounds = task.bounds.unwrap_or_default();
     let fullscreen_request = match task.fullscreen_request() {
@@ -212,11 +212,13 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
     use types::task_event::Body as Event;
     let body = match event {
         GuestTaskEvent::Updated(task) => Event::Updated(task_to_wire(task)),
-        GuestTaskEvent::Removed { task_id } => Event::Removed(types::TaskRemoved { task_id }),
+        GuestTaskEvent::Removed { task_id } => {
+            Event::Removed(types::GuestWindowRemoved { task_id })
+        }
         GuestTaskEvent::Frames {
             task_id,
             display_id,
-        } => Event::Frames(types::TaskFrames {
+        } => Event::Frames(types::GuestWindowFrames {
             task_id,
             display_id,
         }),
@@ -325,7 +327,7 @@ pub fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
             GuestTaskEvent::Frames {
                 task_id,
                 display_id,
-            } => tasks.frames.push(types::TaskFrames {
+            } => tasks.frames.push(types::GuestWindowFrames {
                 task_id,
                 display_id,
             }),

@@ -19,7 +19,7 @@
 //
 // Each frame is one Envelope. The messages that say the same thing for any guest are the
 // control protocol's own (control.proto): a window here is a task there, named by the same
-// int32, and its display is TaskFrames'.
+// int32, and its display is GuestWindowFrames'.
 //
 // The first message is the guest's Hello and the second the host's answer. Everything
 // after it goes both ways without an order between the two directions.
@@ -42,14 +42,14 @@ message Envelope {
 
     // Guest to host.
     WindowUpdated window_updated = 10;
-    dsa.control.v1.TaskRemoved window_removed = 11;
-    dsa.control.v1.TaskFrames window_frames = 12;
+    dsx.control.v1.GuestWindowRemoved window_removed = 11;
+    dsx.control.v1.GuestWindowFrames window_frames = 12;
     WindowCall window_call = 13;
     WindowCursor window_cursor = 14;
     AppDescribed app_described = 15;
-    dsa.control.v1.ImeCursor ime_cursor = 16;
-    dsa.control.v1.ImeEditor ime_editor = 17;
-    dsa.control.v1.PointerCapture pointer_capture = 18;
+    dsx.control.v1.ImeCursor ime_cursor = 16;
+    dsx.control.v1.ImeEditor ime_editor = 17;
+    dsx.control.v1.PointerCapture pointer_capture = 18;
     LentBuffer lent_buffer = 19;
     LentBufferGone lent_buffer_gone = 20;
     MemoryFrame memory_frame = 21;
@@ -57,17 +57,17 @@ message Envelope {
 
     // Host to guest.
     WindowConfigure window_configure = 30;
-    dsa.control.v1.CloseTask close_window = 31;
-    dsa.control.v1.PointerEvent pointer = 32;
-    dsa.control.v1.CapturedPointer captured_pointer = 33;
+    dsx.control.v1.CloseGuestWindow close_window = 31;
+    dsx.control.v1.PointerEvent pointer = 32;
+    dsx.control.v1.CapturedPointer captured_pointer = 33;
     KeyPressed key = 34;
     KeyboardLayout keyboard_layout = 35;
-    dsa.control.v1.ImeComposition ime_composition = 36;
-    dsa.control.v1.ImeCommit ime_commit = 37;
-    dsa.control.v1.ImeDeleteSurrounding ime_delete_surrounding = 38;
-    dsa.control.v1.DisplayVsync display_vsync = 39;
+    dsx.control.v1.ImeComposition ime_composition = 36;
+    dsx.control.v1.ImeCommit ime_commit = 37;
+    dsx.control.v1.ImeDeleteSurrounding ime_delete_surrounding = 38;
+    dsx.control.v1.DisplayVsync display_vsync = 39;
     Monitors monitors = 40;
-    dsa.control.v1.RequestTaskFrame request_frame = 41;
+    dsx.control.v1.RequestGuestWindowFrame request_frame = 41;
     BufferReleased buffer_released = 42;
     BufferFormats buffer_formats = 43;
     MemoryLoans memory_loans = 44;
@@ -137,7 +137,7 @@ message WindowFrame {
   uint32 width = 3;
   uint32 height = 4;
   // Where it differs from the frame before; unset for everywhere.
-  dsa.control.v1.Rect damage = 5;
+  dsx.control.v1.Rect damage = 5;
 }
 
 message Hello {
@@ -171,13 +171,13 @@ message HelloRejected {
 message WindowUpdated {
   // The window as the control protocol describes a task: its ID, bounds, app (the app ID as
   // the package name), title (label), focus, density and size limits.
-  dsa.control.v1.TaskUpdated window = 1;
+  dsx.control.v1.GuestWindowUpdated window = 1;
   // Whether the app draws its own title bar and buttons (client side decorations), so the
   // host's window draws none.
   bool app_draws_frame = 2;
   // Where the app's own maximize button is in the window, when it is known, so the host's
   // snap layouts open over it.
-  dsa.control.v1.Rect maximize_button = 3;
+  dsx.control.v1.Rect maximize_button = 3;
   // The window belongs to this one (a dialog's parent); 0 for none.
   int32 parent_id = 4;
   // Set for a popup (a menu, a tooltip, a completion list): it stays at this place of its
@@ -198,7 +198,7 @@ message Popup {
   // How the app wants it placed, for a host that places it (Monitors.host_places_popups): beside
   // this part of the parent, on this side of the part, growing this way, moved by the offset.
   // Without `beside` it stays at `left`, `top`.
-  dsa.control.v1.Rect beside = 4;
+  dsx.control.v1.Rect beside = 4;
   Edge anchor = 5;
   Edge gravity = 6;
   int32 offset_x = 7;
@@ -209,7 +209,7 @@ message Popup {
   // The part of its picture that is the popup, in the picture's pixels, for a host that places it:
   // that part is beside the parent and stays on the monitor. Around it is the shadow its app draws.
   // Without it the whole picture is the popup.
-  dsa.control.v1.Rect body = 10;
+  dsx.control.v1.Rect body = 10;
 }
 
 enum Edge {
@@ -404,8 +404,8 @@ message Monitors {
 message Monitor {
   string name = 1;
   // On the host's desktop, in its pixels.
-  dsa.control.v1.Rect area = 2;
-  dsa.control.v1.Rect work_area = 3;
+  dsx.control.v1.Rect area = 2;
+  dsx.control.v1.Rect work_area = 3;
   // As WindowConfigure.scale_120.
   uint32 scale_120 = 4;
   // In thousandths of a hertz.
@@ -557,7 +557,7 @@ message MemoryFrame {
   uint32 height = 4;
   repeated MemoryLayer layers = 5;
   // Where it differs from the frame before; unset for everywhere.
-  dsa.control.v1.Rect changed = 6;
+  dsx.control.v1.Rect changed = 6;
 }
 
 message MemoryLayer {
@@ -572,7 +572,7 @@ message MemoryLayer {
   float right = 5;
   float bottom = 6;
   // Where it goes in the frame.
-  dsa.control.v1.Rect place = 7;
+  dsx.control.v1.Rect place = 7;
   // Nothing below it shows through.
   bool opaque = 8;
   // How the buffer is turned, as gfxstream's composer numbers it: 0 not at all, 1 flipped across,
@@ -583,7 +583,7 @@ message MemoryLayer {
   uint32 surface = 10;
   // Where the buffer differs from the one the surface had in the frame before, in its pixels;
   // unset for nowhere.
-  dsa.control.v1.Rect changed = 11;
+  dsx.control.v1.Rect changed = 11;
 }
 
 // Host to guest: the pixels of this frame, and of those before it, were read, or are not needed

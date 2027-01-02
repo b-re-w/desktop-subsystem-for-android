@@ -532,7 +532,11 @@ impl UserGuest for Session {
         Some(Session::serve_bluetooth(self))
     }
 
-    fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
+    fn bluetooth_answer(
+        &self,
+        server: u64,
+        envelope: dsx_protocol::control::Envelope,
+    ) -> Result<(), String> {
         Session::bluetooth_answer(self, server, envelope)
     }
 
@@ -1139,7 +1143,7 @@ fn identity_report(body: response::Body) -> Result<IdentityReport, ClientError> 
     }
 }
 
-fn versions_from_wire(wire: types::AndroidVersions) -> crate::update::versions::VersionReport {
+fn versions_from_wire(wire: types::GuestVersions) -> crate::update::versions::VersionReport {
     let text = |s: String| Some(s).filter(|s| !s.is_empty());
     crate::update::versions::VersionReport {
         version: wire.version,
@@ -1389,9 +1393,9 @@ impl HostApiClient {
     pub fn android_versions(
         &mut self,
     ) -> Result<crate::update::versions::VersionReport, ClientError> {
-        let body = request::Body::GetAndroidVersions(types::GetAndroidVersions {});
+        let body = request::Body::GetGuestVersions(types::GetGuestVersions {});
         match self.exchange(body, self.timeout())? {
-            response::Body::AndroidVersions(report) => Ok(versions_from_wire(report)),
+            response::Body::GuestVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
                 "expected the Android versions".into(),
             )),
@@ -1405,12 +1409,12 @@ impl HostApiClient {
         channel: crate::update::versions::Channel,
         erase_data: bool,
     ) -> Result<crate::update::versions::VersionReport, ClientError> {
-        let body = request::Body::UseAndroidVersion(types::UseAndroidVersion {
+        let body = request::Body::UseGuestVersion(types::UseGuestVersion {
             major: channel.to_wire(),
             erase_data,
         });
         match self.exchange(body, self.timeout())? {
-            response::Body::AndroidVersions(report) => Ok(versions_from_wire(report)),
+            response::Body::GuestVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
                 "expected the Android versions".into(),
             )),
@@ -1496,9 +1500,9 @@ impl HostApiClient {
     /// (`\\dsx\Android` on Windows). The service starts the caller's Android when it is
     /// stopped.
     pub fn android_files(&mut self) -> Result<String, ClientError> {
-        let body = request::Body::GetAndroidFiles(types::GetAndroidFiles {});
+        let body = request::Body::GetGuestFiles(types::GetGuestFiles {});
         match self.exchange(body, self.timeout())? {
-            response::Body::AndroidFiles(files) => Ok(files.location),
+            response::Body::GuestFiles(files) => Ok(files.location),
             _ => Err(ClientError::Malformed(
                 "expected where Android's files are".into(),
             )),

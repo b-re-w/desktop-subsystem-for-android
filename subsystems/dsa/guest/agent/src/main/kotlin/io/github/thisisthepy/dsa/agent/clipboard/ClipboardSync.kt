@@ -2,9 +2,11 @@ package io.github.thisisthepy.dsa.agent.clipboard
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.ClipboardImage
 import io.github.thisisthepy.dsa.control.v1.ClipboardText
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** The guest's clipboard, as the agent uses it: its primary clip as text or as an image. */
 interface GuestClipboard {
@@ -103,11 +105,11 @@ class ClipboardSync(
 
     /** Acts on the frame if it is the host's clipboard text or image, or its word on sharing. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.CLIPBOARD_TEXT -> fromHost(Clip.Text(envelope.clipboardText.text))
-            Envelope.BodyCase.CLIPBOARD_IMAGE -> imagePiece(envelope.clipboardImage)
-            Envelope.BodyCase.CLIPBOARD_SHARING -> {
-                sharing = envelope.clipboardSharing.on
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.CLIPBOARD_TEXT -> fromHost(Clip.Text(envelope.system.clipboardText.text))
+            SystemMessage.BodyCase.CLIPBOARD_IMAGE -> imagePiece(envelope.system.clipboardImage)
+            SystemMessage.BodyCase.CLIPBOARD_SHARING -> {
+                sharing = envelope.system.clipboardSharing.on
                 last = null
                 dropIncoming()
                 log.info("clipboard sharing is ${if (sharing) "on" else "off"}")
@@ -201,7 +203,7 @@ class ClipboardSync(
         last = clip
         when (clip) {
             is Clip.Text ->
-                send(Envelope.newBuilder().setClipboardText(ClipboardText.newBuilder().setText(clip.text)).build().toByteArray())
+                send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardText(ClipboardText.newBuilder().setText(clip.text))).build().toByteArray())
             is Clip.Image -> sendImage(clip.png)
         }
     }
@@ -217,7 +219,7 @@ class ClipboardSync(
                 .setSize(png.size.toLong())
                 .setOffset(offset.toLong())
                 .setData(ByteString.copyFrom(png, offset, end - offset))
-            if (!send(Envelope.newBuilder().setClipboardImage(piece).build().toByteArray())) return
+            if (!send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setClipboardImage(piece)).build().toByteArray())) return
             offset = end
         } while (offset < png.size)
     }

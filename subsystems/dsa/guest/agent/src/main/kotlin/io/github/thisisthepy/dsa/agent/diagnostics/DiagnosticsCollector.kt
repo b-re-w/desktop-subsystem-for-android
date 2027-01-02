@@ -3,9 +3,11 @@ package io.github.thisisthepy.dsa.agent.diagnostics
 import com.google.protobuf.ByteString
 import com.google.protobuf.InvalidProtocolBufferException
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.DiagnosticsDone
 import io.github.thisisthepy.dsa.control.v1.DiagnosticsFile
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** One entry the system keeps in its dropbox: a crash, an ANR, a tombstone, the last kernel log. */
 class DropboxEntry(val tag: String, val timeMillis: Long, val data: ByteArray)
@@ -62,8 +64,8 @@ class DiagnosticsCollector(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (envelope.bodyCase != Envelope.BodyCase.COLLECT_DIAGNOSTICS) return false
-        val requestId = envelope.collectDiagnostics.requestId
+        if (envelope.saidCase != SystemMessage.BodyCase.COLLECT_DIAGNOSTICS) return false
+        val requestId = envelope.system.collectDiagnostics.requestId
         val shown = try {
             shownPackages().distinct()
         } catch (e: Exception) {
@@ -150,9 +152,9 @@ class DiagnosticsCollector(
         }
         send(
             Envelope.newBuilder()
-                .setDiagnosticsDone(
+                .setSystem(SystemMessage.newBuilder().setDiagnosticsDone(
                     DiagnosticsDone.newBuilder().setRequestId(requestId).setError(problems.joinToString("; "))
-                )
+                ))
                 .build()
                 .toByteArray()
         )
@@ -166,13 +168,13 @@ class DiagnosticsCollector(
             val to = minOf(from + PIECE, data.size)
             send(
                 Envelope.newBuilder()
-                    .setDiagnosticsFile(
+                    .setSystem(SystemMessage.newBuilder().setDiagnosticsFile(
                         DiagnosticsFile.newBuilder()
                             .setRequestId(requestId)
                             .setName(name)
                             .setData(ByteString.copyFrom(data, from, to - from))
                             .setLast(i == pieces - 1)
-                    )
+                    ))
                     .build()
                     .toByteArray()
             )

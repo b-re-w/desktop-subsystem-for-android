@@ -20,7 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
 
-use dsa_protocol::control::{self, envelope::Body};
+use dsa_protocol::android;
+use dsa_protocol::control::{self};
 use dsa_protocol::host_api::types as wire;
 use dsa_transport::{Connection, TransportError};
 
@@ -916,7 +917,7 @@ pub enum LogPortMessage {
 pub fn read_log_frame(frame: &[u8]) -> Result<LogPortMessage, String> {
     let envelope = dsa_protocol::decode(frame).map_err(|e| format!("an unreadable frame ({e})"))?;
     match envelope.body {
-        Some(Body::LogRecords(records)) => {
+        Some(android!(LogRecords(records))) => {
             if records.records.len() > MAX_RECORDS_PER_FRAME {
                 return Err(format!(
                     "a frame of {} records, more than the {MAX_RECORDS_PER_FRAME} allowed",
@@ -935,7 +936,7 @@ pub fn read_log_frame(frame: &[u8]) -> Result<LogPortMessage, String> {
                 error: records.error.chars().take(1024).collect(),
             })
         }
-        Some(Body::DiagnosticsFile(file)) => {
+        Some(android!(DiagnosticsFile(file))) => {
             check_archive_name(&file.name)?;
             Ok(LogPortMessage::Diagnostics {
                 request_id: file.request_id,
@@ -946,7 +947,7 @@ pub fn read_log_frame(frame: &[u8]) -> Result<LogPortMessage, String> {
                 },
             })
         }
-        Some(Body::DiagnosticsDone(done)) => Ok(LogPortMessage::Diagnostics {
+        Some(android!(DiagnosticsDone(done))) => Ok(LogPortMessage::Diagnostics {
             request_id: done.request_id,
             event: DiagnosticsEvent::Done(
                 Some(done.error.chars().take(4096).collect::<String>()).filter(|e| !e.is_empty()),

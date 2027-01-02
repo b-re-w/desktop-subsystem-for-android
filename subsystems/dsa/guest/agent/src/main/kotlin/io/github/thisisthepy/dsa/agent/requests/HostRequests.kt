@@ -1,11 +1,13 @@
 package io.github.thisisthepy.dsa.agent.requests
 
 import com.google.protobuf.InvalidProtocolBufferException
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.tasks.ScreenDp
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
 import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.control.v1.AppSettingsPage
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** What the agent does to the guest's tasks on the host's behalf. */
 interface TaskActions {
@@ -44,7 +46,7 @@ interface TaskActions {
     fun openAppSettings(packageName: String?, page: SettingsPage = SettingsPage.DETAILS): Boolean = false
 
     /** Ends the task. False when the framework has no such task or refused. */
-    fun closeTask(taskId: Int): Boolean
+    fun closeGuestWindow(taskId: Int): Boolean
 
     /**
      * Asks the window manager to give the task [bounds] on the guest display. It may apply
@@ -355,7 +357,7 @@ sealed interface RequestResult {
     data class SizeRefused(val taskId: Int, val reason: String) : RequestResult
 
     /** A well-formed frame that is not a request to the agent (another client's task message). */
-    data class NotForTheAgent(val body: Envelope.BodyCase) : RequestResult
+    data class NotForTheAgent(val body: Enum<*>?) : RequestResult
 
     /** A frame that does not decode, or a request that makes no sense; dropped. */
     data class Malformed(val reason: String) : RequestResult
@@ -366,7 +368,7 @@ sealed interface RequestResult {
  *
  * LaunchApp starts an app, or with new_window another task of an app that supports several
  * windows; LaunchShortcut starts one of an app's shortcuts, or the app when the shortcut cannot
- * start; OpenAppSettings opens one of Android's settings pages of an app; CloseTask ends a task, but only one the host was told about, so
+ * start; OpenAppSettings opens one of Android's settings pages of an app; CloseGuestWindow ends a task, but only one the host was told about, so
  * the host cannot end the agent's own task or anything else that has no window. ResizeTask
  * and SetTaskDensity are checked the same way and handed back for the agent to apply with
  * the rest of the task layout, and so is SetTaskCaption, the height of the host's title bar
@@ -387,30 +389,30 @@ class HostRequests(
         } catch (e: InvalidProtocolBufferException) {
             return RequestResult.Malformed("the frame is not a control message (${e.message})")
         }
-        return when (envelope.bodyCase) {
-            Envelope.BodyCase.LAUNCH_APP -> launch(envelope.launchApp.packageName, envelope.launchApp.newWindow)
-            Envelope.BodyCase.LAUNCH_SHORTCUT ->
-                launchShortcut(envelope.launchShortcut.packageName, envelope.launchShortcut.shortcutId)
-            Envelope.BodyCase.OPEN_APP_SETTINGS ->
-                settings(envelope.openAppSettings.packageName, pageOf(envelope.openAppSettings.page))
-            Envelope.BodyCase.CLOSE_TASK -> close(envelope.closeTask.taskId)
-            Envelope.BodyCase.RESIZE_TASK -> envelope.resizeTask.let {
+        return when (envelope.saidCase) {
+            SystemMessage.BodyCase.LAUNCH_APP -> launch(envelope.system.launchApp.packageName, envelope.system.launchApp.newWindow)
+            SystemMessage.BodyCase.LAUNCH_SHORTCUT ->
+                launchShortcut(envelope.system.launchShortcut.packageName, envelope.system.launchShortcut.shortcutId)
+            SystemMessage.BodyCase.OPEN_APP_SETTINGS ->
+                settings(envelope.system.openAppSettings.packageName, pageOf(envelope.system.openAppSettings.page))
+            Envelope.BodyCase.CLOSE_GUEST_WINDOW -> close(envelope.closeGuestWindow.taskId)
+            SystemMessage.BodyCase.RESIZE_TASK -> envelope.system.resizeTask.let {
                 resize(it.taskId, it.width, it.height, it.live)
             }
-            Envelope.BodyCase.SET_TASK_DENSITY -> envelope.setTaskDensity.let {
+            SystemMessage.BodyCase.SET_TASK_DENSITY -> envelope.system.setTaskDensity.let {
                 density(it.taskId, it.densityDpi, it.forced)
             }
-            Envelope.BodyCase.SET_OVERLAY_DENSITY -> envelope.setOverlayDensity.let {
+            SystemMessage.BodyCase.SET_OVERLAY_DENSITY -> envelope.system.setOverlayDensity.let {
                 overlayDensity(it.overlayId, it.densityDpi)
             }
-            Envelope.BodyCase.CAPTION_COMPAT -> RequestResult.CaptionCompat(
-                envelope.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
-                envelope.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
-                envelope.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
-                envelope.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
+            SystemMessage.BodyCase.CAPTION_COMPAT -> RequestResult.CaptionCompat(
+                envelope.system.captionCompat.belowTitleBarList.filter { it.isNotEmpty() }.toSet(),
+                envelope.system.captionCompat.keepFocusList.filter { it.isNotEmpty() }.toSet(),
+                envelope.system.captionCompat.titleBarContractList.filter { it.isNotEmpty() }.toSet(),
+                envelope.system.captionCompat.desktopCaptionList.filter { it.isNotEmpty() }.toSet(),
             )
-            Envelope.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
-                envelope.captionGeometry.captionList
+            SystemMessage.BodyCase.CAPTION_GEOMETRY -> RequestResult.CaptionGeometry(
+                envelope.system.captionGeometry.captionList
                     // A value past an Int (a negative one here) is no band.
                     .filter {
                         it.densityDpi > 0 && it.height >= 0 && it.startWidth >= 0 && it.endWidth >= 0 &&
@@ -420,28 +422,28 @@ class HostRequests(
                         it.densityDpi to RequestResult.DensityCaption(it.height, it.startWidth, it.endWidth, it.appDrawnHeight)
                     },
             )
-            Envelope.BodyCase.SET_TASK_CAPTION -> caption(
-                envelope.setTaskCaption.taskId,
-                envelope.setTaskCaption.height,
-                envelope.setTaskCaption.appDrawnHeight,
-                envelope.setTaskCaption.startWidth,
-                envelope.setTaskCaption.endWidth,
+            SystemMessage.BodyCase.SET_TASK_CAPTION -> caption(
+                envelope.system.setTaskCaption.taskId,
+                envelope.system.setTaskCaption.height,
+                envelope.system.setTaskCaption.appDrawnHeight,
+                envelope.system.setTaskCaption.startWidth,
+                envelope.system.setTaskCaption.endWidth,
             )
-            Envelope.BodyCase.SET_TASK_FULL_SCREEN -> envelope.setTaskFullScreen.let {
+            SystemMessage.BodyCase.SET_TASK_FULL_SCREEN -> envelope.system.setTaskFullScreen.let {
                 if (reported(it.taskId)) {
                     RequestResult.FullScreen(it.taskId, it.inWindow)
                 } else {
                     RequestResult.SizeRefused(it.taskId, "the host was never told about this task")
                 }
             }
-            Envelope.BodyCase.SET_TASK_RETURN_SIZE -> envelope.setTaskReturnSize.let {
+            SystemMessage.BodyCase.SET_TASK_RETURN_SIZE -> envelope.system.setTaskReturnSize.let {
                 returnSize(it.taskId, it.width, it.height)
             }
-            Envelope.BodyCase.SET_TASK_TURN_SIZE -> envelope.setTaskTurnSize.let {
+            SystemMessage.BodyCase.SET_TASK_TURN_SIZE -> envelope.system.setTaskTurnSize.let {
                 turnSize(it.taskId, it.width, it.height)
             }
-            Envelope.BodyCase.BODY_NOT_SET, null -> RequestResult.Malformed("the frame carries no message")
-            else -> RequestResult.NotForTheAgent(envelope.bodyCase)
+            Envelope.BodyCase.BODY_NOT_SET, SystemMessage.BodyCase.BODY_NOT_SET, null -> RequestResult.Malformed("the frame carries no message")
+            else -> RequestResult.NotForTheAgent(envelope.saidCase)
         }
     }
 
@@ -494,7 +496,7 @@ class HostRequests(
 
     private fun close(taskId: Int): RequestResult = when {
         !reported(taskId) -> RequestResult.CloseRefused(taskId, "the host was never told about this task")
-        actions.closeTask(taskId) -> RequestResult.Closed(taskId)
+        actions.closeGuestWindow(taskId) -> RequestResult.Closed(taskId)
         else -> RequestResult.CloseRefused(taskId, "the framework has no such task or refused to end it")
     }
 

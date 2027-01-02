@@ -139,28 +139,28 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
-          part 'dsx/|apps/setup/|subsystems/dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
-          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
-          part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
-          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
-          part 'dsx/protocol/' protocol
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|apps/setup/|subsystems/dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|protocol/|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
+          part 'dsx/|apps/setup/|subsystems/dsa/(Cargo\.(toml|lock)|protocol/|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
+          part 'dsx/protocol/|subsystems/dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "protocol=true" >> "$GITHUB_OUTPUT"
           fi
           part 'apps/(setup|settings/common)/|subsystems/dsa/host/platform/windows/settings/' settings
-          part 'dsx/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
-          part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
-          part 'dsx/protocol/|subsystems/dsa/guest/power/' power
-          part 'dsx/protocol/|subsystems/dsa/guest/gnss/' gnss
-          part 'dsx/protocol/|subsystems/dsa/guest/radio/' radio
-          part 'dsx/protocol/|subsystems/dsa/guest/bluetooth/' bluetooth
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/power/' power
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/gnss/' gnss
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/radio/' radio
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/bluetooth/' bluetooth
           part 'subsystems/dsa/guest/(channel_link|bluetooth|gnss|radio|power|hwcomposer)/' channel_link
-          part 'dsx/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
-          part 'dsx/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
+          part 'dsx/protocol/|subsystems/dsa/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
 
   # The repository rules, and the icons, from the master SVGs in subsystems/dsa/host/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed
@@ -823,17 +823,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Regenerate and compare with what is checked in
-        working-directory: dsx
         run: |
-          PROTOC="$(command -v protoc)" cargo run -p dsx-protocol-codegen
-          if [[ -n "$(git status --porcelain -- protocol)" ]]; then
-            git status --short -- protocol
-            git diff -- protocol | head -200
+          PROTOC="$(command -v protoc)" bash dsx/protocol/generate.sh
+          places=(dsx/protocol subsystems/dsa/protocol)
+          if [[ -n "$(git status --porcelain -- "${places[@]}")" ]]; then
+            git status --short -- "${places[@]}"
+            git diff -- "${places[@]}" | head -200
             # The whole difference, as a patch to apply, because the generated Java and C++
             # sources are too long to read from the log.
-            git add -N -- protocol
-            git diff --binary -- protocol > "$RUNNER_TEMP/generated-protocol.patch"
-            echo "::error::the generated protocol code does not match control.proto, host_api.proto, window_host.proto or renderer.proto; run dsx-protocol-codegen and commit the result"
+            git add -N -- "${places[@]}"
+            git diff --binary -- "${places[@]}" > "$RUNNER_TEMP/generated-protocol.patch"
+            echo "::error::the generated protocol code does not match its definitions in dsx/protocol or subsystems/dsa/protocol; run dsx/protocol/generate.sh and commit the result"
             exit 1
           fi
 
@@ -846,10 +846,10 @@ jobs:
           if-no-files-found: ignore
 
       - name: Check the Java codec against the vectors
-        run: dsx/protocol/java/test.sh
+        run: subsystems/dsa/protocol/java/test.sh
 
       - name: Check the C++ codec against the vectors
-        run: dsx/protocol/cpp/test.sh
+        run: subsystems/dsa/protocol/cpp/test.sh
 
   settings-app:
     name: Test and build the settings app and APK Installer (${{ matrix.os }}, ${{ matrix.platform }})

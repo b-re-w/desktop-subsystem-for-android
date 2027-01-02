@@ -3,7 +3,7 @@ package io.github.thisisthepy.dsa.agent.tasks
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,7 +35,7 @@ class WidgetSetupTasksTest {
         val reporter = TaskReporter(AGENT) { frame -> sent += decode(frame); true }
         val task = appTask(9, packageName = setups.owner(9, AGENT, setupActivity, flo, 3)!!, label = "FLO", focused = true)
         reporter.update(listOf(task))
-        val update = sent.single { it.bodyCase == Envelope.BodyCase.TASK_UPDATED }.taskUpdated
+        val update = sent.single { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_UPDATED }.guestWindowUpdated
         assertEquals(flo, update.packageName)
         assertEquals("FLO", update.label)
         assertTrue(update.focused)
@@ -46,7 +46,7 @@ class WidgetSetupTasksTest {
         assertEquals(AGENT, setups.owner(9, AGENT, setupActivity, AGENT, 1))
         assertFalse(setups.isSetup(9))
         reporter.update(listOf(appTask(9, packageName = AGENT)))
-        assertEquals(Envelope.BodyCase.TASK_REMOVED, sent.last().bodyCase)
+        assertEquals(Envelope.BodyCase.GUEST_WINDOW_REMOVED, sent.last().bodyCase)
     }
 
     @Test

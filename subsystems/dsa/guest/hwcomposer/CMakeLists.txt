@@ -23,7 +23,7 @@ get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLU
 set(GFXSTREAM_GUEST "${SCRATCH_DIR}/gfxstream/guest")
 set(MESA_GUEST "${SCRATCH_DIR}/mesa3d/src/gfxstream/guest")
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
-set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
+set(PROTOCOL_CPP "${REPO_DIR}/subsystems/dsa/protocol/cpp/generated")
 # How the guest's HALs reach dsa-channeld, shared with the Bluetooth, GNSS, power and health HALs.
 set(CHANNEL_LINK_SOURCES
     ${REPO_DIR}/subsystems/dsa/guest/channel_link/channel_client.cpp
@@ -95,6 +95,9 @@ add_executable(dsa-hwcomposer
     src/vsync_thread.cpp
     ${AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
+    ${PROTOCOL_CPP}/envelope.pb.cc
+    ${PROTOCOL_CPP}/system.pb.cc
+    ${PROTOCOL_CPP}/android.pb.cc
     # renderControl, the host renderer's control protocol.
     ${GFXSTREAM_GUEST}/renderControl_enc/renderControl_client_context.cpp
     ${GFXSTREAM_GUEST}/renderControl_enc/renderControl_enc.cpp

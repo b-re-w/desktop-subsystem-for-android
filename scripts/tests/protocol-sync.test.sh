@@ -100,6 +100,30 @@ check "a generated-only conflict is resolved (hash of the merge)" \
 check "a generated-only conflict is resolved (develop merged)" \
     "$(git -C "$d/origin.git" merge-base --is-ancestor develop feat/x; echo $?)" "0"
 
+# --- a system's generated files are merged the same way ------------------------
+# Only the generated hash of the system conflicts; the definitions of both sides are kept.
+d="$tmp/system"; make_origin "$d"
+system_change() {
+    local branch="$1" base="$2" text="$3" at="$d/seed/subsystems/dsa/protocol"
+    git -C "$d/seed" fetch -q origin
+    git -C "$d/seed" checkout -q -B "$branch" "$base"
+    mkdir -p "$at"
+    printf '%b' "$text" > "$at/system.proto"
+    hash_of "$at/system.proto" > "$at/schema.sha256"
+    git -C "$d/seed" add -A
+    git -C "$d/seed" commit -q -m "Change $branch"
+    git -C "$d/seed" push -q origin "$branch"
+}
+system_change develop origin/develop 'message A {}\n\n\n\n\n\n\n\nmessage Z {}\n'
+system_change feat/x origin/develop 'message A { int32 a = 1; }\n\n\n\n\n\n\n\nmessage Z {}\n'
+system_change develop origin/develop 'message A {}\n\n\n\n\n\n\n\nmessage Z { int32 z = 1; }\n'
+of_systems='for p in ../subsystems/*/protocol/system.proto; do sha256sum "$p" | cut -c1-64 > "${p%system.proto}schema.sha256"; done'
+check "a system's generated-only conflict is resolved (result)" \
+    "$(DSA_PROTOCOL_CODEGEN="$of_systems" run "$d" feat/x)" "pushed"
+check "a system's generated-only conflict is resolved (hash of the merge)" \
+    "$(git -C "$d/origin.git" show feat/x:subsystems/dsa/protocol/schema.sha256)" \
+    "$(git -C "$d/origin.git" show feat/x:subsystems/dsa/protocol/system.proto | sha256sum | cut -c1-64)"
+
 # --- a conflict in a definition is left for a person ----------------------------
 d="$tmp/proto"; make_origin "$d"
 change "$d" feat/x 'message A { int32 a = 1; }\n\n\n\n\n\n\n\nmessage Z {}\n' yes

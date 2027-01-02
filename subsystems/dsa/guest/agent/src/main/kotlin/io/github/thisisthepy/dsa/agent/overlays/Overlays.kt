@@ -4,10 +4,10 @@ import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
 import io.github.thisisthepy.dsa.agent.tasks.Messages
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
 import io.github.thisisthepy.dsa.agent.windowing.Size
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.OverlayWindow
-import io.github.thisisthepy.dsa.control.v1.Rect
-import io.github.thisisthepy.dsa.control.v1.TaskUpdated
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.OverlayWindow
+import io.github.thisisthepy.dsx.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.GuestWindowUpdated
 
 /**
  * One window on the guest's default display, as SurfaceFlinger lists it, as far as telling
@@ -199,8 +199,8 @@ object OverlayRules {
  * An app overlay window (floating lyrics, a chat head, a screen filter) is in no task, so no
  * host window shows it unless the host hears of it. Each [update] takes the display's windows,
  * keeps the app overlays ([OverlayRules.isOverlay]), and tells the host the difference with the
- * messages a task is told with: TaskUpdated with `overlay` set for one that is new or whose
- * place, size, title or flags changed, and TaskRemoved for one that is gone (its app removed
+ * messages a task is told with: GuestWindowUpdated with `overlay` set for one that is new or whose
+ * place, size, title or flags changed, and GuestWindowRemoved for one that is gone (its app removed
  * or hid it, or its process died). The hwcomposer hears the same frames and sends each
  * overlay's layers to a host display of its own.
  *
@@ -305,7 +305,7 @@ class OverlayReporter(
             if (id !in current) current[id] = window
         }
         for (overlayId in told.keys.toList()) {
-            if (overlayId !in current && send(Messages.taskRemoved(overlayId))) told.remove(overlayId)
+            if (overlayId !in current && send(Messages.guestWindowRemoved(overlayId))) told.remove(overlayId)
         }
         // A window keeps the density it was given while it lives, hidden or not.
         val living = ids.values.toSet()
@@ -317,7 +317,7 @@ class OverlayReporter(
         // given one a density the agent no longer knows of.
         val before = !listed && windows.isNotEmpty()
         if (windows.isNotEmpty()) listed = true
-        if (listed) inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
+        if (listed) inherited.removeAll { it in current || send(Messages.guestWindowRemoved(it)) }
         for ((overlayId, window) in current) {
             names[overlayId] = window.windowName
             val density = densities.getOrPut(overlayId) {
@@ -411,9 +411,9 @@ class OverlayReporter(
         /** The package of the system process's windows, for a system dialog about no app. */
         const val SYSTEM_PACKAGE = "android"
 
-        /** [overlay] as the host and the hwcomposer read it: a TaskUpdated with `overlay` set. */
+        /** [overlay] as the host and the hwcomposer read it: a GuestWindowUpdated with `overlay` set. */
         fun overlayUpdated(overlay: OverlaySnapshot, display: Size? = null): ByteArray {
-            val update = TaskUpdated.newBuilder()
+            val update = GuestWindowUpdated.newBuilder()
                 .setTaskId(overlay.overlayId)
                 .setBounds(
                     Rect.newBuilder()
@@ -437,7 +437,7 @@ class OverlayReporter(
             if (display != null && display.width > 0 && display.height > 0) {
                 update.setMaxWidth(display.width).setMaxHeight(display.height)
             }
-            return Envelope.newBuilder().setTaskUpdated(update).build().toByteArray()
+            return Envelope.newBuilder().setGuestWindowUpdated(update).build().toByteArray()
         }
     }
 }

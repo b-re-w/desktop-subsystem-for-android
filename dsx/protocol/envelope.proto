@@ -1,0 +1,145 @@
+// One frame on the control channel.
+//
+// The fields below are the messages every guest has (control.proto). The messages of one system
+// travel in `system`, whose type that system defines: each has its own `system.proto` with the
+// message `SystemMessage`, and the generator makes the envelope for a system with its file on the
+// import path. So there is one envelope, and a system's message is encoded once, in its place,
+// with its own type: it is not bytes that are encoded and decoded a second time.
+//
+// Two builds speak to each other only when the schema hash in their Hello is the same. On the
+// control channel it covers this file, control.proto and the system's definitions.
+
+syntax = "proto3";
+
+package dsx.control.v1;
+
+import "control.proto";
+import "system.proto";
+
+option java_package = "io.github.thisisthepy.dsx.control.v1";
+option java_outer_classname = "EnvelopeProto";
+option java_multiple_files = true;
+option optimize_for = LITE_RUNTIME;
+
+// Every frame is one of these.
+message Envelope {
+  oneof body {
+    Hello hello = 1;
+    HelloAccepted hello_accepted = 2;
+    HelloRejected hello_rejected = 3;
+    AuthChallenge auth_challenge = 4;
+    AuthProof auth_proof = 5;
+    GuestWindowUpdated guest_window_updated = 6;
+    GuestWindowRemoved guest_window_removed = 7;
+    GuestWindowFrames guest_window_frames = 8;
+    CloseGuestWindow close_guest_window = 9;
+    PointerEvent pointer_event = 13;
+    KeyEvent key_event = 16;
+    ImeComposition ime_composition = 17;
+    ImeCommit ime_commit = 18;
+    ImeDeleteSurrounding ime_delete_surrounding = 377;
+    ImeCursor ime_cursor = 19;
+    ImeEditor ime_editor = 408;
+    ImeSetSelection ime_set_selection = 409;
+    ImeSetComposingRegion ime_set_composing_region = 410;
+    PointerCapture pointer_capture = 417;
+    CapturedPointer captured_pointer = 418;
+    ScreenState screen_state = 40;
+    PowerState power_state = 41;
+    HostConnection host_connection = 48;
+    DisplayVsync display_vsync = 419;
+    RequestGuestWindowFrame request_guest_window_frame = 731;
+    ResizeWidget resize_widget = 97;
+    WidgetFrame widget_frame = 98;
+    WidgetPointer widget_pointer = 99;
+    AccessibilityWatch accessibility_watch = 80;
+    AccessibilityTree accessibility_tree = 81;
+    AccessibilityAction accessibility_action = 82;
+    AccessibilityActionResult accessibility_action_result = 83;
+    AccessibilityAnnouncement accessibility_announcement = 85;
+    AudioOutputOpen audio_output_open = 100;
+    AudioOutputReady audio_output_ready = 101;
+    AudioPcm audio_pcm = 102;
+    AudioOutputControl audio_output_control = 103;
+    AudioInputOpen audio_input_open = 104;
+    AudioInputOpened audio_input_opened = 105;
+    AppAudio app_audio = 106;
+    SetAppVolume set_app_volume = 107;
+    AudioLayoutWatch audio_layout_watch = 108;
+    AudioOutputLayout audio_output_layout = 109;
+    VideoCapabilities video_capabilities = 120;
+    VideoDecoderOpen video_decoder_open = 121;
+    VideoDecoderOpened video_decoder_opened = 122;
+    VideoPacket video_packet = 123;
+    VideoFrame video_frame = 124;
+    VideoFlush video_flush = 125;
+    VideoFlushed video_flushed = 126;
+    VideoError video_error = 127;
+    VideoSlotReturned video_slot_returned = 128;
+    PrintJob print_job = 220;
+    PrintJobChunk print_job_chunk = 221;
+    PrintJobResult print_job_result = 223;
+    PrintLayout print_layout = 224;
+    PrintDocument print_document = 225;
+    PrintLayoutFailed print_layout_failed = 226;
+    LocationRequest location_request = 200;
+    LocationStatus location_status = 201;
+    LocationFix location_fix = 202;
+    SensorList sensor_list = 240;
+    SensorActivate sensor_activate = 241;
+    SensorReadings sensor_readings = 242;
+    CameraList camera_list = 260;
+    CameraOpen camera_open = 261;
+    CameraOpened camera_opened = 262;
+    CameraFrame camera_frame = 263;
+    CameraStop camera_stop = 264;
+    CameraStill camera_still = 265;
+    CameraStillTaken camera_still_taken = 266;
+    CameraError camera_error = 267;
+    GamepadConnected gamepad_connected = 341;
+    GamepadDisconnected gamepad_disconnected = 342;
+    GamepadState gamepad_state = 343;
+    GamepadRumble gamepad_rumble = 344;
+    GeocodeRequest geocode_request = 470;
+    GeocodeResult geocode_result = 471;
+    BluetoothUse bluetooth_use = 800;
+    HostBluetoothAdapter host_bluetooth_adapter = 801;
+    BluetoothScan bluetooth_scan = 802;
+    BluetoothAdvertisement bluetooth_advertisement = 803;
+    BluetoothFound bluetooth_found = 804;
+    BluetoothConnect bluetooth_connect = 805;
+    BluetoothConnected bluetooth_connected = 806;
+    BluetoothDisconnect bluetooth_disconnect = 807;
+    BluetoothLinkLost bluetooth_link_lost = 808;
+    BluetoothGattRead bluetooth_gatt_read = 809;
+    BluetoothGattWrite bluetooth_gatt_write = 810;
+    BluetoothGattResult bluetooth_gatt_result = 811;
+    BluetoothGattValue bluetooth_gatt_value = 812;
+    BluetoothRfcommOpen bluetooth_rfcomm_open = 813;
+    BluetoothRfcommOpened bluetooth_rfcomm_opened = 814;
+    BluetoothRfcommData bluetooth_rfcomm_data = 815;
+    BluetoothRfcommClose bluetooth_rfcomm_close = 816;
+    BluetoothPair bluetooth_pair = 817;
+    BluetoothPaired bluetooth_paired = 818;
+    BluetoothNameRequest bluetooth_name_request = 819;
+    BluetoothName bluetooth_name = 820;
+    BluetoothConnectCancel bluetooth_connect_cancel = 821;
+    BluetoothAdvertise bluetooth_advertise = 822;
+    BluetoothServe bluetooth_serve = 823;
+    BluetoothCentralRequest bluetooth_central_request = 824;
+    BluetoothCentralAnswer bluetooth_central_answer = 825;
+    BluetoothCentralGone bluetooth_central_gone = 826;
+    BluetoothServerNotify bluetooth_server_notify = 827;
+    BluetoothServerNotified bluetooth_server_notified = 828;
+    BluetoothLinkParameters bluetooth_link_parameters = 829;
+    CellularListening cellular_listening = 840;
+    HostCellular host_cellular = 841;
+    CellularReceived cellular_received = 842;
+    CellularAcknowledge cellular_acknowledge = 843;
+    CellularRoom cellular_room = 844;
+    CellularSend cellular_send = 845;
+    CellularSent cellular_sent = 846;
+    // What only this guest's system says.
+    SystemMessage system = 1000;
+  }
+}

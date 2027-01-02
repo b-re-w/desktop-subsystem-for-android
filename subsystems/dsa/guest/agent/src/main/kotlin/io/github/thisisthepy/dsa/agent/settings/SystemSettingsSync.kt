@@ -2,7 +2,7 @@ package io.github.thisisthepy.dsa.agent.settings
 
 import com.google.protobuf.InvalidProtocolBufferException
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.SystemSettings
 
 /**
@@ -97,8 +97,8 @@ class SystemSettingsSync(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (!envelope.hasSystemSettings()) return false
-        apply(envelope.systemSettings)
+        if (!envelope.system.hasSystemSettings()) return false
+        apply(envelope.system.systemSettings)
         return true
     }
 

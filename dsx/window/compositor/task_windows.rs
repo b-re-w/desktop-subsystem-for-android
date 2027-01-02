@@ -3,7 +3,7 @@
 //! The compositor shows one host window per guest app task, and nothing else. This module
 //! holds the rules; the platform's compositor carries out the [`WindowChange`]s it returns
 //! and asks it where a frame belongs. A frame goes to a window only when the guest's
-//! compositor has said which task posts to that display (`TaskFrames`) and that task has a
+//! compositor has said which task posts to that display (`GuestWindowFrames`) and that task has a
 //! window. Every other frame is dropped, so no window ever shows the guest's whole screen.
 //!
 //! [`TaskWindows`] is generic over the subsystem's app type only to reach what its guest gives
@@ -36,7 +36,7 @@ use crate::app_windows::{
 };
 use crate::screenshot::{CaptureAsk, WindowPicture};
 use crate::tasks::{
-    Bounds, DensityCaption, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest,
+    Bounds, DensityCaption, FullScreenRequest, GuestWindowOrientation, Task, TaskEvent, TaskRequest,
 };
 
 /// What the platform's windows must do.
@@ -551,8 +551,8 @@ pub fn start_size(
         None => {
             let (width, height) = current;
             match task.orientation {
-                TaskOrientation::Portrait if width > height => (height, width),
-                TaskOrientation::Landscape if height > width => (height, width),
+                GuestWindowOrientation::Portrait if width > height => (height, width),
+                GuestWindowOrientation::Landscape if height > width => (height, width),
                 _ => return None,
             }
         }
@@ -583,7 +583,7 @@ enum SizedFor {
     /// The activity's clear request to fill the screen, shown on the whole screen.
     FullScreen,
     /// The fixed orientation the activity declares, which the window turned to.
-    Orientation(TaskOrientation),
+    Orientation(GuestWindowOrientation),
 }
 
 /// The size a task returns to, in its pixels, when the activity its window took another size
@@ -595,13 +595,13 @@ struct ReturnSize {
 }
 
 /// The orientation a client area of `size` has: wider than high is landscape.
-fn orientation_of((width, height): (u32, u32)) -> TaskOrientation {
+fn orientation_of((width, height): (u32, u32)) -> GuestWindowOrientation {
     if width > height {
-        TaskOrientation::Landscape
+        GuestWindowOrientation::Landscape
     } else if height > width {
-        TaskOrientation::Portrait
+        GuestWindowOrientation::Portrait
     } else {
-        TaskOrientation::Unspecified
+        GuestWindowOrientation::Unspecified
     }
 }
 
@@ -2612,7 +2612,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         // guest's.
         let shape = orientation_of(size);
         if let Some(view) = follow {
-            if shape != TaskOrientation::Unspecified
+            if shape != GuestWindowOrientation::Unspecified
                 && orientation_of(before) != shape
                 && self.told_turns.get(&task_id) == Some(&size)
             {
@@ -2624,7 +2624,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             }
         }
         if task.orientation == previous.orientation
-            || task.orientation == TaskOrientation::Unspecified
+            || task.orientation == GuestWindowOrientation::Unspecified
         {
             return None;
         }
@@ -2633,7 +2633,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             return None;
         }
         let shape = orientation_of(sizing.view());
-        if shape == task.orientation || shape == TaskOrientation::Unspecified {
+        if shape == task.orientation || shape == GuestWindowOrientation::Unspecified {
             return None;
         }
         let turned = self.turned_view(task_id)?;
@@ -2672,7 +2672,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             || sizing.is_dragging()
             || task.picture_in_picture
             || task.asks_for_full_screen()
-            || orientation_of(sizing.view()) == TaskOrientation::Unspecified
+            || orientation_of(sizing.view()) == GuestWindowOrientation::Unspecified
         {
             return None;
         }

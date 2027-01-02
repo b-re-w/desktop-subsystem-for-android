@@ -2,11 +2,12 @@ package io.github.thisisthepy.dsa.agent.passkeys
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.PasskeyOperation
 import io.github.thisisthepy.dsa.control.v1.PasskeyRequest
 import io.github.thisisthepy.dsa.control.v1.PasskeyResponse
 import io.github.thisisthepy.dsa.control.v1.PasskeyStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -24,14 +25,14 @@ class HostPasskeysTest {
     /** The host, faked: it records each request and answers it at once. */
     private fun passkeys(privileged: (String, List<String>) -> Boolean = { _, _ -> false }): HostPasskeys {
         calls = HostCalls({ frame ->
-            val request = Envelope.parseFrom(frame).passkeyRequest
+            val request = Envelope.parseFrom(frame).system.passkeyRequest
             requests += request
             calls.handle(
-                Envelope.newBuilder().setPasskeyResponse(
+                Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setPasskeyResponse(
                     PasskeyResponse.newBuilder().setRequestId(request.requestId).setStatus(status)
                         .setResponseJson(if (status == PasskeyStatus.PASSKEY_STATUS_OK) responseJson else "")
                         .setMessage("the host's reason"),
-                ).build(),
+                )).build(),
             )
             true
         }, log)

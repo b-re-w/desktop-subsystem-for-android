@@ -45,7 +45,7 @@
 use super::display_model::DisplayModel;
 use super::window_sizing::density_for_dpi;
 use crate::key_map_theme::contrast;
-use crate::tasks::{Bounds, StatusBarAppearance};
+use crate::tasks::{Bounds, TopBarAppearance};
 
 /// Whether a window's caption glyphs are dark (over a light status bar) or light.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -74,14 +74,11 @@ impl CaptionTone {
 /// window that controls the bars, screen by screen and tab by tab); when it said nothing, the
 /// status bar's color does, if it set an opaque one. `None` when the app expressed neither:
 /// the window then reads the tone from its pixels ([`shown_tone`]).
-pub fn reported_tone(
-    appearance: StatusBarAppearance,
-    status_bar_color: u32,
-) -> Option<CaptionTone> {
+pub fn reported_tone(appearance: TopBarAppearance, status_bar_color: u32) -> Option<CaptionTone> {
     match appearance {
-        StatusBarAppearance::Light => Some(CaptionTone::DarkGlyphs),
-        StatusBarAppearance::Dark => Some(CaptionTone::LightGlyphs),
-        StatusBarAppearance::Unspecified => {
+        TopBarAppearance::Light => Some(CaptionTone::DarkGlyphs),
+        TopBarAppearance::Dark => Some(CaptionTone::LightGlyphs),
+        TopBarAppearance::Unspecified => {
             let alpha = status_bar_color >> 24;
             if alpha < 0x80 {
                 return None;
@@ -97,7 +94,7 @@ pub fn reported_tone(
 
 /// [`reported_tone`], with dark glyphs when the app expressed nothing, as over a light title
 /// bar. It also gives the tone of a color the window fills the band with.
-pub fn caption_tone(appearance: StatusBarAppearance, status_bar_color: u32) -> CaptionTone {
+pub fn caption_tone(appearance: TopBarAppearance, status_bar_color: u32) -> CaptionTone {
     reported_tone(appearance, status_bar_color).unwrap_or_default()
 }
 
@@ -283,7 +280,7 @@ pub fn shown_tone(
     shown: Option<CaptionTone>,
 ) -> Option<CaptionTone> {
     if let Some(fill) = sample.fill.filter(|_| !app_drawn) {
-        return Some(caption_tone(StatusBarAppearance::Unspecified, fill));
+        return Some(caption_tone(TopBarAppearance::Unspecified, fill));
     }
     if let Some(reported) = reported {
         return Some(readable_tone(reported, sample, shown));
@@ -1923,23 +1920,23 @@ mod tests {
     #[test]
     fn fr22_glyphs_are_dark_on_a_light_status_bar_and_light_on_a_dark_one() {
         assert_eq!(
-            caption_tone(StatusBarAppearance::Light, 0),
+            caption_tone(TopBarAppearance::Light, 0),
             CaptionTone::DarkGlyphs
         );
         assert_eq!(
-            caption_tone(StatusBarAppearance::Dark, 0),
+            caption_tone(TopBarAppearance::Dark, 0),
             CaptionTone::LightGlyphs
         );
         // What the app said wins over the color it set.
         assert_eq!(
-            caption_tone(StatusBarAppearance::Light, 0xFF00_0000),
+            caption_tone(TopBarAppearance::Light, 0xFF00_0000),
             CaptionTone::DarkGlyphs
         );
     }
 
     #[test]
     fn fr22_without_an_appearance_the_status_bar_color_decides() {
-        let tone = |color| caption_tone(StatusBarAppearance::Unspecified, color);
+        let tone = |color| caption_tone(TopBarAppearance::Unspecified, color);
         assert_eq!(tone(0xFFFF_FFFF), CaptionTone::DarkGlyphs);
         assert_eq!(tone(0xFF1F_1F1F), CaptionTone::LightGlyphs);
         assert_eq!(tone(0xFF67_50A4), CaptionTone::LightGlyphs, "a deep purple");
@@ -1948,13 +1945,13 @@ mod tests {
         assert_eq!(tone(0x0000_0000), CaptionTone::DarkGlyphs);
         assert_eq!(tone(0x10FF_FFFF), CaptionTone::DarkGlyphs);
         // So the window is told the app expressed nothing, and reads its pixels.
-        assert_eq!(reported_tone(StatusBarAppearance::Unspecified, 0), None);
+        assert_eq!(reported_tone(TopBarAppearance::Unspecified, 0), None);
         assert_eq!(
-            reported_tone(StatusBarAppearance::Unspecified, 0x10FF_FFFF),
+            reported_tone(TopBarAppearance::Unspecified, 0x10FF_FFFF),
             None
         );
         assert_eq!(
-            reported_tone(StatusBarAppearance::Unspecified, 0xFF1F_1F1F),
+            reported_tone(TopBarAppearance::Unspecified, 0xFF1F_1F1F),
             Some(CaptionTone::LightGlyphs)
         );
     }
@@ -1969,7 +1966,7 @@ mod tests {
     fn fr22_a_transparent_status_bar_over_a_light_header_gets_dark_glyphs() {
         // An app that draws edge to edge and expressed nothing: its status bar is transparent,
         // and its light header runs under the band.
-        let reported = reported_tone(StatusBarAppearance::Unspecified, 0x0000_0000);
+        let reported = reported_tone(TopBarAppearance::Unspecified, 0x0000_0000);
         assert_eq!(reported, None);
         for header in [0xFFFF_FFFF, 0xFFF8_F9FA, 0xFFE8_F0FE, 0xFFDA_E2FF] {
             let sample = sampled(header, header);
@@ -1991,7 +1988,7 @@ mod tests {
     #[test]
     fn fr22_a_transparent_status_bar_over_a_dark_header_gets_light_glyphs() {
         // The same app in a dark theme: nothing reported, so the pixels decide.
-        let reported = reported_tone(StatusBarAppearance::Unspecified, 0x0000_0000);
+        let reported = reported_tone(TopBarAppearance::Unspecified, 0x0000_0000);
         assert_eq!(reported, None);
         for header in [
             0xFF00_0000,
@@ -2033,8 +2030,8 @@ mod tests {
         let sample = band_sample(&video, &video);
         assert_eq!(sample.fill, None);
         for reported in [
-            reported_tone(StatusBarAppearance::Dark, 0),
-            reported_tone(StatusBarAppearance::Unspecified, 0),
+            reported_tone(TopBarAppearance::Dark, 0),
+            reported_tone(TopBarAppearance::Unspecified, 0),
         ] {
             for shown in [
                 None,
@@ -2072,7 +2069,7 @@ mod tests {
         // light grey from end to end, and the app never asks for dark status bar icons (the
         // flag stays clear, which a phone reads as a dark bar). White glyphs cannot be read
         // anywhere on it, so the glyphs turn dark whatever showed before.
-        let says_dark = reported_tone(StatusBarAppearance::Dark, 0);
+        let says_dark = reported_tone(TopBarAppearance::Dark, 0);
         assert_eq!(says_dark, Some(CaptionTone::LightGlyphs));
         for bar in [0xFFE0_E0E0, 0xFFFF_FFFF, 0xFFF5_F5F5, 0xFFFF_EB3B] {
             let sample = sampled(bar, bar);
@@ -2093,7 +2090,7 @@ mod tests {
         }
         // A status bar color the app set is where the tone starts as well: the frame shows
         // the bar the app really drew, light here, where the guest no longer draws that color.
-        let says_by_color = reported_tone(StatusBarAppearance::Unspecified, 0xFF20_2124);
+        let says_by_color = reported_tone(TopBarAppearance::Unspecified, 0xFF20_2124);
         assert_eq!(says_by_color, Some(CaptionTone::LightGlyphs));
         assert_eq!(
             shown_tone(
@@ -2110,7 +2107,7 @@ mod tests {
     fn fr22_dark_glyphs_an_app_asked_for_turn_light_over_a_bar_dark_from_end_to_end() {
         // The other way: an app that keeps its light status bar flag over a screen whose bar
         // is nearly black from end to end.
-        let says_light = reported_tone(StatusBarAppearance::Light, 0);
+        let says_light = reported_tone(TopBarAppearance::Light, 0);
         assert_eq!(says_light, Some(CaptionTone::DarkGlyphs));
         for bar in [0xFF00_0000, 0xFF12_1212, 0xFF20_2124, 0xFF1F_1F1F] {
             let sample = sampled(bar, bar);
@@ -2130,7 +2127,7 @@ mod tests {
 
     #[test]
     fn fr22_a_tone_that_gave_way_returns_with_the_band_and_does_not_flicker() {
-        let says_dark = reported_tone(StatusBarAppearance::Dark, 0);
+        let says_dark = reported_tone(TopBarAppearance::Dark, 0);
         let bar = |luminance: u16| BandSample {
             fill: None,
             luminance: Some(luminance),
@@ -2170,7 +2167,7 @@ mod tests {
             Some(CaptionTone::LightGlyphs)
         );
         // And the same for dark glyphs the app asked for.
-        let says_light = reported_tone(StatusBarAppearance::Light, 0);
+        let says_light = reported_tone(TopBarAppearance::Light, 0);
         let mut shown = None;
         for luminance in [900, 200, 60, 50] {
             shown = shown_tone(says_light, bar(luminance), false, shown);
@@ -2262,7 +2259,7 @@ mod tests {
         // to below the band, from end to end, and the app never asks for dark status bar
         // icons, which is read as a dark bar. The window is still: this one frame is all the
         // presenter ever reads.
-        let says_dark = reported_tone(StatusBarAppearance::Dark, 0);
+        let says_dark = reported_tone(TopBarAppearance::Dark, 0);
         assert_eq!(says_dark, Some(CaptionTone::LightGlyphs));
         const GREY: u8 = 0xE0;
         for dpi in [96, 144, 192] {
@@ -2399,7 +2396,7 @@ mod tests {
 
     #[test]
     fn fr22_an_explicit_light_status_bar_gives_dark_glyphs_over_a_band_with_dark_parts() {
-        let says_light = reported_tone(StatusBarAppearance::Light, 0);
+        let says_light = reported_tone(TopBarAppearance::Light, 0);
         assert_eq!(says_light, Some(CaptionTone::DarkGlyphs));
         for app_drawn in [false, true] {
             for band in unfilled_bands() {
@@ -2423,7 +2420,7 @@ mod tests {
         // The case of a dark header with light parts (a picture, a light tab): the app asked
         // for light icons, and the average of its pixels must not turn the glyphs black
         // while a part of the band is dark enough to read them on.
-        let says_dark = reported_tone(StatusBarAppearance::Dark, 0);
+        let says_dark = reported_tone(TopBarAppearance::Dark, 0);
         assert_eq!(says_dark, Some(CaptionTone::LightGlyphs));
         for app_drawn in [false, true] {
             for band in unfilled_bands() {
@@ -2441,7 +2438,7 @@ mod tests {
             }
         }
         // An opaque status bar color the app set is its word as well.
-        let says_by_color = reported_tone(StatusBarAppearance::Unspecified, 0xFF20_2124);
+        let says_by_color = reported_tone(TopBarAppearance::Unspecified, 0xFF20_2124);
         let mostly_light = [&[0xFFFF_FFFF; 7][..], &[0xFF30_3030; 1][..]].concat();
         assert_eq!(
             shown_tone(
@@ -2461,9 +2458,9 @@ mod tests {
         let band = sampled(0xFF80_8080, 0xFF80_8080);
         let mut shown = Some(CaptionTone::DarkGlyphs);
         for (appearance, expected) in [
-            (StatusBarAppearance::Light, CaptionTone::DarkGlyphs),
-            (StatusBarAppearance::Dark, CaptionTone::LightGlyphs),
-            (StatusBarAppearance::Light, CaptionTone::DarkGlyphs),
+            (TopBarAppearance::Light, CaptionTone::DarkGlyphs),
+            (TopBarAppearance::Dark, CaptionTone::LightGlyphs),
+            (TopBarAppearance::Light, CaptionTone::DarkGlyphs),
         ] {
             shown = shown_tone(reported_tone(appearance, 0), band, false, shown);
             assert_eq!(shown, Some(expected), "{appearance:?}");
@@ -2508,8 +2505,8 @@ mod tests {
         assert_eq!(filled.fill, Some(0xFFFF_FFFF));
         for reported in [
             None,
-            reported_tone(StatusBarAppearance::Dark, 0),
-            reported_tone(StatusBarAppearance::Light, 0),
+            reported_tone(TopBarAppearance::Dark, 0),
+            reported_tone(TopBarAppearance::Light, 0),
         ] {
             for shown in [None, Some(CaptionTone::LightGlyphs)] {
                 assert_eq!(
@@ -2521,7 +2518,7 @@ mod tests {
         // An app that draws its own title bar is never filled over: its word stands.
         assert_eq!(
             shown_tone(
-                reported_tone(StatusBarAppearance::Dark, 0),
+                reported_tone(TopBarAppearance::Dark, 0),
                 filled,
                 true,
                 Some(CaptionTone::DarkGlyphs)
@@ -3092,9 +3089,9 @@ mod tests {
         };
         let apps = [
             // A light app: white status bar, Material light toolbar; dark glyphs.
-            ("light", StatusBarAppearance::Light, 0xFF_FFFF, 0xF3_EDF7),
+            ("light", TopBarAppearance::Light, 0xFF_FFFF, 0xF3_EDF7),
             // A dark app: near-black status bar and toolbar; light glyphs.
-            ("dark", StatusBarAppearance::Dark, 0x14_1218, 0x21_1F26),
+            ("dark", TopBarAppearance::Dark, 0x14_1218, 0x21_1F26),
         ];
         for (name, appearance, bar, toolbar) in apps {
             let tone = caption_tone(appearance, 0);
@@ -3250,7 +3247,7 @@ mod tests {
         assert_eq!(band_fill(&[0xFF00_0000; 8], &picture), None);
         // The fill then decides the glyphs' tone by its lightness.
         assert_eq!(
-            caption_tone(StatusBarAppearance::Unspecified, 0xFFF5_F5F5),
+            caption_tone(TopBarAppearance::Unspecified, 0xFFF5_F5F5),
             CaptionTone::DarkGlyphs
         );
         // And it is painted across the whole band, under the buttons too.

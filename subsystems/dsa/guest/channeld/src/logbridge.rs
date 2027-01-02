@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use dsa_protocol::android;
 use dsa_protocol::control::{
     envelope::Body, DiagnosticsDone, DiagnosticsFile, Envelope, LogRecord, LogRecords, LogStream,
 };
@@ -277,11 +278,11 @@ impl LogBridge {
             return false;
         };
         match body {
-            Body::LogStream(wanted) => {
+            android!(LogStream(wanted)) => {
                 self.set_stream(wanted);
                 true
             }
-            Body::LogDump(dump) => {
+            android!(LogDump(dump)) => {
                 let (source, connect) = (Arc::clone(&self.source), Arc::clone(&self.connect));
                 spawn("dsa-log-dump", move || {
                     run_dump(
@@ -294,7 +295,7 @@ impl LogBridge {
                 });
                 true
             }
-            Body::CollectDiagnostics(collect) => {
+            android!(CollectDiagnostics(collect)) => {
                 let (agent_tx, agent_rx) = mpsc::channel();
                 let agent = (self.agent_connected)();
                 if agent {
@@ -337,10 +338,10 @@ impl LogBridge {
             for frame in rx {
                 let request_id = match dsa_protocol::decode(&frame) {
                     Ok(Envelope {
-                        body: Some(Body::DiagnosticsFile(file)),
+                        body: Some(android!(DiagnosticsFile(file))),
                     }) => file.request_id,
                     Ok(Envelope {
-                        body: Some(Body::DiagnosticsDone(done)),
+                        body: Some(android!(DiagnosticsDone(done))),
                     }) => done.request_id,
                     _ => continue,
                 };
@@ -515,12 +516,12 @@ fn run_stream(
             continue;
         }
         let sent = connection.as_mut().map(|c| {
-            c.send(&frame(Body::LogRecords(LogRecords {
+            c.send(&frame(android!(LogRecords(LogRecords {
                 request_id: 0,
                 records: batch,
                 end: false,
                 error: String::new(),
-            })))
+            }))))
         });
         if let Some(Err(error)) = sent {
             eprintln!("dsa-channeld: the log port was lost ({error}); connecting again");
@@ -615,12 +616,12 @@ fn send_records(
     error: String,
 ) -> Result<(), String> {
     connection
-        .send(&frame(Body::LogRecords(LogRecords {
+        .send(&frame(android!(LogRecords(LogRecords {
             request_id,
             records: std::mem::take(batch),
             end,
             error,
-        })))
+        }))))
         .map_err(|e| e.to_string())
 }
 
@@ -635,12 +636,12 @@ fn send_file(
     for i in 0..pieces {
         let piece = &data[(i * PIECE).min(data.len())..((i + 1) * PIECE).min(data.len())];
         connection
-            .send(&frame(Body::DiagnosticsFile(DiagnosticsFile {
+            .send(&frame(android!(DiagnosticsFile(DiagnosticsFile {
                 request_id,
                 name: name.to_string(),
                 data: piece.to_vec(),
                 last: i + 1 == pieces,
-            })))
+            }))))
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -678,12 +679,12 @@ fn run_collect(
             if text.len() >= PIECE {
                 let piece = std::mem::take(&mut text);
                 connection
-                    .send(&frame(Body::DiagnosticsFile(DiagnosticsFile {
+                    .send(&frame(android!(DiagnosticsFile(DiagnosticsFile {
                         request_id,
                         name: name.to_string(),
                         data: piece,
                         last: false,
-                    })))
+                    }))))
                     .map_err(|e| e.to_string())?;
             }
             Ok(())
@@ -729,7 +730,7 @@ fn run_collect(
             match agent.recv_timeout(AGENT_WAIT) {
                 Ok(agent_frame) => match dsa_protocol::decode(&agent_frame) {
                     Ok(Envelope {
-                        body: Some(Body::DiagnosticsDone(done)),
+                        body: Some(android!(DiagnosticsDone(done))),
                     }) => {
                         if !done.error.is_empty() {
                             problems.push(format!("the agent: {}", done.error));
@@ -754,10 +755,10 @@ fn run_collect(
             }
         },
     }
-    let done = connection.send(&frame(Body::DiagnosticsDone(DiagnosticsDone {
+    let done = connection.send(&frame(android!(DiagnosticsDone(DiagnosticsDone {
         request_id,
         error: problems.join("; "),
-    })));
+    }))));
     connection.close();
     // Only once the whole archive went out: a collection that broke off keeps the records
     // for the next one.

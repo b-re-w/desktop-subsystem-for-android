@@ -10,10 +10,12 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.RequestGuestMemory
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -145,17 +147,17 @@ Hugepagesize:       2048 kB
         return agent
     }
 
-    private fun memoryReports() = daemon.sentMessages().filter { it.bodyCase == Envelope.BodyCase.GUEST_MEMORY }
+    private fun memoryReports() = daemon.sentMessages().filter { it.saidCase == SystemMessage.BodyCase.GUEST_MEMORY }
 
     @Test
     fun nfr1_the_agent_reports_memory_when_the_host_asks() {
         started()
-        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray())
         scheduler.runDue()
 
         val reports = memoryReports()
         assertEquals(1, reports.size)
-        val report = reports[0].guestMemory
+        val report = reports[0].system.guestMemory
         assertEquals(4015356L, report.memTotalKb)
         assertEquals(102400L, report.zramOriginalKb)
         assertEquals(30720L, report.zramUsedKb)
@@ -183,7 +185,7 @@ Hugepagesize:       2048 kB
         reads.removeAt(0)()
         scheduler.runDue()
         assertTrue(reads.isEmpty())
-        val ask = Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray()
+        val ask = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray()
         daemon.deliver(ask)
         scheduler.runDue()
 
@@ -205,7 +207,7 @@ Hugepagesize:       2048 kB
         reads.removeAt(0)()
         scheduler.runDue()
         assertEquals(2, memoryReports().size)
-        assertEquals(200_000L, memoryReports().last().guestMemory.totalPssKb)
+        assertEquals(200_000L, memoryReports().last().system.guestMemory.totalPssKb)
         assertTrue(reads.isEmpty())
     }
 
@@ -223,7 +225,7 @@ Hugepagesize:       2048 kB
         scheduler.runDue()
         reads.removeAt(0)()
         scheduler.runDue()
-        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray())
         scheduler.runDue()
         assertTrue(memoryReports().isEmpty())
 
@@ -252,7 +254,7 @@ Hugepagesize:       2048 kB
         assertEquals(2, memoryReports().size)
         screen(true)
         assertEquals(2, memoryReports().size)
-        daemon.deliver(Envelope.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(true)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(true))).build().toByteArray())
         scheduler.runDue()
         assertEquals(3, memoryReports().size)
         scheduler.advance(24 * 60 * 60 * 1000L)
@@ -278,10 +280,10 @@ Hugepagesize:       2048 kB
     fun nfr2_the_report_says_what_free_page_reporting_gave_back_to_the_host() {
         memory.reporting = PageReporting(freeReportedKb = 700_000, reportedTotalKb = 9_000_000, refaultedTotalKb = 12_000)
         started()
-        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray())
         scheduler.runDue()
 
-        val report = memoryReports().single().guestMemory
+        val report = memoryReports().single().system.guestMemory
         assertEquals(700_000L, report.freeReportedKb)
         assertEquals(9_000_000L, report.reportedTotalKb)
         assertEquals(12_000L, report.refaultedTotalKb)
@@ -294,10 +296,10 @@ Hugepagesize:       2048 kB
         // `dsa memory` called unaccounted. /proc/vmstat counts the page structures in pages.
         memory.vmstatText = "nr_free_pages 203111\nnr_memmap_pages 19376\nnr_memmap_boot_pages 8192\npgfault 1\n"
         started()
-        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray())
         scheduler.runDue()
 
-        val report = memoryReports().single().guestMemory
+        val report = memoryReports().single().system.guestMemory
         assertEquals(512L, report.swapCachedKb)
         assertEquals(19376L * 4, report.memmapKb)
         assertEquals(8192L * 4, report.memmapBootKb)
@@ -328,10 +330,10 @@ Hugepagesize:       2048 kB
         memory.failProcesses = true
         memory.zram = null
         started()
-        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance())).build().toByteArray())
         scheduler.runDue()
 
-        val report = memoryReports().single().guestMemory
+        val report = memoryReports().single().system.guestMemory
         assertEquals(4015356L, report.memTotalKb)
         assertEquals(0L, report.totalPssKb)
         assertEquals(0L, report.zramUsedKb)

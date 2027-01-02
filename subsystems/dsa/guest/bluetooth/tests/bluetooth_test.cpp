@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "aes.h"
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "controller.h"
 #include "hci_opcodes.h"
 #include "secure_connections.h"
@@ -29,7 +29,7 @@ std::string gProtocolDir;
 std::string gScratchDir;
 
 Bytes vectorBytes(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::ifstream in(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors");
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);

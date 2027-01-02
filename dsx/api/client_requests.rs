@@ -66,7 +66,7 @@ impl<S: Subsystem> Client<S> {
     ) -> Result<types::Screenshot, ClientError<S>> {
         use dsx_window::screenshot::ScreenshotSize;
         let size = match size {
-            ScreenshotSize::Android => types::ScreenshotSize::Android,
+            ScreenshotSize::Guest => types::ScreenshotSize::Guest,
             ScreenshotSize::Window => types::ScreenshotSize::Window,
         };
         let take = types::TakeScreenshot {
