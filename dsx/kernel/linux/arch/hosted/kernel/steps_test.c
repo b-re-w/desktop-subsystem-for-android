@@ -8,6 +8,11 @@
  *
  *   hosted_steps: 500 children, 3500 us each: copied 120, host 900, begins 60, code 200, file 90, ...
  *
+ * Then how many of them found a host process there, and what became of the host processes of all programs that
+ * ended meanwhile (mm/leave.c): a shell script's children are to have that of the one before.
+ *
+ *   hosted_steps: 498 found a host process within 1 ms and 2 waited; of 502 that ended 499 left theirs to the next child, ...
+ *
  * It says so each time that as many more have ended, and begins anew. A test starts children of one kind meanwhile,
  * one after another (tests/spawns.c): of several at once the times are right and mean little.
  */
@@ -48,9 +53,17 @@ static const char *const names[HOSTED_STEPS] = {
 
 static atomic64_t sums[HOSTED_STEPS];
 static atomic64_t touches, touched_outside, outside_took;
+/* How many had a host process at once, as one that was made ahead or another child's, and how many did not. */
+static atomic64_t at_once, waited;
+static atomic64_t lefts[HOSTED_KEPTS];
 static atomic_t ended;
 /* When the last one was done with, until its maker makes the next. */
 static atomic64_t over;
+
+void hosted_kept_count(enum hosted_kept what)
+{
+	atomic64_inc(&lefts[what]);
+}
 
 static void add(enum hosted_step step, u64 from, u64 until)
 {
@@ -76,6 +89,9 @@ void hosted_step(enum hosted_step step)
 		step += HOSTED_STEP_NEW_HOST - HOSTED_STEP_HOST;
 	now = hosted_spent_now();
 	add(step, thread->step_at, now);
+	/* To make a host process with its compartment takes more than ten times as long. */
+	if (step == HOSTED_STEP_HOST || step == HOSTED_STEP_NEW_HOST)
+		atomic64_inc(now - thread->step_at < NSEC_PER_MSEC ? &at_once : &waited);
 	thread->step_at = now;
 	if (step == HOSTED_STEP_MAPPED)
 		thread->step_program = true;
@@ -155,6 +171,7 @@ static u64 each(atomic64_t *sum, unsigned int count)
 void hosted_step_over(void)
 {
 	struct thread_struct *thread = &current->thread;
+	u64 left[HOSTED_KEPTS];
 	char line[480];
 	int length = 0;
 	u64 all = 0;
@@ -179,7 +196,15 @@ void hosted_step_over(void)
 	pr_info("hosted_steps: %u children, %llu us each: %s; of a hundred of them %llu touches of memory, %llu of which left the compartment for %llu us\n",
 		PART, all, line, each(&touches, PART / 100), each(&touched_outside, PART / 100),
 		each(&outside_took, PART / 100 * NSEC_PER_USEC));
-	/* The next one's time does not have this line in it. */
+	for (at = 0, all = 0; at < HOSTED_KEPTS; at++) {
+		left[at] = atomic64_xchg(&lefts[at], 0);
+		all += left[at];
+	}
+	pr_info("hosted_steps: %lld found a host process within 1 ms and %lld waited; of %llu that ended %llu left theirs to the next child, and not: %llu ended by a signal, %llu with a maker that starts none after another, %llu as another user or elsewhere, %llu still held, %llu refused by the host\n",
+		atomic64_xchg(&at_once, 0), atomic64_xchg(&waited, 0), all, left[HOSTED_KEPT_NEXT],
+		left[HOSTED_KEPT_SIGNAL], left[HOSTED_KEPT_ALONE], left[HOSTED_KEPT_OTHER],
+		left[HOSTED_KEPT_HELD], left[HOSTED_KEPT_REFUSED]);
+	/* The next one's time does not have these lines in it. */
 	atomic64_set(&over, 0);
 }
 #endif

@@ -33,6 +33,7 @@
 #include <asm/leave.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
+#include <asm/spent.h>
 
 #define ID(ns) ((ns) ? to_ns_common(ns)->ns_id : 0)
 
@@ -227,8 +228,12 @@ void hosted_leave_look(struct mm_struct *mm)
 	bool same = false;
 
 	if (!(task->flags & PF_EXITING) || task->thread.guest_mm != mm || !task->thread.guest ||
-	    atomic_read(&task->signal->live) || (task->exit_code & 0xff))
+	    atomic_read(&task->signal->live))
 		return;
+	if (task->exit_code & 0xff) {
+		hosted_kept_count(HOSTED_KEPT_SIGNAL);
+		return;
+	}
 	maker = maker_of(task, &parent);
 	is = maker ? kmalloc(sizeof(*is), GFP_KERNEL | __GFP_NOWARN) : NULL;
 	if (is && hosted_leave_take(task, task, is)) {
@@ -247,6 +252,7 @@ void hosted_leave_look(struct mm_struct *mm)
 		mm->context.maker = maker;
 		return;
 	}
+	hosted_kept_count(maker ? HOSTED_KEPT_OTHER : HOSTED_KEPT_ALONE);
 	kfree(is);
 	if (maker)
 		mmdrop(maker);
@@ -277,7 +283,9 @@ void hosted_leave_over(struct mm_struct *mm)
 		/* First: its maker may be about to make the next one. */
 		hosted_leave_like(maker, is, true);
 		mm->context.goes_on = hosted_host->space_leaves(mm->context.space, space);
+		hosted_kept_count(mm->context.goes_on ? HOSTED_KEPT_NEXT : HOSTED_KEPT_REFUSED);
 	} else {
+		hosted_kept_count(HOSTED_KEPT_HELD);
 		hosted_leave_drop(is);
 		kfree(is);
 	}

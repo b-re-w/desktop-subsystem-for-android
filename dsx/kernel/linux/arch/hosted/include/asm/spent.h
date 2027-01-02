@@ -132,7 +132,29 @@ enum hosted_moment {
 	HOSTED_MOMENTS,
 };
 
+/* What becomes of the host process of a program that ended (mm/leave.c, counted in kernel/steps_test.c). */
+enum hosted_kept {
+	/* The next child of its maker has it. */
+	HOSTED_KEPT_NEXT,
+	/* It goes: a signal ended the program; its maker starts none after another, waited for something else, or is gone. */
+	HOSTED_KEPT_SIGNAL,
+	HOSTED_KEPT_ALONE,
+	/* The program was another user, had other rights or was in another namespace than its maker. */
+	HOSTED_KEPT_OTHER,
+	/* Somebody has a hold on its memory still, or it is registered for barriers. */
+	HOSTED_KEPT_HELD,
+	/* The host would not, as where it had more than one thread's channel or has one ready already. */
+	HOSTED_KEPT_REFUSED,
+	HOSTED_KEPTS,
+};
+
 struct task_struct;
+
+#ifdef CONFIG_HOSTED_TEST_SPENT
+void hosted_kept_count(enum hosted_kept what);
+#else
+static inline void hosted_kept_count(enum hosted_kept what) { }
+#endif
 
 #ifdef CONFIG_HOSTED_TEST_SPENT
 void hosted_moment(enum hosted_moment what, unsigned long first, unsigned long second, unsigned long third,
