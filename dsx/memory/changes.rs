@@ -38,7 +38,7 @@ const SHOWN: u64 = 4096;
 /// Where the files begin.
 const FILE_WORDS: u64 = 10;
 /// How many files that code can be told of: `HOSTED_QUEUE_FILES`.
-pub const FILES: usize = 4;
+pub const FILES: usize = 32;
 /// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
@@ -293,7 +293,8 @@ impl Changes {
 
     /// Says to the kernel's code in the process's compartment which files the process has a handle of, to
     /// read them, in the queue that begins at `base`: the kernel's name of each, and the handle. For who has
-    /// [`Changes::turn`]. No more than [`FILES`] are said, and none that was said before and is not in `files`.
+    /// [`Changes::turn`]. No more than [`FILES`] are said, and none that was said before and is not in `files`: what
+    /// that code queued of one is queued already, and the process has the handle until it applied that.
     ///
     /// # Safety
     ///

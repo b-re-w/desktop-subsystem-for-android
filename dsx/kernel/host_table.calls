@@ -170,6 +170,8 @@ call processor_start(processor: u64, entry: u64) -> u64
 call processor_stop() -> never
 /// Set `interrupts` in the word of waiting interrupts of `processor` (pending), and bring
 /// that processor to them: out of its idle wait, or out of the code of a guest thread.
+/// With the number of a ring that a program's thread sleeps on in a processor's place (HOSTED_ASKS_NEARS),
+/// which is behind every processor's, that one is rung and nothing else is done.
 call interrupt_send(processor: u64, interrupts: u64)
 /// Bytes typed for the kernel's console, in the order they came: up to `capacity` of them
 /// into `buffer`. Returns how many, 0 when none waits. The host sets HOSTED_IRQ_INPUT in
@@ -1193,3 +1195,8 @@ call file_link(folder: u64, from: text, from_length: u64, to: text, to_length: u
 /// call it, and is not to wait for what the host lets go of while a process sleeps. Said once for each space, with no
 /// lock held.
 call space_serves(space: u64)
+/// As idle, while some task waits for what ends by itself and is soon over, such as a disk or the end of another's work:
+/// the guest does not rest meanwhile, and the host process that waits for a program's next child stays. What ends it
+/// brings a processor back, and the last one that has nothing to do after that says idle. Returns 1 while there is
+/// such a process, and the kernel looks for such tasks only then.
+call idle_meanwhile() -> u64

@@ -1508,6 +1508,13 @@ struct hosted_host {
 	 * lock held.
 	 */
 	void (*space_serves)(unsigned long space);
+	/*
+	 * As idle, while some task waits for what ends by itself and is soon over, such as a disk or the end of another's work:
+	 * the guest does not rest meanwhile, and the host process that waits for a program's next child stays. What ends it
+	 * brings a processor back, and the last one that has nothing to do after that says idle. Returns 1 while there is
+	 * such a process, and the kernel looks for such tasks only then.
+	 */
+	unsigned long (*idle_meanwhile)(void);
 };
 
 #endif

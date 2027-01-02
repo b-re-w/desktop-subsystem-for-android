@@ -3242,6 +3242,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A moment in which somebody waits for a disk is no rest of the guest's, and a wait that may last is one.
+          if ! grep -a "hosted_rests: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel does not tell a short wait from a rest" >&2
+            grep -a "hosted_rests" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # What the kernel's code takes from a program is not noted where the host had some of it out of the tables.
           if ! grep -a "hosted_takes: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a page that went could be in a program's tables again" >&2

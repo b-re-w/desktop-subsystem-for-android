@@ -50,8 +50,8 @@ _Static_assert(sizeof(struct hosted_change) == 32, "four words for each change")
 _Static_assert(__builtin_offsetof(struct hosted_queue, turn) == 16, "the lock is behind two counts");
 _Static_assert(__builtin_offsetof(struct hosted_queue, open) == 20, "and shares a word with this");
 _Static_assert(__builtin_offsetof(struct hosted_queue, files) == 80, "ten words before the files");
-_Static_assert(__builtin_offsetof(struct hosted_queue, shown) == 144, "and two for each of those");
-_Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 144 + 512, "and a bit for each piece");
+_Static_assert(__builtin_offsetof(struct hosted_queue, shown) == 592, "and two for each of those");
+_Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 592 + 512, "and a bit for each piece");
 _Static_assert(sizeof(struct hosted_offers) == 8 + 8 * 64, "a count and a word for each place");
 _Static_assert(sizeof(struct hosted_owner) == 16, "two words for each page");
 

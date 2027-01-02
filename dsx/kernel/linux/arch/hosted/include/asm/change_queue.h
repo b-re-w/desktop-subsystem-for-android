@@ -135,8 +135,12 @@ struct hosted_change {
 	unsigned long flags;
 };
 
-/* A guest's system is in few files. The pages of any other the host has the process get. */
-#define HOSTED_QUEUE_FILES	4
+/*
+ * Android's system is in few files, and a program of a distribution is in one for itself, one for its linker and one for
+ * each library. Of more than these the last ones are here whose pages the host had the process get. It does that for
+ * any other, and that one is here from then on.
+ */
+#define HOSTED_QUEUE_FILES	32
 /* Bits for the pieces of 64 KiB of the kernel's memory: that of a piece is its number, modulo as many as there are. */
 #define HOSTED_QUEUE_SHOWN	4096
 
