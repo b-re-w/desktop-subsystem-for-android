@@ -39,6 +39,7 @@
 #include <asm/own.h>
 #include <asm/processor.h>
 #include <asm/shown.h>
+#include <asm/spent.h>
 #include <asm/stack.h>
 
 #ifdef HOSTED_CARRIES
@@ -100,6 +101,7 @@ __sched bool hosted_switches_inside(struct task_struct *from, struct task_struct
 	    from->ptrace || test_tsk_thread_flag(from, TIF_SYSCALL_TRACE) ||
 	    test_tsk_thread_flag(from, TIF_SINGLESTEP))
 		return false;
+	hosted_carried_count(HOSTED_CARRY_BEGUN);
 	thread->carried_on = hosted_this_cpu;
 	this_cpu_write(carrier, from);
 	/* Before the task can be woken: the lock of the run queue is let go of behind the switch. */
@@ -192,6 +194,7 @@ bool hosted_idles_inside(void)
 		goto over;
 	if (!near || READ_ONCE(task->thread.carried) != HOSTED_CARRIED || !others_work(cpu)) {
 		WRITE_ONCE(*sleeps, 0);
+		hosted_carried_count(HOSTED_CARRY_LAST);
 		hosted_go_outside();
 		return false;
 	}
@@ -208,6 +211,7 @@ bool hosted_idles_inside(void)
 	if (hosted_is_inside()) {
 		WRITE_ONCE(door->clock, 0);
 		hosted_shown_visit();
+		hosted_carried_count(HOSTED_CARRY_WOKEN);
 	}
 over:
 	/* The interrupts are taken as the idle task turns them on, which reads the word after this. */
@@ -227,6 +231,29 @@ bool hosted_wakes_carrier(unsigned int cpu)
 	if (state != TASK_WAKING && state != TASK_RUNNING)
 		return false;
 	return cmpxchg(sleeps_of(cpu), HOSTED_SLEEPS_CARRIED, HOSTED_SLEEPS_WOKEN) == HOSTED_SLEEPS_CARRIED;
+}
+
+/*
+ * As hosted_inside_send() in a compartment. A wake that comes from the kernel's process went to the processor's own
+ * thread before: that took the idle task over, switched to the task and had the program's thread go on, which are
+ * three switches of the host's threads where one that carries no processor has two.
+ */
+bool hosted_carrier_send(unsigned int cpu, unsigned long interrupt)
+{
+	unsigned long near;
+
+	if (!hosted_host->carries || hosted_is_inside() || READ_ONCE(*sleeps_of(cpu)) != HOSTED_SLEEPS_CARRIED)
+		return false;
+	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
+	smp_mb__after_atomic();
+	if (!hosted_wakes_carrier(cpu))
+		return false;
+	/* Where the processor's own thread went on with it since, that has the interrupt. */
+	near = hosted_near_of(cpu);
+	if (near)
+		hosted_host->interrupt_send(near, 0);
+	hosted_carried_count(HOSTED_CARRY_RUNG_OUTSIDE);
+	return true;
 }
 
 /* Called from hosted_take_over_idle(), on the idle task's stack below what it goes on with. */
@@ -255,6 +282,8 @@ bool hosted_carried_own(unsigned long ip, unsigned long sp)
 	if (sp > (unsigned long)(end - HOSTED_STACK_WORDS) || sp < bottom + 1024 || !IS_ALIGNED(sp, sizeof(long)))
 		panic("hosted: the thread of %s[%d] left as processor %lu at %lx, with its stack at %lx, which is no idle task's\n",
 		      task->comm, task_pid_nr(task), hosted_this_cpu, ip, sp);
+	/* Whatever it was woken for waits still: nobody takes interrupts for the processor before this thread does. */
+	hosted_carried_taken(READ_ONCE(*hosted_irq_mine));
 	irqs_on = READ_ONCE(end[-HOSTED_STACK_IRQS_ON]);
 	WRITE_ONCE(end[-HOSTED_STACK_IRQS_ON], 0);
 

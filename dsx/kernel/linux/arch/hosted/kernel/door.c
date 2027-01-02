@@ -27,6 +27,7 @@
 #include <linux/printk.h>
 #include <linux/resume_user_mode.h>
 #include <linux/sched.h>
+#include <linux/sched/stat.h>
 #include <linux/string.h>
 #include <linux/thread_info.h>
 #include <linux/uaccess.h>
@@ -314,7 +315,6 @@ static bool begins_outside(long number, const unsigned long *arguments)
 	case __NR_rt_sigtimedwait:
 	case __NR_nanosleep:
 	case __NR_clock_nanosleep:
-	case __NR_sched_yield:
 	case __NR_wait4:
 	case __NR_waitid:
 	case __NR_ptrace:
@@ -331,6 +331,12 @@ static bool begins_outside(long number, const unsigned long *arguments)
 	case __NR_fsync:
 	case __NR_fdatasync:
 		return true;
+	case __NR_sched_yield:
+		/*
+		 * With no other task on the processor nothing comes of it, and a program that waits awake for a lock
+		 * calls it again and again. One that comes after this look leaves as every switch to another task does.
+		 */
+		return !single_task_running();
 	}
 	return false;
 }

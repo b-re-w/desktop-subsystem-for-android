@@ -321,10 +321,14 @@ struct thread_struct {
 	/*
 	 * Of a child whose steps are counted (kernel/steps_test.c): when the last one ended, 0 for no such child. When
 	 * the task made its last call for a child. Whether it runs another program than its maker's, and has yet to
-	 * begin with its code.
+	 * begin with its code. And of every task, for the moments of a run (kernel/times_test.c): whether its
+	 * program's code was let run.
 	 */
 	u64 step_at, step_from;
-	bool step_program, step_begins;
+	bool step_program, step_begins, ran_once;
+	/* When the task was woken last and has not been back in its program since, and how (kernel/times_test.c). */
+	u64 woken_at;
+	unsigned int woken_how;
 #endif
 };
 

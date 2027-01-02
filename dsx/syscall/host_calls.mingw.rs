@@ -17,13 +17,15 @@ pub(crate) enum Kind {
     /// Memory attached or detached, and taken up ahead of its touch.
     Map,
     TakeUp,
+    /// A processor asked to forget while its code goes on.
+    Ask,
     /// What only a build that counts asks.
     Look,
 }
 
 /// How many kinds there are.
 #[cfg(feature = "counts")]
-pub const KINDS: usize = 8;
+pub const KINDS: usize = 9;
 
 #[cfg(feature = "counts")]
 thread_local! {

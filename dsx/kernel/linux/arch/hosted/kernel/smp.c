@@ -26,6 +26,7 @@
 #include <linux/time64.h>
 #include <linux/topology.h>
 
+#include <asm/carries.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/processor.h>
@@ -289,7 +290,7 @@ asmlinkage __visible void hosted_secondary_begin(void)
 
 static void hosted_send(unsigned int cpu, unsigned long interrupt)
 {
-	if (!hosted_inside_send(cpu, interrupt))
+	if (!hosted_inside_send(cpu, interrupt) && !hosted_carrier_send(cpu, interrupt))
 		hosted_host->interrupt_send(cpu, interrupt);
 }
 
