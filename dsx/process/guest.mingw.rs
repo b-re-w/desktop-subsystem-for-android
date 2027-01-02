@@ -58,10 +58,6 @@ const ENDED: i32 = 1;
 /// goes on for as long as it takes.
 const LONG: Duration = Duration::from_secs(30);
 
-/// How long nobody ran the process's code when it gives up a compartment with many processors that nobody uses,
-/// while some of its threads go on working. What a user sees move or hears has a thread run more often.
-const STILL: Duration = Duration::from_millis(100);
-
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
 ///
@@ -1297,7 +1293,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             }
             // Others work, on fewer processors than there were at once some time.
             Ok(false) => {
-                if let Err(error) = compartment.rest_with_many(LONG * 9 / 10, STILL) {
+                if let Err(error) = compartment.sheds_processors(LONG * 9 / 10) {
                     eprintln!("the guest process keeps processors it does not use: {error}");
                 }
             }

@@ -54,6 +54,17 @@ const SHORT_REST: Duration = Duration::from_micros(100);
 const SOON: u32 = 10;
 const WHILE: Duration = Duration::from_secs(1);
 
+/// How many processors are in the memory that the hypervisor is given with a partition, and in each 2 MiB that it is
+/// given for more of them (2 have 2 MiB, 8 have 6, 13 have 8, 17 have 10, 22 have 12 and 37 have 20, measured on
+/// Windows 11 build 26300). It gives that back with the partition and not before.
+const FIRST: usize = 2;
+const EACH: usize = 4;
+
+/// How many times 2 MiB the hypervisor keeps for a partition with so many processors.
+fn pieces(processors: usize) -> usize {
+    1 + processors.saturating_sub(FIRST).div_ceil(EACH)
+}
+
 /// What [`Processor::holder`] is when no thread's registers are there.
 const NOBODY: u32 = u32::MAX;
 /// What [`Processor::clock`] is before its counter was set: no [`Hypervisor::clock`] is as large.
@@ -560,6 +571,23 @@ impl Processors {
         self.all().filter(idle).count()
     }
 
+    /// How many processors another partition would begin with, if it took less memory than this one: as many as
+    /// were used within the last `long`, as many as came again (`again`), and those that cost nothing more.
+    pub fn fewer(&self, long: Duration, again: usize) -> Option<usize> {
+        let made = self.made();
+        let keeps = (made - self.idle_for(long)).max(again).max(FIRST);
+        (pieces(keeps) < pieces(made)).then_some(keeps)
+    }
+
+    /// Makes the first `count` processors, which no thread has yet.
+    pub fn ready<H: Hypervisor>(&self, hypervisor: &H, count: usize) -> Result<(), Error> {
+        for index in 0..count.min(self.most as usize) as u32 {
+            hypervisor.make(index)?;
+            self.put(index, NOBODY);
+        }
+        Ok(())
+    }
+
     /// Whether no thread used a processor for this long.
     pub fn unused_for(&self, long: Duration) -> bool {
         let last = self.all().map(|one| one.since.load(Ordering::Relaxed));
@@ -896,6 +924,11 @@ impl Processors {
     /// Processor `index`, which was just made after the last one, is there for `seat`. Only the one who looks
     /// adds one.
     fn add<S>(&self, index: u32, seat: &Seat<S>) {
+        self.put(index, seat.place | USED);
+    }
+
+    /// As [`Processors::add`], for whoever [`Processor::holder`] says.
+    fn put(&self, index: u32, holder: u32) {
         // Where no code ran yet, or runs first after this, nothing was used that this one could remember.
         let late =
             self.later_ones_remember && (self.all()).any(|one| one.ran.load(Ordering::SeqCst));
@@ -905,7 +938,7 @@ impl Processors {
         };
         self.made[index as usize].get_or_init(|| {
             Box::new(Processor {
-                holder: AtomicU32::new(seat.place | USED),
+                holder: AtomicU32::new(holder),
                 since: AtomicU64::new(0),
                 inside: AtomicBool::new(false),
                 forgot: AtomicU64::new(0),

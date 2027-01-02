@@ -23,7 +23,7 @@ use crate::SyscallTrap;
 use dsx_memory::{Access, Memory};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
@@ -357,6 +357,11 @@ pub struct Compartment<H: Hypervisor> {
     waking: Mutex<()>,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
+    /// How many regions were attached so far.
+    attached: AtomicU64,
+    /// How many processors the partition had that another one with fewer took the place of
+    /// ([`Compartment::sheds_processors`]). 0 for none since the compartment rested.
+    shed_from: AtomicUsize,
     /// The page tables, which are folded while the compartment rests. Taken before the
     /// partition and the regions, and held by whoever makes the partition stand or go: no
     /// partition stands over folded tables.
@@ -405,10 +410,6 @@ pub(crate) struct Awake<'a, H: Hypervisor>(
 /// say how their counter goes with the host's ([`Thread::misses_clock`]).
 const CLOCKS_MISSED: u64 = 32;
 
-/// How many processors that nobody uses are worth another partition ([`Compartment::rest_with_many`]): the
-/// hypervisor keeps more than 2 MiB for them.
-const MANY: usize = 4;
-
 /// The hypervisor's part of a compartment.
 pub(crate) struct Partition<H> {
     // Goes before the hypervisor's part: another thread may still make one ([`Hypervisor::makes_aside`]).
@@ -433,6 +434,8 @@ struct Region {
     memory: *mut u8,
     len: u64,
     write: bool,
+    /// No other one has it, also not one that comes to the same place later.
+    number: u64,
     /// Whether the partition has it already.
     there: bool,
     /// Whether it is addresses, of which some have no memory ([`Compartment::attach_addresses`]).
@@ -539,6 +542,8 @@ impl<H: Hypervisor> Compartment<H> {
             partition: RwLock::new(partition),
             waking: Mutex::default(),
             regions: Mutex::default(),
+            attached: AtomicU64::new(0),
+            shed_from: AtomicUsize::new(0),
             ways: Mutex::new(ways),
             on_the_way: Mutex::default(),
             seats: Seats::default(),
@@ -714,22 +719,99 @@ impl<H: Hypervisor> Compartment<H> {
             region.there = false;
         }
         *held = None;
+        self.shed_from.store(0, Ordering::Relaxed);
         ways.tables.fold();
         Ok(true)
     }
 
-    /// Rests although a thread used the compartment within the last `long`, if [`MANY`] of its processors were
-    /// not used for that long and nobody used any within the last `still`: the hypervisor gives back what it
-    /// keeps for a processor only with the whole partition. The next one has as many as are needed then.
-    /// Returns whether the compartment rests now and did not before.
+    /// Puts a partition with fewer processors in the place of this one, where threads work and some of the
+    /// processors were not used within the last `long`: the hypervisor gives back what it keeps for a processor only
+    /// with the whole partition. Whether it did.
+    ///
+    /// The other one is made while this one works: it has the memory that is attached and the processors that are
+    /// needed before any thread comes to it. The threads find their registers beside it, as after
+    /// [`Compartment::rest`], and wait only while those are taken off the processors. Where one runs its code just
+    /// then all stays as it is.
+    ///
+    /// A process that came to have more again needs them now and then, and who waits for it is not to wait for
+    /// them each time. So that many stay from then on, until the compartment rests.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn rest_with_many(&self, long: Duration, still: Duration) -> Result<bool, Error> {
-        let idle = |one: &Partition<H>| one.processors.idle_for(long);
+    pub fn sheds_processors(&self, long: Duration) -> Result<bool, Error> {
         // Where processors are bound each goes by itself.
-        if H::BOUND || self.partition().as_ref().map_or(0, idle) < MANY {
+        if H::BOUND {
             return Ok(false);
         }
-        self.rest(still)
+        // One at a time, and none while the compartment stands up.
+        let Ok(_waking) = self.waking.try_lock() else {
+            return Ok(false);
+        };
+        let before = self.shed_from.load(Ordering::Relaxed);
+        let wanted = self.partition().as_ref().and_then(|one| {
+            let made = one.processors.made();
+            Some((made, one.processors.fewer(long, before.min(made))?))
+        });
+        let Some((made, keeps)) = wanted else {
+            return Ok(false);
+        };
+        let next = Partition::new(self.trap)?;
+        let mut known = self.shown_to(&next);
+        next.processors.ready(&next.hypervisor, keeps)?;
+
+        let Ok(ways) = self.ways.try_lock() else {
+            return Ok(false);
+        };
+        let Ok(mut held) = self.partition.try_write() else {
+            return Ok(false);
+        };
+        let Some(partition) = held.as_ref() else {
+            return Ok(false);
+        };
+        let mut regions = self.regions();
+        // What went since it was shown, or has another in its place. This one is as it was if that fails.
+        let went: Vec<(u64, u64)> = (known.iter())
+            .filter(|&(at, &(number, _))| {
+                (regions.get(at)).is_none_or(|region| region.number != number)
+            })
+            .map(|(&at, &(_, len))| (at, len))
+            .collect();
+        for (at, len) in went {
+            next.hypervisor.unmap(at, len)?;
+            known.remove(&at);
+        }
+        partition
+            .processors
+            .clear(&partition.hypervisor, &self.seats)?;
+        for (at, region) in regions.iter_mut() {
+            region.there = known.contains_key(at);
+        }
+        drop(regions);
+        self.take_up_way(&next, &self.on_the_way());
+        self.shed_from.store(made, Ordering::Relaxed);
+        let last = held.replace(next);
+        // It takes the hypervisor some milliseconds to have it go, and nobody waits for that.
+        drop((held, ways));
+        drop(last);
+        Ok(true)
+    }
+
+    /// Shows `next` each region that the partition has, and says which, with the number of each and how long it is. One
+    /// that cannot be shown is attached as the code gets there.
+    fn shown_to(&self, next: &Partition<H>) -> BTreeMap<u64, (u64, u64)> {
+        let there: Vec<u64> = (self.regions().iter())
+            .filter(|(_, region)| region.there)
+            .map(|(&at, _)| at)
+            .collect();
+        let shows = |at: u64| {
+            // Held for each alone: others attach and detach meanwhile. The memory is valid for as long.
+            let regions = self.regions();
+            let region = regions.get(&at).filter(|region| region.there)?;
+            // SAFETY: whoever attached the memory keeps it valid until it is detached, and `next` runs nothing
+            // before what went since is taken from it.
+            let shown =
+                unsafe { (next.hypervisor).map(at, region.memory, region.len, region.write) };
+            shown.ok().map(|()| (at, (region.number, region.len)))
+        };
+        there.into_iter().filter_map(shows).collect()
     }
 
     /// Folds the page tables again that a change had unfolded, if the compartment still rests.
@@ -805,6 +887,7 @@ impl<H: Hypervisor> Compartment<H> {
             memory,
             len: len as u64,
             write,
+            number: self.attached.fetch_add(1, Ordering::Relaxed),
             there: false,
             sparse,
         };
@@ -1714,6 +1797,9 @@ mod tests {
         /// The most processors of a partition, and whether the host refuses to make one.
         static MOST: Cell<u32> = const { Cell::new(1) };
         static REFUSES: Cell<bool> = const { Cell::new(false) };
+        /// What a partition was shown, and what was taken from one, by where it was.
+        static SHOWN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+        static TAKEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
         /// How often the computer slept, and how often a processor's counter was looked at.
         static SLEPT: Cell<u32> = const { Cell::new(0) };
         static CLOCKS: Cell<u32> = const { Cell::new(0) };
@@ -1757,10 +1843,12 @@ mod tests {
             }
             Ok(Fake)
         }
-        unsafe fn map(&self, _: u64, _: *mut u8, _: u64, _: bool) -> Result<(), Error> {
+        unsafe fn map(&self, at: u64, _: *mut u8, _: u64, _: bool) -> Result<(), Error> {
+            SHOWN.with_borrow_mut(|shown| shown.push(at));
             Ok(())
         }
-        fn unmap(&self, _: u64, _: u64) -> Result<(), Error> {
+        fn unmap(&self, at: u64, _: u64) -> Result<(), Error> {
+            TAKEN.with_borrow_mut(|taken| taken.push(at));
             Ok(())
         }
         fn populate(&self, ranges: &[(u64, u64)], write: bool) -> Result<(), Error> {
@@ -2219,10 +2307,10 @@ mod tests {
         tells.join().unwrap();
     }
 
-    /// The hypervisor gives back what it keeps for processors only with the partition. So one that has many that
-    /// nobody uses goes once the process is still for a moment, though some of its threads work.
+    /// The hypervisor gives back what it keeps for processors only with the partition. So one that has some that
+    /// nobody uses gives its place to another, though some of its threads work, and the compartment never rests.
     #[test]
-    fn nfr1_a_partition_with_many_unused_processors_goes_while_threads_work() {
+    fn nfr1_a_partition_with_unused_processors_gives_its_place_to_one_with_fewer() {
         const LONG: Duration = Duration::from_millis(50);
         MOST.set(8);
         let (compartment, _page) = with_a_page::<false>();
@@ -2230,32 +2318,85 @@ mod tests {
         drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
         assert_eq!(compartment.processors(), 6);
         assert_eq!(
-            compartment.rest_with_many(Duration::from_secs(3600), Duration::ZERO),
+            compartment.sheds_processors(Duration::from_secs(3600)),
             Ok(false),
             "they were just used"
         );
+        let made = MADE.get();
         std::thread::sleep(LONG);
         threads[0].run().unwrap();
         let used = threads[0].sit().unwrap();
         assert_eq!(
-            compartment.rest_with_many(LONG, Duration::ZERO),
+            compartment.sheds_processors(LONG),
             Ok(false),
             "a thread works"
         );
         drop(used);
-        assert_eq!(
-            compartment.rest_with_many(LONG, Duration::from_secs(3600)),
-            Ok(false),
-            "it is not still"
-        );
-        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(true));
-        assert!(compartment.rests());
-
-        // A few are not worth it.
-        threads[0].run().unwrap();
+        assert_eq!(compartment.sheds_processors(LONG), Ok(true));
+        assert!(!compartment.rests());
+        // The one that was made while a thread worked went unused.
+        assert_eq!(MADE.get(), made + 2);
+        // Two are there for whoever comes first, and take no more memory than one.
+        assert_eq!(compartment.processors(), 2);
+        drop([0, 1].map(|at: usize| threads[at].sit().unwrap()));
+        assert_eq!(compartment.processors(), 2);
         std::thread::sleep(LONG);
-        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(false));
-        assert_eq!(compartment.processors(), 1);
+        assert_eq!(compartment.sheds_processors(LONG), Ok(false));
+
+        // It came to have some of them again, so those stay. More than ever before go.
+        drop([0, 1, 2].map(|at: usize| threads[at].sit().unwrap()));
+        assert_eq!(compartment.processors(), 3);
+        std::thread::sleep(LONG);
+        assert_eq!(compartment.sheds_processors(LONG), Ok(false));
+        drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
+        let more = [(); 2].map(|()| compartment.thread().unwrap());
+        {
+            let _all = threads.each_ref().map(|thread| thread.sit().unwrap());
+            let _more = more.each_ref().map(|thread| thread.sit().unwrap());
+        }
+        assert_eq!(compartment.processors(), 8);
+        std::thread::sleep(LONG);
+        assert_eq!(compartment.sheds_processors(LONG), Ok(true));
+        assert_eq!(compartment.processors(), 6);
+    }
+
+    /// Memory comes and goes while the next partition is made. That one has what is there as threads come to it,
+    /// at the same place or another, and nothing that went.
+    #[test]
+    fn nfr1_the_next_partition_has_the_memory_that_is_attached_as_it_takes_the_place() {
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        let threads = [(); 3].map(|()| compartment.thread().unwrap());
+        drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
+        let pages = Arc::new(Mutex::new(Pages::new(1)));
+        let attach = |compartment: &Compartment<Fake<false>>, pages: &Mutex<Pages>, at: u64| {
+            let memory = pages.lock().unwrap().bytes_mut().as_mut_ptr();
+            // SAFETY: the page outlives the compartment's use of it, which runs nothing.
+            unsafe { compartment.attach(at, memory, PAGE as usize, true) }.unwrap();
+        };
+        let [stays, goes, changes, comes] = [0, 1, 2, 3].map(|at| (2 << 30) + at * PAGE);
+        for at in [stays, goes, changes] {
+            attach(&compartment, &pages, at);
+        }
+        SHOWN.take();
+        let (other, its) = (compartment.clone(), pages.clone());
+        MAKING.set(Some(Box::new(move || {
+            for at in [goes, changes] {
+                other.detach(at, PAGE).unwrap();
+            }
+            for at in [changes, comes] {
+                attach(&other, &its, at);
+            }
+            TAKEN.take();
+        })));
+        assert_eq!(compartment.sheds_processors(Duration::ZERO), Ok(true));
+        assert!(MAKING.take().is_none());
+        assert!(SHOWN.take().contains(&stays));
+        assert_eq!(TAKEN.take(), [goes, changes]);
+        let there = |at| compartment.regions().get(&at).map(|region| region.there);
+        // What came meanwhile is attached as the code gets there.
+        let wanted = [Some(true), None, Some(false), Some(false)];
+        assert_eq!([stays, goes, changes, comes].map(there), wanted);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something
