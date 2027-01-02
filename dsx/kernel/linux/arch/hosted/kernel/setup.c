@@ -157,10 +157,18 @@ size_t hosted_random(unsigned long *words, size_t count)
  * Every processor keeps a slab of each kind of object that it makes. With many processors the allocator
  * would choose slabs of up to 32 KiB, so that it takes a lock less often, and most of each would wait
  * for objects that never come. They are of 8 KiB at most, unless one object is larger.
+ *
+ * Whoever waits for all readers of RCU's (a rule of a firewall that goes, a network device, a control group that
+ * gets its first process in a while) waits for ticks of 4 ms, one after another, though most processors sleep and
+ * read nothing. So a wait of a task's own asks the processors that run something at once, which costs each of those an
+ * interrupt and the sleeping ones nothing. What frees memory later has no such way, and what waits for that
+ * (rcu_barrier()) neither: its first look at who sleeps comes at once and not a tick later. Nobody looks while
+ * nothing waits.
  */
 static const char hosted_defaults[] __initconst =
 	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 "
-	"slab_max_order=1 ";
+	"slab_max_order=1 "
+	"rcupdate.rcu_expedited=1 rcutree.jiffies_till_first_fqs=0 ";
 
 #ifdef CONFIG_HOSTED_WASM
 /* The module's linker keeps a word of its own behind the kernel's data, for every later instance. */
