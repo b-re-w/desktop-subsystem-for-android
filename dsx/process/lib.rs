@@ -305,6 +305,7 @@ mod registers;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "relay.mingw.rs"]
 mod relay;
+mod rest_steps;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;

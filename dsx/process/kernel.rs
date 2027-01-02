@@ -183,6 +183,11 @@ impl Controls {
         self.channel.says_rests(rests);
     }
 
+    /// Says whether the process keeps processors that nobody uses ([`crate::rest_steps`]).
+    pub fn says_keeps_processors(&self, keeps: bool) {
+        self.channel.says_keeps_processors(keeps);
+    }
+
     /// Whether the process was told to end by [`Controls::over`].
     pub fn is_over(&self) -> bool {
         self.over.load(Ordering::SeqCst)

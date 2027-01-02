@@ -1057,6 +1057,8 @@ impl crate::guests::Process for Guest {
 
     fn says_rests(&self, rests: Rests) {
         self.control.says_rests(rests);
+        let keeps = !crate::rest_steps::is_done(crate::rest_steps::Step::Processors);
+        self.control.says_keeps_processors(keeps);
     }
 
     fn rest_files(&self, rests: Rests) -> std::io::Result<()> {

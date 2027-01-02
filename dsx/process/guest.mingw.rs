@@ -1356,6 +1356,8 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                 keeps.set(LONG);
                 return Some(LONG - SOON);
             }
+            // Only to measure what that is worth.
+            Ok(false) if process.says.keeps_processors() => {}
             // Others work, on fewer processors than there were at once some time.
             Ok(false) => {
                 if let Err(error) = compartment.sheds_processors(LONG * 9 / 10) {

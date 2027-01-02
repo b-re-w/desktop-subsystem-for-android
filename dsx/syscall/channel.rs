@@ -576,6 +576,8 @@ pub(crate) struct Slot {
     beside: AtomicU32,
     // Of the control channel: what the process gives up as it sleeps again ([`Channel::says_rests`]).
     rests: AtomicU32,
+    // To measure without it: the process keeps processors that nobody uses.
+    keeps_processors: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -941,6 +943,17 @@ impl Channel {
     /// woken for it: the process looks as its threads begin to wait.
     pub fn says_rests(&self, rests: Rests) {
         (self.slot().rests).store(rests as u32, Ordering::Relaxed);
+    }
+
+    /// Says whether the process of this control channel keeps processors that nobody uses, to measure what that is
+    /// worth.
+    pub fn says_keeps_processors(&self, keeps: bool) {
+        (self.slot().keeps_processors).store(keeps.into(), Ordering::Relaxed);
+    }
+
+    /// What was said last of that.
+    pub fn keeps_processors(&self) -> bool {
+        self.slot().keeps_processors.load(Ordering::Relaxed) != 0
     }
 
     /// What was said last ([`Channel::says_rests`]), at first [`Rests::Not`].

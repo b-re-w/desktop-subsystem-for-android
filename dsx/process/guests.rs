@@ -55,6 +55,7 @@ use crate::named::{Named, Program};
 use crate::orders::Quiet;
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use crate::rest_steps::{self, Step};
 use dsx_base::allowed::{Allowed, Use};
 use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::links::{Fetch, PipeEnd};
@@ -2523,7 +2524,12 @@ impl<H: Host> Guests<H> {
             Some(at) if speed >= at => {
                 let says = self.says_states.load(Ordering::Relaxed);
                 let said = says.then_some(space.state);
-                cold::rests(said, space.serves, dsx_hal::audio::plays())
+                let all = cold::rests(said, space.serves, dsx_hal::audio::plays());
+                match all {
+                    _ if !rest_steps::is_done(Step::Soon) => Rests::Not,
+                    Rests::Memory if !rest_steps::is_done(Step::Touched) => Rests::Compartment,
+                    all => all,
+                }
             }
             _ => Rests::Not,
         }
@@ -2908,6 +2914,7 @@ impl<H: Host> Guests<H> {
                 .collect()
         };
         if quiet == Quiet::Rests {
+            rest_steps::look();
             let speed = *locked(&self.speed);
             {
                 let mut resting = locked(&self.resting);
@@ -2916,7 +2923,9 @@ impl<H: Host> Guests<H> {
                     *resting = Some(speed);
                 }
             }
-            self.take_unused(&spaces, || self.opened.load(Ordering::Relaxed) == opened);
+            if rest_steps::is_done(Step::Pieces) {
+                self.take_unused(&spaces, || self.opened.load(Ordering::Relaxed) == opened);
+            }
         }
         let (began, mut pieces, mut ran) = (std::time::Instant::now(), 0, 0);
         for (_, space) in spaces {
@@ -3039,7 +3048,11 @@ impl<H: Host> Guests<H> {
                     true => cold::Known::Said(space.state),
                     false => cold::Known::Ran(!still.contains(&number)),
                 };
-                let guest = (space.guest.clone()).filter(|_| cold::may_go(known, sounds, in_use));
+                let guest = (space.guest.clone()).filter(|_| {
+                    cold::may_go(known, sounds, in_use)
+                        && (known != cold::Known::Said(State::Sound)
+                            || rest_steps::is_done(Step::Sound))
+                });
                 (guest, known == cold::Known::Said(State::Sound))
             };
             let Some(guest) = guest else {
@@ -3085,7 +3098,7 @@ impl<H: Host> Guests<H> {
         }
         // And the memory of the guest's kernel, which the processes let go of before ([`Guests::rest_once`]) and
         // this one holds as well: all that it noted of programs that sleep now.
-        let Some(memory) = self.memory.get() else {
+        let Some(memory) = (self.memory.get()).filter(|_| rest_steps::is_done(Step::Kernel)) else {
             return;
         };
         let began = std::time::Instant::now();
