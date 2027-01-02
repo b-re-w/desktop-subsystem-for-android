@@ -24,6 +24,7 @@ DSA의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 | YouTube | 1.0 뒤로 미룬 8개 문제. 6은 소유자 지시를 기다린다 | RESEARCH R58 |
 | 1.2.0 | 지금 코드로 `preview`에서 준비한다. 1.2가 VM 구조(v1)의 마지막 minor이고 1.3은 없다. 버그 수정은 `preview`로 보낸다 | INTENT D16, D39 |
 | 2.0 새 구조 | 커널 프로세스와 격리 칸(`develop`). 아래 "새 구조를 만드는 순서"의 단계 0부터. 첫 공개는 `release`에서 내는 정식 릴리스이고 pre-release가 없다 | INTENT D1, D39 |
+| 모듈 지원 | DSX 0.0.2 다음에 한다. Magisk 없이, 파일을 바꾸는 모듈(Magisk 모듈)을 먼저 만들고, 앱의 동작을 바꾸는 모듈(Xposed)은 작은 시험으로 길을 정한 뒤 만든다. 만들기 전에 SPEC 항목을 소유자에게 제안한다 | INTENT D31 |
 | `preview-v1` | 2.0이 나오면 `preview`를 `preview-v1`로 갈라 1.2.x pre-release를 약 1년 이어 낸다(Android 버전 올리기 없음, Android 16과 17이 지원되는 동안). 아래 "v1의 마지막 판" | INTENT D39, SPEC FR-55, FR-56 |
 
 ## 새 구조를 만드는 순서 (2.0, `develop`)
