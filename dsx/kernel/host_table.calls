@@ -170,6 +170,8 @@ call processor_start(processor: u64, entry: u64) -> u64
 call processor_stop() -> never
 /// Set `interrupts` in the word of waiting interrupts of `processor` (pending), and bring
 /// that processor to them: out of its idle wait, or out of the code of a guest thread.
+/// With the number of a ring that a program's thread sleeps on in a processor's place (HOSTED_ASKS_NEARS),
+/// which is behind every processor's, that one is rung and nothing else is done.
 call interrupt_send(processor: u64, interrupts: u64)
 /// Bytes typed for the kernel's console, in the order they came: up to `capacity` of them
 /// into `buffer`. Returns how many, 0 when none waits. The host sets HOSTED_IRQ_INPUT in
