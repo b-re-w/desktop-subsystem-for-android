@@ -5,12 +5,12 @@
 
 #include <cstdlib>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "control_schema.h"
 
 namespace dsa::sensors {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 

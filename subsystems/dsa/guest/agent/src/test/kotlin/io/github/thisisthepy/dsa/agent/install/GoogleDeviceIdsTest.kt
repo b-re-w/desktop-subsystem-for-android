@@ -10,8 +10,9 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GoogleDeviceIdQuery
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -34,11 +35,11 @@ class GoogleDeviceIdsTest {
 
     private fun ask(): List<String> {
         daemon.deliver(
-            Envelope.newBuilder().setGoogleDeviceIdQuery(GoogleDeviceIdQuery.getDefaultInstance())
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setGoogleDeviceIdQuery(GoogleDeviceIdQuery.getDefaultInstance()))
                 .build().toByteArray(),
         )
         scheduler.runDue()
-        return daemon.sentMessages().filter { it.hasGoogleDeviceId() }.map { it.googleDeviceId.id }
+        return daemon.sentMessages().filter { it.system.hasGoogleDeviceId() }.map { it.system.googleDeviceId.id }
     }
 
     @Test

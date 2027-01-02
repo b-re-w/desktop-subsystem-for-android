@@ -36,7 +36,7 @@ namespace {
 std::string gProtocolDir;
 
 std::vector<uint8_t> vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::ifstream in(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors");
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);

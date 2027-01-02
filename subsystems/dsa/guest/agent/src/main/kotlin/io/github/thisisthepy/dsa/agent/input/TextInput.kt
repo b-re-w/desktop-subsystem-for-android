@@ -4,16 +4,16 @@ import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ImeCommit
-import io.github.thisisthepy.dsa.control.v1.ImeComposition
-import io.github.thisisthepy.dsa.control.v1.ImeCursor
-import io.github.thisisthepy.dsa.control.v1.ImeDeleteSurrounding
-import io.github.thisisthepy.dsa.control.v1.ImeEditor
-import io.github.thisisthepy.dsa.control.v1.ImeInputKind
-import io.github.thisisthepy.dsa.control.v1.ImeSetComposingRegion
-import io.github.thisisthepy.dsa.control.v1.ImeSetSelection
-import io.github.thisisthepy.dsa.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ImeCommit
+import io.github.thisisthepy.dsx.control.v1.ImeComposition
+import io.github.thisisthepy.dsx.control.v1.ImeCursor
+import io.github.thisisthepy.dsx.control.v1.ImeDeleteSurrounding
+import io.github.thisisthepy.dsx.control.v1.ImeEditor
+import io.github.thisisthepy.dsx.control.v1.ImeInputKind
+import io.github.thisisthepy.dsx.control.v1.ImeSetComposingRegion
+import io.github.thisisthepy.dsx.control.v1.ImeSetSelection
+import io.github.thisisthepy.dsx.control.v1.Rect
 
 /**
  * The input method's side of the focused editor's InputConnection: what the agent's input

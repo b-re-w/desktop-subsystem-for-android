@@ -398,12 +398,12 @@ fn agent_for(
                         WAIT,
                     );
                     let _ = agent.send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-                        body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+                        body: Some(dsa_protocol::android!(GuestBoot(
                             dsa_protocol::control::GuestBoot {
                                 boot_completed: true,
                                 agent_connected: true,
                             },
-                        )),
+                        ))),
                     }));
                     // Held until this boot ends, and no longer: the next boot needs a new one.
                     watched.wait_for(SessionState::Active, Duration::from_secs(1));
@@ -839,12 +839,12 @@ fn fr14_a_new_image_whose_agent_never_connects_is_given_up_within_bounded_time()
         .unwrap();
         daemon
             .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-                body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+                body: Some(dsa_protocol::android!(GuestBoot(
                     dsa_protocol::control::GuestBoot {
                         boot_completed: true,
                         agent_connected,
                     },
-                )),
+                ))),
             }))
             .unwrap();
         if agent_connected {
@@ -929,12 +929,12 @@ fn fr14_a_new_image_on_a_disk_from_other_keys_is_neither_blamed_nor_kept() {
     .unwrap();
     daemon
         .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-            body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+            body: Some(dsa_protocol::android!(GuestBoot(
                 dsa_protocol::control::GuestBoot {
                     boot_completed: true,
                     agent_connected: false,
                 },
-            )),
+            ))),
         }))
         .unwrap();
 
@@ -1030,12 +1030,12 @@ fn daemon_of_next_boot(
 fn say_booted(daemon: &mut dyn dsa_transport::Connection, agent_connected: bool) {
     daemon
         .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-            body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+            body: Some(dsa_protocol::android!(GuestBoot(
                 dsa_protocol::control::GuestBoot {
                     boot_completed: true,
                     agent_connected,
                 },
-            )),
+            ))),
         }))
         .unwrap();
 }
@@ -2672,6 +2672,7 @@ fn dozing_android(
     Arc<Mutex<Vec<String>>>,
     Arc<AtomicBool>,
 ) {
+    use dsa_protocol::android;
     use dsa_protocol::control::{envelope::Body, DeviceIdle, Envelope, GuestBoot};
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
@@ -2721,10 +2722,10 @@ fn dozing_android(
                         WAIT,
                     );
                     let _ = agent.send(&dsa_protocol::encode(&Envelope {
-                        body: Some(Body::GuestBoot(GuestBoot {
+                        body: Some(android!(GuestBoot(GuestBoot {
                             boot_completed: true,
                             agent_connected: true,
-                        })),
+                        }))),
                     }));
                     watched.wait_for(SessionState::Active, Duration::from_secs(1));
                     // Idle whenever its screen is off, as the session tells it, until this
@@ -2745,7 +2746,7 @@ fn dozing_android(
                             continue;
                         }
                         let idle = Envelope {
-                            body: Some(Body::DeviceIdle(DeviceIdle { idle: true })),
+                            body: Some(android!(DeviceIdle(DeviceIdle { idle: true }))),
                         };
                         if agent.send(&dsa_protocol::encode(&idle)).is_err() {
                             break;

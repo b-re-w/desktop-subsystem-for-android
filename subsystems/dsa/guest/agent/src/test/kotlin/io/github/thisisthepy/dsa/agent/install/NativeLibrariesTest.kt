@@ -2,7 +2,7 @@ package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.Messages
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,7 +37,7 @@ class NativeLibrariesTest {
             primaryAbi = "x86_64",
             nativeLibraries = mapOf("arm64-v8a" to listOf("libmain.so"), "x86_64" to listOf("libmain.so")),
         )
-        val sent = Envelope.parseFrom(Messages.installedApp(app)).installedApp
+        val sent = Envelope.parseFrom(Messages.installedApp(app)).system.installedApp
         assertEquals("x86_64", sent.primaryAbi)
         assertEquals(listOf("arm64-v8a", "x86_64"), sent.nativeLibrariesList.map { it.abi })
         assertEquals(listOf("libmain.so"), sent.nativeLibrariesList[0].namesList)

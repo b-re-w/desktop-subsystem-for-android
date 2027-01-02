@@ -147,7 +147,7 @@ class AndroidTaskActions(
         }
     }
 
-    override fun closeTask(taskId: Int): Boolean = ActivityTaskManager.getService().removeTask(taskId)
+    override fun closeGuestWindow(taskId: Int): Boolean = ActivityTaskManager.getService().removeTask(taskId)
 
     /**
      * Focuses the task through IActivityTaskManager.setFocusedTask, which moves it to the

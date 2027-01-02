@@ -15,7 +15,7 @@ use prost::Message;
 /// The generated message types.
 #[allow(clippy::all)]
 pub mod types {
-    include!("generated/dsa.windowhost.v1.rs");
+    include!("generated/dsx.windowhost.v1.rs");
 }
 
 #[allow(clippy::all)]

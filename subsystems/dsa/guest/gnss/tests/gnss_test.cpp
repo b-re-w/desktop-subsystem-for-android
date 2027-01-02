@@ -11,20 +11,20 @@
 #include <string>
 #include <vector>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "location_messages.h"
 #include "location_session.h"
 #include "test_main.h"
 
 using namespace dsa::gnss;
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 
 std::string gProtocolDir;
 
 std::vector<uint8_t> vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::ifstream in(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors");
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);
@@ -119,7 +119,7 @@ TEST(fr26_a_position_that_is_not_on_earth_is_dropped) {
     EXPECT_TRUE(!decode(bytesOf(envelope)).has_value());
     const uint8_t garbage[] = {0xff, 0xff, 0xff};
     EXPECT_TRUE(!decodeHostLocation(garbage, sizeof garbage).has_value());
-    EXPECT_TRUE(!decode(vector("task_removed")).has_value());
+    EXPECT_TRUE(!decode(vector("guest_window_removed")).has_value());
 }
 
 TEST(fr26_a_denied_status_decodes_with_the_hosts_words) {

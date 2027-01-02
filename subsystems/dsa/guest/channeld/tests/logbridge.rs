@@ -12,6 +12,7 @@ use dsa_guest_channeld::logbridge::{
 };
 use dsa_guest_channeld::logd::{event_text, parse_entry, request, threadtime};
 use dsa_guest_channeld::router::{Peer, Router, SendError};
+use dsa_protocol::android;
 use dsa_protocol::control::{
     envelope::Body, CollectDiagnostics, DiagnosticsDone, DiagnosticsFile, Envelope, LogDump,
     LogRecord, LogStream,
@@ -180,7 +181,7 @@ fn records(connection: &mut Box<dyn Connection>, count: usize) -> Vec<LogRecord>
         assert!(Instant::now() < deadline, "only {} records came", got.len());
         match connection.recv(Some(Duration::from_millis(50))) {
             Ok(frame) => match decode(&frame).unwrap().body {
-                Some(Body::LogRecords(batch)) => got.extend(batch.records),
+                Some(android!(LogRecords(batch))) => got.extend(batch.records),
                 other => panic!("expected records, got {other:?}"),
             },
             Err(TransportError::Timeout) => {}
@@ -195,7 +196,7 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
     let (logd, feed) = fake_logd();
     let (mut listener, connect, _) = port();
     let bridge = bridge(&logd, connect, true);
-    assert!(bridge.from_host(&host(Body::LogStream(LogStream::default()))));
+    assert!(bridge.from_host(&host(android!(LogStream(LogStream::default())))));
     thread::sleep(Duration::from_millis(300));
     assert_eq!(logd.open.load(Ordering::SeqCst), 0, "logd was read");
     assert!(matches!(
@@ -203,12 +204,12 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
         Err(TransportError::Timeout)
     ));
 
-    assert!(bridge.from_host(&host(Body::LogStream(LogStream {
+    assert!(bridge.from_host(&host(android!(LogStream(LogStream {
         on: true,
         buffers: 1 << 1,
         min_priority: 5,
         tail: 10,
-    }))));
+    })))));
     let mut connection = listener.accept(Some(WAIT)).expect("the log port is opened");
     wait_until("logd being opened", || {
         !logd.requests.lock().unwrap().is_empty()
@@ -223,7 +224,7 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
     assert_eq!(got[0].priority, 6);
     assert_eq!(got[0].time_ns, 3_500_000_000);
 
-    assert!(bridge.from_host(&host(Body::LogStream(LogStream::default()))));
+    assert!(bridge.from_host(&host(android!(LogStream(LogStream::default())))));
     wait_until("logd's reader closing", || {
         logd.open.load(Ordering::SeqCst) == 0
     });
@@ -240,12 +241,12 @@ fn nfr3_an_open_log_stream_waits_for_logd_without_asking_again() {
     let (logd, feed) = fake_logd();
     let (mut listener, connect, _) = port();
     let bridge = bridge(&logd, connect, true);
-    assert!(bridge.from_host(&host(Body::LogStream(LogStream {
+    assert!(bridge.from_host(&host(android!(LogStream(LogStream {
         on: true,
         buffers: 1 << 1,
         min_priority: 0,
         tail: 0,
-    }))));
+    })))));
     let mut connection = listener.accept(Some(WAIT)).expect("the log port is opened");
     wait_until("the wait for logd", || {
         logd.asked.load(Ordering::SeqCst) == 1
@@ -257,7 +258,7 @@ fn nfr3_an_open_log_stream_waits_for_logd_without_asking_again() {
     feed.send(packet(0, 6, "Tag", "after the silence", 3))
         .unwrap();
     assert_eq!(records(&mut connection, 1)[0].message, "after the silence");
-    assert!(bridge.from_host(&host(Body::LogStream(LogStream::default()))));
+    assert!(bridge.from_host(&host(android!(LogStream(LogStream::default())))));
     wait_until("logd's reader closing", || {
         logd.open.load(Ordering::SeqCst) == 0
     });
@@ -307,12 +308,12 @@ fn fr21_a_full_queue_drops_records_and_says_how_many_in_order() {
     let (mut listener, connect, open) = port();
     open.store(false, Ordering::SeqCst);
     let bridge = bridge(&logd, connect, true).with_queue(4);
-    bridge.from_host(&host(Body::LogStream(LogStream {
+    bridge.from_host(&host(android!(LogStream(LogStream {
         on: true,
         buffers: 1 << 1,
         min_priority: 0,
         tail: 0,
-    })));
+    }))));
     for i in 0..10 {
         feed.send(packet(0, 4, "T", &format!("r{i}"), i)).unwrap();
     }
@@ -338,16 +339,16 @@ fn fr21_a_dump_sends_what_logd_holds_then_ends() {
     feed.send(packet(3, 6, "Sys", "kept", 1)).unwrap();
     feed.send(packet(3, 3, "Sys", "too low", 2)).unwrap();
     drop(feed);
-    assert!(bridge.from_host(&host(Body::LogDump(LogDump {
+    assert!(bridge.from_host(&host(android!(LogDump(LogDump {
         request_id: 5,
         buffers: 1 << 4,
         min_priority: 4,
-    }))));
+    })))));
     let mut connection = listener.accept(Some(WAIT)).unwrap();
     let mut kept = Vec::new();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
-        let Some(Body::LogRecords(batch)) = decode(&frame).unwrap().body else {
+        let Some(android!(LogRecords(batch))) = decode(&frame).unwrap().body else {
             panic!("expected records");
         };
         assert_eq!(batch.request_id, 5);
@@ -372,34 +373,34 @@ fn fr21_diagnostics_carry_the_log_pstore_and_the_agents_part() {
     drop(feed);
     // The agent gathers its part too, so the frame goes on to it.
     assert!(
-        !bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
+        !bridge.from_host(&host(android!(CollectDiagnostics(CollectDiagnostics {
             request_id: 9
-        })))
+        }))))
     );
     let mut connection = listener.accept(Some(WAIT)).unwrap();
     agent
-        .send(host(Body::DiagnosticsFile(DiagnosticsFile {
+        .send(host(android!(DiagnosticsFile(DiagnosticsFile {
             request_id: 9,
             name: "android/dumpsys.txt".into(),
             data: b"ACTIVITY MANAGER".to_vec(),
             last: true,
-        })))
+        }))))
         .unwrap();
     agent
-        .send(host(Body::DiagnosticsDone(DiagnosticsDone {
+        .send(host(android!(DiagnosticsDone(DiagnosticsDone {
             request_id: 9,
             error: "dropbox was refused".into(),
-        })))
+        }))))
         .unwrap();
     let mut files = Vec::new();
     let done = loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
         match decode(&frame).unwrap().body {
-            Some(Body::DiagnosticsFile(file)) => {
+            Some(android!(DiagnosticsFile(file))) => {
                 assert_eq!(file.request_id, 9);
                 files.push((file.name, file.data));
             }
-            Some(Body::DiagnosticsDone(done)) => break done,
+            Some(android!(DiagnosticsDone(done))) => break done,
             other => panic!("unexpected {other:?}"),
         }
     };
@@ -476,12 +477,12 @@ fn fr21_only_the_agent_sends_diagnostics_and_no_client_sends_the_log() {
             Err("not the agent".into())
         }
     });
-    let file = host(Body::DiagnosticsFile(DiagnosticsFile {
+    let file = host(android!(DiagnosticsFile(DiagnosticsFile {
         request_id: 1,
         name: "android/dumpsys.txt".into(),
         data: Vec::new(),
         last: true,
-    }));
+    })));
     // Nothing is being gathered yet.
     assert!(matches!(
         router.from_guest(agent, file.clone()),
@@ -495,7 +496,7 @@ fn fr21_only_the_agent_sends_diagnostics_and_no_client_sends_the_log() {
     ));
     router.from_guest(agent, file.clone()).unwrap();
     assert_eq!(from_router.recv_timeout(WAIT).unwrap(), file);
-    let records = host(Body::LogRecords(Default::default()));
+    let records = host(android!(LogRecords(Default::default())));
     assert!(matches!(
         router.from_guest(agent, records),
         Err(SendError::NotAllowed(_))
@@ -514,13 +515,13 @@ fn fr21_pstore_records_are_cleared_once_the_host_has_them() {
         connect,
         Arc::new(|| false),
     );
-    bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
+    bridge.from_host(&host(android!(CollectDiagnostics(CollectDiagnostics {
         request_id: 3,
-    })));
+    }))));
     let mut connection = listener.accept(Some(WAIT)).unwrap();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
-        if let Some(Body::DiagnosticsDone(_)) = decode(&frame).unwrap().body {
+        if let Some(android!(DiagnosticsDone(_))) = decode(&frame).unwrap().body {
             break;
         }
     }
@@ -628,16 +629,16 @@ fn nfr1_the_diagnostics_ask_for_the_kernel_memory_report_first_and_carry_it_at_t
     let events = Arc::clone(&files.events);
     let (mut listener, connect, _) = port();
     let bridge = LogBridge::new(Arc::new(logd), Arc::new(files), connect, Arc::new(|| false));
-    bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
+    bridge.from_host(&host(android!(CollectDiagnostics(CollectDiagnostics {
         request_id: 12,
-    })));
+    }))));
     let mut connection = listener.accept(Some(WAIT)).unwrap();
     let mut files = Vec::new();
     loop {
         let frame = connection.recv(Some(WAIT)).unwrap();
         match decode(&frame).unwrap().body {
-            Some(Body::DiagnosticsFile(file)) => files.push((file.name, file.data)),
-            Some(Body::DiagnosticsDone(_)) => break,
+            Some(android!(DiagnosticsFile(file))) => files.push((file.name, file.data)),
+            Some(android!(DiagnosticsDone(_))) => break,
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -676,9 +677,9 @@ fn fr21_pstore_records_stay_when_the_host_cannot_be_reached() {
         connect,
         Arc::new(|| false),
     );
-    bridge.from_host(&host(Body::CollectDiagnostics(CollectDiagnostics {
+    bridge.from_host(&host(android!(CollectDiagnostics(CollectDiagnostics {
         request_id: 4,
-    })));
+    }))));
     thread::sleep(Duration::from_millis(300));
     assert!(delivered.lock().unwrap().is_empty());
 }

@@ -883,7 +883,7 @@ TEST(fr41_the_registry_keeps_whether_a_task_is_an_overlay) {
 
 TEST(fr3_a_plain_report_asks_for_no_frame) {
     // A report with the bounds the task had (a new title, the focus) costs no frame of the
-    // whole display; a window that needs the task's frame asks for it (RequestTaskFrame).
+    // whole display; a window that needs the task's frame asks for it (RequestGuestWindowFrame).
     EXPECT_TRUE(!reportAsksForFrame(false));
     // New bounds: the window's frame follows the task's new place at once.
     EXPECT_TRUE(reportAsksForFrame(true));

@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "event_queue.h"
 #include "fake_port_news.h"
 #include "host_link.h"
@@ -35,7 +35,7 @@ namespace {
 std::string gProtocolDir;
 
 std::vector<uint8_t> vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::ifstream in(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors");
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);
@@ -307,7 +307,7 @@ TEST(fr26_the_hal_with_no_host_waits_for_the_host_to_listen_and_never_tries_on_a
 }
 
 TEST(fr26_the_new_kinds_are_the_protocols_numbers) {
-    namespace v1 = ::dsa::control::v1;
+    namespace v1 = ::dsx::control::v1;
     EXPECT_EQ(static_cast<int32_t>(Kind::MagneticField), static_cast<int32_t>(v1::SENSOR_KIND_MAGNETIC_FIELD));
     EXPECT_EQ(static_cast<int32_t>(Kind::Pressure), static_cast<int32_t>(v1::SENSOR_KIND_PRESSURE));
     EXPECT_EQ(static_cast<int32_t>(Kind::Proximity), static_cast<int32_t>(v1::SENSOR_KIND_PROXIMITY));

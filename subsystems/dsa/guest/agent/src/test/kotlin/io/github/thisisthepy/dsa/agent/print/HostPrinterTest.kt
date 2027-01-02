@@ -1,12 +1,12 @@
 package io.github.thisisthepy.dsa.agent.print
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.PrintDuplex
-import io.github.thisisthepy.dsa.control.v1.PrintJobResult
-import io.github.thisisthepy.dsa.control.v1.PrintLayout
-import io.github.thisisthepy.dsa.control.v1.PrintOutcome
-import io.github.thisisthepy.dsa.control.v1.PrintPageRange
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.PrintDuplex
+import io.github.thisisthepy.dsx.control.v1.PrintJobResult
+import io.github.thisisthepy.dsx.control.v1.PrintLayout
+import io.github.thisisthepy.dsx.control.v1.PrintOutcome
+import io.github.thisisthepy.dsx.control.v1.PrintPageRange
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -190,7 +190,7 @@ class HostPrinterTest {
         val id = start(document)
         document.gone!!()
         runPosted()
-        assertEquals(id, sent.last().printJobCancel.jobId)
+        assertEquals(id, sent.last().system.printJobCancel.jobId)
         assertEquals(listOf("started", "canceled"), document.events)
         // A late answer or layout changes nothing.
         printer.handle(result(id, PrintOutcome.PRINT_OUTCOME_PRINTED))
@@ -292,7 +292,7 @@ class HostPrinterTest {
         printer.handle(result(id, PrintOutcome.PRINT_OUTCOME_PRINTED))
         assertEquals(listOf("started", "printed"), document.events)
         // Sent after finish returned: the document writes no slot any more.
-        assertEquals(id, sent.last().printJobCancel.jobId)
+        assertEquals(id, sent.last().system.printJobCancel.jobId)
     }
 
     @Test

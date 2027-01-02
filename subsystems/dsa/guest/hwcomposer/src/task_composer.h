@@ -97,13 +97,13 @@ class TaskComposer {
     explicit TaskComposer(std::function<void()> onPresentStart = {});
     ~TaskComposer();
 
-    // Where TaskFrames go (the control channel), and how to ask SurfaceFlinger for a new frame.
+    // Where GuestWindowFrames go (the control channel), and how to ask SurfaceFlinger for a new frame.
     void setSender(Sender send);
     void setRefreshRequest(RefreshRequest refresh);
 
-    void taskUpdated(const TaskUpdate& update);
+    void guestWindowUpdated(const TaskUpdate& update);
     void taskEnded(int32_t task);
-    // The host opened a window for the task that has no frame yet (RequestTaskFrame): the last
+    // The host opened a window for the task that has no frame yet (RequestGuestWindowFrame): the last
     // frame composed for it is posted again at once, and SurfaceFlinger is asked for a new one,
     // so the window shows the task even when its app is still and draws nothing.
     void frameRequested(int32_t task);

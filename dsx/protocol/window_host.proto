@@ -18,9 +18,9 @@
 
 syntax = "proto3";
 
-package dsa.windowhost.v1;
+package dsx.windowhost.v1;
 
-option java_package = "io.github.thisisthepy.dsa.windowhost.v1";
+option java_package = "io.github.thisisthepy.dsx.windowhost.v1";
 option java_multiple_files = true;
 option optimize_for = LITE_RUNTIME;
 

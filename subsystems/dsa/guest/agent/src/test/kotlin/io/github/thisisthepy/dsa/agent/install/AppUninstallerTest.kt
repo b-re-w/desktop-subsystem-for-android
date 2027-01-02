@@ -12,10 +12,11 @@ import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.UninstallApp
 import io.github.thisisthepy.dsa.control.v1.UninstallResult
 import io.github.thisisthepy.dsa.control.v1.UninstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,13 +71,13 @@ class AppUninstallerTest {
 
     private fun uninstall(id: Int, name: String) {
         daemon.deliver(
-            Envelope.newBuilder().setUninstallApp(UninstallApp.newBuilder().setRequestId(id).setPackageName(name))
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setUninstallApp(UninstallApp.newBuilder().setRequestId(id).setPackageName(name)))
                 .build().toByteArray(),
         )
         scheduler.runDue()
     }
 
-    private fun results(): List<UninstallResult> = daemon.sentMessages().filter { it.hasUninstallResult() }.map { it.uninstallResult }
+    private fun results(): List<UninstallResult> = daemon.sentMessages().filter { it.system.hasUninstallResult() }.map { it.system.uninstallResult }
 
     @Test
     fun fr23_a_user_app_is_uninstalled_and_the_host_hears_it_is_gone() {
@@ -90,7 +91,7 @@ class AppUninstallerTest {
         assertEquals(7, result.requestId)
         assertEquals("com.example.notes", result.packageName)
         assertEquals(UninstallStatus.UNINSTALL_STATUS_SUCCESS, result.status)
-        val list = daemon.sentMessages().last { it.hasInstalledApps() }.installedApps.packageNamesList
+        val list = daemon.sentMessages().last { it.system.hasInstalledApps() }.system.installedApps.packageNamesList
         assertEquals(listOf("com.android.settings", "com.example.kept"), list)
     }
 

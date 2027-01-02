@@ -3,13 +3,15 @@ package io.github.thisisthepy.dsa.agent.backup
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.BackupAnswer
 import io.github.thisisthepy.dsa.control.v1.BackupContents
 import io.github.thisisthepy.dsa.control.v1.BackupDataKind
 import io.github.thisisthepy.dsa.control.v1.BackupFetchData
 import io.github.thisisthepy.dsa.control.v1.BackupPackage
 import io.github.thisisthepy.dsa.control.v1.BackupStatus
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertArrayEquals
@@ -50,15 +52,15 @@ class FakeBackupHost(val token: Long = 0x5eed) {
 
     private fun ok(id: Long, apksWanted: Boolean = false): Envelope {
         val status = refuse ?: BackupStatus.BACKUP_STATUS_OK
-        return Envelope.newBuilder().setBackupAnswer(
+        return Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupAnswer(
             BackupAnswer.newBuilder().setRequestId(id).setStatus(status).setMessage(if (refuse != null) "refused" else "")
                 .setApksWanted(apksWanted && refuse == null),
-        ).build()
+        )).build()
     }
 
-    private fun answer(envelope: Envelope): Envelope? = when (envelope.bodyCase) {
-        Envelope.BodyCase.BACKUP_UPLOAD -> {
-            val upload = envelope.backupUpload
+    private fun answer(envelope: Envelope): Envelope? = when (envelope.saidCase) {
+        SystemMessage.BodyCase.BACKUP_UPLOAD -> {
+            val upload = envelope.system.backupUpload
             assertTrue("a piece is at most 256 KiB", upload.data.size() <= 256 * 1024)
             val buffer = uploads.getOrPut(upload.requestId) { ByteArrayOutputStream() }
             assertEquals("pieces come in order", buffer.size().toLong(), upload.offset)
@@ -66,8 +68,8 @@ class FakeBackupHost(val token: Long = 0x5eed) {
             pieces += upload.requestId to upload.data.size()
             ok(upload.requestId)
         }
-        Envelope.BodyCase.BACKUP_COMMIT -> {
-            val commit = envelope.backupCommit
+        SystemMessage.BodyCase.BACKUP_COMMIT -> {
+            val commit = envelope.system.backupCommit
             val data = uploads.remove(commit.requestId)?.toByteArray() ?: ByteArray(0)
             assertEquals(commit.size, data.size.toLong())
             val name = commit.getPackage()
@@ -95,20 +97,20 @@ class FakeBackupHost(val token: Long = 0x5eed) {
                 ok(commit.requestId, apksWanted = wanted)
             }
         }
-        Envelope.BodyCase.BACKUP_DISCARD -> {
-            discarded += envelope.backupDiscard.requestId
-            uploads.remove(envelope.backupDiscard.requestId)
+        SystemMessage.BodyCase.BACKUP_DISCARD -> {
+            discarded += envelope.system.backupDiscard.requestId
+            uploads.remove(envelope.system.backupDiscard.requestId)
             null
         }
-        Envelope.BodyCase.BACKUP_CLEAR -> {
-            cleared += envelope.backupClear.getPackage()
-            keyValue.remove(envelope.backupClear.getPackage())
-            ok(envelope.backupClear.requestId)
+        SystemMessage.BodyCase.BACKUP_CLEAR -> {
+            cleared += envelope.system.backupClear.getPackage()
+            keyValue.remove(envelope.system.backupClear.getPackage())
+            ok(envelope.system.backupClear.requestId)
         }
-        Envelope.BodyCase.BACKUP_QUERY -> {
+        SystemMessage.BodyCase.BACKUP_QUERY -> {
             val names = (keyValue.keys + full.keys).toSortedSet()
             val contents = BackupContents.newBuilder()
-                .setRequestId(envelope.backupQuery.requestId)
+                .setRequestId(envelope.system.backupQuery.requestId)
                 .setStatus(refuse ?: BackupStatus.BACKUP_STATUS_OK)
                 .setToken(token)
                 .setName("DSA backup of TEST-PC")
@@ -118,10 +120,10 @@ class FakeBackupHost(val token: Long = 0x5eed) {
                         .setKeyValue(name in keyValue).setFull(name in full),
                 )
             }
-            Envelope.newBuilder().setBackupContents(contents).build()
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupContents(contents)).build()
         }
-        Envelope.BodyCase.BACKUP_FETCH -> {
-            val fetch = envelope.backupFetch
+        SystemMessage.BodyCase.BACKUP_FETCH -> {
+            val fetch = envelope.system.backupFetch
             val name = fetch.getPackage()
             val data = when (fetch.kind) {
                 BackupDataKind.BACKUP_DATA_KIND_KEY_VALUE -> keyValue[name]?.let { map ->
@@ -141,7 +143,7 @@ class FakeBackupHost(val token: Long = 0x5eed) {
                     .setData(ByteString.copyFrom(data, fetch.offset.toInt(), end - fetch.offset.toInt()))
                     .setLast(end >= data.size)
             }
-            Envelope.newBuilder().setBackupFetchData(reply).build()
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupFetchData(reply)).build()
         }
         else -> null
     }

@@ -2,11 +2,11 @@ package io.github.thisisthepy.dsa.agent.geocode
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.Scheduler
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.GeocodeAddress
-import io.github.thisisthepy.dsa.control.v1.GeocodeRequest
-import io.github.thisisthepy.dsa.control.v1.GeocodeResult
-import io.github.thisisthepy.dsa.control.v1.GeocodeStatus
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.GeocodeAddress
+import io.github.thisisthepy.dsx.control.v1.GeocodeRequest
+import io.github.thisisthepy.dsx.control.v1.GeocodeResult
+import io.github.thisisthepy.dsx.control.v1.GeocodeStatus
 
 /** The box an app prefers forward results in, in degrees. */
 data class GeoBounds(

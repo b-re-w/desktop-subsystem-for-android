@@ -11,13 +11,14 @@ import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.DisplayRefresh
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
 import io.github.thisisthepy.dsa.control.v1.PowerOff
-import io.github.thisisthepy.dsa.control.v1.PowerState
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.PowerState
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -152,7 +153,7 @@ class LifecycleTest {
     }
 
     private fun idleReports(): List<Boolean> =
-        daemon.sentMessages().filter { it.hasDeviceIdle() }.map { it.deviceIdle.idle }
+        daemon.sentMessages().filter { it.system.hasDeviceIdle() }.map { it.system.deviceIdle.idle }
 
     @Test
     fun nfr1_going_to_sleep_with_no_task_open_ends_cached_apps() {
@@ -167,7 +168,7 @@ class LifecycleTest {
     fun fr10_waking_from_host_sleep_sets_the_guests_clock_to_the_hosts() {
         val lifecycle = Lifecycle(power, { true }, log)
         fun sleep(asleep: Boolean, ms: Long) =
-            Envelope.newBuilder().setHostSleep(HostSleep.newBuilder().setAsleep(asleep).setHostUnixTimeMs(ms)).build()
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostSleep(HostSleep.newBuilder().setAsleep(asleep).setHostUnixTimeMs(ms))).build()
 
         // Going to sleep changes neither the clock nor the screen: the screen has its own word.
         assertTrue(lifecycle.handle(sleep(true, 0)))
@@ -182,7 +183,7 @@ class LifecycleTest {
     @Test
     fun fr2_the_host_stopping_android_shuts_it_down() {
         val lifecycle = Lifecycle(power, { true }, log)
-        val stop = Envelope.newBuilder().setPowerOff(PowerOff.getDefaultInstance()).build()
+        val stop = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setPowerOff(PowerOff.getDefaultInstance())).build()
 
         assertTrue(lifecycle.handle(stop))
         assertEquals(listOf("shutDown"), power.calls)
@@ -197,11 +198,11 @@ class LifecycleTest {
     fun nfr2_a_host_short_of_memory_ends_cached_apps_even_with_tasks_open() {
         val lifecycle = Lifecycle(power, { true }, log, hasOpenTasks = { true })
 
-        assertTrue(lifecycle.handle(Envelope.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(true)).build()))
+        assertTrue(lifecycle.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(true))).build()))
         assertEquals(1, power.killedCached)
 
         // The end of the shortage ends nothing more, and the screen is left as it was.
-        assertTrue(lifecycle.handle(Envelope.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(false)).build()))
+        assertTrue(lifecycle.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(false))).build()))
         assertEquals(1, power.killedCached)
         assertEquals(emptyList<String>(), power.calls)
     }
@@ -209,7 +210,7 @@ class LifecycleTest {
     @Test
     fun nfr9_android_looks_at_its_storage_when_the_host_volume_changed() {
         val lifecycle = Lifecycle(power, { true }, log, hasOpenTasks = { true })
-        val changed = Envelope.newBuilder().setGuestDiskSpaceQuery(GuestDiskSpaceQuery.getDefaultInstance())
+        val changed = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setGuestDiskSpaceQuery(GuestDiskSpaceQuery.getDefaultInstance()))
 
         assertTrue(lifecycle.handle(changed.build()))
 
@@ -273,7 +274,7 @@ class LifecycleTest {
     fun nfr1_each_wake_that_ends_in_doze_is_told_to_the_host_once() {
         started()
         screen(false)
-        fun wakesEnded() = daemon.sentMessages().count { it.hasDozeWakeEnded() }
+        fun wakesEnded() = daemon.sentMessages().count { it.system.hasDozeWakeEnded() }
 
         // No wake, nothing told.
         scheduler.runDue()
@@ -334,7 +335,7 @@ class LifecycleTest {
 
         // The host takes the screen to be on after a new connection.
         assertEquals(listOf("unforceIdle", "screenOn"), power.calls)
-        assertEquals(emptyList<Boolean>(), restarted.sentMessages().filter { it.hasDeviceIdle() }.map { it.deviceIdle.idle })
+        assertEquals(emptyList<Boolean>(), restarted.sentMessages().filter { it.system.hasDeviceIdle() }.map { it.system.deviceIdle.idle })
     }
 
     private fun hostPower(state: PowerState.Builder) {
@@ -434,7 +435,7 @@ class LifecycleTest {
         started()
         fun refresh(hz: Int) {
             daemon.deliver(
-                Envelope.newBuilder().setDisplayRefresh(DisplayRefresh.newBuilder().setHz(hz)).build().toByteArray(),
+                Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDisplayRefresh(DisplayRefresh.newBuilder().setHz(hz))).build().toByteArray(),
             )
             scheduler.runDue()
         }

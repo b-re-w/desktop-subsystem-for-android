@@ -21,7 +21,7 @@ use crate::compositor::caption::{
     CaptionTone, TitleBarContent, TitleBarHit, TitleBarMode,
 };
 use crate::compositor::caption_icon::{IconLook, TitleIcon};
-use crate::tasks::{Bounds, StatusBarAppearance};
+use crate::tasks::{Bounds, TopBarAppearance};
 
 pub use dsx_base::coverage::Coverage;
 use dsx_base::png::{self, Rgba};
@@ -330,7 +330,7 @@ impl TitleBar {
     ) -> Vec<u8> {
         let fill = art.fill.filter(|_| !self.app_drawn);
         let tone = match fill {
-            Some(color) => caption_tone(StatusBarAppearance::Unspecified, color),
+            Some(color) => caption_tone(TopBarAppearance::Unspecified, color),
             None => tone,
         };
         paint_title_bar(

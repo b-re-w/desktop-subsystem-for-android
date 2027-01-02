@@ -3,11 +3,12 @@ package io.github.thisisthepy.dsa.agent.files
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.FileAction
 import io.github.thisisthepy.dsa.control.v1.FileChunk
 import io.github.thisisthepy.dsa.control.v1.FileProgress
 import io.github.thisisthepy.dsa.control.v1.OpenFile
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 import java.nio.file.Files
 import org.junit.After
@@ -31,7 +32,7 @@ class FileReceiverTest {
             if (openerFails) throw IllegalStateException("no chooser")
             opened += file to action
         },
-        { frame -> sent += decode(frame).fileProgress; true },
+        { frame -> sent += decode(frame).system.fileProgress; true },
         log,
     )
 
@@ -42,17 +43,17 @@ class FileReceiverTest {
 
     private fun open(id: Int, name: String, size: Long, action: FileAction = FileAction.FILE_ACTION_VIEW) {
         receiver.handle(
-            Envelope.newBuilder().setOpenFile(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setOpenFile(
                 OpenFile.newBuilder().setTransferId(id).setName(name).setSize(size).setAction(action),
-            ).build(),
+            )).build(),
         )
     }
 
     private fun chunk(id: Int, offset: Long, data: ByteArray) {
         receiver.handle(
-            Envelope.newBuilder().setFileChunk(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setFileChunk(
                 FileChunk.newBuilder().setTransferId(id).setOffset(offset).setData(ByteString.copyFrom(data)),
-            ).build(),
+            )).build(),
         )
     }
 
@@ -90,20 +91,20 @@ class FileReceiverTest {
                     shared += file to packageName
                 }
             },
-            { frame -> sent += decode(frame).fileProgress; true },
+            { frame -> sent += decode(frame).system.fileProgress; true },
             log,
         )
         val content = ByteArray(1000) { (it % 7).toByte() }
         dropped.handle(
-            Envelope.newBuilder().setOpenFile(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setOpenFile(
                 OpenFile.newBuilder().setTransferId(9).setName("holiday.jpg").setSize(content.size.toLong())
                     .setAction(FileAction.FILE_ACTION_SEND).setPackage("com.example.gallery"),
-            ).build(),
+            )).build(),
         )
         dropped.handle(
-            Envelope.newBuilder().setFileChunk(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setFileChunk(
                 FileChunk.newBuilder().setTransferId(9).setOffset(0).setData(ByteString.copyFrom(content)),
-            ).build(),
+            )).build(),
         )
         val (file, packageName) = shared.single()
         assertEquals("com.example.gallery", packageName)

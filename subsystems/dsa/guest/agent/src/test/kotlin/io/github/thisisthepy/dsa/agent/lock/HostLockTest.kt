@@ -3,11 +3,12 @@ package io.github.thisisthepy.dsa.agent.lock
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.HostLock as HostLockMessage
 import io.github.thisisthepy.dsa.control.v1.UserAuthKind
 import io.github.thisisthepy.dsa.control.v1.UserAuthRequest
 import io.github.thisisthepy.dsa.control.v1.UserAuthResult
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,20 +68,20 @@ class HostLockTest {
         calls = HostCalls({ frame ->
             val envelope = Envelope.parseFrom(frame)
             val answer = when {
-                envelope.hasHostLockRequest() -> Envelope.newBuilder().setHostLock(
+                envelope.system.hasHostLockRequest() -> Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostLock(
                     HostLockMessage.newBuilder()
-                        .setRequestId(envelope.hostLockRequest.requestId)
+                        .setRequestId(envelope.system.hostLockRequest.requestId)
                         .setSecured(secured)
                         .setCredential(ByteString.copyFrom(hostCredential)),
-                ).build()
-                envelope.hasUserAuthRequest() -> {
-                    asked += envelope.userAuthRequest
-                    Envelope.newBuilder().setUserAuthResult(
+                )).build()
+                envelope.system.hasUserAuthRequest() -> {
+                    asked += envelope.system.userAuthRequest
+                    Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setUserAuthResult(
                         UserAuthResult.newBuilder()
-                            .setRequestId(envelope.userAuthRequest.requestId)
+                            .setRequestId(envelope.system.userAuthRequest.requestId)
                             .setApproved(approved)
                             .setReason(if (approved) "" else "the check was dismissed"),
-                    ).build()
+                    )).build()
                 }
                 else -> return@HostCalls false
             }
@@ -97,13 +98,13 @@ class HostLockTest {
     }
 
     /** The host's answer to request [id], which a test hands over when it wants to. */
-    private fun answer(id: Long) = Envelope.newBuilder().setHostLock(
+    private fun answer(id: Long) = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setHostLock(
         HostLockMessage.newBuilder().setRequestId(id).setSecured(true).setCredential(ByteString.copyFrom(hostCredential)),
-    ).build()
+    )).build()
 
     /** A host that takes the questions, whose numbers go to [questions], and says nothing by itself. */
     private fun silentHost(lock: LockCalls, questions: MutableList<Long>): HostLock {
-        calls = HostCalls({ frame -> questions.add(Envelope.parseFrom(frame).hostLockRequest.requestId) }, log)
+        calls = HostCalls({ frame -> questions.add(Envelope.parseFrom(frame).system.hostLockRequest.requestId) }, log)
         return HostLock(calls, lock, log, waitMillis = 1, background = { it() })
     }
 
@@ -154,7 +155,7 @@ class HostLockTest {
         val lock = lockedLikeTheHost()
         var reachable = false
         calls = HostCalls({ frame ->
-            if (reachable) calls.handle(answer(Envelope.parseFrom(frame).hostLockRequest.requestId))
+            if (reachable) calls.handle(answer(Envelope.parseFrom(frame).system.hostLockRequest.requestId))
             reachable
         }, log)
         val host = HostLock(calls, lock, log, background = { it() })

@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import io.github.thisisthepy.dsa.control.v1.FullScreenRequest as WireRequest
+import io.github.thisisthepy.dsx.control.v1.FullScreenRequest as WireRequest
 
 class TaskWindowModeTest {
     private fun task(
@@ -38,17 +38,17 @@ class TaskWindowModeTest {
 
     @Test
     fun fr30_the_host_hears_a_tasks_orientation_and_whether_it_fills_the_screen_or_floats() {
-        val portrait = decode(Messages.taskUpdated(task(TaskOrientation.PORTRAIT))).taskUpdated
+        val portrait = decode(Messages.guestWindowUpdated(task(TaskOrientation.PORTRAIT))).guestWindowUpdated
         assertEquals(
-            io.github.thisisthepy.dsa.control.v1.TaskOrientation.TASK_ORIENTATION_PORTRAIT,
+            io.github.thisisthepy.dsx.control.v1.GuestWindowOrientation.GUEST_WINDOW_ORIENTATION_PORTRAIT,
             portrait.orientation,
         )
         assertFalse(portrait.fullscreen)
         assertEquals(WireRequest.FULL_SCREEN_REQUEST_NONE, portrait.fullscreenRequest)
-        val full = decode(Messages.taskUpdated(task(fullscreenRequest = FullScreenRequest.EXPLICIT))).taskUpdated
+        val full = decode(Messages.guestWindowUpdated(task(fullscreenRequest = FullScreenRequest.EXPLICIT))).guestWindowUpdated
         assertTrue(full.fullscreen)
         assertEquals(WireRequest.FULL_SCREEN_REQUEST_EXPLICIT, full.fullscreenRequest)
-        val pip = decode(Messages.taskUpdated(task(pictureInPicture = true))).taskUpdated
+        val pip = decode(Messages.guestWindowUpdated(task(pictureInPicture = true))).guestWindowUpdated
         assertTrue(pip.pictureInPicture)
     }
 
@@ -74,7 +74,7 @@ class TaskWindowModeTest {
         assertEquals(FullScreenRequest.NONE, fullScreenRequest(false, shown, false, TaskOrientation.LANDSCAPE))
         assertEquals(FullScreenRequest.NONE, fullScreenRequest(false, null, false))
         // The host hears the kind, and that the app fills the screen in either case.
-        val immersive = decode(Messages.taskUpdated(task(fullscreenRequest = FullScreenRequest.BARS_HIDDEN))).taskUpdated
+        val immersive = decode(Messages.guestWindowUpdated(task(fullscreenRequest = FullScreenRequest.BARS_HIDDEN))).guestWindowUpdated
         assertEquals(WireRequest.FULL_SCREEN_REQUEST_BARS_HIDDEN, immersive.fullscreenRequest)
         assertTrue(immersive.fullscreen)
     }
@@ -89,7 +89,7 @@ class TaskWindowModeTest {
         reporter.update(listOf(task()))
         reporter.update(listOf(task(fullscreenRequest = FullScreenRequest.BARS_HIDDEN)))
         reporter.update(listOf(task(fullscreenRequest = FullScreenRequest.EXPLICIT)))
-        assertEquals(3, sent.count { decode(it).hasTaskUpdated() })
-        assertEquals(WireRequest.FULL_SCREEN_REQUEST_EXPLICIT, decode(sent.last()).taskUpdated.fullscreenRequest)
+        assertEquals(3, sent.count { decode(it).hasGuestWindowUpdated() })
+        assertEquals(WireRequest.FULL_SCREEN_REQUEST_EXPLICIT, decode(sent.last()).guestWindowUpdated.fullscreenRequest)
     }
 }

@@ -93,9 +93,9 @@ import io.github.thisisthepy.dsa.agent.widgets.WidgetSetup
 import io.github.thisisthepy.dsa.agent.widgets.WidgetSize
 import io.github.thisisthepy.dsa.agent.widgets.WidgetStore
 import io.github.thisisthepy.dsa.agent.widgets.allClear
-import io.github.thisisthepy.dsa.control.v1.NodeAction
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.WidgetPreviewSource
+import io.github.thisisthepy.dsx.control.v1.NodeAction
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.WidgetPreviewSource
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap

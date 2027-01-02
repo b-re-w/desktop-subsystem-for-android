@@ -1386,7 +1386,7 @@ impl UserGuest for WithProgramStatus {
     fn bluetooth_answer(
         &self,
         server: u64,
-        envelope: dsa_protocol::control::Envelope,
+        envelope: dsx_protocol::control::Envelope,
     ) -> Result<(), String> {
         UserGuest::bluetooth_answer(&*self.android, server, envelope)
     }

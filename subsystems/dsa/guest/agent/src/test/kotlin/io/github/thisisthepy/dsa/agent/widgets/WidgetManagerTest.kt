@@ -2,17 +2,19 @@ package io.github.thisisthepy.dsa.agent.widgets
 
 import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.RecordingLog
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.decode
 import io.github.thisisthepy.dsa.control.v1.AddWidget
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GetWidgetPreviews
 import io.github.thisisthepy.dsa.control.v1.ListWidgetProviders
-import io.github.thisisthepy.dsa.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerAction
 import io.github.thisisthepy.dsa.control.v1.ReconfigureWidget
 import io.github.thisisthepy.dsa.control.v1.RemoveWidget
-import io.github.thisisthepy.dsa.control.v1.ResizeWidget
-import io.github.thisisthepy.dsa.control.v1.WidgetPointer
-import io.github.thisisthepy.dsa.control.v1.WidgetPreviewSource
+import io.github.thisisthepy.dsx.control.v1.ResizeWidget
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
+import io.github.thisisthepy.dsx.control.v1.WidgetPointer
+import io.github.thisisthepy.dsx.control.v1.WidgetPreviewSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -197,7 +199,7 @@ class WidgetManagerTest {
     }
 
     private fun add(provider: String = "com.example.clock/.ClockWidget", requestId: Int = 8) {
-        manager.handle(Envelope.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(requestId).setProvider(provider)).build())
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(requestId).setProvider(provider))).build())
         scheduler.runDue()
     }
 
@@ -207,8 +209,8 @@ class WidgetManagerTest {
         repeat(40) { i ->
             platform.offered += clock().copy(provider = "com.example.w$i/.W", previewPng = ByteArray(40 * 1024) { 1 })
         }
-        manager.handle(Envelope.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(7)).build())
-        val parts = sent.filter { it.hasWidgetProviders() }.map { it.widgetProviders }
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(7))).build())
+        val parts = sent.filter { it.system.hasWidgetProviders() }.map { it.system.widgetProviders }
         assertTrue(parts.size > 1)
         assertTrue(parts.all { it.requestId == 7 && it.serializedSize < 300 * 1024 })
         assertTrue(parts.dropLast(1).none { it.complete })
@@ -219,7 +221,7 @@ class WidgetManagerTest {
     private fun listByApp(requestId: Int = 9) {
         manager.handle(
             Envelope.newBuilder()
-                .setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(requestId).setLazyPreviews(true))
+                .setSystem(SystemMessage.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(requestId).setLazyPreviews(true)))
                 .build(),
         )
     }
@@ -227,14 +229,14 @@ class WidgetManagerTest {
     private fun askPreviews(vararg providers: String, requestId: Int = 11) {
         manager.handle(
             Envelope.newBuilder()
-                .setGetWidgetPreviews(GetWidgetPreviews.newBuilder().setRequestId(requestId).addAllProviders(providers.toList()))
+                .setSystem(SystemMessage.newBuilder().setGetWidgetPreviews(GetWidgetPreviews.newBuilder().setRequestId(requestId).addAllProviders(providers.toList())))
                 .build(),
         )
         scheduler.runDue()
     }
 
-    private fun previewsSent(): List<io.github.thisisthepy.dsa.control.v1.WidgetPreview> =
-        sent.filter { it.hasWidgetPreviews() }.flatMap { it.widgetPreviews.previewsList }
+    private fun previewsSent(): List<io.github.thisisthepy.dsx.control.v1.WidgetPreview> =
+        sent.filter { it.system.hasWidgetPreviews() }.flatMap { it.system.widgetPreviews.previewsList }
 
     @Test
     fun fr12_a_gallery_by_app_carries_no_previews_and_each_apps_icon_once() {
@@ -245,7 +247,7 @@ class WidgetManagerTest {
         platform.icons["com.example.clock"] = png(16)
         platform.icons["com.appslab.widgets"] = png(20)
         listByApp()
-        val parts = sent.filter { it.hasWidgetProviders() }.map { it.widgetProviders }
+        val parts = sent.filter { it.system.hasWidgetProviders() }.map { it.system.widgetProviders }
         assertTrue(parts.last().complete)
         val providers = parts.flatMap { it.providersList }
         assertEquals(3, providers.size)
@@ -263,8 +265,8 @@ class WidgetManagerTest {
     fun fr12_the_plain_gallery_still_carries_each_widgets_preview_and_no_icons() {
         started()
         platform.offered += clock()
-        manager.handle(Envelope.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(3)).build())
-        val part = sent.single { it.hasWidgetProviders() }.widgetProviders
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(3))).build())
+        val part = sent.single { it.system.hasWidgetProviders() }.system.widgetProviders
         assertEquals(4, part.getProviders(0).previewPng.size())
         assertEquals(0, part.appIconsCount)
         assertEquals(0, platform.galleryRead)
@@ -306,7 +308,7 @@ class WidgetManagerTest {
         assertEquals(32, preview.previewPng.size())
         // Drawn once, at the largest side; the icon was never needed.
         assertEquals(listOf(Triple(battery, WidgetPreviewSource.WIDGET_PREVIEW_SOURCE_LAYOUT, 256)), platform.drawn)
-        val last = sent.last { it.hasWidgetPreviews() }.widgetPreviews
+        val last = sent.last { it.system.hasWidgetPreviews() }.system.widgetPreviews
         assertEquals(11, last.requestId)
         assertTrue(last.complete)
     }
@@ -359,7 +361,7 @@ class WidgetManagerTest {
         platform.previewKinds[clock] = PreviewKinds(layout = false, image = true)
         platform.drawings[clock to WidgetPreviewSource.WIDGET_PREVIEW_SOURCE_IMAGE] = { png(9) }
         manager.handle(
-            Envelope.newBuilder().setGetWidgetPreviews(GetWidgetPreviews.newBuilder().setRequestId(5).addProviders(clock)).build(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setGetWidgetPreviews(GetWidgetPreviews.newBuilder().setRequestId(5).addProviders(clock))).build(),
         )
         // Nothing is drawn on the agent's thread.
         assertTrue(platform.drawn.isEmpty())
@@ -367,7 +369,7 @@ class WidgetManagerTest {
         queued.single()()
         // Drawn on the other thread; sent once the agent's thread runs.
         assertEquals(1, platform.drawn.size)
-        assertTrue(sent.none { it.hasWidgetPreviews() })
+        assertTrue(sent.none { it.system.hasWidgetPreviews() })
         scheduler.runDue()
         assertEquals(clock, previewsSent().single().provider)
     }
@@ -381,7 +383,7 @@ class WidgetManagerTest {
             platform.drawings[provider to WidgetPreviewSource.WIDGET_PREVIEW_SOURCE_LAYOUT] = { png(40 * 1024) }
         }
         askPreviews(*providers.toTypedArray())
-        val parts = sent.filter { it.hasWidgetPreviews() }.map { it.widgetPreviews }
+        val parts = sent.filter { it.system.hasWidgetPreviews() }.map { it.system.widgetPreviews }
         assertTrue(parts.size > 1)
         assertTrue(parts.all { it.serializedSize < 300 * 1024 })
         assertTrue(parts.dropLast(1).none { it.complete })
@@ -408,14 +410,14 @@ class WidgetManagerTest {
         add()
         assertEquals(mapOf(1 to "com.example.clock/.ClockWidget"), platform.bound.toMap())
         assertEquals(listOf(1 to WidgetSize(180, 110, 160, 180, 110)), platform.shown)
-        val kinds = sent.map { it.bodyCase }
+        val kinds = sent.map { it.saidCase }
         assertEquals(
-            listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_ADDED, Envelope.BodyCase.WIDGET_LIST),
+            listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_ADDED, SystemMessage.BodyCase.WIDGET_LIST),
             kinds,
         )
-        assertEquals(1, sent[1].widgetAdded.widgetId)
-        assertEquals(8, sent[1].widgetAdded.requestId)
-        assertEquals(listOf(1), sent[2].widgetList.widgetIdsList)
+        assertEquals(1, sent[1].system.widgetAdded.widgetId)
+        assertEquals(8, sent[1].system.widgetAdded.requestId)
+        assertEquals(listOf(1), sent[2].system.widgetList.widgetIdsList)
         assertEquals(WidgetSize(180, 110, 160, 180, 110), store.sizes()[1])
     }
 
@@ -451,14 +453,14 @@ class WidgetManagerTest {
         started()
         platform.offered += music
         add("com.example.music/.Widget5x2")
-        val placed = sent.last { it.hasWidgetUpdated() }.widgetUpdated.provider
+        val placed = sent.last { it.system.hasWidgetUpdated() }.system.widgetUpdated.provider
         assertEquals(369 to 132, placed.defaultWidthDp to placed.defaultHeightDp)
 
         // Its text is larger than its app planned for: its last row reaches 168 dp down.
         sent.clear()
         platform.needs(1, 369, 168)
         scheduler.runDue()
-        val grown = sent.single { it.hasWidgetUpdated() }.widgetUpdated
+        val grown = sent.single { it.system.hasWidgetUpdated() }.system.widgetUpdated
         assertEquals(1, grown.widgetId)
         assertEquals("the window that holds it", 369 to 168, grown.provider.defaultWidthDp to grown.provider.defaultHeightDp)
         assertEquals("its minimum is what its app says", 110, grown.provider.minHeightDp)
@@ -467,11 +469,11 @@ class WidgetManagerTest {
         sent.clear()
         platform.needs(1, 369, 150)
         scheduler.runDue()
-        assertTrue(sent.none { it.hasWidgetUpdated() })
+        assertTrue(sent.none { it.system.hasWidgetUpdated() })
 
         // Each new connection hears the size that holds it.
         manager.connected()
-        val again = sent.first { it.hasWidgetUpdated() }.widgetUpdated.provider
+        val again = sent.first { it.system.hasWidgetUpdated() }.system.widgetUpdated.provider
         assertEquals(168, again.defaultHeightDp)
 
         // An agent that starts again describes it at that size from the start, so its window
@@ -480,7 +482,7 @@ class WidgetManagerTest {
         val next = WidgetManager(platform, store, { frame -> restarted += decode(frame); true }, log, { true })
         next.start { it() }
         next.connected()
-        assertEquals(168, restarted.first { it.hasWidgetUpdated() }.widgetUpdated.provider.defaultHeightDp)
+        assertEquals(168, restarted.first { it.system.hasWidgetUpdated() }.system.widgetUpdated.provider.defaultHeightDp)
 
         // A need within the widget's maximum only.
         val capped = music.copy(maxHeightDp = 150).holding(369, 400)
@@ -575,11 +577,11 @@ class WidgetManagerTest {
     fun fr12_a_widget_android_does_not_allow_or_no_app_offers_is_refused_with_the_reason() {
         started()
         add("com.example.none/.Nothing")
-        assertTrue(sent.single().widgetAdded.error.contains("no app"))
+        assertTrue(sent.single().system.widgetAdded.error.contains("no app"))
         platform.offered += clock()
         platform.allowBind = false
         add(requestId = 9)
-        val refused = sent.last().widgetAdded
+        val refused = sent.last().system.widgetAdded
         assertEquals(9, refused.requestId)
         assertEquals(0, refused.widgetId)
         assertTrue(refused.error.contains("did not allow"))
@@ -595,14 +597,14 @@ class WidgetManagerTest {
         assertEquals("the setup runs once", listOf(1), platform.setups)
         platform.configuring.getValue(1)(WidgetSetup.Finished)
         scheduler.runDue()
-        assertEquals(1, sent.first { it.hasWidgetAdded() }.widgetAdded.widgetId)
+        assertEquals(1, sent.first { it.system.hasWidgetAdded() }.system.widgetAdded.widgetId)
         assertEquals(listOf(1), platform.placedIds())
         assertEquals(1, platform.shown.last().first)
 
         add(requestId = 9)
         platform.configuring.getValue(2)(WidgetSetup.Canceled)
         scheduler.runDue()
-        assertTrue(sent.last { it.hasWidgetAdded() }.widgetAdded.error.contains("canceled"))
+        assertTrue(sent.last { it.system.hasWidgetAdded() }.system.widgetAdded.error.contains("canceled"))
         assertEquals(listOf(2), platform.deleted)
         // A second answer changes nothing.
         platform.configuring.getValue(2)(WidgetSetup.Finished)
@@ -616,11 +618,11 @@ class WidgetManagerTest {
         platform.offered += clock(configure = true)
         platform.setupAtOnce = WidgetSetup.Finished
         add()
-        val added = sent.single { it.hasWidgetAdded() }.widgetAdded
+        val added = sent.single { it.system.hasWidgetAdded() }.system.widgetAdded
         assertEquals("", added.error)
         assertEquals(1, added.widgetId)
         assertEquals(listOf(1), platform.placedIds())
-        assertTrue("the host hears of the placed widget", sent.any { it.hasWidgetUpdated() && it.widgetUpdated.widgetId == 1 })
+        assertTrue("the host hears of the placed widget", sent.any { it.system.hasWidgetUpdated() && it.system.widgetUpdated.widgetId == 1 })
     }
 
     @Test
@@ -629,7 +631,7 @@ class WidgetManagerTest {
         platform.offered += clock(configure = true)
         platform.setupAtOnce = WidgetSetup.Canceled
         add()
-        val added = sent.single { it.hasWidgetAdded() }.widgetAdded
+        val added = sent.single { it.system.hasWidgetAdded() }.system.widgetAdded
         assertEquals("the user canceled the widget's setup", added.error)
         assertEquals(listOf(1), platform.deleted)
         assertTrue(platform.placedIds().isEmpty())
@@ -641,7 +643,7 @@ class WidgetManagerTest {
         platform.offered += clock(configure = true)
         platform.setupAtOnce = WidgetSetup.Failed("ActivityNotFoundException: no setup activity")
         add()
-        val failed = sent.single { it.hasWidgetAdded() }.widgetAdded.error
+        val failed = sent.single { it.system.hasWidgetAdded() }.system.widgetAdded.error
         assertFalse(failed, failed.contains("canceled"))
         assertTrue(failed, failed.contains("did not start") && failed.contains("no setup activity"))
         assertEquals(listOf(1), platform.deleted)
@@ -655,8 +657,8 @@ class WidgetManagerTest {
         val other = mutableListOf<Envelope>()
         val manager = WidgetManager(throwing, WidgetStore.memory(), { frame -> other += decode(frame); true }, log, { true })
         manager.start { it() }
-        manager.handle(Envelope.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(3).setProvider(clock().provider)).build())
-        val error = other.single { it.hasWidgetAdded() }.widgetAdded.error
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(3).setProvider(clock().provider))).build())
+        val error = other.single { it.system.hasWidgetAdded() }.system.widgetAdded.error
         assertFalse(error, error.contains("canceled"))
         assertTrue(error, error.contains("did not start"))
     }
@@ -685,14 +687,14 @@ class WidgetManagerTest {
         platform.offered += clock(configure = WidgetInfo.needsSetup(true, reconfigurable or optional))
         add()
         assertTrue("no setup runs", platform.setups.isEmpty())
-        assertEquals(1, sent.single { it.hasWidgetAdded() }.widgetAdded.widgetId)
+        assertEquals(1, sent.single { it.system.hasWidgetAdded() }.system.widgetAdded.widgetId)
     }
 
     private fun reconfigure(widgetId: Int, requestId: Int) {
         manager.handle(
-            Envelope.newBuilder().setReconfigureWidget(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setReconfigureWidget(
                 ReconfigureWidget.newBuilder().setRequestId(requestId).setWidgetId(widgetId),
-            ).build(),
+            )).build(),
         )
         scheduler.runDue()
     }
@@ -726,12 +728,12 @@ class WidgetManagerTest {
         platform.configuring.getValue(1)(WidgetSetup.Finished)
         scheduler.runDue()
         assertEquals(
-            listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_RECONFIGURED),
-            sent.map { it.bodyCase },
+            listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_RECONFIGURED),
+            sent.map { it.saidCase },
         )
-        assertEquals(1, sent[0].widgetUpdated.widgetId)
-        assertTrue(sent[0].widgetUpdated.provider.reconfigurable)
-        val done = sent[1].widgetReconfigured
+        assertEquals(1, sent[0].system.widgetUpdated.widgetId)
+        assertTrue(sent[0].system.widgetUpdated.provider.reconfigurable)
+        val done = sent[1].system.widgetReconfigured
         assertEquals(5, done.requestId)
         assertEquals(1, done.widgetId)
         assertTrue(done.finished)
@@ -743,7 +745,7 @@ class WidgetManagerTest {
         reconfigure(widgetId = 1, requestId = 6)
         platform.configuring.getValue(1)(WidgetSetup.Canceled)
         scheduler.runDue()
-        val canceled = sent.single().widgetReconfigured
+        val canceled = sent.single().system.widgetReconfigured
         assertEquals(6, canceled.requestId)
         assertFalse(canceled.finished)
         assertTrue(canceled.error, canceled.error.contains("without a change"))
@@ -755,8 +757,8 @@ class WidgetManagerTest {
         reconfigure(widgetId = 2, requestId = 7)
         reconfigure(widgetId = 9, requestId = 8)
         assertEquals(listOf(1, 1), platform.setups)
-        assertEquals(listOf(7, 8), sent.map { it.widgetReconfigured.requestId })
-        assertTrue(sent.none { it.widgetReconfigured.finished })
+        assertEquals(listOf(7, 8), sent.map { it.system.widgetReconfigured.requestId })
+        assertTrue(sent.none { it.system.widgetReconfigured.finished })
     }
 
     @Test
@@ -770,7 +772,7 @@ class WidgetManagerTest {
         platform.configuring.getValue(2)(WidgetSetup.Finished)
         platform.configuring.getValue(1)(WidgetSetup.Canceled)
         scheduler.runDue()
-        val answers = sent.filter { it.hasWidgetAdded() }.associate { it.widgetAdded.requestId to it.widgetAdded }
+        val answers = sent.filter { it.system.hasWidgetAdded() }.associate { it.system.widgetAdded.requestId to it.system.widgetAdded }
         assertEquals(2, answers.getValue(2).widgetId)
         assertTrue(answers.getValue(1).error.contains("canceled"))
         assertEquals(listOf(2), platform.placedIds())
@@ -851,16 +853,16 @@ class WidgetManagerTest {
         assertEquals(listOf(4), platform.deleted)
         assertEquals(listOf(3 to WidgetSize(300, 200, 240, 200, 133)), platform.shown)
         manager.connected()
-        assertEquals(listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_LIST), sent.map { it.bodyCase })
-        assertEquals(3, sent[0].widgetUpdated.widgetId)
-        assertEquals("Clock", sent[0].widgetUpdated.provider.label)
-        assertEquals(listOf(3), sent[1].widgetList.widgetIdsList)
+        assertEquals(listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_LIST), sent.map { it.saidCase })
+        assertEquals(3, sent[0].system.widgetUpdated.widgetId)
+        assertEquals("Clock", sent[0].system.widgetUpdated.provider.label)
+        assertEquals(listOf(3), sent[1].system.widgetList.widgetIdsList)
         // The app is uninstalled while connected: the host hears the widget is gone.
         platform.offered.clear()
         sent.clear()
         platform.changed()
         scheduler.runDue()
-        assertEquals(listOf<Int>(), sent.single().widgetList.widgetIdsList)
+        assertEquals(listOf<Int>(), sent.single().system.widgetList.widgetIdsList)
     }
 
     @Test
@@ -869,10 +871,10 @@ class WidgetManagerTest {
         platform.offered += clock()
         add()
         sent.clear()
-        manager.handle(Envelope.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(1)).build())
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(1))).build())
         assertEquals(listOf(1), platform.deleted)
         assertEquals(null, store.sizes()[1])
-        assertEquals(listOf<Int>(), sent.single().widgetList.widgetIdsList)
+        assertEquals(listOf<Int>(), sent.single().system.widgetList.widgetIdsList)
     }
 
     @Test
@@ -917,9 +919,9 @@ class WidgetManagerTest {
         assertTrue(sent.none { it.hasWidgetFrame() })
         connected = true
         manager.connected()
-        val kinds = sent.map { it.bodyCase }
+        val kinds = sent.map { it.saidCase }
         assertEquals(
-            listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_LIST, Envelope.BodyCase.WIDGET_FRAME),
+            listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_LIST, Envelope.BodyCase.WIDGET_FRAME),
             kinds,
         )
         val frame = sent.last().widgetFrame
@@ -930,7 +932,7 @@ class WidgetManagerTest {
         sent.clear()
         manager.connected()
         assertEquals(1, sent.count { it.hasWidgetFrame() })
-        manager.handle(Envelope.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(3)).build())
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(3))).build())
         sent.clear()
         manager.connected()
         assertEquals(0, sent.count { it.hasWidgetFrame() })
@@ -998,8 +1000,8 @@ class WidgetManagerTest {
         retries.removeAt(0)()
         assertTrue(retries.isEmpty())
         assertEquals(listOf(3), platform.shown.map { it.first })
-        assertEquals(listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_LIST), sent.map { it.bodyCase })
-        assertEquals(listOf(3), sent[1].widgetList.widgetIdsList)
+        assertEquals(listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_LIST), sent.map { it.saidCase })
+        assertEquals(listOf(3), sent[1].system.widgetList.widgetIdsList)
     }
 
     @Test
@@ -1031,7 +1033,7 @@ class WidgetManagerTest {
         readyCallback!!()
         assertTrue(retries.isEmpty())
         assertEquals(listOf(3), platform.shown.map { it.first })
-        assertEquals(listOf(Envelope.BodyCase.WIDGET_UPDATED, Envelope.BodyCase.WIDGET_LIST), sent.map { it.bodyCase })
+        assertEquals(listOf(SystemMessage.BodyCase.WIDGET_UPDATED, SystemMessage.BodyCase.WIDGET_LIST), sent.map { it.saidCase })
         // A second signal starts nothing again.
         readyCallback!!()
         assertEquals(1, platform.shown.size)
@@ -1057,10 +1059,10 @@ class WidgetManagerTest {
         val manager = WidgetManager(waiting, store, { frame -> sent += decode(frame); true }, log, { connected })
         manager.start { it() }
         manager.connected()
-        manager.handle(Envelope.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(4)).build())
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(4))).build())
         manager.handle(
             Envelope.newBuilder()
-                .setAddWidget(AddWidget.newBuilder().setRequestId(8).setProvider("com.example.clock/.ClockWidget"))
+                .setSystem(SystemMessage.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(8).setProvider("com.example.clock/.ClockWidget")))
                 .build(),
         )
         assertTrue("nothing is answered while the user is locked", sent.isEmpty())
@@ -1068,10 +1070,10 @@ class WidgetManagerTest {
 
         unlocked = true
         readyCallback!!()
-        val gallery = sent.first { it.bodyCase == Envelope.BodyCase.WIDGET_PROVIDERS }.widgetProviders
+        val gallery = sent.first { it.saidCase == SystemMessage.BodyCase.WIDGET_PROVIDERS }.system.widgetProviders
         assertEquals(4, gallery.requestId)
         assertEquals(listOf("com.example.clock/.ClockWidget"), gallery.providersList.map { it.provider })
-        val added = sent.single { it.bodyCase == Envelope.BodyCase.WIDGET_ADDED }.widgetAdded
+        val added = sent.single { it.saidCase == SystemMessage.BodyCase.WIDGET_ADDED }.system.widgetAdded
         assertEquals(8, added.requestId)
         assertEquals("", added.error)
         assertEquals(1, added.widgetId)
@@ -1100,7 +1102,7 @@ class WidgetManagerTest {
         manager.connected()
         manager.handle(
             Envelope.newBuilder()
-                .setAddWidget(AddWidget.newBuilder().setRequestId(8).setProvider("com.example.clock/.ClockWidget"))
+                .setSystem(SystemMessage.newBuilder().setAddWidget(AddWidget.newBuilder().setRequestId(8).setProvider("com.example.clock/.ClockWidget")))
                 .build(),
         )
         assertTrue(sent.isEmpty())
@@ -1108,7 +1110,7 @@ class WidgetManagerTest {
 
         unlocked = true
         readyCallback!!()
-        val added = sent.single { it.bodyCase == Envelope.BodyCase.WIDGET_ADDED }.widgetAdded
+        val added = sent.single { it.saidCase == SystemMessage.BodyCase.WIDGET_ADDED }.system.widgetAdded
         assertEquals(8, added.requestId)
         assertEquals("", added.error)
         assertTrue(log.lines.any { it.startsWith("warn: showing the placed widgets after the widget host started failed") })
@@ -1168,7 +1170,7 @@ class WidgetManagerTest {
         platform.failingShows = 1
         manager.handle(Envelope.newBuilder().setResizeWidget(ResizeWidget.newBuilder().setWidgetId(3).setWidth(200).setHeight(100).setDensityDpi(160).setWidthDp(200).setHeightDp(100)).build())
         scheduler.runDue()
-        manager.handle(Envelope.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(3)).build())
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setRemoveWidget(RemoveWidget.newBuilder().setWidgetId(3))).build())
         val shows = platform.shown.size
         scheduler.advance(5000)
         scheduler.runDue()
@@ -1240,8 +1242,8 @@ class WidgetManagerTest {
         val manager = WidgetManager(broken, store, { frame -> sent += decode(frame); true }, log, { true })
         manager.start { it() }
         manager.connected()
-        manager.handle(Envelope.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(1)).build())
-        assertTrue(sent.last().widgetProviders.complete)
+        manager.handle(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setListWidgetProviders(ListWidgetProviders.newBuilder().setRequestId(1))).build())
+        assertTrue(sent.last().system.widgetProviders.complete)
         assertFalse(log.lines.isEmpty())
     }
 }

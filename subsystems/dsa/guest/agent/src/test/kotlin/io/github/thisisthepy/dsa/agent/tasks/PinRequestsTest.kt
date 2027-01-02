@@ -4,7 +4,7 @@ import io.github.thisisthepy.dsa.agent.FakePinRequest
 import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -33,7 +33,7 @@ class PinRequestsTest {
         assertTrue(pins.requested(request()))
         assertTrue(pins.requested(request("bo")))
 
-        val asked = sent.map { it.pinShortcutRequest }
+        val asked = sent.map { it.system.pinShortcutRequest }
         assertEquals(listOf("org.example.chat", "org.example.chat"), asked.map { it.packageName })
         assertEquals("Chat", asked[0].appLabel)
         assertEquals("ana", asked[0].shortcut.id)
@@ -48,7 +48,7 @@ class PinRequestsTest {
         val no = request("bo")
         pins.requested(yes)
         pins.requested(no)
-        val (yesId, noId) = sent.map { it.pinShortcutRequest.requestId }
+        val (yesId, noId) = sent.map { it.system.pinShortcutRequest.requestId }
 
         pins.answered(yesId, accepted = true)
         pins.answered(noId, accepted = false)
@@ -62,7 +62,7 @@ class PinRequestsTest {
     fun fr7_an_answer_to_no_waiting_request_does_nothing() {
         val waiting = request()
         pins.requested(waiting)
-        val id = sent.single().pinShortcutRequest.requestId
+        val id = sent.single().system.pinShortcutRequest.requestId
 
         pins.answered(id + 100, accepted = true)
         pins.answered(id, accepted = true)
@@ -76,7 +76,7 @@ class PinRequestsTest {
     fun fr7_a_request_with_no_answer_lapses() {
         val waiting = request()
         pins.requested(waiting)
-        val id = sent.single().pinShortcutRequest.requestId
+        val id = sent.single().system.pinShortcutRequest.requestId
 
         scheduler.advance(PinRequests.LAPSE_MILLIS)
         pins.answered(id, accepted = true)

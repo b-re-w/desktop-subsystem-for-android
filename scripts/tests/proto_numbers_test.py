@@ -82,8 +82,9 @@ class ProtoNumbers(unittest.TestCase):
         self.assertIn("enum Mode gives value number 0 to both", found[0])
 
     def test_the_checked_in_definitions_have_no_clash(self):
-        protocol = HERE.parent.parent / "dsx" / "protocol"
-        for path in sorted(protocol.glob("*.proto")):
+        root = HERE.parent.parent
+        paths = [*root.glob("dsx/protocol/**/*.proto"), *root.glob("subsystems/*/protocol/*.proto")]
+        for path in sorted(paths):
             self.assertEqual(proto_numbers.check(path), [], path.name)
 
 

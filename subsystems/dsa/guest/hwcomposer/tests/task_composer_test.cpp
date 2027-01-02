@@ -183,7 +183,7 @@ class ConnectedComposer {
 
 TEST(fr3_a_second_clients_task_in_the_place_of_an_ended_one_gets_its_own_frames) {
     ConnectedComposer composer;
-    composer.tasks.taskUpdated(TaskUpdate{4, kBounds, false});
+    composer.tasks.guestWindowUpdated(TaskUpdate{4, kBounds, false});
     composer.present(1, 10, dsx::RowBand{0, 480});
     EXPECT_EQ(composer.announced, (Announced{{4, 1}}));
     EXPECT_EQ(gHost.postedTo, (std::vector<uint32_t>{1}));
@@ -195,7 +195,7 @@ TEST(fr3_a_second_clients_task_in_the_place_of_an_ended_one_gets_its_own_frames)
     // The new client's first layer has the ID of the last one's, and the new task has the
     // bounds and gets the display of the ended one.
     composer.tasks.clientConnected();
-    composer.tasks.taskUpdated(TaskUpdate{5, kBounds, false});
+    composer.tasks.guestWindowUpdated(TaskUpdate{5, kBounds, false});
     composer.present(1, 11, dsx::RowBand{0, 480});
     EXPECT_EQ(composer.announced, (Announced{{4, 1}, {5, 1}}));
     EXPECT_EQ(gHost.displays, (std::set<uint32_t>{1}));
@@ -204,7 +204,7 @@ TEST(fr3_a_second_clients_task_in_the_place_of_an_ended_one_gets_its_own_frames)
 
 TEST(fr3_a_second_clients_layer_is_not_taken_for_the_first_clients_of_the_same_id) {
     ConnectedComposer composer;
-    composer.tasks.taskUpdated(TaskUpdate{4, kBounds, false});
+    composer.tasks.guestWindowUpdated(TaskUpdate{4, kBounds, false});
     composer.present(1, 10, dsx::RowBand{0, 480});
     // One client: only the rows its picture changed.
     composer.present(1, 11, dsx::RowBand{0, 16});

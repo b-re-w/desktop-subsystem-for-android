@@ -14,10 +14,11 @@ import io.github.thisisthepy.dsa.agent.notifications.FakeNotifications
 import io.github.thisisthepy.dsa.agent.notifications.notice
 import io.github.thisisthepy.dsa.control.v1.BackgroundAppAction
 import io.github.thisisthepy.dsa.control.v1.BackgroundAppCommand
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.MediaCommand
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.MediaCommand
 import io.github.thisisthepy.dsa.control.v1.MediaControl
 import io.github.thisisthepy.dsa.control.v1.MediaPlayback
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -102,14 +103,14 @@ class BackgroundAppsTest {
         return agent
     }
 
-    private fun sentApps() = daemon.sentMessages().filter { it.hasBackgroundApp() }.map { it.backgroundApp }
+    private fun sentApps() = daemon.sentMessages().filter { it.system.hasBackgroundApp() }.map { it.system.backgroundApp }
 
-    private fun sentGone() = daemon.sentMessages().filter { it.hasBackgroundAppGone() }.map { it.backgroundAppGone.packageName }
+    private fun sentGone() = daemon.sentMessages().filter { it.system.hasBackgroundAppGone() }.map { it.system.backgroundAppGone.packageName }
 
-    private fun sentMedia() = daemon.sentMessages().filter { it.hasMediaSession() }.map { it.mediaSession }
+    private fun sentMedia() = daemon.sentMessages().filter { it.system.hasMediaSession() }.map { it.system.mediaSession }
 
     private fun sentMediaGone() =
-        daemon.sentMessages().filter { it.hasMediaSessionGone() }.map { it.mediaSessionGone.packageName }
+        daemon.sentMessages().filter { it.system.hasMediaSessionGone() }.map { it.system.mediaSessionGone.packageName }
 
     private fun fromHost(envelope: Envelope) {
         daemon.deliver(envelope.toByteArray())
@@ -117,9 +118,9 @@ class BackgroundAppsTest {
     }
 
     private fun action(command: BackgroundAppCommand, packageName: String = MUSIC, index: Int = 0) =
-        Envelope.newBuilder().setBackgroundAppAction(
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackgroundAppAction(
             BackgroundAppAction.newBuilder().setPackageName(packageName).setCommand(command).setAction(index),
-        ).build()
+        )).build()
 
     @Test
     fun fr24_a_foreground_service_reaches_the_host_and_its_end_removes_it() {
@@ -144,7 +145,7 @@ class BackgroundAppsTest {
         started()
         notifications.post(service())
         scheduler.runDue()
-        assertTrue(daemon.sentMessages().none { it.hasNotification() })
+        assertTrue(daemon.sentMessages().none { it.system.hasNotification() })
         assertEquals(1, sentApps().size)
     }
 
@@ -235,9 +236,9 @@ class BackgroundAppsTest {
         assertTrue(sent.last().canNext)
 
         fromHost(
-            Envelope.newBuilder().setMediaControl(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setMediaControl(
                 MediaControl.newBuilder().setPackageName(MUSIC).setCommand(MediaCommand.MEDIA_COMMAND_PAUSE),
-            ).build(),
+            )).build(),
         )
         assertEquals(listOf(MUSIC to MediaCommand.MEDIA_COMMAND_PAUSE), media.commands)
 
@@ -250,9 +251,9 @@ class BackgroundAppsTest {
     fun fr24_a_media_key_for_a_session_that_is_gone_removes_it_on_the_host() {
         started()
         fromHost(
-            Envelope.newBuilder().setMediaControl(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setMediaControl(
                 MediaControl.newBuilder().setPackageName(MUSIC).setCommand(MediaCommand.MEDIA_COMMAND_PLAY),
-            ).build(),
+            )).build(),
         )
         assertTrue(media.commands.isEmpty())
         // The host had no session either, so nothing is removed there twice; the word is sent once.

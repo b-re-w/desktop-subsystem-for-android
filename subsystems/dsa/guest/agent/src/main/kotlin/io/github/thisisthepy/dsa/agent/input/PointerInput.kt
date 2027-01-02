@@ -4,9 +4,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.PointerAction
-import io.github.thisisthepy.dsa.control.v1.PointerEvent
-import io.github.thisisthepy.dsa.control.v1.PointerTool
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.PointerEvent
+import io.github.thisisthepy.dsx.control.v1.PointerTool
 
 /** One pointer of a motion event, in guest display pixels. */
 data class InjectedPointer(

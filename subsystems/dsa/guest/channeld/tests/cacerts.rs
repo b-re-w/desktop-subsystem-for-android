@@ -10,7 +10,7 @@ use dsa_guest_channeld::cacerts::{
     certificate_of, pem, setup, subject_der, subject_hash_old, Installer, MANIFEST,
 };
 use dsa_guest_channeld::router::{Delivery, Listener, Peer, Router};
-use dsa_protocol::control::envelope::Body;
+use dsa_protocol::android;
 use dsa_protocol::control::{Envelope, HostCertificates};
 
 /// A root made with OpenSSL for these tests ("C=US, O=DSA Test, CN=DSA Test Root").
@@ -233,7 +233,7 @@ struct Agent {
 impl Listener for Agent {
     fn deliver(&self, frame: &[u8]) -> Delivery {
         if let Ok(Envelope {
-            body: Some(Body::HostCertificates(_)),
+            body: Some(android!(HostCertificates(_))),
         }) = dsa_protocol::decode(frame)
         {
             self.saw.lock().unwrap().push(names(&self.folder));
@@ -262,17 +262,17 @@ fn fr28_android_trusts_the_root_certificates_the_host_added() {
     });
     router.subscribe(Peer(1200), agent.clone());
     let connected = Envelope {
-        body: Some(Body::AgentConnected(Default::default())),
+        body: Some(android!(AgentConnected(Default::default()))),
     };
     router
         .from_guest(Peer(1200), dsa_protocol::encode(&connected))
         .unwrap();
     let send = |enabled: bool, certificates: Vec<Vec<u8>>| {
         router.from_host(&dsa_protocol::encode(&Envelope {
-            body: Some(Body::HostCertificates(HostCertificates {
+            body: Some(android!(HostCertificates(HostCertificates {
                 enabled,
                 certificates,
-            })),
+            }))),
         }))
     };
 

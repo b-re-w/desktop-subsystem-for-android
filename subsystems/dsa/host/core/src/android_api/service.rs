@@ -535,13 +535,9 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
 
     // What GetAndroidVersions would answer `peer` now; `None` where this service keeps no
     // images or cannot read them.
-    fn versions_now(
-        &self,
-        service: &HostApiService,
-        peer: &Peer,
-    ) -> Option<types::AndroidVersions> {
+    fn versions_now(&self, service: &HostApiService, peer: &Peer) -> Option<types::GuestVersions> {
         match self.android_versions(service, peer, None) {
-            response::Body::AndroidVersions(versions) => Some(versions),
+            response::Body::GuestVersions(versions) => Some(versions),
             _ => None,
         }
     }

@@ -2,17 +2,19 @@ package io.github.thisisthepy.dsa.agent.background
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.notifications.GuestNotice
 import io.github.thisisthepy.dsa.agent.notifications.NoticeListener
 import io.github.thisisthepy.dsa.agent.notifications.NotificationSource
 import io.github.thisisthepy.dsa.control.v1.BackgroundApp
 import io.github.thisisthepy.dsa.control.v1.BackgroundAppCommand
 import io.github.thisisthepy.dsa.control.v1.BackgroundAppGone
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.MediaCommand
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.MediaCommand
 import io.github.thisisthepy.dsa.control.v1.MediaPlayback
 import io.github.thisisthepy.dsa.control.v1.MediaSession
 import io.github.thisisthepy.dsa.control.v1.MediaSessionGone
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** Where a media session's playback is. */
 enum class Playback { STOPPED, PLAYING, PAUSED }
@@ -195,7 +197,7 @@ class BackgroundApps(
             .addAllActions(notice.actions.take(MAX_ACTIONS).map { it.title.take(MAX_LINE_CHARS) })
             .build()
         if (sentApps[packageName] == message) return
-        if (send(Envelope.newBuilder().setBackgroundApp(message).build().toByteArray())) {
+        if (send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackgroundApp(message)).build().toByteArray())) {
             sentApps[packageName] = message
         }
     }
@@ -204,7 +206,7 @@ class BackgroundApps(
         if (!isConnected()) return
         send(
             Envelope.newBuilder()
-                .setBackgroundAppGone(BackgroundAppGone.newBuilder().setPackageName(packageName))
+                .setSystem(SystemMessage.newBuilder().setBackgroundAppGone(BackgroundAppGone.newBuilder().setPackageName(packageName)))
                 .build().toByteArray(),
         )
     }
@@ -234,7 +236,7 @@ class BackgroundApps(
             .setCanPrevious(state.canPrevious)
             .build()
         if (sentMedia[state.packageName] == message) return
-        if (send(Envelope.newBuilder().setMediaSession(message).build().toByteArray())) {
+        if (send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setMediaSession(message)).build().toByteArray())) {
             sentMedia[state.packageName] = message
         }
     }
@@ -248,22 +250,22 @@ class BackgroundApps(
         if (!isConnected()) return
         send(
             Envelope.newBuilder()
-                .setMediaSessionGone(MediaSessionGone.newBuilder().setPackageName(packageName))
+                .setSystem(SystemMessage.newBuilder().setMediaSessionGone(MediaSessionGone.newBuilder().setPackageName(packageName)))
                 .build().toByteArray(),
         )
     }
 
     /** Acts on the frame if it is the user's word about an app that runs in the background. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.BACKGROUND_APP_ACTION -> act(
-                envelope.backgroundAppAction.packageName,
-                envelope.backgroundAppAction.command,
-                envelope.backgroundAppAction.action,
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.BACKGROUND_APP_ACTION -> act(
+                envelope.system.backgroundAppAction.packageName,
+                envelope.system.backgroundAppAction.command,
+                envelope.system.backgroundAppAction.action,
             )
-            Envelope.BodyCase.MEDIA_CONTROL -> control(
-                envelope.mediaControl.packageName,
-                envelope.mediaControl.command,
+            SystemMessage.BodyCase.MEDIA_CONTROL -> control(
+                envelope.system.mediaControl.packageName,
+                envelope.system.mediaControl.command,
             )
             else -> return false
         }

@@ -3,8 +3,8 @@ package io.github.thisisthepy.dsa.agent.overlays
 import io.github.thisisthepy.dsa.agent.FakeInjector
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.input.KeyInput
-import io.github.thisisthepy.dsa.control.v1.KeyAction
-import io.github.thisisthepy.dsa.control.v1.KeyEvent
+import io.github.thisisthepy.dsx.control.v1.KeyAction
+import io.github.thisisthepy.dsx.control.v1.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

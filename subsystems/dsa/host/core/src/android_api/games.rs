@@ -111,7 +111,7 @@ impl AndroidApi {
         &self,
         service: &HostApiService,
         peer: &Peer,
-        set: Option<types::SetGamepadAndroid>,
+        set: Option<types::GiveGamepad>,
     ) -> response::Body {
         let mut games = match self.games_of(service, peer) {
             Ok(games) => games,
@@ -914,7 +914,7 @@ impl HostApiClient {
         key: &str,
         android: bool,
     ) -> Result<GamepadList, ClientError> {
-        let body = request::Body::SetGamepadAndroid(types::SetGamepadAndroid {
+        let body = request::Body::GiveGamepad(types::GiveGamepad {
             key: key.to_string(),
             android,
         });

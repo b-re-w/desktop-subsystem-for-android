@@ -7,7 +7,8 @@ import io.github.thisisthepy.dsa.control.v1.BackupRun
 import io.github.thisisthepy.dsa.control.v1.BackupRunResult
 import io.github.thisisthepy.dsa.control.v1.BackupSetting
 import io.github.thisisthepy.dsa.control.v1.BackupStatus
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -72,7 +73,7 @@ class BackupRunsTest {
     private val runs = BackupRuns(
         manager,
         backup,
-        { frame -> sent += Envelope.parseFrom(frame).backupRunResult; true },
+        { frame -> sent += Envelope.parseFrom(frame).system.backupRunResult; true },
         log,
         post = { posted.addLast(it) },
     )
@@ -81,10 +82,10 @@ class BackupRunsTest {
         while (posted.isNotEmpty()) posted.removeFirst()()
     }
 
-    private fun run(id: Long) = Envelope.newBuilder().setBackupRun(BackupRun.newBuilder().setRequestId(id)).build()
+    private fun run(id: Long) = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupRun(BackupRun.newBuilder().setRequestId(id))).build()
 
     private fun setting(on: Boolean) =
-        Envelope.newBuilder().setBackupSetting(BackupSetting.newBuilder().setEnabled(on)).build()
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupSetting(BackupSetting.newBuilder().setEnabled(on))).build()
 
     @Test
     fun fr36_backup_is_kept_off_until_the_host_says_the_user_turned_it_on() {
@@ -196,10 +197,10 @@ class BackupRunsTest {
 
     @Test
     fun fr36_backup_restore_asks_android_for_the_apps_without_the_package_manager() {
-        val restore = Envelope.newBuilder().setBackupRestore(
+        val restore = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupRestore(
             BackupRestore.newBuilder().setRequestId(3).setToken(0x5eed)
                 .addAllPackages(listOf("@pm@", "org.example.notes", "org.example.game")),
-        ).build()
+        )).build()
         runs.handle(setting(true))
         assertTrue(runs.handle(restore))
         val (token, packages, done) = manager.restores.single()
@@ -217,9 +218,9 @@ class BackupRunsTest {
 
     @Test
     fun fr36_backup_restore_of_nothing_is_answered_at_once() {
-        val restore = Envelope.newBuilder().setBackupRestore(
+        val restore = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupRestore(
             BackupRestore.newBuilder().setRequestId(4).setToken(1).addPackages("@pm@"),
-        ).build()
+        )).build()
         runs.handle(setting(true))
         runs.handle(restore)
         assertTrue(manager.restores.isEmpty())
@@ -242,7 +243,7 @@ class HostCallsTest {
         val id = calls.nextId()
         val answer = ArrayBlockingQueue<Envelope?>(1)
         val caller = Thread {
-            val request = Envelope.newBuilder().setBackupRun(BackupRun.newBuilder().setRequestId(id)).build()
+            val request = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupRun(BackupRun.newBuilder().setRequestId(id))).build()
             answer.offer(calls.call(id, request, 5000) ?: Envelope.getDefaultInstance())
         }.apply { start() }
         frames.poll(5, TimeUnit.SECONDS)
@@ -250,7 +251,7 @@ class HostCallsTest {
         assertTrue(calls.handle(contents(id + 100)))
         assertTrue(calls.handle(contents(id)))
         caller.join(5000)
-        assertEquals(id, answer.poll()!!.backupContents.requestId)
+        assertEquals(id, answer.poll()!!.system.backupContents.requestId)
         assertEquals(0, calls.pending)
     }
 
@@ -270,6 +271,6 @@ class HostCallsTest {
     }
 
     private fun contents(id: Long) = Envelope.newBuilder()
-        .setBackupContents(io.github.thisisthepy.dsa.control.v1.BackupContents.newBuilder().setRequestId(id))
+        .setSystem(SystemMessage.newBuilder().setBackupContents(io.github.thisisthepy.dsa.control.v1.BackupContents.newBuilder().setRequestId(id)))
         .build()
 }

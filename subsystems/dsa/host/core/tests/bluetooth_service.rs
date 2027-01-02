@@ -18,6 +18,7 @@ use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::{ProgramStatus, WithProgramStatus};
 use dsa_host_core::update::service::{UpdateNotices, UpdatingAndroid};
 use dsa_host_core::update::store::ImageStore;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::encode;
@@ -85,10 +86,10 @@ fn running_session() -> (Arc<Session>, Box<dyn Connection>) {
     .expect("the host accepts the agent");
     send_body(
         &mut agent,
-        Body::GuestBoot(control::GuestBoot {
+        android!(GuestBoot(control::GuestBoot {
             boot_completed: true,
             agent_connected: true,
-        }),
+        })),
     );
     assert!(session.wait_for(SessionState::Active, WAIT));
     (session, agent)
@@ -179,7 +180,7 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "the client was never told");
             if let Some(envelope) = stream.next(left).unwrap() {
-                return envelope.body.expect("a body");
+                return Body::from(envelope.body.expect("a body"));
             }
         }
     };
@@ -194,13 +195,15 @@ fn bluetooth_is_served_through(wrap: fn(Arc<Session>) -> Arc<dyn UserAndroid>) {
 
     // The client tells the guest about the host's adapter: the guest hears it.
     stream
-        .send(&Envelope {
-            body: Some(Body::HostBluetoothAdapter(control::HostBluetoothAdapter {
-                radio: control::BluetoothRadio::On as i32,
-                address: 0x00_11_22_33_44_55,
-                name: "DESK".into(),
-                ..Default::default()
-            })),
+        .send(&dsx_protocol::control::Envelope {
+            body: Some(dsx_protocol::control::envelope::Body::HostBluetoothAdapter(
+                control::HostBluetoothAdapter {
+                    radio: control::BluetoothRadio::On as i32,
+                    address: 0x00_11_22_33_44_55,
+                    name: "DESK".into(),
+                    ..Default::default()
+                },
+            )),
         })
         .unwrap();
     let adapter = guest_hears(&mut agent, |body| match body {

@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "audio_messages.h"
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "fake_port_news.h"
 #include "layout_watch.h"
 #include "socket_io.h"
@@ -24,7 +24,7 @@
 #include "test_main.h"
 
 using namespace dsa::audio;
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 

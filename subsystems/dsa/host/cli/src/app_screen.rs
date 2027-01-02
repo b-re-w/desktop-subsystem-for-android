@@ -145,7 +145,7 @@ pub fn parse(command: Command, words: &[String]) -> Result<AppScreen, String> {
     let mut plain: Vec<&str> = Vec::new();
     let mut apps: Vec<String> = Vec::new();
     let mut output = None;
-    let mut size = ScreenshotSize::Android;
+    let mut size = ScreenshotSize::Guest;
     let mut space = Space::Android;
     let mut duration_ms = DRAG_MS;
     let mut words = words.iter().map(String::as_str);
@@ -342,7 +342,7 @@ pub fn steps(
         Space::Android => window_scale(client, task.task_id)?.unwrap_or(1.0),
         Space::Window => {
             client
-                .take_screenshot(task.task_id, ScreenshotSize::Android, true)
+                .take_screenshot(task.task_id, ScreenshotSize::Guest, true)
                 .map_err(|e| e.to_string())?
                 .scale
         }
@@ -392,7 +392,7 @@ pub fn send_text(stream: &mut InputStream, task_id: i32, text: &str) -> Result<(
 /// while every window is minimized, before it answers, and the task can then be read and takes
 /// input: whatever uses a task asks this first.
 pub fn window_scale(client: &mut HostApiClient, task_id: i32) -> Result<Option<f32>, String> {
-    match client.take_screenshot(task_id, ScreenshotSize::Android, true) {
+    match client.take_screenshot(task_id, ScreenshotSize::Guest, true) {
         Ok(answer) => Ok(Some(answer.scale)),
         Err(ClientError::Service { .. }) => Ok(None),
         Err(error) => Err(error.to_string()),

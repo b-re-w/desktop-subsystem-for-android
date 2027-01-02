@@ -55,8 +55,7 @@ use crate::settings::{
     GuestKey, GuestSettings, GuestValue, MemorySettings, Settings, SettingsStore,
 };
 use crate::tasks::{
-    Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest, TaskRequestError, TaskTable,
-    TaskWatch,
+    Bounds, Task, TaskEvent, TaskRequest, TaskRequestError, TaskTable, TaskWatch, TopBarAppearance,
 };
 use crate::widgets::{
     AppIcon, Placement, PreviewSource, Widget, WidgetError, WidgetEvent, WidgetFrame,
@@ -2121,7 +2120,7 @@ pub fn sample_task(task_id: i32, label: &str) -> Task {
         max_height: 2160,
         min_width: 700,
         min_height: 500,
-        status_bar: StatusBarAppearance::Dark,
+        status_bar: TopBarAppearance::Dark,
         status_bar_color: 0xFF20_2124,
         ..Task::default()
     }
@@ -3015,7 +3014,7 @@ pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
     let refused = |connector: &mut dyn Connector| {
         let started = Instant::now();
         let error = connect(connector)
-            .take_screenshot(4, ScreenshotSize::Android, false)
+            .take_screenshot(4, ScreenshotSize::Guest, false)
             .expect_err("no window gives a picture");
         // Said at once, not once the wait for a window manager that hangs is over.
         assert!(started.elapsed() < dsx_api::screenshots::CAPTURE_WAIT);
@@ -3058,7 +3057,7 @@ pub fn a_picture_nobody_gives_is_taken_back(make: MakeLocal<'_>) {
     // A window manager that never answers: it would hold a minimized window's frames for the
     // picture, so it hears when nobody waits for it any more.
     let mut manager = silent_window_manager(&mut *connector);
-    let refused = connect(&mut *connector).take_screenshot(4, ScreenshotSize::Android, false);
+    let refused = connect(&mut *connector).take_screenshot(4, ScreenshotSize::Guest, false);
     assert!(refused.is_err());
     let mut asked = Vec::new();
     while asked.len() < 2 {

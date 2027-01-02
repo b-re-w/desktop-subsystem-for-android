@@ -1,10 +1,12 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.ReinstallApp
 import io.github.thisisthepy.dsa.control.v1.ReinstallResult
 import io.github.thisisthepy.dsa.control.v1.ReinstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 
 /** An installed app's APKs on the device, as installing it again needs them. */
@@ -84,8 +86,8 @@ class AppReinstaller(
 
     /** Takes a ReinstallApp frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.REINSTALL_APP) return false
-        val request = envelope.reinstallApp
+        if (envelope.saidCase != SystemMessage.BodyCase.REINSTALL_APP) return false
+        val request = envelope.system.reinstallApp
         try {
             begin(request)
         } catch (e: Exception) {
@@ -203,7 +205,7 @@ class AppReinstaller(
             .setStatus(status)
             .setMessage(message)
             .setPrimaryAbi(primaryAbi)
-        send(Envelope.newBuilder().setReinstallResult(result).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setReinstallResult(result)).build().toByteArray())
     }
 
     companion object {

@@ -1,81 +1,38 @@
 //! The checked-in protocol vectors, against the generated Rust codec.
 //!
 //! `dsx/protocol/vectors/control.vectors` holds, for each named case, the bytes of one
-//! Envelope. The Java and C++ tests build the same cases and must produce the same bytes.
+//! Envelope. The Java and C++ tests of a system build the same cases and must produce the same
+//! bytes.
 //! Set `DSA_WRITE_VECTORS=1` to rewrite the file from the cases below (then rerun every
 //! language's tests).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use dsx_protocol::control::DisplaySize;
-use dsx_protocol::control::DisplayVsync;
 use dsx_protocol::control::{
     envelope::Body, AccessibilityAction, AccessibilityActionResult, AccessibilityAnnouncement,
-    AccessibilityListening, AccessibilityNode, AccessibilityTree, AccessibilityWatch,
-    AgentConnected, ApkChunk, AppInfo, AuthChallenge, AuthProof, CancelInstall, ClipboardImage,
-    ClipboardSharing, ClipboardText, ClockAnswer, ClockProbe, CloseTask, DeviceIdle, Envelope,
-    FileAction, FileChunk, FileProgress, GuestBoot, GuestMemory, GuestNotification, Hello,
-    HelloAccepted, HelloRejected, ImeCommit, ImeComposition, ImeCursor, ImeEditor, ImeInputKind,
-    ImeSetComposingRegion, ImeSetSelection, InstallApk, InstallPart, InstallProgress,
-    InstallResult, InstallStatus, KeyAction, KeyEvent, LaunchApp, LinkHandling, NodeAction,
-    NodeRange, NotificationClicked, NotificationDismissed, NotificationRemoved, OpenFile, OpenLink,
-    PackageState, PointerAction, PointerEvent, PointerTool, PowerHint, PowerHintKind, PowerState,
-    ProcessMemory, QueryPackage, Rect, RejectReason, RequestGuestMemory, RequestTaskFrame,
-    ResizeTask, Role, ScreenState, SetOverlayDensity, SetTaskDensity, TaskFrames, TaskRemoved,
-    TaskUpdated,
-};
-use dsx_protocol::control::{
-    AddWidget, ListWidgetProviders, ReconfigureWidget, RemoveWidget, ResizeWidget, WidgetAdded,
-    WidgetFrame, WidgetList, WidgetPointer, WidgetProvider, WidgetProviders, WidgetReconfigured,
-    WidgetUpdated,
-};
-use dsx_protocol::control::{
+    AccessibilityNode, AccessibilityTree, AccessibilityWatch, AuthChallenge, AuthProof,
     BluetoothAddressType, BluetoothAdvertise, BluetoothCentralAnswer, BluetoothCentralGone,
     BluetoothCentralRequest, BluetoothCentralRequestKind, BluetoothConnect, BluetoothConnectCancel,
-    BluetoothGattAttribute, BluetoothGattKind, BluetoothLinkParameters, BluetoothLinkSecurity,
-    BluetoothOutcome, BluetoothRadio, BluetoothServe, BluetoothServerNotified,
-    BluetoothServerNotify, BluetoothTransport, HostBluetoothAdapter,
-};
-use dsx_protocol::control::{BluetoothGattValue, BluetoothRfcommData, BluetoothUse};
-use dsx_protocol::control::{
-    CameraDevice, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill,
-};
-use dsx_protocol::control::{CapturedPointer, PointerCapture};
-use dsx_protocol::control::{
+    BluetoothGattAttribute, BluetoothGattKind, BluetoothGattValue, BluetoothLinkParameters,
+    BluetoothLinkSecurity, BluetoothOutcome, BluetoothRadio, BluetoothRfcommData, BluetoothServe,
+    BluetoothServerNotified, BluetoothServerNotify, BluetoothTransport, BluetoothUse, CameraDevice,
+    CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpen, CameraStill, CapturedPointer,
     CellularAcknowledge, CellularListening, CellularOutcome, CellularReceived,
     CellularRegistration, CellularRoom, CellularSend, CellularSent, CellularSim,
-    CellularTechnology, HostCellular,
+    CellularTechnology, CloseGuestWindow, ConnectionAddress, ConnectionCarrier, DisplayVsync,
+    Envelope, GuestWindowFrames, GuestWindowRemoved, GuestWindowUpdated, Hello, HelloAccepted,
+    HelloRejected, HostBluetoothAdapter, HostCellular, HostConnection, ImeCommit, ImeComposition,
+    ImeCursor, ImeEditor, ImeInputKind, ImeSetComposingRegion, ImeSetSelection, KeyAction,
+    KeyEvent, LocationAccess, LocationFix, LocationRequest, LocationStatus, NodeAction, NodeRange,
+    PointerAction, PointerCapture, PointerEvent, PointerTool, PowerState, PrintDocument,
+    PrintDuplex, PrintJob, PrintJobChunk, PrintJobResult, PrintLayout, PrintLayoutFailed,
+    PrintOutcome, PrintPageRange, Rect, RejectReason, RequestGuestWindowFrame, ResizeWidget, Role,
+    ScreenState, SensorActivate, SensorDescription, SensorKind, SensorList, SensorReading,
+    SensorReadings, VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush,
+    VideoFrame, VideoPacket, VideoSlotReturned, WidgetFrame, WidgetPointer,
 };
-use dsx_protocol::control::{
-    CollectDiagnostics, DiagnosticsDone, DiagnosticsFile, LocationAccess, LocationFix,
-    LocationRequest, LocationStatus, LogBuffer, LogDump, LogRecord, LogRecords, LogStream,
-    VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush, VideoFrame,
-    VideoPacket,
-};
-use dsx_protocol::control::{ConnectionAddress, ConnectionCarrier, HostConnection};
-use dsx_protocol::control::{
-    DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
-};
-use dsx_protocol::control::{GuestSharedMemory, PowerOff, VideoSlotReturned};
-use dsx_protocol::control::{InstalledApp, InstalledApps, UnlistedApp};
-use dsx_protocol::control::{NotificationButton, NotificationButtonClicked};
-use dsx_protocol::control::{
-    PrintDocument, PrintDuplex, PrintJob, PrintJobCancel, PrintJobChunk, PrintJobResult,
-    PrintLayout, PrintLayoutFailed, PrintOutcome, PrintPageRange,
-};
-use dsx_protocol::control::{
-    RecognitionEvent, RecognitionEventKind, SpeakText, SpeechAudio, SpellingMistake,
-    SpellingResult, SpellingText,
-};
-use dsx_protocol::control::{
-    SensorActivate, SensorDescription, SensorKind, SensorList, SensorReading, SensorReadings,
-};
-use dsx_protocol::control::{UninstallApp, UninstallResult, UninstallStatus};
 use dsx_protocol::{decode, encode};
-
-/// The key of the notification in the notification cases.
-const CHAT_KEY: &str = "0|com.example.chat|1|null|10100";
 
 fn vectors_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/control.vectors")
@@ -99,27 +56,7 @@ fn host_hello() -> Hello {
     }
 }
 
-/// Every case, by name. The other languages' tests mirror this list exactly.
-/// The clock widget of the widget cases.
-fn clock_provider() -> WidgetProvider {
-    WidgetProvider {
-        provider: "com.example.clock/.ClockWidget".into(),
-        package_name: "com.example.clock".into(),
-        label: "Clock".into(),
-        preview_png: vec![0x89, b'P', b'N', b'G'],
-        min_width_dp: 110,
-        min_height_dp: 40,
-        default_width_dp: 180,
-        default_height_dp: 110,
-        max_width_dp: 0,
-        max_height_dp: 0,
-        resize_mode: 3,
-        needs_configuration: false,
-        app_label: String::new(),
-        reconfigurable: false,
-    }
-}
-
+/// Every case, by name. The tests of a system's other languages mirror this list exactly.
 fn cases() -> BTreeMap<&'static str, Envelope> {
     let wrap = |body| Envelope { body: Some(body) };
     BTreeMap::from([
@@ -161,8 +98,8 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "task_updated",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            "guest_window_updated",
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 42,
                 bounds: Some(Rect {
                     left: 100,
@@ -173,12 +110,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 package_name: "com.example.notes".into(),
                 label: "메모 (Notes)".into(),
                 focused: true,
-                ..TaskUpdated::default()
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
             "task_updated_density",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 42,
                 bounds: Some(Rect {
                     left: 0,
@@ -190,73 +127,32 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 density_dpi: 320,
                 max_width: 3840,
                 max_height: 2160,
-                ..TaskUpdated::default()
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
             "task_updated_forced_density",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 42,
                 forced_density_available: true,
-                ..TaskUpdated::default()
-            })),
-        ),
-        (
-            "resize_task",
-            wrap(Body::ResizeTask(ResizeTask {
-                task_id: 42,
-                width: 1280,
-                height: 720,
-                live: false,
-            })),
-        ),
-        (
-            "set_task_density",
-            wrap(Body::SetTaskDensity(SetTaskDensity {
-                task_id: 42,
-                density_dpi: 240,
-                recreate: false,
-                forced: false,
-            })),
-        ),
-        (
-            "set_task_density_forced",
-            wrap(Body::SetTaskDensity(SetTaskDensity {
-                task_id: 42,
-                density_dpi: 240,
-                recreate: false,
-                forced: true,
-            })),
-        ),
-        (
-            "set_overlay_density",
-            wrap(Body::SetOverlayDensity(SetOverlayDensity {
-                overlay_id: 0x4000_0001,
-                density_dpi: 262,
-            })),
-        ),
-        (
-            "set_overlay_density_back",
-            wrap(Body::SetOverlayDensity(SetOverlayDensity {
-                overlay_id: 0x4000_0001,
-                density_dpi: 0,
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
             "task_updated_overlay_density",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 0x4000_0001,
                 overlay: Some(dsx_protocol::control::OverlayWindow {
                     window_type: 2038,
                     density_dpi: 262,
                     ..dsx_protocol::control::OverlayWindow::default()
                 }),
-                ..TaskUpdated::default()
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
             "task_updated_negative_origin",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 7,
                 bounds: Some(Rect {
                     left: -40,
@@ -264,12 +160,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     right: 600,
                     bottom: 400,
                 }),
-                ..TaskUpdated::default()
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
             "task_updated_overlay",
-            wrap(Body::TaskUpdated(TaskUpdated {
+            wrap(Body::GuestWindowUpdated(GuestWindowUpdated {
                 task_id: 0x4000_0001,
                 bounds: Some(Rect {
                     left: 158,
@@ -290,12 +186,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                     owner_task_id: 0,
                     system_dialog: false,
                 }),
-                ..TaskUpdated::default()
+                ..GuestWindowUpdated::default()
             })),
         ),
         (
-            "task_removed",
-            wrap(Body::TaskRemoved(TaskRemoved { task_id: 42 })),
+            "guest_window_removed",
+            wrap(Body::GuestWindowRemoved(GuestWindowRemoved { task_id: 42 })),
         ),
         (
             "video_capabilities",
@@ -328,22 +224,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "video_slot_returned",
             wrap(Body::VideoSlotReturned(VideoSlotReturned { slot: 5 })),
-        ),
-        (
-            "guest_shared_memory",
-            wrap(Body::GuestSharedMemory(GuestSharedMemory {
-                name: "video_pictures".into(),
-                guest_physical_address: 0x1_0800_0000,
-                length: 64 * 1024 * 1024,
-            })),
-        ),
-        (
-            "guest_shared_memory_graphics",
-            wrap(Body::GuestSharedMemory(GuestSharedMemory {
-                name: "graphics_memory".into(),
-                guest_physical_address: 0x1_1020_0000,
-                length: 256 * 1024 * 1024,
-            })),
         ),
         ("video_flush", wrap(Body::VideoFlush(VideoFlush {}))),
         (
@@ -431,25 +311,20 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "task_frames",
-            wrap(Body::TaskFrames(TaskFrames {
+            "guest_window_frames",
+            wrap(Body::GuestWindowFrames(GuestWindowFrames {
                 task_id: 42,
                 display_id: 3,
             })),
         ),
         (
-            "close_task",
-            wrap(Body::CloseTask(CloseTask { task_id: 42 })),
+            "close_guest_window",
+            wrap(Body::CloseGuestWindow(CloseGuestWindow { task_id: 42 })),
         ),
         (
-            "request_task_frame",
-            wrap(Body::RequestTaskFrame(RequestTaskFrame { task_id: 42 })),
-        ),
-        (
-            "display_size",
-            wrap(Body::DisplaySize(DisplaySize {
-                width: 4096,
-                height: 4096,
+            "request_guest_window_frame",
+            wrap(Body::RequestGuestWindowFrame(RequestGuestWindowFrame {
+                task_id: 42,
             })),
         ),
         (
@@ -457,22 +332,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::DisplayVsync(DisplayVsync {
                 since_vblank_ns: 1_000_000,
                 period_ns: 16_666_667,
-            })),
-        ),
-        (
-            "launch_app",
-            wrap(Body::LaunchApp(LaunchApp {
-                package_name: "com.example.notes".into(),
-                ..Default::default()
-            })),
-        ),
-        (
-            "app_info",
-            wrap(Body::AppInfo(AppInfo {
-                package_name: "com.example.notes".into(),
-                label: "Notes".into(),
-                icon_png: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
-                ..Default::default()
             })),
         ),
         (
@@ -717,24 +576,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
         (
             "host_connection_none",
             wrap(Body::HostConnection(HostConnection::default())),
-        ),
-        (
-            "power_hint_launch_mode",
-            wrap(Body::PowerHint(PowerHint {
-                kind: PowerHintKind::Mode as i32,
-                id: 5,
-                enabled: true,
-                duration_ms: 0,
-            })),
-        ),
-        (
-            "power_hint_interaction_boost",
-            wrap(Body::PowerHint(PowerHint {
-                kind: PowerHintKind::Boost as i32,
-                id: 0,
-                enabled: false,
-                duration_ms: 80,
-            })),
         ),
         (
             "bluetooth_use_hal",
@@ -1035,438 +876,12 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "device_idle",
-            wrap(Body::DeviceIdle(DeviceIdle { idle: true })),
-        ),
-        (
-            "device_port_listening",
-            wrap(Body::DevicePortListening(DevicePortListening {
-                port: 5572,
-            })),
-        ),
-        (
-            "power_off",
-            wrap(Body::PowerOff(PowerOff { at_once: false })),
-        ),
-        (
-            "power_off_at_once",
-            wrap(Body::PowerOff(PowerOff { at_once: true })),
-        ),
-        (
-            "clipboard_text",
-            wrap(Body::ClipboardText(ClipboardText {
-                text: "hello \u{c548}\u{b155}".into(),
-            })),
-        ),
-        (
-            "clipboard_image",
-            wrap(Body::ClipboardImage(ClipboardImage {
-                clip_id: 7,
-                size: 4,
-                offset: 0,
-                data: vec![0x89, 0x50, 0x4e, 0x47],
-            })),
-        ),
-        (
-            "clipboard_sharing_off",
-            wrap(Body::ClipboardSharing(ClipboardSharing { on: false })),
-        ),
-        (
-            "notification",
-            wrap(Body::Notification(GuestNotification {
-                key: CHAT_KEY.into(),
-                package_name: "com.example.chat".into(),
-                app_label: "Chat".into(),
-                title: "Ann".into(),
-                text: "\u{c548}\u{b155}".into(),
-                icon_png: vec![0x89, b'P', b'N', b'G'],
-                importance: 4,
-                high_priority: true,
-                clearable: true,
-                when_millis: 1_700_000_000_000,
-                buttons: vec![],
-                ..GuestNotification::default()
-            })),
-        ),
-        (
-            "notification_buttons",
-            wrap(Body::Notification(GuestNotification {
-                key: CHAT_KEY.into(),
-                title: "Ann".into(),
-                buttons: vec![
-                    NotificationButton {
-                        title: "Reply".into(),
-                        reply: true,
-                        reply_label: "Reply to Ann".into(),
-                        reply_choices: vec!["Yes".into()],
-                        reply_choices_only: false,
-                        semantic_action: 1,
-                    },
-                    NotificationButton {
-                        title: "Delete".into(),
-                        semantic_action: 4,
-                        ..NotificationButton::default()
-                    },
-                ],
-                ..GuestNotification::default()
-            })),
-        ),
-        (
-            "notification_button_clicked",
-            wrap(Body::NotificationButtonClicked(NotificationButtonClicked {
-                key: CHAT_KEY.into(),
-                button: 1,
-                title: "Reply".into(),
-                reply_text: "\u{c548}\u{b155}".into(),
-            })),
-        ),
-        (
-            "notification_removed",
-            wrap(Body::NotificationRemoved(NotificationRemoved {
-                key: CHAT_KEY.into(),
-            })),
-        ),
-        (
-            "notification_clicked",
-            wrap(Body::NotificationClicked(NotificationClicked {
-                key: CHAT_KEY.into(),
-            })),
-        ),
-        (
-            "notification_dismissed",
-            wrap(Body::NotificationDismissed(NotificationDismissed {
-                key: CHAT_KEY.into(),
-            })),
-        ),
-        (
-            "install_apk",
-            wrap(Body::InstallApk(InstallApk {
-                transfer_id: 3,
-                name: "notes.apk".into(),
-                size: 1000,
-                abi: String::new(),
-                parts: vec![],
-            })),
-        ),
-        (
-            "install_apk_split",
-            wrap(Body::InstallApk(InstallApk {
-                transfer_id: 4,
-                name: "notes.xapk".into(),
-                size: 13,
-                abi: String::new(),
-                parts: vec![
-                    InstallPart {
-                        name: "base.apk".into(),
-                        size: 10,
-                        obb: false,
-                    },
-                    InstallPart {
-                        name: "main.1.com.example.notes.obb".into(),
-                        size: 3,
-                        obb: true,
-                    },
-                ],
-            })),
-        ),
-        (
-            "apk_chunk",
-            wrap(Body::ApkChunk(ApkChunk {
-                transfer_id: 3,
-                offset: 131_072,
-                data: vec![1, 2, 3],
-            })),
-        ),
-        (
-            "cancel_install",
-            wrap(Body::CancelInstall(CancelInstall { transfer_id: 3 })),
-        ),
-        (
-            "install_progress",
-            wrap(Body::InstallProgress(InstallProgress {
-                transfer_id: 3,
-                received: 131_072,
-            })),
-        ),
-        (
-            "query_package",
-            wrap(Body::QueryPackage(QueryPackage {
-                request_id: 7,
-                package_name: "com.example.notes".into(),
-            })),
-        ),
-        (
-            "uninstall_app",
-            wrap(Body::UninstallApp(UninstallApp {
-                request_id: 7,
-                package_name: "com.example.notes".into(),
-            })),
-        ),
-        (
-            "uninstall_result",
-            wrap(Body::UninstallResult(UninstallResult {
-                request_id: 7,
-                package_name: "com.example.notes".into(),
-                status: UninstallStatus::SystemApp as i32,
-                message: "system".into(),
-            })),
-        ),
-        (
-            "installed_app",
-            wrap(Body::InstalledApp(InstalledApp {
-                package_name: "com.example.notes".into(),
-                label: "Notes".into(),
-                uid: 10_123,
-                ..InstalledApp::default()
-            })),
-        ),
-        (
-            "installed_apps",
-            wrap(Body::InstalledApps(InstalledApps {
-                package_names: vec!["com.example.notes".into()],
-                unlisted_apps: vec![UnlistedApp {
-                    package_name: "com.example.server".into(),
-                    label: "Server".into(),
-                    uid: 10_124,
-                }],
-                complete: true,
-            })),
-        ),
-        (
-            "package_state_installed",
-            wrap(Body::PackageState(PackageState {
-                request_id: 7,
-                installed: true,
-                version_code: 42,
-                version_name: "1.2".into(),
-                signer_sha256: vec![(0u8..32).collect()],
-            })),
-        ),
-        (
-            "install_result_success",
-            wrap(Body::InstallResult(InstallResult {
-                transfer_id: 3,
-                status: InstallStatus::Success as i32,
-                package_name: "com.example.notes".into(),
-                message: String::new(),
-            })),
-        ),
-        (
-            "install_result_conflicting_signature",
-            wrap(Body::InstallResult(InstallResult {
-                transfer_id: 3,
-                status: InstallStatus::ConflictingSignature as i32,
-                package_name: "com.example.notes".into(),
-                message: "INSTALL_FAILED_UPDATE_INCOMPATIBLE".into(),
-            })),
-        ),
-        (
-            "agent_connected",
-            wrap(Body::AgentConnected(AgentConnected {})),
-        ),
-        (
-            "guest_boot",
-            wrap(Body::GuestBoot(GuestBoot {
-                boot_completed: true,
-                agent_connected: true,
-            })),
-        ),
-        (
-            "guest_disk_space_query",
-            wrap(Body::GuestDiskSpaceQuery(GuestDiskSpaceQuery {})),
-        ),
-        (
-            "guest_disk_space",
-            wrap(Body::GuestDiskSpace(GuestDiskSpace {
-                total_bytes: 1 << 40,
-                free_bytes: 500 << 30,
-                unwritten_bytes: 64 << 20,
-                error: String::new(),
-                used_bytes: 12 << 30,
-            })),
-        ),
-        (
-            "guest_disk_space_error",
-            wrap(Body::GuestDiskSpace(GuestDiskSpace {
-                error: "/data could not be read: Permission denied".into(),
-                ..GuestDiskSpace::default()
-            })),
-        ),
-        (
-            "guest_disk_room",
-            wrap(Body::GuestDiskRoom(GuestDiskRoom {
-                volume_bytes: 1 << 40,
-                room_bytes: 300 << 30,
-                grow_below_bytes: 4 << 30,
-                grow_step_bytes: 64 << 30,
-            })),
-        ),
-        (
-            "clock_probe",
-            wrap(Body::ClockProbe(ClockProbe {
-                host_sent_ns: 1_234_567_890_123,
-            })),
-        ),
-        (
-            "clock_answer",
-            wrap(Body::ClockAnswer(ClockAnswer {
-                host_sent_ns: 1_234_567_890_123,
-                guest_mono_ns: 987_654_321_098,
-            })),
-        ),
-        (
             "hello_rejected_authentication",
             wrap(Body::HelloRejected(HelloRejected {
                 reason: RejectReason::AuthenticationFailed as i32,
                 detail: "no proof".into(),
                 host: None,
             })),
-        ),
-        (
-            "request_guest_memory",
-            wrap(Body::RequestGuestMemory(RequestGuestMemory {})),
-        ),
-        (
-            "guest_memory",
-            wrap(Body::GuestMemory(GuestMemory {
-                mem_total_kb: 4015356,
-                cached_kb: 1503112,
-                zram_used_kb: 30720,
-                total_pss_kb: 330000,
-                top_processes: vec![ProcessMemory {
-                    pid: 500,
-                    name: "system".into(),
-                    pss_kb: 180000,
-                    swap_pss_kb: 1000,
-                    google_play: false,
-                    dax_pss_kb: 0,
-                }],
-                ..GuestMemory::default()
-            })),
-        ),
-        (
-            "open_link",
-            wrap(Body::OpenLink(OpenLink {
-                url: "https://example.com/".into(),
-            })),
-        ),
-        (
-            "link_handling",
-            wrap(Body::LinkHandling(LinkHandling { in_guest: true })),
-        ),
-        (
-            "drag_offer",
-            wrap(Body::DragOffer(dsx_protocol::control::DragOffer {
-                request_id: 7,
-                drag_id: 2,
-                items: vec![
-                    dsx_protocol::control::DragItem {
-                        name: "a.txt".into(),
-                        size: 5,
-                        size_known: true,
-                        mime_type: "text/plain".into(),
-                        ..Default::default()
-                    },
-                    dsx_protocol::control::DragItem {
-                        is_text: true,
-                        text: "hi".into(),
-                        ..Default::default()
-                    },
-                ],
-                error: String::new(),
-            })),
-        ),
-        (
-            "drag_read",
-            wrap(Body::DragRead(dsx_protocol::control::DragRead {
-                request_id: 7,
-                drag_id: 2,
-                item: 1,
-                offset: 65536,
-                length: 65536,
-            })),
-        ),
-        (
-            "open_file",
-            wrap(Body::OpenFile(OpenFile {
-                transfer_id: 3,
-                name: "photo.jpg".into(),
-                size: 1000,
-                action: FileAction::Send as i32,
-                package: String::new(),
-            })),
-        ),
-        (
-            "file_chunk",
-            wrap(Body::FileChunk(FileChunk {
-                transfer_id: 3,
-                offset: 131072,
-                data: vec![1, 2, 3],
-            })),
-        ),
-        (
-            "file_progress",
-            wrap(Body::FileProgress(FileProgress {
-                transfer_id: 3,
-                received: 1000,
-                error: "storage is full".into(),
-            })),
-        ),
-        (
-            "list_widget_providers",
-            wrap(Body::ListWidgetProviders(ListWidgetProviders {
-                request_id: 7,
-                lazy_previews: false,
-            })),
-        ),
-        (
-            "widget_providers",
-            wrap(Body::WidgetProviders(WidgetProviders {
-                request_id: 7,
-                providers: vec![clock_provider()],
-                complete: true,
-                app_icons: Vec::new(),
-            })),
-        ),
-        (
-            "add_widget",
-            wrap(Body::AddWidget(AddWidget {
-                request_id: 8,
-                provider: "com.example.clock/.ClockWidget".into(),
-            })),
-        ),
-        (
-            "widget_added",
-            wrap(Body::WidgetAdded(WidgetAdded {
-                request_id: 8,
-                widget_id: 12,
-                error: String::new(),
-            })),
-        ),
-        (
-            "widget_added_refused",
-            wrap(Body::WidgetAdded(WidgetAdded {
-                request_id: 9,
-                widget_id: 0,
-                error: "the user canceled the widget's setup".into(),
-            })),
-        ),
-        (
-            "widget_updated",
-            wrap(Body::WidgetUpdated(WidgetUpdated {
-                widget_id: 12,
-                provider: Some(clock_provider()),
-            })),
-        ),
-        (
-            "widget_list",
-            wrap(Body::WidgetList(WidgetList {
-                widget_ids: vec![12, 15],
-            })),
-        ),
-        (
-            "remove_widget",
-            wrap(Body::RemoveWidget(RemoveWidget { widget_id: 12 })),
         ),
         (
             "resize_widget",
@@ -1496,22 +911,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 pointer_id: 0,
                 x: 10.5,
                 y: 20.25,
-            })),
-        ),
-        (
-            "widget_reconfigure",
-            wrap(Body::ReconfigureWidget(ReconfigureWidget {
-                request_id: 7,
-                widget_id: 12,
-            })),
-        ),
-        (
-            "widget_reconfigured",
-            wrap(Body::WidgetReconfigured(WidgetReconfigured {
-                request_id: 7,
-                widget_id: 12,
-                finished: true,
-                error: String::new(),
             })),
         ),
         (
@@ -1682,13 +1081,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             })),
         ),
         (
-            "accessibility_listening",
-            wrap(Body::AccessibilityListening(AccessibilityListening {
-                task_id: 42,
-                listening: true,
-            })),
-        ),
-        (
             "accessibility_set_selection",
             wrap(Body::AccessibilityAction(AccessibilityAction {
                 task_id: 42,
@@ -1721,83 +1113,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 done: false,
                 error: "the node is gone".into(),
                 widget_id: 0,
-            })),
-        ),
-        (
-            "log_stream_on",
-            wrap(Body::LogStream(LogStream {
-                on: true,
-                buffers: 50,
-                min_priority: 4,
-                tail: 500,
-            })),
-        ),
-        (
-            "log_stream_off",
-            wrap(Body::LogStream(LogStream::default())),
-        ),
-        (
-            "log_dump",
-            wrap(Body::LogDump(LogDump {
-                request_id: 7,
-                buffers: 50,
-                min_priority: 2,
-            })),
-        ),
-        (
-            "log_records",
-            wrap(Body::LogRecords(LogRecords {
-                request_id: 0,
-                records: vec![
-                    LogRecord {
-                        buffer: LogBuffer::Main as i32,
-                        priority: 4,
-                        time_ns: 1_700_000_000_123_456_789,
-                        pid: 1234,
-                        tid: 1240,
-                        uid: 1000,
-                        tag: "ActivityManager".into(),
-                        message: "Start proc 1234".into(),
-                        dropped: 0,
-                    },
-                    LogRecord {
-                        dropped: 12,
-                        ..LogRecord::default()
-                    },
-                ],
-                end: false,
-                error: String::new(),
-            })),
-        ),
-        (
-            "log_records_dump_end",
-            wrap(Body::LogRecords(LogRecords {
-                request_id: 7,
-                records: Vec::new(),
-                end: true,
-                error: String::new(),
-            })),
-        ),
-        (
-            "collect_diagnostics",
-            wrap(Body::CollectDiagnostics(CollectDiagnostics {
-                request_id: 3,
-            })),
-        ),
-        (
-            "diagnostics_file",
-            wrap(Body::DiagnosticsFile(DiagnosticsFile {
-                request_id: 3,
-                name: "android/pstore/console-ramoops-0".into(),
-                data: b"boot".to_vec(),
-                last: true,
-            })),
-        ),
-        (
-            "diagnostics_done",
-            wrap(Body::DiagnosticsDone(DiagnosticsDone {
-                request_id: 3,
-                error: "the agent did not answer".into(),
             })),
         ),
         (
@@ -1839,10 +1154,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 data: vec![1, 2, 3],
                 layout_id: 2,
             })),
-        ),
-        (
-            "print_job_cancel",
-            wrap(Body::PrintJobCancel(PrintJobCancel { job_id: 5 })),
         ),
         (
             "print_job_result",
@@ -2002,52 +1313,6 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                         values: vec![135.0],
                     },
                 ],
-            })),
-        ),
-        (
-            "speak_text",
-            wrap(Body::SpeakText(SpeakText {
-                request_id: 3,
-                text: "hello".into(),
-                voice_id: "aria".into(),
-                language_tag: "en-US".into(),
-                rate: 1.5,
-                pitch: 0.8,
-            })),
-        ),
-        (
-            "speech_audio",
-            wrap(Body::SpeechAudio(SpeechAudio {
-                request_id: 3,
-                sample_rate_hz: 24000,
-                channel_count: 1,
-                pcm: vec![1, 0, 2, 0],
-            })),
-        ),
-        (
-            "recognition_event",
-            wrap(Body::RecognitionEvent(RecognitionEvent {
-                request_id: 9,
-                kind: RecognitionEventKind::Final as i32,
-                texts: vec!["hello world".into()],
-                confidences: vec![0.9],
-                error: 0,
-                message: String::new(),
-            })),
-        ),
-        (
-            "spelling_result",
-            wrap(Body::SpellingResult(SpellingResult {
-                request_id: 5,
-                texts: vec![SpellingText {
-                    mistakes: vec![SpellingMistake {
-                        start: 6,
-                        length: 3,
-                        suggestions: vec!["the".into()],
-                        recommended: true,
-                    }],
-                }],
-                supported: true,
             })),
         ),
     ])

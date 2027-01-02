@@ -1,8 +1,10 @@
 package io.github.thisisthepy.dsa.agent.tasks
 
 import io.github.thisisthepy.dsa.agent.AGENT
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,21 +29,21 @@ class InstalledAppReporterTest {
     private fun app(packageName: String, label: String = "Name of $packageName", icon: Byte = 1) =
         LauncherApp(packageName, label, byteArrayOf(icon, 2, 3))
 
-    private fun described() = sent.filter { it.hasInstalledApp() }.map { it.installedApp.packageName }
+    private fun described() = sent.filter { it.system.hasInstalledApp() }.map { it.system.installedApp.packageName }
 
-    private fun lists() = sent.filter { it.hasInstalledApps() }.map { it.installedApps.packageNamesList }
+    private fun lists() = sent.filter { it.system.hasInstalledApps() }.map { it.system.installedApps.packageNamesList }
 
     @Test
     fun fr7_every_app_is_described_then_listed_in_package_order() {
         update(listOf(app("org.example.maps"), app("org.example.clock"), app(AGENT)))
 
         assertEquals(
-            listOf(Envelope.BodyCase.INSTALLED_APP, Envelope.BodyCase.INSTALLED_APP, Envelope.BodyCase.INSTALLED_APPS),
-            sent.map { it.bodyCase },
+            listOf(SystemMessage.BodyCase.INSTALLED_APP, SystemMessage.BodyCase.INSTALLED_APP, SystemMessage.BodyCase.INSTALLED_APPS),
+            sent.map { it.saidCase },
         )
         assertEquals(listOf("org.example.clock", "org.example.maps"), described())
         assertEquals(listOf(listOf("org.example.clock", "org.example.maps")), lists())
-        val clock = sent[0].installedApp
+        val clock = sent[0].system.installedApp
         assertEquals("Name of org.example.clock", clock.label)
         assertArrayEquals(byteArrayOf(1, 2, 3), clock.iconPng.toByteArray())
     }
@@ -124,7 +126,7 @@ class InstalledAppReporterTest {
     fun fr23_each_app_carries_its_version_dates_sizes_and_kind() {
         update(listOf(detailed(), app("org.example.clock")))
 
-        val notes = sent.first { it.hasInstalledApp() && it.installedApp.packageName == "org.example.notes" }.installedApp
+        val notes = sent.first { it.system.hasInstalledApp() && it.system.installedApp.packageName == "org.example.notes" }.system.installedApp
         assertEquals("1.3", notes.versionName)
         assertEquals(3L, notes.versionCode)
         assertEquals(1_700_000_000_000, notes.firstInstallTimeMs)
@@ -141,7 +143,7 @@ class InstalledAppReporterTest {
         val two = LauncherApp("org.example.two", "Two", byteArrayOf(2), sharedUserId = "org.example.shared")
         update(listOf(one, two, app("org.example.alone")))
 
-        val byPackage = sent.filter { it.hasInstalledApp() }.associate { it.installedApp.packageName to it.installedApp }
+        val byPackage = sent.filter { it.system.hasInstalledApp() }.associate { it.system.installedApp.packageName to it.system.installedApp }
         assertEquals("org.example.shared", byPackage.getValue("org.example.one").sharedUserId)
         assertEquals("org.example.shared", byPackage.getValue("org.example.two").sharedUserId)
         assertEquals("", byPackage.getValue("org.example.alone").sharedUserId)
@@ -157,7 +159,7 @@ class InstalledAppReporterTest {
         val game = LauncherApp("com.ustwo.monumentvalley", "Monument Valley", byteArrayOf(1), game = true)
         update(listOf(game, app("org.example.notes")))
 
-        val byPackage = sent.filter { it.hasInstalledApp() }.associate { it.installedApp.packageName to it.installedApp }
+        val byPackage = sent.filter { it.system.hasInstalledApp() }.associate { it.system.installedApp.packageName to it.system.installedApp }
         assertEquals(true, byPackage.getValue("com.ustwo.monumentvalley").game)
         assertEquals(false, byPackage.getValue("org.example.notes").game)
 
@@ -194,12 +196,12 @@ class InstalledAppReporterTest {
     fun fr28_the_host_hears_which_user_each_app_runs_as() {
         fun notes(uid: Int) = LauncherApp("org.example.notes", "Notes", byteArrayOf(1), uid = uid)
         update(listOf(notes(10_123)))
-        assertEquals(10_123, sent.first { it.hasInstalledApp() }.installedApp.uid)
+        assertEquals(10_123, sent.first { it.system.hasInstalledApp() }.system.installedApp.uid)
 
         // Uninstalled and installed again between two lists: the same app under another user.
         sent.clear()
         update(listOf(notes(10_124)))
-        assertEquals(10_124, sent.first { it.hasInstalledApp() }.installedApp.uid)
+        assertEquals(10_124, sent.first { it.system.hasInstalledApp() }.system.installedApp.uid)
     }
 
     @Test
@@ -208,14 +210,14 @@ class InstalledAppReporterTest {
         val listed = UnlistedApp("org.example.clock", "Clock", 10_201)
         val clock = listOf(app("org.example.clock"))
         read(AppList(clock, emptyList(), complete = false))
-        val locked = sent.last().installedApps
+        val locked = sent.last().system.installedApps
         assertEquals(false, locked.complete)
         assertEquals(0, locked.unlistedAppsCount)
 
         // The storage is unlocked: the list goes again though no listed app changed.
         sent.clear()
         read(AppList(clock, listOf(keyboard, listed, UnlistedApp(AGENT, "Agent", 10_202)), complete = true))
-        val unlocked = sent.last().installedApps
+        val unlocked = sent.last().system.installedApps
         assertEquals(true, unlocked.complete)
         val only = unlocked.unlistedAppsList.single()
         assertEquals("org.example.keyboard", only.packageName)
@@ -226,7 +228,7 @@ class InstalledAppReporterTest {
         read(AppList(clock, listOf(keyboard), complete = true))
         assertTrue(sent.isEmpty())
         read(AppList(clock, emptyList(), complete = true))
-        assertEquals(0, sent.single().installedApps.unlistedAppsCount)
+        assertEquals(0, sent.single().system.installedApps.unlistedAppsCount)
     }
 
     @Test
@@ -241,8 +243,8 @@ class InstalledAppReporterTest {
         }
         val keyboard = UnlistedApp("org.example.keyboard", "Keyboard", 10_200, lastUpdateTimeMs = 5)
         update(keyboard, UnlistedApp(AGENT, "Agent", 10_202))
-        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
-        val icon = sent.first().unlistedAppIcon
+        assertEquals(listOf(SystemMessage.BodyCase.UNLISTED_APP_ICON, SystemMessage.BodyCase.INSTALLED_APPS), sent.map { it.saidCase })
+        val icon = sent.first().system.unlistedAppIcon
         assertEquals("org.example.keyboard", icon.packageName)
         assertArrayEquals(byteArrayOf(7), icon.iconPng.toByteArray())
         assertEquals(5L, icon.lastUpdateTimeMs)
@@ -252,7 +254,7 @@ class InstalledAppReporterTest {
         update(keyboard)
         assertTrue(sent.isEmpty())
         update(keyboard.copy(lastUpdateTimeMs = 6))
-        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        assertEquals(listOf(SystemMessage.BodyCase.UNLISTED_APP_ICON, SystemMessage.BodyCase.INSTALLED_APPS), sent.map { it.saidCase })
         reporter.resend()
         update(keyboard.copy(lastUpdateTimeMs = 6))
         assertEquals(List(3) { "org.example.keyboard" }, drawn)
@@ -265,7 +267,7 @@ class InstalledAppReporterTest {
         read(list)
         channelUp = true
         read(list)
-        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        assertEquals(listOf(SystemMessage.BodyCase.UNLISTED_APP_ICON, SystemMessage.BodyCase.INSTALLED_APPS), sent.map { it.saidCase })
     }
 
     @Test
@@ -280,7 +282,7 @@ class InstalledAppReporterTest {
         reporter.update(list, none)
         assertTrue(sent.isEmpty())
         read(list)
-        assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+        assertEquals(listOf(SystemMessage.BodyCase.UNLISTED_APP_ICON, SystemMessage.BodyCase.INSTALLED_APPS), sent.map { it.saidCase })
     }
 
     @Test

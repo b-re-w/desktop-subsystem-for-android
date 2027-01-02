@@ -11,16 +11,16 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.ConnectionAddress
-import io.github.thisisthepy.dsa.control.v1.ConnectionCarrier
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.ConnectionAddress
+import io.github.thisisthepy.dsx.control.v1.ConnectionCarrier
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ScreenState
 import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import io.github.thisisthepy.dsa.control.v1.HostConnection as Word
+import io.github.thisisthepy.dsx.control.v1.HostConnection as Word
 
 private class FakeDevice : DeviceNetworkPort {
     val calls = mutableListOf<Pair<String, DeviceNetwork?>>()

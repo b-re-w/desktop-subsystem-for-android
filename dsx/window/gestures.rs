@@ -36,7 +36,7 @@ pub const DRAG_MS: u32 = 300;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Space {
     /// The guest's display pixels, (0, 0) the task's top left: what a picture of
-    /// [`ScreenshotSize::Android`](crate::screenshot::ScreenshotSize::Android) shows.
+    /// [`ScreenshotSize::Guest`](crate::screenshot::ScreenshotSize::Guest) shows.
     #[default]
     Android,
     /// The window's pixels, (0, 0) the top left of the app's frame: what a picture of

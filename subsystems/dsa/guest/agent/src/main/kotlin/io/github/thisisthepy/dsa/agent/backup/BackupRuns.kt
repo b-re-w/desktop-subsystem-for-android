@@ -1,9 +1,11 @@
 package io.github.thisisthepy.dsa.agent.backup
 
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.control.v1.BackupRunResult
 import io.github.thisisthepy.dsa.control.v1.BackupStatus
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** How a backup of every app ended. [error] is null when the backup manager finished it. */
 data class BackupOutcome(val succeeded: Int, val failed: Int, val error: String?)
@@ -141,11 +143,11 @@ class BackupRuns(
 
     /** Acts on BackupSetting, BackupRun and BackupRestore. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.BACKUP_SETTING -> setting(envelope.backupSetting.enabled)
-            Envelope.BodyCase.BACKUP_RUN -> run(envelope.backupRun.requestId)
-            Envelope.BodyCase.BACKUP_RESTORE -> {
-                val request = envelope.backupRestore
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.BACKUP_SETTING -> setting(envelope.system.backupSetting.enabled)
+            SystemMessage.BodyCase.BACKUP_RUN -> run(envelope.system.backupRun.requestId)
+            SystemMessage.BodyCase.BACKUP_RESTORE -> {
+                val request = envelope.system.backupRestore
                 restore(request.requestId, request.token, request.packagesList)
             }
             else -> return false
@@ -232,7 +234,7 @@ class BackupRuns(
             .setMessage(message)
             .setSucceeded(succeeded.coerceAtLeast(0))
             .setFailed(failed.coerceAtLeast(0))
-        if (!send(Envelope.newBuilder().setBackupRunResult(result).build().toByteArray())) {
+        if (!send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setBackupRunResult(result)).build().toByteArray())) {
             log.warn("the result of backup run $id did not reach the host")
         }
     }

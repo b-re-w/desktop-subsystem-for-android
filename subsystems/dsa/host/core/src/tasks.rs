@@ -1,9 +1,9 @@
 //! The guest's app tasks as the host knows them.
 //!
-//! The agent in the guest reports each app task the host shows as a window (`TaskUpdated`,
-//! `TaskRemoved`) and the name and icon of each app it has a task of (`AppInfo`), and the
+//! The agent in the guest reports each app task the host shows as a window (`GuestWindowUpdated`,
+//! `GuestWindowRemoved`) and the name and icon of each app it has a task of (`AppInfo`), and the
 //! hwcomposer reports where each task's frames arrive on the graphics stream
-//! (`TaskFrames`). The session keeps the latest of these in a [`TaskTable`]
+//! (`GuestWindowFrames`). The session keeps the latest of these in a [`TaskTable`]
 //! and hands every change on as a [`TaskEvent`], so a compositor that connects late starts
 //! from the tasks that exist now rather than from nothing.
 //!
@@ -18,8 +18,8 @@ use crate::native_abi::NativeLibraries;
 
 pub use dsx_window::tasks::{
     app_name, app_task, coalesce, is_valid_shortcut_id, jump_list_shortcuts, AppSettingsPage,
-    AppShortcut, Bounds, DensityCaption, FullScreenRequest, OverlayWindow, PinShortcutRequest,
-    StatusBarAppearance, TableApp, Task, TaskOrientation, TaskRequest, TaskRequestError, MAX_APPS,
+    AppShortcut, Bounds, DensityCaption, FullScreenRequest, GuestWindowOrientation, OverlayWindow,
+    PinShortcutRequest, TableApp, Task, TaskRequest, TaskRequestError, TopBarAppearance, MAX_APPS,
     MAX_ICON_BYTES, MAX_INSTALLED_APPS, MAX_INSTALLED_ICON_BYTES, MAX_JUMP_LIST_TASKS,
     MAX_SHORTCUTS, MAX_SHORTCUT_ICON_BYTES, MAX_TASKS, OVERLAY_ID_BASE,
 };

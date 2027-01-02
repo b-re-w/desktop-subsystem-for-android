@@ -24,7 +24,7 @@ FOLDERS = {
            "render_gpu sensors tests",
     "window": "app_window compositor examples input notice ui_text widget_windows wm",
     "base": "exe-resources ui_text",
-    "protocol": "admin codegen cpp generated guest_windows java schema tests transport vectors",
+    "protocol": "admin codegen generated guest_windows schema tests transport vectors",
     "api": "tests tools update web",
 }
 FILES = {"Cargo.toml", "Cargo.lock", "README.md"}

@@ -140,7 +140,7 @@ void TaskComposer::send(const std::vector<std::vector<uint8_t>>& outbox) {
     }
 }
 
-void TaskComposer::taskUpdated(const TaskUpdate& update) {
+void TaskComposer::guestWindowUpdated(const TaskUpdate& update) {
     bool changed;
     {
         std::lock_guard<std::mutex> lock(mMutex);
