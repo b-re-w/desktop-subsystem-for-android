@@ -821,9 +821,37 @@ fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
                     .expect("a thread")
             })
             .collect();
-        // A processor says nothing of its counter before the code asked for the time.
-        assert_eq!(threads[0].run().unwrap(), Exit::Syscall);
-        assert_eq!(threads[0].get(&[Reg::Rbx]).unwrap(), [0]);
+        let mut near = 0;
+        // Before the code asked for the time a processor says no more of its counter than that it is behind by
+        // something up to what it took to set it, or nothing where that was long.
+        for _ in 0..100 {
+            let before = (counter.now)();
+            assert_eq!(threads[0].run().unwrap(), Exit::Syscall);
+            let after = (counter.now)();
+            let said = threads[0].get(&[Reg::Rdx, Reg::Rax, Reg::Rbx]).unwrap();
+            if said[2] == 0 {
+                break;
+            }
+            assert_eq!(
+                said[2] & !((1 << counter::LAG_BITS) - 1),
+                (counter.epoch)().into()
+            );
+            assert_ne!(said[2] & u64::from(counter::LAG_NEAR), 0);
+            let most = (said[2] & u64::from(counter::LAG_NEAR - 1)) << counter::LAG_GRAIN;
+            let read = said[0] << 32 | said[1];
+            assert!(read <= after + counter.slack, "{read} is ahead of {after}");
+            assert!(
+                read + most + counter.slack >= before,
+                "{read} is behind {before} by more than {most}"
+            );
+            if said[2] != near {
+                near = said[2];
+                println!(
+                    "the counter is behind by up to {} ns at first",
+                    most * 1_000_000_000 / counter.frequency
+                );
+            }
+        }
         threads[0].wants_clock();
         // Each way out of the compartment takes longer than the wait after a reading.
         let mut last = 0;
@@ -834,7 +862,7 @@ fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
                 assert_eq!(thread.run().unwrap(), Exit::Syscall);
                 let after = (counter.now)();
                 let said = thread.get(&[Reg::Rdx, Reg::Rax, Reg::Rbx]).unwrap();
-                if said[2] == 0 {
+                if said[2] == 0 || said[2] & u64::from(counter::LAG_NEAR) != 0 {
                     unknown += 1;
                     thread.wants_clock();
                     continue;

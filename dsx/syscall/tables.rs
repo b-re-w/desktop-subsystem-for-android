@@ -674,8 +674,8 @@ mod tests {
     #[test]
     fn x_fr33_the_kernels_tables_lead_to_the_process_as_its_own_do() {
         let mut tables = Tables::new();
-        // As many bytes as x86-64's take at the least: the top table and three behind it.
-        let len = 4 * PAGE as usize;
+        // As many bytes as x86-64's take at the least: the top table and four behind it.
+        let len = 5 * PAGE as usize;
         tables.show_in(Pages::new(len), crate::inside::x86_64::shown(len));
         // The last page of the addresses, one of the first 2 GiB of the last part, and one far below.
         let (high, gap) = (USER_END - PAGE, 0x7F80_0000_0000);

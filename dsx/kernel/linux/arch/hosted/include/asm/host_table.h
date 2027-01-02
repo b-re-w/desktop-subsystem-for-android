@@ -150,6 +150,8 @@ struct hosted_host {
 	/*
 	 * Set `interrupts` in the word of waiting interrupts of `processor` (pending), and bring
 	 * that processor to them: out of its idle wait, or out of the code of a guest thread.
+	 * With the number of a ring that a program's thread sleeps on in a processor's place (HOSTED_ASKS_NEARS),
+	 * which is behind every processor's, that one is rung and nothing else is done.
 	 */
 	void (*interrupt_send)(unsigned long processor, unsigned long interrupts);
 	/*

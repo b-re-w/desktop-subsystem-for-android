@@ -103,6 +103,11 @@ bool hosted_direct_load(const void *area);
  * tables there. False outside.
  */
 bool hosted_direct_forget(hosted_direct_told told);
+#ifndef CONFIG_HOSTED_ARM64
+/* hosted_others() and hosted_others_forget() (asm/change_queue.h). */
+unsigned long hosted_direct_others(void);
+bool hosted_direct_ask(unsigned long others, unsigned long took);
+#endif
 unsigned long hosted_direct_clear(void *user, unsigned long count, hosted_direct_told told);
 bool hosted_direct_word(u32 *word, u32 *old, u32 new, hosted_direct_told told);
 

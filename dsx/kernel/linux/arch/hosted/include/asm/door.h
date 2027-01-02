@@ -55,6 +55,25 @@
 #define HOSTED_DOOR_OUT		18446743523953750528
 /* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
 #define HOSTED_SLOT_RINGS	0
+/*
+ * On x86-64, where the processors of a compartment ask each other (dsx/syscall/asks_x86_64.rs): whether they do
+ * (Slot::asks), and the address of the page by which the kernel's code leaves then (Slot::ist). The processors'
+ * own words, where they begin and how long those of one are, and where each is in them; and where the pages to leave by
+ * begin, two for each processor. How often who asked looks for the answers before it has the host see to it.
+ */
+#define HOSTED_SLOT_ASKS	110
+#define HOSTED_SLOT_DOOR	120
+#define HOSTED_PROCESSORS	18446743525028003840
+#define HOSTED_PROCESSOR_SHIFT	7
+#define HOSTED_PROCESSOR_RUNS	0
+#define HOSTED_PROCESSOR_MANY	4
+#define HOSTED_PROCESSOR_TELL	8
+#define HOSTED_PROCESSOR_HEARD	12
+#define HOSTED_PROCESSOR_HIDES	16
+#define HOSTED_PROCESSOR_SEEN	24
+#define HOSTED_PROCESSOR_MET	32
+#define HOSTED_DOORS		18446743525029576704
+#define HOSTED_ASKS_LOOKS	4096
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */

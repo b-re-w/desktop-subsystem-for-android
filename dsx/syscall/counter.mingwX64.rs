@@ -26,7 +26,7 @@
 //! [`APART`] for that, and a computer whose processors differ by more is found as the kernel starts
 //! ([`even`]): its programs ask the kernel for the time.
 
-use super::{Counter, Unsure, LAG_BITS, LAG_GRAIN};
+use super::{Counter, Unsure, LAG_BITS, LAG_GRAIN, LAG_NEAR};
 use crate::partition::Hypervisor;
 use crate::SyscallTrap;
 use core::arch::x86_64::{__cpuid, __rdtscp, _mm_lfence, _rdtsc};
@@ -147,6 +147,17 @@ pub(crate) fn told() -> u64 {
     within().map_or(0, |within| within.bounds)
 }
 
+/// What [`settled`] found.
+static SETTLED: OnceLock<Result<Within, Unsure>> = OnceLock::new();
+
+/// As [`within`], where that is known already: a compartment that is made to find it out asks for it too.
+pub(crate) fn known() -> Option<Within> {
+    match TOLD.load(Ordering::Relaxed) {
+        UNTOLD => SETTLED.get()?.clone().ok(),
+        _ => within(),
+    }
+}
+
 /// The counter for the compartments of this process, which is the kernel's or was told by it.
 pub(crate) fn within() -> Option<Within> {
     match TOLD.load(Ordering::Relaxed) {
@@ -167,7 +178,6 @@ pub(super) fn vouched() -> Result<Counter, Unsure> {
 /// As [`vouched`], with how far the bounds may be apart: from now on for as long as the kernel runs,
 /// so that nobody waits for less than another may be behind.
 fn settled() -> Result<Within, Unsure> {
-    static SETTLED: OnceLock<Result<Within, Unsure>> = OnceLock::new();
     let settled = SETTLED.get_or_init(|| {
         let counter = counter().ok_or(Unsure::NoCounter)?;
         let failed = |error: crate::Error| Unsure::Failed(error.to_string());
@@ -247,12 +257,12 @@ const OVER: u32 = u32::MAX;
 ///         mov  ss:[0x440], ebx
 ///         cmp  ebx, -1
 ///         jne  again
-///         hlt
+///         out  dx, al         ; leaves, where a partition with an APIC keeps a hlt
 /// ```
 const ANSWERS: [u8; 44] = [
     0x66, 0x31, 0xDB, 0x66, 0x36, 0x3B, 0x1E, 0x00, 0x04, 0x74, 0xF8, 0x66, 0x36, 0x8B, 0x1E, 0x00,
     0x04, 0x0F, 0x01, 0xF9, 0x66, 0x36, 0xA3, 0x48, 0x04, 0x66, 0x36, 0x89, 0x16, 0x4C, 0x04, 0x66,
-    0x36, 0x89, 0x1E, 0x40, 0x04, 0x66, 0x83, 0xFB, 0xFF, 0x75, 0xD8, 0xF4,
+    0x36, 0x89, 0x1E, 0x40, 0x04, 0x66, 0x83, 0xFB, 0xFF, 0x75, 0xD8, 0xEE,
 ];
 
 impl Line {
@@ -309,8 +319,21 @@ impl Bounds {
     /// says it. `None` when it is ahead, or further behind than can be said.
     pub fn lag(&self) -> Option<u32> {
         let behind = u64::try_from(self.high.checked_neg()?).ok()? >> LAG_GRAIN;
-        (behind < 1 << LAG_BITS).then_some(behind as u32)
+        (behind < LAG_NEAR.into()).then_some(behind as u32)
     }
+}
+
+/// What a processor says beside its counter right after that was set to what the host's was `before`, and ran
+/// at the latest as the host's was `after`: it is behind by no more than the two are apart, and not ahead.
+/// To find out more takes 0.3 ms and more, and whoever reads the time until then waits for that long. `None` where
+/// that is so long, as when the host ran something else in between, that leaving the compartment takes no longer.
+pub(crate) fn near(frequency: u64, before: u64, after: u64) -> Option<u32> {
+    /// In nanoseconds. To leave takes 30 to 75 us (measured on Windows 11 build 26300).
+    const LONG: u64 = 30_000;
+    let apart = after.checked_sub(before)?;
+    let pieces = apart.div_ceil(1 << LAG_GRAIN);
+    (apart <= counts(frequency, LONG) && pieces < LAG_NEAR.into())
+        .then_some(LAG_NEAR | pieces as u32)
 }
 
 /// How many questions are asked of one place to find out the offset, and how many of each core to find
@@ -721,10 +744,24 @@ mod tests {
         assert_eq!(lag(-32), Some(1));
         assert_eq!(lag(-6_500), Some(203));
         assert_eq!(lag(1), None, "it is ahead");
-        let most = 1 << (LAG_BITS + LAG_GRAIN);
-        assert_eq!(lag(-(most - 1)), Some((1 << LAG_BITS) - 1));
+        let most = 1 << (LAG_BITS - 1 + LAG_GRAIN);
+        assert_eq!(lag(-(most - 1)), Some(LAG_NEAR - 1));
         assert_eq!(lag(-most), None, "it is too far behind");
         assert_eq!(Bounds::NONE.lag(), None);
+    }
+
+    #[test]
+    fn nfr4_a_counter_that_was_just_set_is_behind_by_no_more_than_that_took() {
+        const GHZ3: u64 = 3_000_000_000;
+        assert_eq!(near(GHZ3, 100, 100), Some(LAG_NEAR));
+        // Whole pieces, and never less than it may be.
+        assert_eq!(near(GHZ3, 100, 101), Some(LAG_NEAR | 1));
+        assert_eq!(near(GHZ3, 0, 32), Some(LAG_NEAR | 1));
+        assert_eq!(near(GHZ3, 0, 33), Some(LAG_NEAR | 2));
+        assert_eq!(near(GHZ3, 0, 90_000), Some(LAG_NEAR | 2_813));
+        assert_eq!(near(GHZ3, 0, 90_001), None, "to leave takes no longer");
+        assert_eq!(near(GHZ3, 2, 1), None);
+        assert_eq!(epoch() & LAG_NEAR, 0);
     }
 
     #[test]
