@@ -397,10 +397,10 @@ mod tests {
 
     #[test]
     fn nfr1_a_client_is_asked_for_the_voices_only_for_a_guest_that_asked_before() {
-        let voices = || Body::ListSpeechVoices(control::ListSpeechVoices {});
+        let voices = || android!(ListSpeechVoices(control::ListSpeechVoices {}));
         let asked = |served: &Served| {
             let request = served.requests.try_recv().ok()?;
-            Some(matches!(request.body, Some(Body::ListSpeechVoices(_))))
+            Some(matches!(request.body, Some(android!(ListSpeechVoices(_)))))
         };
         let mut relay = Relay::new();
         let first = relay.serve();

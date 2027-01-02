@@ -51,8 +51,8 @@ const HOST_STACK: usize = 256 << 10;
 /// What the process ends with when it was asked to, as when the kernel's process ends it.
 const ENDED: i32 = 1;
 
-/// How long nobody ran the process's code when it gives up a compartment with many processors that nobody uses,
-/// while some of its threads go on working. What a user sees move or hears has a thread run more often.
+/// How long nobody ran the process's code when it gives up its compartment as the guest comes to rest. What a user
+/// sees move or hears has a thread run more often.
 const STILL: Duration = Duration::from_millis(100);
 
 /// The whole life of a guest process's host process, from the line the kernel's process
@@ -1358,7 +1358,7 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
             }
             // Others work, on fewer processors than there were at once some time.
             Ok(false) => {
-                if let Err(error) = compartment.rest_with_many(LONG * 9 / 10, STILL) {
+                if let Err(error) = compartment.sheds_processors(LONG * 9 / 10) {
                     eprintln!("the guest process keeps processors it does not use: {error}");
                 }
             }

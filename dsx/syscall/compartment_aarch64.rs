@@ -382,18 +382,14 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
-    /// Rests although a thread used the compartment within the last `long`, when a handful of its virtual
-    /// processors were not used for that long and none was within the last `still`. The hypervisor gives
-    /// back their memory only with the partition, and the next one gets as many as are needed then. The
-    /// thread that needs it first has it made, as after [`Compartment::rest`]. Returns whether the compartment
-    /// rests now and did not before. Never where a processor answers only the host thread that made it: there
-    /// each goes by itself.
-    pub fn rest_with_many(
-        &self,
-        long: std::time::Duration,
-        still: std::time::Duration,
-    ) -> Result<bool, Error> {
-        self.host.rest_with_many(long, still)
+    /// Gives the host back what the hypervisor keeps for virtual processors that were not used within the last
+    /// `long`, while threads work. The hypervisor does so only with the whole partition, so another one
+    /// is made beside it, ready to run, and takes its place. Threads wait only for that last step. It takes
+    /// whoever calls this some 20 ms. Whether it was done: not where it would give nothing back, or while a
+    /// thread runs its code. Never where a processor answers only the host thread that made it: there each
+    /// goes by itself.
+    pub fn sheds_processors(&self, long: std::time::Duration) -> Result<bool, Error> {
+        self.host.sheds_processors(long)
     }
 
     /// Gives the host back what the page tables have room for beside their entries, if the
