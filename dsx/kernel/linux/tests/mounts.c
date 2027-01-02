@@ -57,7 +57,7 @@ typedef unsigned int half;
 #define DIRECT 040000
 
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, IOCTL = 16, CLONE = 56, WAIT = 61, FSYNC = 74, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
-       EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259 };
+       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, BARRIER = 324 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
@@ -86,7 +86,8 @@ __asm__(
 #define DIRECT 0200000
 
 enum { IOCTL = 29, MKNODAT = 33, MKDIRAT = 34, UMOUNT = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57, LSEEK = 62,
-       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, REBOOT = 142, CLONE = 220, MMAP = 222, WAIT = 260 };
+       READ = 63, WRITE = 64, FSYNC = 82, EXIT_ALL = 94, CLOCK = 113, REBOOT = 142, CLONE = 220, MMAP = 222, WAIT = 260,
+       BARRIER = 283 };
 
 static long call(long number, long a, long b, long c, long d, long e)
 {
@@ -368,6 +369,26 @@ static word number_in(const char *path)
 	return number;
 }
 
+/*
+ * nfr4_whoever_waits_for_all_readers_waits_for_no_tick: nothing but the kernel's defaults says so here. How long it
+ * takes is said, and is no test: it depends on what else the computer does.
+ */
+static void waits_for_readers(void)
+{
+	long times[2][2];
+	word at;
+
+	must(number_in("/sys/module/rcupdate/parameters/rcu_expedited") == 1 ? 0 : -1, "a wait that asks at once");
+	must(number_in("/sys/module/rcutree/parameters/jiffies_till_first_fqs") == 0 ? 0 : -1, "a first look at once");
+	must(call(CLOCK, 1, (long)times[0], 0, 0, 0), "the time");
+	/* MEMBARRIER_CMD_GLOBAL, which is such a wait and nothing else. */
+	for (at = 0; at < 20; at++)
+		must(call(BARRIER, 1, 0, 0, 0, 0), "a barrier");
+	must(call(CLOCK, 1, (long)times[1], 0, 0, 0), "the time");
+	say_number("mounts: a wait for all readers took ",
+		   (word)((times[1][0] - times[0][0]) * 1000000 + (times[1][1] - times[0][1]) / 1000) / 20, " us\n");
+}
+
 static void disks_come_and_go(void)
 {
 	static char page[PAGE] __attribute__((aligned(PAGE)));
@@ -378,6 +399,7 @@ static void disks_come_and_go(void)
 	must(call(MKDIRAT, AT_CWD, (long)"/sys", 0700, 0, 0), "a folder");
 	must(call(MKDIRAT, AT_CWD, (long)"/later", 0700, 0, 0), "a folder");
 	must(call(MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0), "/sys");
+	waits_for_readers();
 
 	/* One that is read, whose files are the host's own pages. */
 	must(tell(ADD, "read later=shared/disk.erofs\n"), "a disk to add");

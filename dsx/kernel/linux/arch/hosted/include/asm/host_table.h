@@ -1502,6 +1502,13 @@ struct hosted_host {
 	long (*file_link_read)(unsigned long folder, const char *path, unsigned long length, char *text, unsigned long room);
 	long (*file_link_make)(unsigned long folder, const char *path, unsigned long length, const char *text, unsigned long text_length, struct hosted_about *about);
 	long (*file_link)(unsigned long folder, const char *from, unsigned long from_length, const char *to, unsigned long to_length);
+	/*
+	 * As idle, while some task waits for what ends by itself and is soon over, such as a disk or the end of another's work:
+	 * the guest does not rest meanwhile, and the host process that waits for a program's next child stays. What ends it
+	 * brings a processor back, and the last one that has nothing to do after that says idle. Returns 1 while there is
+	 * such a process, and the kernel looks for such tasks only then.
+	 */
+	unsigned long (*idle_meanwhile)(void);
 };
 
 #endif

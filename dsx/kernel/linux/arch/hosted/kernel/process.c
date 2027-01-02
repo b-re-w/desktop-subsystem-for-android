@@ -259,6 +259,14 @@ unsigned long arch_align_stack(unsigned long sp)
  */
 void arch_cpu_idle(void)
 {
-	if (!hosted_idles_inside())
-		hosted_host->idle();
+	if (hosted_idles_inside())
+		return;
+#ifndef CONFIG_HOSTED_WASM
+	if (READ_ONCE(hosted_expects) && hosted_soon_over() > 0) {
+		if (!hosted_host->idle_meanwhile())
+			WRITE_ONCE(hosted_expects, false);
+		return;
+	}
+#endif
+	hosted_host->idle();
 }

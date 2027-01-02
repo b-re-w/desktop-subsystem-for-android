@@ -1136,7 +1136,7 @@ struct Space<H: Host> {
     /// The files whose pages the process may have: the handle here, and the process's own.
     files: BTreeMap<(u32, bool), u32>,
     /// Those of them that it reads, by the kernel's names, for the kernel's code in its compartment to attach
-    /// pages of ([`Changes::names_files`]).
+    /// pages of ([`Changes::names_files`]). The ones that it came to last, the latest behind the others.
     named: Vec<(u64, u32)>,
     /// Whether the queue says so already.
     names_told: bool,
@@ -4897,12 +4897,18 @@ impl<H: Host> Space<H> {
         let write = access.write && process.files_say_who_writes();
         let name = (!write).then(|| self.memory.name_of(file)).flatten();
         let file = match self.files.entry((file, write)) {
-            Entry::Occupied(given) => *given.get(),
+            Entry::Occupied(given) => {
+                let theirs = *given.get();
+                if let Some(name) = name {
+                    self.names_again(file, name, theirs);
+                }
+                theirs
+            }
             Entry::Vacant(place) => match process.give_file(file, write) {
                 Ok(theirs) => {
                     place.insert(theirs);
                     if let Some(name) = name {
-                        self.names_file(name, theirs);
+                        self.names_file(file, name, theirs);
                     }
                     theirs
                 }
@@ -4923,14 +4929,29 @@ impl<H: Host> Space<H> {
     }
 
     /// The kernel's code in the process's compartment may attach pages of the file that the kernel calls
-    /// `name`, which is `theirs` to the process, from the next turn on. Of a file that grew the process has
-    /// more than one handle, each for what the file had then: that code goes by none of them.
-    fn names_file(&mut self, name: u64, theirs: u32) {
+    /// `name`, which is `file` here and `theirs` to the process, from the next turn on, in place of the one that
+    /// it was told of the longest ago if there are too many. Of a file that grew the process has more than one
+    /// handle, each for what the file had then: that code goes by none of them.
+    fn names_file(&mut self, file: u32, name: u64, theirs: u32) {
         self.names_told = false;
-        match self.named.iter().position(|(other, _)| *other == name) {
-            Some(known) => self.named[known].1 = 0,
-            None if self.named.len() < dsx_memory::QUEUE_FILES => self.named.push((name, theirs)),
-            None => {}
+        let grew = (self.files.keys()).any(|&(other, write)| {
+            !write && other != file && self.memory.name_of(other) == Some(name)
+        });
+        if let Some(known) = self.named.iter().position(|(other, _)| *other == name) {
+            self.named[known].1 = 0;
+            return;
+        }
+        if self.named.len() == dsx_memory::QUEUE_FILES {
+            self.named.remove(0);
+        }
+        self.named.push((name, if grew { 0 } else { theirs }));
+    }
+
+    /// The process had the file already, and gets a page of it from here. The kernel's code hears of it again if
+    /// others came since and it knows nothing of it any more.
+    fn names_again(&mut self, file: u32, name: u64, theirs: u32) {
+        if !self.named.iter().any(|(other, _)| *other == name) {
+            self.names_file(file, name, theirs);
         }
     }
 
@@ -7057,6 +7078,10 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn waits(&self, maker: u64) {
         self.ahead.waits(maker);
+    }
+
+    fn expects(&self) -> bool {
+        self.ahead.guesses()
     }
 
     fn rests(&self) {
@@ -9218,16 +9243,38 @@ mod tests {
             words.map(|word| word.load(Ordering::Acquire))
         };
         space.files = [((FILE, false), TO_READ), ((FILE + 1, false), 30)].into();
-        space.names_file(5, TO_READ);
-        space.names_file(6, 30);
+        space.names_file(FILE, 5, TO_READ);
+        space.names_file(FILE + 1, 6, 30);
         space.change(Change::Unmap { guest: 0, pages: 1 });
         assert_eq!([said(0), said(1)], [[5, TO_READ.into()], [6, 30]]);
         assert_eq!(space.forgets_file(FILE), [Some(TO_READ), None]);
         assert_eq!([said(0), said(1)], [[6, 30], [0, 0]]);
         // The file grew, and the process has another handle for what it has now.
-        space.names_file(6, 31);
+        space.names_file(FILE + 2, 6, 31);
         space.change(Change::Unmap { guest: 0, pages: 1 });
         assert_eq!(said(0)[1], 0, "neither is for all of the file");
+    }
+
+    /// A process that runs one program after another comes to more files than the kernel's code is told of. That
+    /// code hears of the last ones, also of one that it was told of before.
+    #[test]
+    fn x_fr33_the_kernels_code_hears_of_the_files_that_the_process_came_to_last() {
+        const MOST: u32 = dsx_memory::QUEUE_FILES as u32;
+        let (mut space, _guest) = space_with_pieces();
+        for file in 0..MOST + 2 {
+            space.names_file(file, 100 + u64::from(file), 1 + file);
+        }
+        assert_eq!(space.named.len(), dsx_memory::QUEUE_FILES);
+        assert_eq!(space.named.first(), Some(&(102, 3)));
+        assert_eq!(space.named.last(), Some(&(101 + u64::from(MOST), MOST + 2)));
+        space.names_told = true;
+        // A page of one that it knows changes nothing, and a page of one that it was told of first does.
+        space.names_again(5, 105, 6);
+        assert!(space.names_told);
+        space.names_again(0, 100, 1);
+        assert_eq!(space.named.first(), Some(&(103, 4)));
+        assert_eq!(space.named.last(), Some(&(100, 1)));
+        assert!(!space.names_told, "the queue has the old ones");
     }
 
     /// Where processes keep their own pages in slots, the kernel's code in the compartment takes those that
@@ -9354,7 +9401,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn x_fr33_a_piece_that_the_kernels_code_showed_a_page_of_stays() {
-        const SHOWN_AT: u64 = 18;
+        const SHOWN_AT: u64 = 10 + 2 * dsx_memory::QUEUE_FILES as u64;
         let (mut space, guest) = space_with_pieces();
         space.change(pools(VIEW));
         space.change(pools(2 * VIEW));

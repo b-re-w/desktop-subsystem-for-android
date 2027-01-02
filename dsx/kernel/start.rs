@@ -2302,6 +2302,17 @@ fn idle() {
 }
 }
 
+kernel_abi! {
+fn idle_meanwhile() -> u64 {
+    #[cfg(feature = "counts")]
+    IDLED.set(IDLED.get() + 1);
+    if let Some(time) = time() {
+        time.idle(|| ());
+    }
+    spaces().is_some_and(|spaces| spaces.expects()).into()
+}
+}
+
 /// The address spaces of the kernel in this process, found the same way as its output.
 static SPACES: AtomicPtr<&'static dyn Spaces> = AtomicPtr::new(std::ptr::null_mut());
 

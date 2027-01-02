@@ -31,6 +31,10 @@ void hosted_space_let_go(struct mm_struct *mm);
 bool hosted_space_stays(const struct mm_struct *mm);
 /* The processor leaves `from`, for whose program the host has a process ready (mm/space.c). */
 void hosted_space_waits(struct task_struct *from);
+/* The host may have a process ready for a program's next child, which goes as the guest rests. */
+extern bool hosted_expects;
+/* How many tasks wait for what ends by itself: kernel/rests.c. */
+long hosted_soon_over(void);
 
 static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 			     struct task_struct *task)
