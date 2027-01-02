@@ -9401,7 +9401,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn x_fr33_a_piece_that_the_kernels_code_showed_a_page_of_stays() {
-        const SHOWN_AT: u64 = 18;
+        const SHOWN_AT: u64 = 10 + 2 * dsx_memory::QUEUE_FILES as u64;
         let (mut space, guest) = space_with_pieces();
         space.change(pools(VIEW));
         space.change(pools(2 * VIEW));
