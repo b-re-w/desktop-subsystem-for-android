@@ -108,7 +108,7 @@ impl AndroidCellular {
     }
 
     /// Takes a message of the guest's. Whether it was one of the radio HAL's.
-    pub fn heard(&self, body: &dsa_protocol::control::envelope::Body) -> bool {
+    pub fn heard(&self, body: &dsx_protocol::control::envelope::Body) -> bool {
         self.cellular.heard(body)
     }
 
@@ -324,8 +324,8 @@ mod tests {
         let android = start();
         let ids = received();
         assert_eq!(ids.len(), 1);
-        android.heard(&dsa_protocol::control::envelope::Body::CellularAcknowledge(
-            dsa_protocol::control::CellularAcknowledge {
+        android.heard(&dsx_protocol::control::envelope::Body::CellularAcknowledge(
+            dsx_protocol::control::CellularAcknowledge {
                 id: ids[0],
                 has_it: true,
             },
@@ -343,9 +343,9 @@ mod tests {
         assert_eq!(read_kept(&*store, USER), Kept::default());
     }
 
-    fn listening() -> dsa_protocol::control::envelope::Body {
-        dsa_protocol::control::envelope::Body::CellularListening(
-            dsa_protocol::control::CellularListening { listening: true },
+    fn listening() -> dsx_protocol::control::envelope::Body {
+        dsx_protocol::control::envelope::Body::CellularListening(
+            dsx_protocol::control::CellularListening { listening: true },
         )
     }
 

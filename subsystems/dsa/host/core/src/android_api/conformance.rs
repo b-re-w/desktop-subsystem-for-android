@@ -38,6 +38,7 @@ use crate::settings::{MemorySettings, Settings, SettingsStore};
 use crate::tasks::TaskRequestError;
 use crate::terminal::{ShellLink, ShellSpec};
 use crate::update::service::CheckTurns;
+use dsa_protocol::android;
 use dsa_protocol::control::{self, envelope::Body as Said};
 use dsx_process::console::TerminalInput;
 use dsx_process::shell_client::{ShellReply, ShellStream};
@@ -165,17 +166,17 @@ impl AndroidUser for FakeAndroid {
             }));
         };
         let output = |data, stderr| {
-            Said::ShellOutput(control::ShellOutput {
+            android!(ShellOutput(control::ShellOutput {
                 data,
                 stderr,
                 ..Default::default()
-            })
+            }))
         };
         let exited = |exit_code| {
-            Said::ShellExited(control::ShellExited {
+            android!(ShellExited(control::ShellExited {
                 exit_code,
                 ..Default::default()
-            })
+            }))
         };
         let ends_with = match spec.command.first().map(String::as_str) {
             Some("false") => Some(1),
@@ -197,20 +198,20 @@ impl AndroidUser for FakeAndroid {
                 };
                 messages.change(|all| all.push(told.clone()));
                 match told {
-                    Said::ShellInput(input) => {
+                    android!(ShellInput(input)) => {
                         say(
                             &mut guest,
-                            Said::ShellInputTaken(control::ShellInputTaken {
+                            android!(ShellInputTaken(control::ShellInputTaken {
                                 count: input.data.len() as u32,
                                 ..Default::default()
-                            }),
+                            })),
                         );
                         say(&mut guest, output(input.data, false));
                         if !pty {
                             say(&mut guest, output(b"read".to_vec(), true));
                         }
                     }
-                    Said::ShellClose(_) => {
+                    android!(ShellClose(_)) => {
                         say(&mut guest, exited(0));
                         ended = true;
                     }
@@ -219,10 +220,10 @@ impl AndroidUser for FakeAndroid {
             }
             if !ended {
                 messages.change(|all| {
-                    all.push(Said::ShellClose(control::ShellClose {
+                    all.push(android!(ShellClose(control::ShellClose {
                         hang_up: true,
                         ..Default::default()
-                    }))
+                    })))
                 });
             }
         });
@@ -553,17 +554,17 @@ pub fn shell_carries_input_output_and_size(make: MakeLocal<'_>) {
             .wait_for(WAIT, |all| all.contains(&wanted).then_some(()))
             .unwrap_or_else(|| panic!("the guest's side never heard {wanted:?}"))
     };
-    told(Said::ShellResize(control::ShellResize {
+    told(android!(ShellResize(control::ShellResize {
         rows: 50,
         cols: 132,
         ..Default::default()
-    }));
+    })));
     drop(input);
     drop(shell);
-    told(Said::ShellClose(control::ShellClose {
+    told(android!(ShellClose(control::ShellClose {
         hang_up: true,
         ..Default::default()
-    }));
+    })));
 }
 
 /// A shell that is asked for in a folder does not open somewhere else without a word: the answer
@@ -666,7 +667,7 @@ pub fn shell_gives_the_exit_code(make: MakeLocal<'_>) {
         .shell_messages
         .lock()
         .iter()
-        .any(|message| matches!(message, Said::ShellClose(close) if close.hang_up)));
+        .any(|message| matches!(message, android!(ShellClose(close)) if close.hang_up)));
 }
 
 pub fn apk_is_installed(make: MakeLocal<'_>) {

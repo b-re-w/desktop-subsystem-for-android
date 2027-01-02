@@ -2,8 +2,9 @@ package io.github.thisisthepy.dsa.agent.settings
 
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.DeveloperMode
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +16,7 @@ class DeveloperModeSyncTest {
     private val sync = DeveloperModeSync({ on -> set += on }, log)
 
     private fun mode(on: Boolean): Envelope =
-        Envelope.newBuilder().setDeveloperMode(DeveloperMode.newBuilder().setOn(on)).build()
+        Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDeveloperMode(DeveloperMode.newBuilder().setOn(on))).build()
 
     @Test
     fun fr20_androids_adb_setting_follows_developer_mode() {

@@ -177,7 +177,7 @@ mod tests {
         WindowUpdated,
     };
     use crate::{decode, encode};
-    use dsx_protocol::control::{TaskRemoved, TaskUpdated};
+    use dsx_protocol::control::{GuestWindowRemoved, GuestWindowUpdated};
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
         Rect {
@@ -188,13 +188,13 @@ mod tests {
         }
     }
 
-    fn window(change: impl FnOnce(&mut WindowUpdated, &mut TaskUpdated)) -> Body {
-        let mut window = TaskUpdated {
+    fn window(change: impl FnOnce(&mut WindowUpdated, &mut GuestWindowUpdated)) -> Body {
+        let mut window = GuestWindowUpdated {
             task_id: 7,
             bounds: Some(rect(-10, 0, 630, 480)),
             package_name: "notepad.exe".to_owned(),
             label: "Untitled".to_owned(),
-            ..TaskUpdated::default()
+            ..GuestWindowUpdated::default()
         };
         let mut told = WindowUpdated::default();
         change(&mut told, &mut window);
@@ -220,7 +220,7 @@ mod tests {
             // One that shows nothing yet.
             window(|_, window| window.bounds = Some(rect(5, 5, 5, 5))),
             window(|told, _| (told.parent_id, told.popup) = (3, Some(menu.into()))),
-            Body::WindowRemoved(TaskRemoved { task_id: 7 }),
+            Body::WindowRemoved(GuestWindowRemoved { task_id: 7 }),
             call(Call::Maximize(true)),
             call(Call::Menu(MenuPlace { x: -3, y: 9 })),
             Body::WindowOrder(WindowOrder {
@@ -283,7 +283,7 @@ mod tests {
                 };
                 told.popup = Some(far.into());
             }),
-            Body::WindowRemoved(TaskRemoved::default()),
+            Body::WindowRemoved(GuestWindowRemoved::default()),
             Body::WindowCall(WindowCall {
                 window_id: 7,
                 call: None,

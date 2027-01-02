@@ -2,19 +2,21 @@ package io.github.thisisthepy.dsa.agent.accessibility
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.Scheduler
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.AccessibilityAction
-import io.github.thisisthepy.dsa.control.v1.AccessibilityActionResult
-import io.github.thisisthepy.dsa.control.v1.AccessibilityAnnouncement
-import io.github.thisisthepy.dsa.control.v1.AccessibilityNode
-import io.github.thisisthepy.dsa.control.v1.AccessibilityTree
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.NodeAction
-import io.github.thisisthepy.dsa.control.v1.NodeCollection
-import io.github.thisisthepy.dsa.control.v1.NodeCollectionItem
-import io.github.thisisthepy.dsa.control.v1.NodeRange
-import io.github.thisisthepy.dsa.control.v1.NodeWindow
-import io.github.thisisthepy.dsa.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.AccessibilityAction
+import io.github.thisisthepy.dsx.control.v1.AccessibilityActionResult
+import io.github.thisisthepy.dsx.control.v1.AccessibilityAnnouncement
+import io.github.thisisthepy.dsx.control.v1.AccessibilityNode
+import io.github.thisisthepy.dsx.control.v1.AccessibilityTree
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.NodeAction
+import io.github.thisisthepy.dsx.control.v1.NodeCollection
+import io.github.thisisthepy.dsx.control.v1.NodeCollectionItem
+import io.github.thisisthepy.dsx.control.v1.NodeRange
+import io.github.thisisthepy.dsx.control.v1.NodeWindow
+import io.github.thisisthepy.dsx.control.v1.Rect
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** A node's range, for a slider or a progress bar. */
 data class RangeInfo(val min: Float, val max: Float, val current: Float)
@@ -533,13 +535,13 @@ class AccessibilityExport(
 
     /** Takes a watch, a listening or an action. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
+        when (envelope.saidCase) {
             Envelope.BodyCase.ACCESSIBILITY_WATCH -> {
                 val watch = envelope.accessibilityWatch
                 val target = TreeTarget.of(watch.taskId, watch.widgetId)
                 if (watch.on) watch(target) else unwatch(target)
             }
-            Envelope.BodyCase.ACCESSIBILITY_LISTENING -> listen(envelope.accessibilityListening.taskId, envelope.accessibilityListening.listening)
+            SystemMessage.BodyCase.ACCESSIBILITY_LISTENING -> listen(envelope.system.accessibilityListening.taskId, envelope.system.accessibilityListening.listening)
             Envelope.BodyCase.ACCESSIBILITY_ACTION -> perform(envelope.accessibilityAction)
             else -> return false
         }

@@ -1,7 +1,9 @@
 package io.github.thisisthepy.dsa.agent.network
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * Tells every running process that Android's trusted certificates changed: the framework's
@@ -33,8 +35,8 @@ class HostCertificates(
 ) {
     /** Takes the host's HostCertificates. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.HOST_CERTIFICATES) return false
-        val certificates = envelope.hostCertificates
+        if (envelope.saidCase != SystemMessage.BodyCase.HOST_CERTIFICATES) return false
+        val certificates = envelope.system.hostCertificates
         try {
             notice.changed()
             log.info(

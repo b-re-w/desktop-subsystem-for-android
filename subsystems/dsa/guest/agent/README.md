@@ -20,8 +20,8 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
 - **Task placement.** No two app tasks overlap on the display. Android's freeform launch
   puts every new task at the same default place, and on one shared display a covered task
   shows in no window, so the agent moves a task that overlaps another (see below).
-- **Task reports.** It sends `TaskUpdated` (task ID, bounds, package, label, focus) when an
-  app task appears or any of those change, and `TaskRemoved` when the task ends. Only app
+- **Task reports.** It sends `GuestWindowUpdated` (task ID, bounds, package, label, focus) when an
+  app task appears or any of those change, and `GuestWindowRemoved` when the task ends. Only app
   tasks are reported: not its own, not home or recents, and not a task with no package.
 - **App overlay windows.** A window an app adds over other apps with the "display over other
   apps" permission (floating lyrics, a chat head, a screen filter) is in no task, and the
@@ -32,11 +32,11 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   again whenever a window moves (`platform/AndroidOverlayWindows.kt`). The overlays among
   them (`overlays/Overlays.kt`: `TYPE_APPLICATION_OVERLAY` and the older phone, system alert,
   system overlay, priority phone and system error types, added by an app and on the screen)
-  are reported like tasks, in a `TaskUpdated` with `overlay` set: an ID from 0x40000000 up,
+  are reported like tasks, in a `GuestWindowUpdated` with `overlay` set: an ID from 0x40000000 up,
   which a window keeps while it lives, the frame of its surface (its frame with its surface
   insets, which is what the hwcomposer sees), its app, its title or its app's name, the
   display's density and size, and whether it may take the focus and takes input.
-  `TaskRemoved` follows when its app removes or hides it or its process dies. The host shows
+  `GuestWindowRemoved` follows when its app removes or hides it or its process dies. The host shows
   each in a borderless window of its own and sends that window's pointer, key and text input
   with the overlay's ID; the agent injects the pointer input at the overlay's place and never
   gives an overlay the focus as it gives a task (the window manager gives a focusable overlay
@@ -44,7 +44,7 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   refused for an overlay. A window an app adds without an input channel is listed with no
   type and cannot be told from the app's own windows.
 - **Host requests.** `LaunchApp` starts the package's launcher activity as a new task in a
-  freeform window (or brings its task to the front). `CloseTask` ends the task, but only a
+  freeform window (or brings its task to the front). `CloseGuestWindow` ends the task, but only a
   task the host was told about. `ResizeTask` gives a task its host window's client size,
   holding the app's configuration while the user drags the window's edge, and
   `SetTaskDensity` the density of the window's monitor (see below); both are refused
@@ -78,10 +78,10 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   manager's `dsa-keep-focus` command), which then does not tell such an app that it lost the
   focus to another app's window while its task stays visible. Keys and text still go only to
   the window that has the focus.
-- **Status bar tone.** Each `TaskUpdated` carries what the task's app told the system about
+- **Status bar tone.** Each `GuestWindowUpdated` carries what the task's app told the system about
   its status bar (light or dark icons, and its color), read from the task description, so
   the host draws its caption buttons in a tone that stays readable over it.
-- **Density and size limits in reports.** Each `TaskUpdated` also carries the density the
+- **Density and size limits in reports.** Each `GuestWindowUpdated` also carries the density the
   task's app draws at and the display's size, which is the largest a task can be, and
   whether the task's top activity says it handles a change of density itself (its
   manifest's `configChanges` include `density`, read from the `ActivityInfo.configChanges`
@@ -910,7 +910,7 @@ the classes are the guest's own.
 The channel's binder classes are generated at build time from `subsystems/dsa/guest/aidl/` as a stable
 (VINTF) interface. The generated stubs call `Binder.markVintfStability()`, which the SDK
 lacks; the build points that call at `VintfStability.mark()`, which reaches the same method.
-The protocol messages come from the generated Java codec in `dsx/protocol/java/`.
+The protocol messages come from the generated Java codec in `subsystems/dsa/protocol/java/`.
 
 ## Permissions
 

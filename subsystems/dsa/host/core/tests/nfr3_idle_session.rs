@@ -14,6 +14,7 @@ use dsa_host_core::session::{
     GuestExit, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
 };
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, GuestBoot, Role};
 use dsa_protocol::encode;
@@ -172,10 +173,10 @@ fn connect_guest(
     let mut daemon: Box<dyn Connection> = Box::new(common::PastConnectSettings(daemon));
     daemon
         .send(&encode(&Envelope {
-            body: Some(Body::GuestBoot(GuestBoot {
+            body: Some(android!(GuestBoot(GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
-            })),
+            }))),
         }))
         .expect("the daemon sends");
     daemon

@@ -1,8 +1,10 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.GoogleDeviceId
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** Google's services framework, as the agent asks it for the device's Android ID. */
 fun interface GoogleDeviceIdPort {
@@ -27,7 +29,7 @@ class GoogleDeviceIds(
 ) {
     /** Takes a GoogleDeviceIdQuery frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.GOOGLE_DEVICE_ID_QUERY) return false
+        if (envelope.saidCase != SystemMessage.BodyCase.GOOGLE_DEVICE_ID_QUERY) return false
         val id = try {
             port.read()?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
         } catch (e: Exception) {
@@ -35,7 +37,7 @@ class GoogleDeviceIds(
             null
         }
         val answer = GoogleDeviceId.newBuilder().setId(id ?: "")
-        send(Envelope.newBuilder().setGoogleDeviceId(answer).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setGoogleDeviceId(answer)).build().toByteArray())
         return true
     }
 }

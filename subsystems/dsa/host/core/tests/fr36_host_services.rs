@@ -26,6 +26,7 @@ use dsa_host_core::passkeys::{
 };
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{
     self, envelope::Body, BackupDataKind, BackupStatus, Envelope, PasskeyOperation, PasskeyStatus,
@@ -283,10 +284,10 @@ fn connect_agent(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Bo
     let mut agent = connect_while_booting(connector, launcher);
     send_body(
         &mut agent,
-        Body::GuestBoot(control::GuestBoot {
+        android!(GuestBoot(control::GuestBoot {
             boot_completed: true,
             agent_connected: true,
-        }),
+        })),
     );
     agent
 }
@@ -329,7 +330,7 @@ fn next_of<T>(agent: &mut Box<dyn Connection>, mut pick: impl FnMut(Body) -> Opt
 
 fn backup_answer(agent: &mut Box<dyn Connection>, request_id: u64) -> control::BackupAnswer {
     next_of(agent, |body| match body {
-        Body::BackupAnswer(answer) if answer.request_id == request_id => Some(answer),
+        android!(BackupAnswer(answer)) if answer.request_id == request_id => Some(answer),
         _ => None,
     })
 }
@@ -344,22 +345,22 @@ fn upload(
     for (index, piece) in data.chunks(100_000).enumerate() {
         send_body(
             agent,
-            Body::BackupUpload(control::BackupUpload {
+            android!(BackupUpload(control::BackupUpload {
                 request_id,
                 offset: (index * 100_000) as u64,
                 data: piece.to_vec(),
-            }),
+            })),
         );
         let answer = backup_answer(agent, request_id);
         assert_eq!(answer.status, BackupStatus::Ok as i32, "{}", answer.message);
     }
     send_body(
         agent,
-        Body::BackupCommit(control::BackupCommit {
+        android!(BackupCommit(control::BackupCommit {
             request_id,
             size: data.len() as u64,
             ..commit
-        }),
+        })),
     );
     backup_answer(agent, request_id)
 }
@@ -376,17 +377,17 @@ fn fetch(
     loop {
         send_body(
             agent,
-            Body::BackupFetch(control::BackupFetch {
+            android!(BackupFetch(control::BackupFetch {
                 request_id,
                 token,
                 package: package.into(),
                 kind: kind as i32,
                 apk_name: String::new(),
                 offset: data.len() as u64,
-            }),
+            })),
         );
         let piece = next_of(agent, |body| match body {
-            Body::BackupFetchData(piece) if piece.request_id == request_id => Some(piece),
+            android!(BackupFetchData(piece)) if piece.request_id == request_id => Some(piece),
             _ => None,
         });
         if piece.status != BackupStatus::Ok as i32 {
@@ -403,10 +404,10 @@ fn fetch(
 fn contents(agent: &mut Box<dyn Connection>, request_id: u64) -> control::BackupContents {
     send_body(
         agent,
-        Body::BackupQuery(control::BackupQuery { request_id }),
+        android!(BackupQuery(control::BackupQuery { request_id })),
     );
     next_of(agent, |body| match body {
-        Body::BackupContents(contents) if contents.request_id == request_id => Some(contents),
+        android!(BackupContents(contents)) if contents.request_id == request_id => Some(contents),
         _ => None,
     })
 }
@@ -604,20 +605,20 @@ fn fr36_backup_survives_a_data_reset() {
         thread::spawn(move || session.restore_backup())
     };
     let query = next_of(&mut agent, |body| match body {
-        Body::QueryPackage(query) => Some(query),
+        android!(QueryPackage(query)) => Some(query),
         _ => None,
     });
     assert_eq!(query.package_name, "com.example.notes");
     send_body(
         &mut agent,
-        Body::PackageState(control::PackageState {
+        android!(PackageState(control::PackageState {
             request_id: query.request_id,
             installed: false,
             ..Default::default()
-        }),
+        })),
     );
     let install = next_of(&mut agent, |body| match body {
-        Body::InstallApk(install) => Some(install),
+        android!(InstallApk(install)) => Some(install),
         _ => None,
     });
     assert_eq!(install.parts.len(), 1);
@@ -625,30 +626,30 @@ fn fr36_backup_survives_a_data_reset() {
     let mut received = Vec::new();
     while received.len() < apk.len() {
         let chunk = next_of(&mut agent, |body| match body {
-            Body::ApkChunk(chunk) => Some(chunk),
+            android!(ApkChunk(chunk)) => Some(chunk),
             _ => None,
         });
         received.extend(chunk.data);
         send_body(
             &mut agent,
-            Body::InstallProgress(control::InstallProgress {
+            android!(InstallProgress(control::InstallProgress {
                 transfer_id: install.transfer_id,
                 received: received.len() as u64,
-            }),
+            })),
         );
     }
     assert!(received == apk, "the APK came back changed");
     send_body(
         &mut agent,
-        Body::InstallResult(control::InstallResult {
+        android!(InstallResult(control::InstallResult {
             transfer_id: install.transfer_id,
             status: control::InstallStatus::Success as i32,
             package_name: "com.example.notes".into(),
             message: String::new(),
-        }),
+        })),
     );
     let restore = next_of(&mut agent, |body| match body {
-        Body::BackupRestore(restore) => Some(restore),
+        android!(BackupRestore(restore)) => Some(restore),
         _ => None,
     });
     assert!(restore.packages.contains(&"com.example.notes".to_string()));
@@ -698,13 +699,13 @@ fn fr36_backup_survives_a_data_reset() {
     );
     send_body(
         &mut agent,
-        Body::BackupRunResult(control::BackupRunResult {
+        android!(BackupRunResult(control::BackupRunResult {
             request_id: restore.request_id,
             status: BackupStatus::Ok as i32,
             message: String::new(),
             succeeded: 2,
             failed: 0,
-        }),
+        })),
     );
     let outcome = restoring.join().unwrap().expect("restored");
     assert_eq!(outcome.installed, 1);
@@ -745,7 +746,7 @@ fn fr36_backup_survives_a_data_reset() {
 /// The next backup setting the host tells the agent: whether backup is on.
 fn backup_setting(agent: &mut Box<dyn Connection>) -> bool {
     next_of(agent, |body| match body {
-        Body::BackupSetting(setting) => Some(setting.enabled),
+        android!(BackupSetting(setting)) => Some(setting.enabled),
         _ => None,
     })
 }
@@ -754,11 +755,11 @@ fn backup_setting(agent: &mut Box<dyn Connection>) -> bool {
 fn upload_refused(agent: &mut Box<dyn Connection>, request_id: u64) -> control::BackupAnswer {
     send_body(
         agent,
-        Body::BackupUpload(control::BackupUpload {
+        android!(BackupUpload(control::BackupUpload {
             request_id,
             offset: 0,
             data: b"settings".to_vec(),
-        }),
+        })),
     );
     backup_answer(agent, request_id)
 }
@@ -787,19 +788,19 @@ fn fr36_backup_is_off_until_the_user_turns_it_on_and_the_choice_is_kept() {
     let (tx, rx) = std::sync::mpsc::channel();
     backup.attach(Arc::new(move |body| tx.send(body).unwrap()));
     for body in [
-        Body::BackupUpload(control::BackupUpload {
+        android!(BackupUpload(control::BackupUpload {
             request_id: 1,
             offset: 0,
             data: vec![1; 10],
-        }),
-        Body::BackupQuery(control::BackupQuery { request_id: 2 }),
+        })),
+        android!(BackupQuery(control::BackupQuery { request_id: 2 })),
     ] {
         assert!(backup.guest_message(body));
         match rx.recv_timeout(WAIT).unwrap() {
-            Body::BackupAnswer(answer) => {
+            android!(BackupAnswer(answer)) => {
                 assert_eq!(answer.status, BackupStatus::NotAvailable as i32)
             }
-            Body::BackupContents(contents) => {
+            android!(BackupContents(contents)) => {
                 assert_eq!(contents.status, BackupStatus::NotAvailable as i32)
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -833,22 +834,22 @@ fn fr36_a_backup_folder_moved_to_another_computer_reads_with_its_recovery_key() 
     backup.attach(Arc::new(move |body| tx.send(body).unwrap()));
     let data = b"settings that move with the folder".to_vec();
     assert!(
-        backup.guest_message(Body::BackupUpload(control::BackupUpload {
+        backup.guest_message(android!(BackupUpload(control::BackupUpload {
             request_id: 1,
             offset: 0,
             data: data.clone(),
-        }))
+        })))
     );
     rx.recv_timeout(WAIT).unwrap();
     assert!(
-        backup.guest_message(Body::BackupCommit(control::BackupCommit {
+        backup.guest_message(android!(BackupCommit(control::BackupCommit {
             request_id: 1,
             package: "com.example.notes".into(),
             kind: BackupDataKind::Full as i32,
             size: data.len() as u64,
             version_code: 1,
             ..Default::default()
-        }))
+        })))
     );
     rx.recv_timeout(WAIT).unwrap();
     let key = backup.recovery_key().expect("a recovery key");
@@ -883,9 +884,13 @@ fn fr36_a_backup_is_refused_without_a_credential_store() {
     let (tx, rx) = std::sync::mpsc::channel();
     let backup = Arc::new(backup);
     backup.attach(Arc::new(move |body| tx.send(body).unwrap()));
-    assert!(backup.guest_message(Body::BackupQuery(control::BackupQuery { request_id: 4 })));
+    assert!(
+        backup.guest_message(android!(BackupQuery(control::BackupQuery {
+            request_id: 4
+        })))
+    );
     match rx.recv_timeout(WAIT).unwrap() {
-        Body::BackupContents(contents) => {
+        android!(BackupContents(contents)) => {
             assert_eq!(contents.status, BackupStatus::NotAvailable as i32)
         }
         other => panic!("expected the contents, got {other:?}"),
@@ -926,20 +931,20 @@ fn fr36_a_backup_folder_is_used_only_with_its_owners_rights() {
     let (tx, rx) = std::sync::mpsc::channel();
     backup.attach(Arc::new(move |body| tx.send(body).unwrap()));
     assert!(
-        backup.guest_message(Body::BackupUpload(control::BackupUpload {
+        backup.guest_message(android!(BackupUpload(control::BackupUpload {
             request_id: 1,
             offset: 0,
             data: vec![7; 10],
-        }))
+        })))
     );
     match rx.recv_timeout(WAIT).unwrap() {
-        Body::BackupAnswer(answer) => assert_eq!(answer.status, BackupStatus::Ok as i32),
+        android!(BackupAnswer(answer)) => assert_eq!(answer.status, BackupStatus::Ok as i32),
         other => panic!("expected an answer, got {other:?}"),
     }
     assert!(
-        backup.guest_message(Body::BackupDiscard(control::BackupDiscard {
+        backup.guest_message(android!(BackupDiscard(control::BackupDiscard {
             request_id: 1
-        }))
+        })))
     );
     assert!(backup.report().available);
     assert!(backup.recovery_key().is_ok());
@@ -964,14 +969,14 @@ fn fr36_a_backup_folder_is_used_only_with_its_owners_rights() {
     let (tx, rx) = std::sync::mpsc::channel();
     refused.attach(Arc::new(move |body| tx.send(body).unwrap()));
     assert!(
-        refused.guest_message(Body::BackupUpload(control::BackupUpload {
+        refused.guest_message(android!(BackupUpload(control::BackupUpload {
             request_id: 2,
             offset: 0,
             data: vec![7; 10],
-        }))
+        })))
     );
     match rx.recv_timeout(WAIT).unwrap() {
-        Body::BackupAnswer(answer) => {
+        android!(BackupAnswer(answer)) => {
             assert_eq!(answer.status, BackupStatus::NotAvailable as i32);
             assert!(answer.message.contains("the user's identity was refused"));
         }
@@ -996,50 +1001,50 @@ fn fr36_an_upload_out_of_order_or_short_is_not_kept() {
     let answer = |body: Body| {
         assert!(backup.guest_message(body));
         match rx.recv_timeout(WAIT).unwrap() {
-            Body::BackupAnswer(answer) => answer,
+            android!(BackupAnswer(answer)) => answer,
             other => panic!("expected an answer, got {other:?}"),
         }
     };
-    let first = answer(Body::BackupUpload(control::BackupUpload {
+    let first = answer(android!(BackupUpload(control::BackupUpload {
         request_id: 1,
         offset: 0,
         data: vec![1; 10],
-    }));
+    })));
     assert_eq!(first.status, BackupStatus::Ok as i32);
-    let skipped = answer(Body::BackupUpload(control::BackupUpload {
+    let skipped = answer(android!(BackupUpload(control::BackupUpload {
         request_id: 1,
         offset: 20,
         data: vec![1; 10],
-    }));
+    })));
     assert_eq!(skipped.status, BackupStatus::Error as i32);
-    answer(Body::BackupUpload(control::BackupUpload {
+    answer(android!(BackupUpload(control::BackupUpload {
         request_id: 2,
         offset: 0,
         data: vec![1; 10],
-    }));
-    let short = answer(Body::BackupCommit(control::BackupCommit {
+    })));
+    let short = answer(android!(BackupCommit(control::BackupCommit {
         request_id: 2,
         package: "com.example.notes".into(),
         kind: BackupDataKind::Full as i32,
         size: 11,
         ..Default::default()
-    }));
+    })));
     assert_eq!(short.status, BackupStatus::Error as i32);
-    let bad_name = answer(Body::BackupCommit(control::BackupCommit {
+    let bad_name = answer(android!(BackupCommit(control::BackupCommit {
         request_id: 3,
         package: "../../etc".into(),
         kind: BackupDataKind::Full as i32,
         ..Default::default()
-    }));
+    })));
     assert_eq!(bad_name.status, BackupStatus::Error as i32);
-    let bad_apk = answer(Body::BackupCommit(control::BackupCommit {
+    let bad_apk = answer(android!(BackupCommit(control::BackupCommit {
         request_id: 4,
         package: "com.example.notes".into(),
         kind: BackupDataKind::Apk as i32,
         apk_name: "../base.apk".into(),
         apk_names: vec!["../base.apk".into()],
         ..Default::default()
-    }));
+    })));
     assert_eq!(bad_apk.status, BackupStatus::Error as i32);
     assert_eq!(backup.report().packages, 0, "nothing half-sent was kept");
     let _ = std::fs::remove_dir_all(&home);
@@ -1645,7 +1650,7 @@ fn passkey_session(web: Arc<FakeWeb>) -> (Arc<Session>, Box<dyn Connection>) {
 
 fn passkey_response(agent: &mut Box<dyn Connection>, request_id: u64) -> control::PasskeyResponse {
     next_of(agent, |body| match body {
-        Body::PasskeyResponse(response) if response.request_id == request_id => Some(response),
+        android!(PasskeyResponse(response)) if response.request_id == request_id => Some(response),
         _ => None,
     })
 }
@@ -1658,7 +1663,7 @@ fn refused(
     why: &str,
 ) -> String {
     let id = request.request_id;
-    send_body(agent, Body::PasskeyRequest(request));
+    send_body(agent, android!(PasskeyRequest(request)));
     let response = passkey_response(agent, id);
     assert_eq!(
         response.status,
@@ -1695,7 +1700,10 @@ fn fr36_passkeys_only_for_verified_relying_parties() {
     // with the app's own origin in the client data.
     send_body(
         &mut agent,
-        Body::PasskeyRequest(passkey_request(PasskeyOperation::Create, create_json(BANK))),
+        android!(PasskeyRequest(passkey_request(
+            PasskeyOperation::Create,
+            create_json(BANK)
+        ))),
     );
     let (id, ceremony) = match watch.recv_timeout(WAIT).expect("a ceremony") {
         PasskeyEvent::Ceremony { id, ceremony } => (id, ceremony),
@@ -1761,7 +1769,7 @@ fn fr36_passkeys_only_for_verified_relying_parties() {
     // Using it, and the person canceling the prompt.
     let mut get = passkey_request(PasskeyOperation::Get, get_json(BANK));
     get.request_id = 2;
-    send_body(&mut agent, Body::PasskeyRequest(get));
+    send_body(&mut agent, android!(PasskeyRequest(get)));
     let id = match watch.recv_timeout(WAIT).unwrap() {
         PasskeyEvent::Ceremony { id, ceremony } => {
             assert!(!ceremony.create);
@@ -1899,7 +1907,7 @@ fn fr36_passkeys_only_for_verified_relying_parties() {
     browser.package = "org.example.browser".into();
     browser.signer_sha256 = vec![Sha256::digest(b"browser").to_vec()];
     browser.origin = "https://login.bank.example".into();
-    send_body(&mut agent, Body::PasskeyRequest(browser));
+    send_body(&mut agent, android!(PasskeyRequest(browser)));
     match watch.recv_timeout(WAIT).expect("a ceremony") {
         PasskeyEvent::Ceremony { id, ceremony } => {
             assert_eq!(ceremony.origin, "https://login.bank.example");
@@ -1951,19 +1959,19 @@ fn fr36_the_agent_is_answered_while_android_still_boots() {
     let mut agent = connect_while_booting(&mut connector, &launcher);
     send_body(
         &mut agent,
-        Body::GuestBoot(control::GuestBoot {
+        android!(GuestBoot(control::GuestBoot {
             boot_completed: false,
             agent_connected: true,
-        }),
+        })),
     );
 
     let ask = |agent: &mut Box<dyn Connection>, request_id| {
         send_body(
             agent,
-            Body::HostLockRequest(control::HostLockRequest { request_id }),
+            android!(HostLockRequest(control::HostLockRequest { request_id })),
         );
         next_of(agent, |body| match body {
-            Body::HostLock(answer) if answer.request_id == request_id => Some(answer),
+            android!(HostLock(answer)) if answer.request_id == request_id => Some(answer),
             _ => None,
         })
     };
@@ -1976,7 +1984,10 @@ fn fr36_the_agent_is_answered_while_android_still_boots() {
     assert_eq!(contents(&mut agent, 2).request_id, 2);
     send_body(
         &mut agent,
-        Body::PasskeyRequest(passkey_request(PasskeyOperation::Get, get_json(BANK))),
+        android!(PasskeyRequest(passkey_request(
+            PasskeyOperation::Get,
+            get_json(BANK)
+        ))),
     );
     passkey_response(&mut agent, 1);
     assert_eq!(session.state(), SessionState::Starting);
@@ -1984,10 +1995,10 @@ fn fr36_the_agent_is_answered_while_android_still_boots() {
     // Once Android is up the credential is the same one.
     send_body(
         &mut agent,
-        Body::GuestBoot(control::GuestBoot {
+        android!(GuestBoot(control::GuestBoot {
             boot_completed: true,
             agent_connected: true,
-        }),
+        })),
     );
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(ask(&mut agent, 3).credential, early.credential);
@@ -2007,7 +2018,10 @@ fn fr36_a_passkey_request_with_no_desktop_session_is_unavailable() {
     let (_session, mut agent) = passkey_session(web);
     send_body(
         &mut agent,
-        Body::PasskeyRequest(passkey_request(PasskeyOperation::Get, get_json(BANK))),
+        android!(PasskeyRequest(passkey_request(
+            PasskeyOperation::Get,
+            get_json(BANK)
+        ))),
     );
     assert_eq!(
         passkey_response(&mut agent, 1).status,
@@ -2036,7 +2050,10 @@ fn fr36_a_host_without_passkeys_says_why_a_checked_request_is_unavailable() {
     assert!(session.wait_for(SessionState::Active, WAIT));
     send_body(
         &mut agent,
-        Body::PasskeyRequest(passkey_request(PasskeyOperation::Get, get_json(BANK))),
+        android!(PasskeyRequest(passkey_request(
+            PasskeyOperation::Get,
+            get_json(BANK)
+        ))),
     );
     let response = passkey_response(&mut agent, 1);
     assert_eq!(response.status, PasskeyStatus::Unavailable as i32);

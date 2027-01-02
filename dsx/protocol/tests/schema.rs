@@ -11,11 +11,12 @@ fn protocol_dir() -> PathBuf {
 
 #[test]
 fn pr2_the_generated_hash_matches_the_definition() {
-    let definition = std::fs::read_to_string(protocol_dir().join("control.proto")).unwrap();
+    let read = |file| std::fs::read_to_string(protocol_dir().join(file)).unwrap();
+    let definition = format!("{}\n{}\n", read("control.proto"), read("envelope.proto"));
     assert_eq!(
         schema_hash(&definition),
         SCHEMA_HASH,
-        "control.proto changed without regenerating; run dsx-protocol-codegen"
+        "control.proto or envelope.proto changed without regenerating; run dsx-protocol-codegen"
     );
     assert_eq!(to_hex(&SCHEMA_HASH), SCHEMA_HASH_HEX);
 }

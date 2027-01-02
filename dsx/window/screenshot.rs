@@ -94,7 +94,7 @@ impl Part {
 pub enum ScreenshotSize {
     /// The guest's pixels as they are.
     #[default]
-    Android,
+    Guest,
     /// Fitted to the size of the app's content in its window.
     Window,
 }
@@ -102,7 +102,7 @@ pub enum ScreenshotSize {
 /// `shot`, in the guest's pixels, in the size `size` asks for in `view`.
 pub fn fit(shot: Shot, size: ScreenshotSize, view: &View) -> Shot {
     match size {
-        ScreenshotSize::Android => shot,
+        ScreenshotSize::Guest => shot,
         ScreenshotSize::Window => {
             let (width, height) = view.window_size();
             scale_shot(&shot, width, height)
@@ -389,7 +389,7 @@ mod tests {
         let shot = app_content(&pixels, 6 * 4, size, cut, PixelOrder::Rgba).unwrap();
         let view = View::new(shot.width, shot.height, (2, 1));
         for (wanted, space) in [
-            (ScreenshotSize::Android, Space::Android),
+            (ScreenshotSize::Guest, Space::Android),
             (ScreenshotSize::Window, Space::Window),
         ] {
             let picture = fit(shot.clone(), wanted, &view);
@@ -432,6 +432,6 @@ mod tests {
         let fitted = fit(shot.clone(), ScreenshotSize::Window, &view);
         assert_eq!((fitted.width, fitted.height), (2, 1));
         assert_eq!(&fitted.rgba[..4], &[10, 20, 30, 255]);
-        assert_eq!(fit(shot.clone(), ScreenshotSize::Android, &view), shot);
+        assert_eq!(fit(shot.clone(), ScreenshotSize::Guest, &view), shot);
     }
 }

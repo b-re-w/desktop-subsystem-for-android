@@ -2,16 +2,18 @@ package io.github.thisisthepy.dsa.agent.print
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.PrintDocument
-import io.github.thisisthepy.dsa.control.v1.PrintDuplex
-import io.github.thisisthepy.dsa.control.v1.PrintJob
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.PrintDocument
+import io.github.thisisthepy.dsx.control.v1.PrintDuplex
+import io.github.thisisthepy.dsx.control.v1.PrintJob
 import io.github.thisisthepy.dsa.control.v1.PrintJobCancel
-import io.github.thisisthepy.dsa.control.v1.PrintJobChunk
-import io.github.thisisthepy.dsa.control.v1.PrintLayout
-import io.github.thisisthepy.dsa.control.v1.PrintLayoutFailed
-import io.github.thisisthepy.dsa.control.v1.PrintOutcome
-import io.github.thisisthepy.dsa.control.v1.PrintPageRange
+import io.github.thisisthepy.dsx.control.v1.PrintJobChunk
+import io.github.thisisthepy.dsx.control.v1.PrintLayout
+import io.github.thisisthepy.dsx.control.v1.PrintLayoutFailed
+import io.github.thisisthepy.dsx.control.v1.PrintOutcome
+import io.github.thisisthepy.dsx.control.v1.PrintPageRange
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** How the printer prints on both sides of the paper. */
 enum class Duplex { NONE, LONG_EDGE, SHORT_EDGE }
@@ -171,7 +173,7 @@ class HostPrinter(
     }
 
     private fun sendCancel(id: Int) {
-        send(Envelope.newBuilder().setPrintJobCancel(PrintJobCancel.newBuilder().setJobId(id)).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setPrintJobCancel(PrintJobCancel.newBuilder().setJobId(id))).build().toByteArray())
     }
 
     /** A new connection: the host that had the last connection's jobs is gone. */
@@ -182,7 +184,7 @@ class HostPrinter(
     }
 
     /** Acts on a print dialog's layout or a job's outcome, if the frame is one. */
-    fun handle(envelope: Envelope): Boolean = when (envelope.bodyCase) {
+    fun handle(envelope: Envelope): Boolean = when (envelope.saidCase) {
         Envelope.BodyCase.PRINT_LAYOUT -> {
             layOut(envelope.printLayout)
             true

@@ -11,8 +11,9 @@ use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{Session, SessionConfig};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
-use dsa_protocol::control::{envelope::Body, Role};
+use dsa_protocol::control::Role;
 use dsa_protocol::handshake::{guest_connect, local_hello};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::{Connection, Connector, TransportError};
@@ -88,7 +89,7 @@ fn ports_heard(guest: &mut Box<dyn Connection>, within: Duration) -> Vec<u32> {
         match guest.recv(Some(left)) {
             Ok(frame) => {
                 let body = dsa_protocol::decode(&frame).expect("well formed").body;
-                if let Some(Body::DevicePortListening(listening)) = body {
+                if let Some(android!(DevicePortListening(listening))) = body {
                     ports.push(listening.port);
                 }
             }

@@ -20,6 +20,7 @@ use dsa_host_core::language::{
 use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
+use dsa_protocol::android;
 use dsa_protocol::control::{
     self, envelope::Body, RecognitionError, RecognitionEventKind, SpeechOutcome,
 };
@@ -340,14 +341,14 @@ fn serve(guest: &Arc<Guest>, host: Host) -> Serving {
 }
 
 fn speak(id: u32, text: &str, voice: &str) -> Body {
-    Body::SpeakText(control::SpeakText {
+    android!(SpeakText(control::SpeakText {
         request_id: id,
         text: text.into(),
         voice_id: voice.into(),
         language_tag: "en-US".into(),
         rate: 1.5,
         pitch: 0.8,
-    })
+    }))
 }
 
 #[test]
@@ -356,15 +357,15 @@ fn fr36_tts_speaks_through_the_host() {
     let host = Host::default();
     // Asked before there is a client, the guest hears that there are no voices, and of the client's
     // as soon as there is one.
-    guest.ask(Body::ListSpeechVoices(control::ListSpeechVoices {}));
-    let none = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
-    assert!(matches!(&none[..], [Body::SpeechVoices(voices)] if !voices.available));
+    guest.ask(android!(ListSpeechVoices(control::ListSpeechVoices {})));
+    let none = guest.until(|b| matches!(b, android!(SpeechVoices(_))));
+    assert!(matches!(&none[..], [android!(SpeechVoices(voices))] if !voices.available));
     let _serving = serve(&guest, host.clone());
-    let announced = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
-    guest.ask(Body::ListSpeechVoices(control::ListSpeechVoices {}));
-    let listed = guest.until(|b| matches!(b, Body::SpeechVoices(_)));
+    let announced = guest.until(|b| matches!(b, android!(SpeechVoices(_))));
+    guest.ask(android!(ListSpeechVoices(control::ListSpeechVoices {})));
+    let listed = guest.until(|b| matches!(b, android!(SpeechVoices(_))));
     for received in [announced, listed] {
-        let Some(Body::SpeechVoices(voices)) = received.into_iter().next() else {
+        let Some(android!(SpeechVoices(voices))) = received.into_iter().next() else {
             panic!("no voices");
         };
         assert!(voices.available);
@@ -380,10 +381,10 @@ fn fr36_tts_speaks_through_the_host() {
     let text = "This sentence is long enough to be spoken on its own, alone. \
                 And so is this second one, which follows the first.";
     guest.ask(speak(3, text, "aria"));
-    let answers = guest.until(|b| matches!(b, Body::SpeechDone(_)));
+    let answers = guest.until(|b| matches!(b, android!(SpeechDone(_))));
     let mut sound = Vec::new();
     for answer in &answers {
-        if let Body::SpeechAudio(audio) = answer {
+        if let android!(SpeechAudio(audio)) = answer {
             assert_eq!(audio.request_id, 3);
             assert_eq!((audio.sample_rate_hz, audio.channel_count), (24000, 1));
             sound.extend_from_slice(&audio.pcm);
@@ -395,7 +396,7 @@ fn fr36_tts_speaks_through_the_host() {
         "the sound of both sentences"
     );
     match answers.last() {
-        Some(Body::SpeechDone(done)) => {
+        Some(android!(SpeechDone(done))) => {
             assert_eq!(done.request_id, 3);
             assert_eq!(done.outcome, SpeechOutcome::Done as i32);
         }
@@ -422,9 +423,12 @@ fn fr36_a_voice_the_host_lacks_ends_the_speech_as_unavailable() {
     let guest = Arc::new(Guest::default());
     let _serving = serve(&guest, Host::default());
     guest.ask(speak(4, "Hello.", "missing"));
-    let answers = guest.until(|b| matches!(b, Body::SpeechDone(_)));
-    match answers.iter().find(|b| matches!(b, Body::SpeechDone(_))) {
-        Some(Body::SpeechDone(done)) => {
+    let answers = guest.until(|b| matches!(b, android!(SpeechDone(_))));
+    match answers
+        .iter()
+        .find(|b| matches!(b, android!(SpeechDone(_))))
+    {
+        Some(android!(SpeechDone(done))) => {
             assert_eq!(done.outcome, SpeechOutcome::Unavailable as i32);
             assert_eq!(done.message, "no such voice");
         }
@@ -437,20 +441,20 @@ fn fr36_speech_recognition_comes_from_the_host() {
     let guest = Arc::new(Guest::default());
     let host = Host::default();
     let _serving = serve(&guest, host.clone());
-    guest.ask(Body::StartRecognition(control::StartRecognition {
+    guest.ask(android!(StartRecognition(control::StartRecognition {
         request_id: 9,
         language_tag: "en-US".into(),
         partial_results: true,
         max_results: 2,
         prefer_offline: true,
-    }));
+    })));
     let answers = guest.until(
-        |b| matches!(b, Body::RecognitionEvent(e) if e.kind == RecognitionEventKind::Final as i32),
+        |b| matches!(b, android!(RecognitionEvent(e)) if e.kind == RecognitionEventKind::Final as i32),
     );
     let events: Vec<_> = answers
         .into_iter()
         .filter_map(|b| match b {
-            Body::RecognitionEvent(e) => Some(e),
+            android!(RecognitionEvent(e)) => Some(e),
             _ => None,
         })
         .collect();
@@ -492,13 +496,13 @@ fn fr36_speech_recognition_with_the_microphone_blocked_ends_with_an_error() {
         ..Host::default()
     };
     let _serving = serve(&guest, host);
-    guest.ask(Body::StartRecognition(control::StartRecognition {
+    guest.ask(android!(StartRecognition(control::StartRecognition {
         request_id: 2,
         ..Default::default()
-    }));
-    let answers = guest.until(|b| matches!(b, Body::RecognitionEvent(_)));
+    })));
+    let answers = guest.until(|b| matches!(b, android!(RecognitionEvent(_))));
     match answers.as_slice() {
-        [Body::RecognitionEvent(event)] => {
+        [android!(RecognitionEvent(event))] => {
             assert_eq!(event.request_id, 2);
             assert_eq!(event.kind, RecognitionEventKind::Error as i32);
             assert_eq!(event.error, RecognitionError::Denied as i32);
@@ -513,14 +517,14 @@ fn fr36_spell_checking_comes_from_the_host() {
     let guest = Arc::new(Guest::default());
     let host = Host::default();
     let _serving = serve(&guest, host.clone());
-    guest.ask(Body::CheckSpelling(control::CheckSpelling {
+    guest.ask(android!(CheckSpelling(control::CheckSpelling {
         request_id: 5,
         language_tag: "en-US".into(),
         texts: vec!["I saw teh cat.".into(), "All good here.".into()],
         max_suggestions: 1,
-    }));
-    let answers = guest.until(|b| matches!(b, Body::SpellingResult(_)));
-    let Some(Body::SpellingResult(result)) = answers.into_iter().next() else {
+    })));
+    let answers = guest.until(|b| matches!(b, android!(SpellingResult(_))));
+    let Some(android!(SpellingResult(result))) = answers.into_iter().next() else {
         panic!("no result");
     };
     assert_eq!(result.request_id, 5);
@@ -539,15 +543,15 @@ fn fr36_spell_checking_comes_from_the_host() {
 fn fr36_a_language_the_host_cannot_check_is_unsupported() {
     let guest = Arc::new(Guest::default());
     let _serving = serve(&guest, Host::default());
-    guest.ask(Body::CheckSpelling(control::CheckSpelling {
+    guest.ask(android!(CheckSpelling(control::CheckSpelling {
         request_id: 6,
         language_tag: "ko-KR".into(),
         texts: vec!["안녕하세요".into()],
         max_suggestions: 0,
-    }));
-    let answers = guest.until(|b| matches!(b, Body::SpellingResult(_)));
+    })));
+    let answers = guest.until(|b| matches!(b, android!(SpellingResult(_))));
     match answers.as_slice() {
-        [Body::SpellingResult(result)] => {
+        [android!(SpellingResult(result))] => {
             assert!(!result.supported);
             assert!(result.texts.is_empty());
         }
@@ -567,7 +571,7 @@ fn nfr5_requests_fail_in_the_guest_when_the_host_session_goes_away() {
         guest.received.lock().unwrap().clear();
         guest.ask(speak(8, "Hello.", ""));
         let received = guest.received.lock().unwrap().clone();
-        if let [Body::SpeechDone(done)] = received.as_slice() {
+        if let [android!(SpeechDone(done))] = received.as_slice() {
             assert_eq!(done.outcome, SpeechOutcome::Unavailable as i32);
             break;
         }

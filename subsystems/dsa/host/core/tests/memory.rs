@@ -40,6 +40,7 @@ fn nfr1_a_give_back_logs_what_the_window_manager_still_holds() {
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -195,12 +196,12 @@ fn setup() -> Setup {
     // The guest has finished booting and its agent has connected, as its daemon reports.
     agent
         .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-            body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+            body: Some(dsa_protocol::android!(GuestBoot(
                 dsa_protocol::control::GuestBoot {
                     boot_completed: true,
                     agent_connected: true,
                 },
-            )),
+            ))),
         }))
         .expect("the host takes the report");
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -251,7 +252,7 @@ fn wait_for_report_that(
 fn nfr1_the_session_keeps_the_guests_last_memory_report_until_it_stops() {
     let mut setup = setup();
     assert_eq!(setup.session.guest_memory(), None);
-    send(&mut setup.agent, Body::GuestMemory(report()));
+    send(&mut setup.agent, android!(GuestMemory(report())));
     let kept = wait_for_report(&setup.session);
     assert_eq!(kept.memory, GuestMemory::from_control(report()));
     assert_eq!(kept.memory.top_processes[0].name, "system");
@@ -264,7 +265,7 @@ fn nfr1_the_session_keeps_the_guests_last_memory_report_until_it_stops() {
 #[test]
 fn nfr2_the_session_works_out_how_fast_memory_goes_back_from_two_reports() {
     let mut setup = setup();
-    send(&mut setup.agent, Body::GuestMemory(report()));
+    send(&mut setup.agent, android!(GuestMemory(report())));
     let first = wait_for_report(&setup.session);
     assert_eq!(
         first.memory.page_reporting.unwrap().reported_kb_per_minute,
@@ -274,7 +275,7 @@ fn nfr2_the_session_works_out_how_fast_memory_goes_back_from_two_reports() {
     thread::sleep(Duration::from_millis(1100));
     let mut next = report();
     next.reported_total_kb += 60 * MIB;
-    send(&mut setup.agent, Body::GuestMemory(next));
+    send(&mut setup.agent, android!(GuestMemory(next)));
     let report = wait_for_report_that(
         &setup.session,
         "the second report never arrived",
@@ -315,11 +316,11 @@ fn nfr1_dsa_memory_asks_the_guest_and_shows_it_beside_the_host_processes() {
             assert!(!left.is_zero(), "the service never asked for a report");
             let frame = setup.agent.recv(Some(left)).unwrap();
             let asked = dsa_protocol::decode(&frame).unwrap();
-            if asked.body == Some(Body::RequestGuestMemory(control::RequestGuestMemory {})) {
+            if asked.body == Some(android!(RequestGuestMemory(control::RequestGuestMemory {}))) {
                 break;
             }
         }
-        send(&mut setup.agent, Body::GuestMemory(report()));
+        send(&mut setup.agent, android!(GuestMemory(report())));
         reader.join().unwrap()
     });
     let snapshot = reader.expect("the memory");
@@ -769,7 +770,7 @@ impl UserGuests<dyn UserAndroid> for OneUser {
 #[test]
 fn nfr1_the_service_logs_one_memory_line_for_each_running_android() {
     let mut setup = setup();
-    send(&mut setup.agent, Body::GuestMemory(report()));
+    send(&mut setup.agent, android!(GuestMemory(report())));
     wait_for_report(&setup.session);
     let host = FakeHost::default();
     let lines = summary_lines(&OneUser(Arc::clone(&setup.session)), &host);

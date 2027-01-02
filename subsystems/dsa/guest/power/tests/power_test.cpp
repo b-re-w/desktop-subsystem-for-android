@@ -24,7 +24,9 @@ namespace {
 std::string gProtocolDir;
 
 std::vector<uint8_t> vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::stringstream in;
+    in << std::ifstream(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors").rdbuf()
+       << std::ifstream(gProtocolDir + "/vectors/android.vectors").rdbuf();
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);
@@ -76,7 +78,7 @@ TEST(pr4_the_hosts_power_state_decodes) {
 }
 
 TEST(pr4_frames_other_than_the_power_state_are_not_the_hosts_power) {
-    const std::vector<uint8_t> bytes = vector("task_removed");
+    const std::vector<uint8_t> bytes = vector("guest_window_removed");
     EXPECT_TRUE(!decodeHostPower(bytes.data(), bytes.size()).has_value());
     const uint8_t garbage[] = {0xff, 0xff, 0xff};
     EXPECT_TRUE(!decodeHostPower(garbage, sizeof garbage).has_value());

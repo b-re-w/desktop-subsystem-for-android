@@ -5,12 +5,12 @@
 //!   told to a listener that subscribes later, such as a restarted hwcomposer, which starts
 //!   at the size Android booted with.
 //! - A frame a guest client sends goes to the host. A task's bounds or its end
-//!   (`TaskUpdated`, `TaskRemoved`) also go to every listener in the other guest processes,
+//!   (`GuestWindowUpdated`, `GuestWindowRemoved`) also go to every listener in the other guest processes,
 //!   because the hwcomposer groups layers by the task bounds the agent reports.
 //! - A listener whose process has died is dropped. When it was the agent's, every task it
-//!   reported ends: the host and the listeners are told `TaskRemoved` for each.
-//! - The daemon keeps the latest state of each live task (its `TaskUpdated` and its
-//!   `TaskFrames`) and the latest `AppInfo` of each app with a live task. A listener that
+//!   reported ends: the host and the listeners are told `GuestWindowRemoved` for each.
+//! - The daemon keeps the latest state of each live task (its `GuestWindowUpdated` and its
+//!   `GuestWindowFrames`) and the latest `AppInfo` of each app with a live task. A listener that
 //!   subscribes later, such as a restarted hwcomposer, is told the tasks already there, and
 //!   the host each time it connects again is told the apps and then the tasks, since a client
 //!   sends them only when they change.
@@ -91,12 +91,13 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AdbKeyInPlace, AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse,
     CellularListening, Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot,
-    GuestMemory, HostCellular, HostCertificates, LocationRequest, PowerHintKind,
-    RootElevationConfig, TaskRemoved,
+    GuestMemory, GuestWindowRemoved, HostCellular, HostCertificates, LocationRequest,
+    PowerHintKind, RootElevationConfig,
 };
 
 use crate::arm_translation::ArmTranslation;
@@ -222,16 +223,16 @@ pub trait Listener: Send + Sync {
 fn waits_for_agent(body: &Body) -> bool {
     matches!(
         body,
-        Body::InstallApk(_)
-            | Body::ApkChunk(_)
-            | Body::CancelInstall(_)
-            | Body::OpenFile(_)
-            | Body::FileChunk(_)
-            | Body::ClipboardText(_)
-            | Body::ClipboardImage(_)
-            | Body::BackupFetchData(_)
-            | Body::SpeechAudio(_)
-            | Body::SpeechDone(_)
+        android!(InstallApk(_))
+            | android!(ApkChunk(_))
+            | android!(CancelInstall(_))
+            | android!(OpenFile(_))
+            | android!(FileChunk(_))
+            | android!(ClipboardText(_))
+            | android!(ClipboardImage(_))
+            | android!(BackupFetchData(_))
+            | android!(SpeechAudio(_))
+            | android!(SpeechDone(_))
     )
 }
 
@@ -271,11 +272,11 @@ pub const MAX_POWER_MODES: usize = 64;
 /// The latest state of one live task, as the frames that carried it.
 #[derive(Default)]
 struct Task {
-    /// The last `TaskUpdated`, and who sent it.
+    /// The last `GuestWindowUpdated`, and who sent it.
     updated: Option<(Peer, Vec<u8>)>,
-    /// The package that `TaskUpdated` named.
+    /// The package that `GuestWindowUpdated` named.
     package: String,
-    /// The last `TaskFrames`.
+    /// The last `GuestWindowFrames`.
     frames: Option<Vec<u8>>,
 }
 
@@ -377,10 +378,10 @@ impl State {
     /// What the host is told about how far the guest has got.
     fn boot_report(&self) -> Vec<u8> {
         dsa_protocol::encode(&Envelope {
-            body: Some(Body::GuestBoot(GuestBoot {
+            body: Some(android!(GuestBoot(GuestBoot {
                 boot_completed: self.boot_completed,
                 agent_connected: self.agent.is_some(),
-            })),
+            }))),
         })
     }
 
@@ -865,7 +866,7 @@ impl Router {
                 Some(state) => state,
                 None => return false,
             },
-            (Body::ArmTranslationRemove(_) | Body::ArmTranslationQuery(_), None) => {
+            (android!(ArmTranslationRemove(_)) | android!(ArmTranslationQuery(_)), None) => {
                 ArmTranslationState {
                     error: "this guest cannot keep an ARM translation package".into(),
                     ..ArmTranslationState::default()
@@ -874,7 +875,7 @@ impl Router {
             _ => return false,
         };
         let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
-            body: Some(Body::ArmTranslationState(state)),
+            body: Some(android!(ArmTranslationState(state))),
         }));
         true
     }
@@ -887,14 +888,14 @@ impl Router {
                 Some(state) => state,
                 None => return false,
             },
-            (Body::GappsRemove(_) | Body::GappsQuery(_), None) => GappsState {
+            (android!(GappsRemove(_)) | android!(GappsQuery(_)), None) => GappsState {
                 error: "this guest cannot keep the Google apps".into(),
                 ..GappsState::default()
             },
             _ => return false,
         };
         let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
-            body: Some(Body::GappsState(state)),
+            body: Some(android!(GappsState(state))),
         }));
         true
     }
@@ -929,7 +930,7 @@ impl Router {
             },
         };
         let _ = self.to_host.send(dsa_protocol::encode(&Envelope {
-            body: Some(Body::AddonImagePart(answer)),
+            body: Some(android!(AddonImagePart(answer))),
         }));
     }
 
@@ -944,7 +945,7 @@ impl Router {
     fn adb_key(&self, key: String) {
         let answer = |answer| {
             dsa_protocol::encode(&Envelope {
-                body: Some(Body::AdbKeyInPlace(answer)),
+                body: Some(android!(AdbKeyInPlace(answer))),
             })
         };
         let refused = |key, why: String| {
@@ -1074,7 +1075,7 @@ impl Router {
         for task_id in ended {
             Self::forget_task(state, task_id);
             let frame = dsa_protocol::encode(&Envelope {
-                body: Some(Body::TaskRemoved(TaskRemoved { task_id })),
+                body: Some(Body::GuestWindowRemoved(GuestWindowRemoved { task_id })),
             });
             state.deliver(&frame, None);
             let _ = self.to_host.send(frame);
@@ -1171,16 +1172,16 @@ impl Router {
     /// Passes a frame from the host to every listener.
     pub fn from_host(&self, frame: &[u8]) {
         let body = dsa_protocol::decode(frame).ok().and_then(|e| e.body);
-        if let Some(Body::DeveloperMode(mode)) = &body {
+        if let Some(android!(DeveloperMode(mode))) = &body {
             // init starts or stops adbd first; the agent hears of it as well, and has the
             // framework agree.
             self.set_developer_mode(mode.on);
         }
-        if let Some(Body::AdbKey(key)) = body {
+        if let Some(android!(AdbKey(key))) = body {
             self.adb_key(key.public_key);
             return;
         }
-        if let Some(Body::DevicePortListening(listening)) = &body {
+        if let Some(android!(DevicePortListening(listening))) = &body {
             // For the daemon alone: the HALs hear of it through the count.
             if listening.port == dsx_files::guest_view::SERVER_PORT {
                 if let Some(switch) = &self.file_view {
@@ -1193,17 +1194,17 @@ impl Router {
             }
             return;
         }
-        if let Some(Body::PowerOff(off)) = &body {
+        if let Some(android!(PowerOff(off))) = &body {
             self.host_stops_android(off.at_once, frame);
             return;
         }
-        if let Some(Body::FileSharing(sharing)) = &body {
+        if let Some(android!(FileSharing(sharing))) = &body {
             // The daemon has the folders mounted; the agent hears of it as well.
             if let Some(switch) = &self.file_sharing {
                 switch(sharing);
             }
         }
-        if let Some(Body::HostCertificates(certificates)) = &body {
+        if let Some(android!(HostCertificates(certificates))) = &body {
             // The daemon installs them first; the agent hears of a change as well, and has the
             // running apps look their trust anchors up again.
             if let Some(switch) = &self.host_certificates {
@@ -1213,7 +1214,7 @@ impl Router {
                 }
             }
         }
-        if let Some(Body::RootElevationConfig(config)) = &body {
+        if let Some(android!(RootElevationConfig(config))) = &body {
             // For the daemon alone: it drives the kernel's su guard.
             if let Some(switch) = &self.root_elevation {
                 switch(config);
@@ -1226,14 +1227,14 @@ impl Router {
                 return;
             }
         }
-        if let Some(Body::SuDecision(decision)) = &body {
+        if let Some(android!(SuDecision(decision))) = &body {
             // For the daemon alone: it answers a waiting su call.
             if let Some(relay) = &self.su_relay {
                 relay.decide(decision);
             }
             return;
         }
-        if let Some(Body::AddonImageRead(read)) = &body {
+        if let Some(android!(AddonImageRead(read))) = &body {
             // For the daemon alone: the image is on the user's disk, which only it reads.
             self.addon_image_read(read);
             return;
@@ -1250,7 +1251,7 @@ impl Router {
                 return;
             }
         }
-        if let Some(Body::TasksShown(shown)) = &body {
+        if let Some(android!(TasksShown(shown))) = &body {
             // The agent trims the app of a task the user cannot see; a client that subscribes
             // later is told the last word too.
             let mut state = self.lock();
@@ -1264,11 +1265,13 @@ impl Router {
         match body {
             // The agent settles a task's insets when the task starts, and it starts after the
             // host has said this: a client that subscribes later is told the last word.
-            Some(Body::CaptionCompat(_)) => state.caption_compat_frame = Some(frame.to_vec()),
-            Some(Body::CaptionGeometry(_)) => state.caption_geometry_frame = Some(frame.to_vec()),
-            Some(Body::GraphicsWaits(_)) => state.graphics_waits_frame = Some(frame.to_vec()),
+            Some(android!(CaptionCompat(_))) => state.caption_compat_frame = Some(frame.to_vec()),
+            Some(android!(CaptionGeometry(_))) => {
+                state.caption_geometry_frame = Some(frame.to_vec())
+            }
+            Some(android!(GraphicsWaits(_))) => state.graphics_waits_frame = Some(frame.to_vec()),
             // The display only grows, so the last size is the largest.
-            Some(Body::DisplaySize(_)) => state.display_size_frame = Some(frame.to_vec()),
+            Some(android!(DisplaySize(_))) => state.display_size_frame = Some(frame.to_vec()),
             Some(Body::ScreenState(screen)) => {
                 state.screen_off = !screen.on;
             }
@@ -1386,7 +1389,7 @@ impl Router {
         // is taken back.
         if state.graphics_waits_frame.take().is_some() {
             let none = dsa_protocol::encode(&Envelope {
-                body: Some(Body::GraphicsWaits(GraphicsWaits::default())),
+                body: Some(android!(GraphicsWaits(GraphicsWaits::default()))),
             });
             state.deliver(&none, None);
             self.tell_host_of_departures(&mut state);
@@ -1431,7 +1434,7 @@ impl Router {
             .map_err(|error| SendError::Malformed(error.to_string()))?;
         // Read before the state is locked: reading a process's mappings takes a moment, and
         // other frames need not wait for it.
-        if let (Some(Body::GuestMemory(memory)), Some(read)) =
+        if let (Some(android!(GuestMemory(memory))), Some(read)) =
             (envelope.body.as_mut(), self.dax_share.as_ref())
         {
             if fill_dax_shares(memory, read.as_ref()) {
@@ -1460,32 +1463,32 @@ impl Router {
                         .to_string(),
                 ))
             }
-            Some(Body::GuestBoot(_)) => {
+            Some(android!(GuestBoot(_))) => {
                 return Err(SendError::NotAllowed(
                     "how far the guest has got is the daemon's to say".to_string(),
                 ))
             }
-            Some(Body::GappsState(_)) => {
+            Some(android!(GappsState(_))) => {
                 return Err(SendError::NotAllowed(
                     "where the Google apps stand is the daemon's to say".to_string(),
                 ))
             }
-            Some(Body::AdbKeyInPlace(_)) => {
+            Some(android!(AdbKeyInPlace(_))) => {
                 return Err(SendError::NotAllowed(
                     "whether adb's key is in place is the daemon's to say".to_string(),
                 ))
             }
-            Some(Body::ArmTranslationState(_)) => {
+            Some(android!(ArmTranslationState(_))) => {
                 return Err(SendError::NotAllowed(
                     "where ARM translation stands is the daemon's to say".to_string(),
                 ))
             }
-            Some(Body::AddonImagePart(_)) => {
+            Some(android!(AddonImagePart(_))) => {
                 return Err(SendError::NotAllowed(
                     "an add-on image on the user's disk is the daemon's to send".to_string(),
                 ))
             }
-            Some(Body::GoogleDeviceId(answer)) => {
+            Some(android!(GoogleDeviceId(answer))) => {
                 (self.agent_check)(sender).map_err(|why| {
                     SendError::NotAllowed(format!(
                         "only the agent says the Google Services Framework Android ID: {why}"
@@ -1494,12 +1497,12 @@ impl Router {
                 if answer.id.trim().is_empty() {
                     if let Some(id) = self.google_device_id.as_ref().and_then(|read| read()) {
                         frame = dsa_protocol::encode(&Envelope {
-                            body: Some(Body::GoogleDeviceId(GoogleDeviceId { id })),
+                            body: Some(android!(GoogleDeviceId(GoogleDeviceId { id }))),
                         });
                     }
                 }
             }
-            Some(Body::DataChecked(_)) => {
+            Some(android!(DataChecked(_))) => {
                 (self.agent_check)(sender).map_err(|why| {
                     SendError::NotAllowed(format!(
                         "only the agent says whether Android can use its data: {why}"
@@ -1510,14 +1513,14 @@ impl Router {
             // trusts a passkey request to name the app Android's credential manager says
             // called; both are the agent's alone.
             Some(
-                Body::PasskeyRequest(_)
-                | Body::BackupUpload(_)
-                | Body::BackupCommit(_)
-                | Body::BackupDiscard(_)
-                | Body::BackupClear(_)
-                | Body::BackupQuery(_)
-                | Body::BackupFetch(_)
-                | Body::BackupRunResult(_),
+                android!(PasskeyRequest(_))
+                | android!(BackupUpload(_))
+                | android!(BackupCommit(_))
+                | android!(BackupDiscard(_))
+                | android!(BackupClear(_))
+                | android!(BackupQuery(_))
+                | android!(BackupFetch(_))
+                | android!(BackupRunResult(_)),
             ) => {
                 (self.agent_check)(sender).map_err(|why| {
                     SendError::NotAllowed(format!(
@@ -1525,7 +1528,7 @@ impl Router {
                     ))
                 })?;
             }
-            Some(Body::KeymintRootKeyRequest(_) | Body::KeymintRootKey(_)) => {
+            Some(android!(KeymintRootKeyRequest(_)) | android!(KeymintRootKey(_))) => {
                 return Err(SendError::NotAllowed(
                     "KeyMint's root key is asked for on a port of its own, by the daemon alone"
                         .to_string(),
@@ -1573,12 +1576,12 @@ impl Router {
                     _ => {}
                 }
             }
-            Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
+            Some(android!(DnsQuery(_)) | android!(DnsAnswer(_))) => {
                 return Err(SendError::NotAllowed(
                     "DNS queries go to the host by the kernel, never over this channel".to_string(),
                 ))
             }
-            Some(Body::AgentConnected(_)) => {
+            Some(android!(AgentConnected(_))) => {
                 if !state.listeners.iter().any(|s| s.peer == sender) {
                     return Err(SendError::NotAllowed(
                         "an agent subscribes before it says it is connected".to_string(),
@@ -1601,25 +1604,25 @@ impl Router {
                 }
                 return Ok(());
             }
-            Some(Body::TaskUpdated(updated)) => {
+            Some(Body::GuestWindowUpdated(updated)) => {
                 let task = state.tasks.entry(updated.task_id).or_default();
                 task.updated = Some((sender, frame.clone()));
                 task.package = updated.package_name;
                 state.deliver(&frame, Some(sender));
             }
-            Some(Body::TaskRemoved(removed)) => {
+            Some(Body::GuestWindowRemoved(removed)) => {
                 Self::forget_task(&mut state, removed.task_id);
                 state.deliver(&frame, Some(sender));
             }
-            Some(Body::AppInfo(app)) => {
+            Some(android!(AppInfo(app))) => {
                 if state.apps.contains_key(&app.package_name) || state.apps.len() < MAX_APPS {
                     state.apps.insert(app.package_name, frame.clone());
                 }
             }
-            Some(Body::TaskFrames(frames)) => {
+            Some(Body::GuestWindowFrames(frames)) => {
                 state.tasks.entry(frames.task_id).or_default().frames = Some(frame.clone());
             }
-            Some(Body::DiagnosticsFile(_) | Body::DiagnosticsDone(_)) => {
+            Some(android!(DiagnosticsFile(_)) | android!(DiagnosticsDone(_))) => {
                 // The agent's part of the diagnostics goes on the log port, never on the
                 // control channel, so a large dump cannot hold up input.
                 (self.agent_check)(sender).map_err(|why| {
@@ -1640,10 +1643,10 @@ impl Router {
                 return Ok(());
             }
             Some(
-                Body::LogStream(_)
-                | Body::LogDump(_)
-                | Body::LogRecords(_)
-                | Body::CollectDiagnostics(_),
+                android!(LogStream(_))
+                | android!(LogDump(_))
+                | android!(LogRecords(_))
+                | android!(CollectDiagnostics(_)),
             ) => {
                 return Err(SendError::NotAllowed(
                     "the guest's log is the daemon's to send".to_string(),
@@ -1685,7 +1688,7 @@ impl Router {
                 frame = state.bluetooth_used();
                 state.tell_agent_bluetooth();
             }
-            Some(Body::PowerHint(hint)) if hint.kind == PowerHintKind::Mode as i32 => {
+            Some(android!(PowerHint(hint))) if hint.kind == PowerHintKind::Mode as i32 => {
                 if !hint.enabled {
                     state.power_modes.remove(&hint.id);
                 } else if state.power_modes.contains_key(&hint.id)

@@ -8,7 +8,7 @@ nothing else.
 
 ## How a frame travels
 
-1. The agent reports every task's ID and bounds (`TaskUpdated`, `TaskRemoved`) on the
+1. The agent reports every task's ID and bounds (`GuestWindowUpdated`, `GuestWindowRemoved`) on the
    control channel. The hwcomposer subscribes to `dsa-channeld`'s binder service
    (`io.github.thisisthepy.dsa.channel.IChannel/default`) and keeps the latest bounds. It
    reaches the daemon with the client the guest's HALs share (`subsystems/dsa/guest/channel_link/`):
@@ -18,8 +18,8 @@ nothing else.
    (`src/task_layout.cpp`, rules below).
 3. Each task gets a host display the first time it has a layer. The hwcomposer creates it
    with renderControl (`rcCreateDisplayById`), sized to the task's bounds, and sends
-   `TaskFrames {task_id, display_id}` before the first frame. A task keeps its display until
-   `TaskRemoved`, when the display and its ColorBuffers are released.
+   `GuestWindowFrames {task_id, display_id}` before the first frame. A task keeps its display until
+   `GuestWindowRemoved`, when the display and its ColorBuffers are released.
 4. The task's layers are composed on the host GPU with `rcComposeWithoutPost`
    (`ComposeDevice_v2`) into the top-left corner of a ColorBuffer. Layer frames are moved
    so the task's top left corner is the origin. The ColorBuffers are made at the display's
@@ -82,7 +82,7 @@ logged, in case nothing else changes.
 When the agent restarts, it reports every task again and the host reopens their windows,
 which have no frame yet. SurfaceFlinger presents only when something changes, so a still app
 would leave its window on the host's splash. So the host asks for the frame of each window it
-opens without one (`RequestTaskFrame`), once, and again after a second while none arrives, at
+opens without one (`RequestGuestWindowFrame`), once, and again after a second while none arrives, at
 most three times. The hwcomposer posts the last frame it composed for the task to the task's
 host display again at once (`lastPostedTarget`), and asks SurfaceFlinger for a new one. A
 report with the bounds the task had (a new title, the focus) asks for no frame
@@ -97,9 +97,9 @@ its window is left out for the same reason.
 
 An app overlay window (a window an app adds over other apps with the "display over other
 apps" permission: floating lyrics, a chat head) is in no task. The agent reports each one as
-it reports a task, in a `TaskUpdated` with `overlay` set, with the frame of the overlay's
+it reports a task, in a `GuestWindowUpdated` with `overlay` set, with the frame of the overlay's
 surface as its bounds and an ID from 0x40000000 up, which no task has. The hwcomposer gives
-it a host display of its own and announces it with `TaskFrames`, and the host shows it in a
+it a host display of its own and announces it with `GuestWindowFrames`, and the host shows it in a
 borderless window that floats above the others.
 
 - An overlay's layers are found before the tasks' (`assignLayersToTasks`), because an overlay
@@ -127,13 +127,13 @@ lowest client layer sits.
 
 ## What the host does with it
 
-- `TaskFrames {task_id, display_id}` tells the host that `display_id` carries the task's
+- `GuestWindowFrames {task_id, display_id}` tells the host that `display_id` carries the task's
   frames. Display IDs start at 1 (display 0 is the host renderer's own) and are reused
   after a task ends.
 - Each frame is an `rcSetDisplayColorBuffer(display_id, colorBuffer)` with a ColorBuffer
   that is already composed. Its size is the task's bounds. The hwcomposer never sets a
   ColorBuffer on display 0.
-- The hwcomposer sends `TaskFrames` again for every pairing whenever it subscribes to
+- The hwcomposer sends `GuestWindowFrames` again for every pairing whenever it subscribes to
   the channel anew, and after reconnecting to a restarted host renderer.
 
 The emulator's host renderer allows eleven displays in all.
@@ -260,7 +260,7 @@ composition paths (DRM, guest composition) do not apply to a guest without a dis
 |---|---|
 | `src/task_layout.*` | The rules: which layer belongs to which task, task bounds, display pairings, holding a resized task's frames |
 | `src/compose_request.*` | The `ComposeDevice_v2` request renderControl's `rcCompose` takes |
-| `src/channel_messages.*` | `TaskUpdated`, `TaskRemoved` and `TaskFrames`, through the generated codec |
+| `src/channel_messages.*` | `GuestWindowUpdated`, `GuestWindowRemoved` and `GuestWindowFrames`, through the generated codec |
 | `src/task_composer.*` | Per-task composition and posting, display lifetimes, shared ColorBuffers |
 | `src/cpu_upload.*`, `src/cpu_upload_policy.*` | Copying what a CPU wrote into a layer's buffer up to the host, and which layers the host composes |
 | `src/frame_pipeline.*` | The thread a frame goes to the host on, one frame in flight |

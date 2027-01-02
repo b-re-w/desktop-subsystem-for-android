@@ -34,6 +34,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_protocol::android;
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     Envelope, RootApp, RootElevationConfig, RootLevel, SuDecision, SuRequest,
@@ -341,13 +342,13 @@ impl SuRelay {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(request_id, WaitingCall { pending, answer });
-        let frame = encode(Body::SuRequest(SuRequest {
+        let frame = encode(android!(SuRequest(SuRequest {
             request_id,
             package: package.to_string(),
             uid,
             command,
             interactive,
-        }));
+        })));
         (request_id, frame, wait)
     }
 
@@ -522,10 +523,10 @@ fn answers_off(bytes: &[u8]) -> bool {
     matches!(
         dsa_protocol::decode(bytes),
         Ok(Envelope {
-            body: Some(Body::RootElevationConfig(RootElevationConfig {
+            body: Some(android!(RootElevationConfig(RootElevationConfig {
                 enabled: false,
                 ..
-            })),
+            }))),
         })
     )
 }
@@ -575,7 +576,7 @@ impl HelperGuard {
 
     /// Sends `config` to the helper, waiting at most `wait` for one that does not listen yet.
     fn send(&self, config: &RootElevationConfig, wait: Duration) -> std::io::Result<()> {
-        let packet = encode(Body::RootElevationConfig(config.clone()));
+        let packet = encode(android!(RootElevationConfig(config.clone())));
         if let Some(bridge) = &self.bridge {
             return self.send_bridged(bridge, config, &packet, wait);
         }
@@ -660,7 +661,7 @@ impl HelperGuard {
     /// connection (it clears the guard as it does), for at most `start_wait`. Only then is it
     /// safe to stop the helper. A helper that is not running is reported as not listening.
     fn send_off(&self, config: &RootElevationConfig) -> std::io::Result<()> {
-        let packet = encode(Body::RootElevationConfig(config.clone()));
+        let packet = encode(android!(RootElevationConfig(config.clone())));
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(bridge) = &self.bridge {
             let active = {
@@ -715,7 +716,7 @@ fn run_bridge(
             *bridge.watch.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         };
-        let packet = encode(Body::RootElevationConfig(config.clone()));
+        let packet = encode(android!(RootElevationConfig(config.clone())));
         let conn = match connected.and_then(|conn| conn.send(&packet).map(|()| conn)) {
             Ok(conn) => {
                 let conn = Arc::new(HelperLink::new(conn));
@@ -753,7 +754,7 @@ fn run_bridge(
                 continue;
             }
             if let Ok(Envelope {
-                body: Some(Body::SuRequest(req)),
+                body: Some(android!(SuRequest(req))),
             }) = dsa_protocol::decode(&bytes)
             {
                 let (id, frame, wait) =
@@ -762,11 +763,11 @@ fn run_bridge(
                         .begin(&req.package, req.uid, req.command, req.interactive);
                 if bridge.to_host.send(frame).is_err() {
                     bridge.relay.expire(id);
-                    let _ = conn.send(&encode(Body::SuDecision(SuDecision {
+                    let _ = conn.send(&encode(android!(SuDecision(SuDecision {
                         request_id: req.request_id,
                         approved: false,
                         reason: "the host is disconnected".to_string(),
-                    })));
+                    }))));
                     continue;
                 }
                 let relay = Arc::clone(&bridge.relay);
@@ -788,11 +789,11 @@ fn run_bridge(
                                 )
                             }
                         };
-                        let _ = reply_conn.send(&encode(Body::SuDecision(SuDecision {
+                        let _ = reply_conn.send(&encode(android!(SuDecision(SuDecision {
                             request_id: helper_request_id,
                             approved,
                             reason,
-                        })));
+                        }))));
                     });
             }
         }

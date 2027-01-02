@@ -1,9 +1,11 @@
 package io.github.thisisthepy.dsa.agent.install
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.UninstallResult
 import io.github.thisisthepy.dsa.control.v1.UninstallStatus
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /** What kind of app a package is, as far as uninstalling it goes. */
 enum class AppKind {
@@ -52,8 +54,8 @@ class AppUninstaller(
 ) {
     /** Takes an UninstallApp frame. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.UNINSTALL_APP) return false
-        val request = envelope.uninstallApp
+        if (envelope.saidCase != SystemMessage.BodyCase.UNINSTALL_APP) return false
+        val request = envelope.system.uninstallApp
         val packageName = request.packageName
         val kind = try {
             if (packageName.isEmpty() || packageName == ownPackage) null else port.kind(packageName)
@@ -102,7 +104,7 @@ class AppUninstaller(
             .setPackageName(packageName)
             .setStatus(status)
             .setMessage(message)
-        send(Envelope.newBuilder().setUninstallResult(result).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setUninstallResult(result)).build().toByteArray())
     }
 
     companion object {

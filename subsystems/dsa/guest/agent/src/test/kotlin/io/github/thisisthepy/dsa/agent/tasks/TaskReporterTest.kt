@@ -3,7 +3,7 @@ package io.github.thisisthepy.dsa.agent.tasks
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,8 +23,8 @@ class TaskReporterTest {
         )
 
         assertEquals(1, sent.size)
-        assertEquals(Envelope.BodyCase.TASK_UPDATED, sent[0].bodyCase)
-        val update = sent[0].taskUpdated
+        assertEquals(Envelope.BodyCase.GUEST_WINDOW_UPDATED, sent[0].bodyCase)
+        val update = sent[0].guestWindowUpdated
         assertEquals(7, update.taskId)
         assertEquals("org.example.mail", update.packageName)
         assertEquals("Mail", update.label)
@@ -44,10 +44,10 @@ class TaskReporterTest {
         reporter.update(listOf(appTask(133, "com.android.permissioncontroller", "ONE store", TaskBounds(0, 0, 778, 1293))))
         reporter.update(listOf(appTask(133, app, "ONE store", TaskBounds(0, 0, 778, 1293))))
 
-        assertTrue(sent.none { it.bodyCase == Envelope.BodyCase.TASK_REMOVED })
-        val updates = sent.filter { it.bodyCase == Envelope.BodyCase.TASK_UPDATED }
+        assertTrue(sent.none { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_REMOVED })
+        val updates = sent.filter { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_UPDATED }
         assertTrue(updates.isNotEmpty())
-        assertTrue(updates.all { it.taskUpdated.packageName == app })
+        assertTrue(updates.all { it.guestWindowUpdated.packageName == app })
         assertEquals(app, reporter.reportedPackage(133))
     }
 
@@ -55,10 +55,10 @@ class TaskReporterTest {
     fun nfr5_a_task_carries_the_user_id_of_the_app_that_owns_it() {
         val app = "org.example.notes"
         reporter.update(listOf(appTask(5, app).copy(uid = 10123)))
-        assertEquals(10123, sent.last().taskUpdated.uid)
+        assertEquals(10123, sent.last().guestWindowUpdated.uid)
         // Under a permission dialog the framework names another package, and its user ID.
         reporter.update(listOf(appTask(5, "com.android.permissioncontroller", "Allow?").copy(uid = 10044)))
-        val update = sent.last().taskUpdated
+        val update = sent.last().guestWindowUpdated
         assertEquals("Allow?", update.label)
         assertEquals(app, update.packageName)
         assertEquals(10123, update.uid)
@@ -68,33 +68,33 @@ class TaskReporterTest {
     fun fr44_a_task_carries_its_apps_own_colour_and_is_sent_again_when_it_changes() {
         val purple = appTask(4).copy(primaryColor = 0xFF6750A4.toInt())
         reporter.update(listOf(purple))
-        assertEquals(0xFF6750A4.toInt(), sent.single().taskUpdated.primaryColor)
+        assertEquals(0xFF6750A4.toInt(), sent.single().guestWindowUpdated.primaryColor)
 
         sent.clear()
         reporter.update(listOf(purple.copy(primaryColor = 0xFF006A6A.toInt())))
-        assertEquals(0xFF006A6A.toInt(), sent.single().taskUpdated.primaryColor)
+        assertEquals(0xFF006A6A.toInt(), sent.single().guestWindowUpdated.primaryColor)
     }
 
     @Test
     fun fr22_a_task_carries_its_status_bar_and_is_sent_again_when_it_changes() {
         val dark = appTask(4).copy(statusBar = StatusBarAppearance.DARK, statusBarColor = 0xFF202124.toInt())
         reporter.update(listOf(dark))
-        val update = sent.single().taskUpdated
-        assertEquals(io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_DARK, update.statusBarAppearance)
+        val update = sent.single().guestWindowUpdated
+        assertEquals(io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_DARK, update.topBarAppearance)
         assertEquals(0xFF202124.toInt(), update.statusBarColor)
 
         sent.clear()
         reporter.update(listOf(dark.copy(statusBar = StatusBarAppearance.LIGHT)))
         assertEquals(
-            io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_LIGHT,
-            sent.single().taskUpdated.statusBarAppearance,
+            io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_LIGHT,
+            sent.single().guestWindowUpdated.topBarAppearance,
         )
 
         sent.clear()
         reporter.update(listOf(appTask(4)))
         assertEquals(
-            io.github.thisisthepy.dsa.control.v1.StatusBarAppearance.STATUS_BAR_APPEARANCE_UNSPECIFIED,
-            sent.single().taskUpdated.statusBarAppearance,
+            io.github.thisisthepy.dsx.control.v1.TopBarAppearance.TOP_BAR_APPEARANCE_UNSPECIFIED,
+            sent.single().guestWindowUpdated.topBarAppearance,
         )
     }
 
@@ -119,9 +119,9 @@ class TaskReporterTest {
             sent.clear()
             reporter.update(listOf(changed))
             assertEquals(1, sent.size)
-            assertEquals(3, sent[0].taskUpdated.taskId)
+            assertEquals(3, sent[0].guestWindowUpdated.taskId)
         }
-        val last = sent[0].taskUpdated
+        val last = sent[0].guestWindowUpdated
         // Another package named as the task's root is no news: the task stays the app's the
         // host was first told of.
         sent.clear()
@@ -143,7 +143,7 @@ class TaskReporterTest {
 
         assertEquals(
             setOf(1 to false, 2 to true),
-            sent.map { it.taskUpdated.taskId to it.taskUpdated.focused }.toSet(),
+            sent.map { it.guestWindowUpdated.taskId to it.guestWindowUpdated.focused }.toSet(),
         )
     }
 
@@ -155,8 +155,8 @@ class TaskReporterTest {
         reporter.update(listOf(appTask(2)))
 
         assertEquals(1, sent.size)
-        assertEquals(Envelope.BodyCase.TASK_REMOVED, sent[0].bodyCase)
-        assertEquals(1, sent[0].taskRemoved.taskId)
+        assertEquals(Envelope.BodyCase.GUEST_WINDOW_REMOVED, sent[0].bodyCase)
+        assertEquals(1, sent[0].guestWindowRemoved.taskId)
         assertEquals(setOf(2), reporter.reported)
     }
 
@@ -172,7 +172,7 @@ class TaskReporterTest {
             ),
         )
 
-        assertEquals(listOf(5), sent.map { it.taskUpdated.taskId })
+        assertEquals(listOf(5), sent.map { it.guestWindowUpdated.taskId })
     }
 
     @Test
@@ -182,7 +182,7 @@ class TaskReporterTest {
 
         reporter.update(listOf(appTask(1, kind = TaskKind.OTHER)))
 
-        assertEquals(1, sent.single().taskRemoved.taskId)
+        assertEquals(1, sent.single().guestWindowRemoved.taskId)
     }
 
     @Test
@@ -193,13 +193,13 @@ class TaskReporterTest {
 
         channelUp = true
         reporter.update(listOf(appTask(1)))
-        assertEquals(listOf(1), sent.map { it.taskUpdated.taskId })
+        assertEquals(listOf(1), sent.map { it.guestWindowUpdated.taskId })
 
         channelUp = false
         reporter.update(emptyList())
         channelUp = true
         reporter.update(emptyList())
-        assertEquals(1, sent.last().taskRemoved.taskId)
+        assertEquals(1, sent.last().guestWindowRemoved.taskId)
         assertTrue(reporter.reported.isEmpty())
     }
 
@@ -213,11 +213,11 @@ class TaskReporterTest {
         reporter.update(listOf(appTask(5)))
 
         assertEquals(
-            listOf(Envelope.BodyCase.TASK_REMOVED, Envelope.BodyCase.TASK_UPDATED),
+            listOf(Envelope.BodyCase.GUEST_WINDOW_REMOVED, Envelope.BodyCase.GUEST_WINDOW_UPDATED),
             sent.map { it.bodyCase },
         )
-        assertEquals(4, sent[0].taskRemoved.taskId)
-        assertEquals(5, sent[1].taskUpdated.taskId)
+        assertEquals(4, sent[0].guestWindowRemoved.taskId)
+        assertEquals(5, sent[1].guestWindowUpdated.taskId)
 
         // Once each.
         sent.clear()
@@ -236,8 +236,8 @@ class TaskReporterTest {
         reporter.resend()
         reporter.update(listOf(appTask(2)))
 
-        assertEquals(1, sent.single { it.bodyCase == Envelope.BodyCase.TASK_REMOVED }.taskRemoved.taskId)
-        assertEquals(2, sent.single { it.bodyCase == Envelope.BodyCase.TASK_UPDATED }.taskUpdated.taskId)
+        assertEquals(1, sent.single { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_REMOVED }.guestWindowRemoved.taskId)
+        assertEquals(2, sent.single { it.bodyCase == Envelope.BodyCase.GUEST_WINDOW_UPDATED }.guestWindowUpdated.taskId)
 
         sent.clear()
         reporter.update(listOf(appTask(2)))

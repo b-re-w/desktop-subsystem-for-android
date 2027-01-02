@@ -12,13 +12,13 @@
 #include <vector>
 
 #include "cellular_messages.h"
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "radio_session.h"
 #include "sim_files.h"
 #include "test_main.h"
 
 using namespace dsa::radio;
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 
@@ -27,7 +27,7 @@ std::string gProtocolDir;
 using Bytes = std::vector<uint8_t>;
 
 Bytes vector(const std::string& name) {
-    std::ifstream in(gProtocolDir + "/vectors/control.vectors");
+    std::ifstream in(gProtocolDir + "/../../../dsx/protocol/vectors/control.vectors");
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream fields(line);

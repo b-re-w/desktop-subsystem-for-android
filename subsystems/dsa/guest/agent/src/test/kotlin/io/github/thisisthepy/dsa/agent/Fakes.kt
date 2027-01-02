@@ -15,7 +15,7 @@ import io.github.thisisthepy.dsa.agent.tasks.TaskSnapshot
 import io.github.thisisthepy.dsa.agent.tasks.TaskSource
 import io.github.thisisthepy.dsa.agent.windowing.Size
 import io.github.thisisthepy.dsa.agent.windowing.WindowingControl
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 
 const val AGENT = "io.github.thisisthepy.dsa.agent"
 
@@ -152,9 +152,9 @@ class FakeEndpoint : ChannelEndpoint {
     }
 
     /** What the agent sent for the host: all but its word to the daemon that it is there. */
-    fun sentMessages(): List<Envelope> = sent.map(::decode).filterNot { it.hasAgentConnected() }
+    fun sentMessages(): List<Envelope> = sent.map(::decode).filterNot { it.system.hasAgentConnected() }
 
-    val connectionsAnnounced: Int get() = sent.map(::decode).count { it.hasAgentConnected() }
+    val connectionsAnnounced: Int get() = sent.map(::decode).count { it.system.hasAgentConnected() }
 }
 
 /**
@@ -334,7 +334,7 @@ class FakeActions : TaskActions {
         return settingsOpen
     }
 
-    override fun closeTask(taskId: Int): Boolean {
+    override fun closeGuestWindow(taskId: Int): Boolean {
         closed += taskId
         return taskId in closable
     }

@@ -10,11 +10,12 @@ import io.github.thisisthepy.dsa.agent.FakeScheduler
 import io.github.thisisthepy.dsa.agent.FakeTasks
 import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.NotificationButtonClicked
 import io.github.thisisthepy.dsa.control.v1.NotificationClicked
 import io.github.thisisthepy.dsa.control.v1.NotificationDismissed
-import io.github.thisisthepy.dsa.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.ScreenState
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -147,9 +148,9 @@ class NotificationForwarderTest {
         return agent
     }
 
-    private fun sentNotifications() = daemon.sentMessages().filter { it.hasNotification() }.map { it.notification }
+    private fun sentNotifications() = daemon.sentMessages().filter { it.system.hasNotification() }.map { it.system.notification }
 
-    private fun sentRemovals() = daemon.sentMessages().filter { it.hasNotificationRemoved() }.map { it.notificationRemoved.key }
+    private fun sentRemovals() = daemon.sentMessages().filter { it.system.hasNotificationRemoved() }.map { it.system.notificationRemoved.key }
 
     private fun fromHost(envelope: Envelope) {
         daemon.deliver(envelope.toByteArray())
@@ -281,7 +282,7 @@ class NotificationForwarderTest {
         started()
         notifications.post(notice())
         scheduler.runDue()
-        fromHost(Envelope.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT)).build())
+        fromHost(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT))).build())
         assertEquals(listOf(CHAT), notifications.opened)
         assertTrue(sentRemovals().isEmpty())
     }
@@ -294,7 +295,7 @@ class NotificationForwarderTest {
         // The host sends the screen's word before the click, on the same channel; the agent
         // handles them in order on its one thread.
         daemon.deliver(Envelope.newBuilder().setScreenState(ScreenState.newBuilder().setOn(true)).build().toByteArray())
-        daemon.deliver(Envelope.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT)).build().toByteArray())
+        daemon.deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT))).build().toByteArray())
         scheduler.runDue()
         val screenOn = log.lines.indexOfFirst { it.contains("screen on") }
         assertTrue("the screen came on", screenOn >= 0)
@@ -306,7 +307,7 @@ class NotificationForwarderTest {
         started()
         notifications.post(notice())
         scheduler.runDue()
-        fromHost(Envelope.newBuilder().setNotificationDismissed(NotificationDismissed.newBuilder().setKey(CHAT)).build())
+        fromHost(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationDismissed(NotificationDismissed.newBuilder().setKey(CHAT))).build())
         assertEquals(listOf(CHAT), notifications.cancelled)
         // The cancellation removes it on the host too, once.
         assertEquals(listOf(CHAT), sentRemovals())
@@ -315,17 +316,17 @@ class NotificationForwarderTest {
     @Test
     fun fr8_acting_on_a_notification_the_guest_no_longer_has_removes_it_on_the_host() {
         started()
-        fromHost(Envelope.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey("gone")).build())
-        fromHost(Envelope.newBuilder().setNotificationDismissed(NotificationDismissed.newBuilder().setKey("gone too")).build())
+        fromHost(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey("gone"))).build())
+        fromHost(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationDismissed(NotificationDismissed.newBuilder().setKey("gone too"))).build())
         assertEquals(listOf("gone", "gone too"), sentRemovals())
         assertTrue(notifications.opened.isEmpty())
     }
 
     private fun buttonClicked(key: String, button: Int, title: String, reply: String = "") =
         Envelope.newBuilder()
-            .setNotificationButtonClicked(
+            .setSystem(SystemMessage.newBuilder().setNotificationButtonClicked(
                 NotificationButtonClicked.newBuilder().setKey(key).setButton(button).setTitle(title).setReplyText(reply),
-            )
+            ))
             .build()
 
     @Test
@@ -475,7 +476,7 @@ class NotificationForwarderTest {
         )
         agent.start()
         scheduler.runDue()
-        fromHost(Envelope.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT)).build())
+        fromHost(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setNotificationClicked(NotificationClicked.newBuilder().setKey(CHAT))).build())
         assertTrue(log.lines.any { it.startsWith("warn: could not open a notification") })
     }
 

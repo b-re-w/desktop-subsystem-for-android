@@ -158,7 +158,7 @@ fn picture(frame: FrameCapture, size: types::ScreenshotSize) -> Result<types::Sc
     };
     let view = View::new(shot.width, shot.height, frame.scale);
     let size = match size {
-        types::ScreenshotSize::Android => ScreenshotSize::Android,
+        types::ScreenshotSize::Guest => ScreenshotSize::Guest,
         types::ScreenshotSize::Window => ScreenshotSize::Window,
     };
     let shot = fit(shot, size, &view);
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn fr45_a_frame_nobody_spoke_for_is_a_black_picture_of_its_size() {
         let frame = FrameCapture::of(1, (4, 2), (1, 2), false, || panic!("no picture is made"));
-        let shown = picture(frame, types::ScreenshotSize::Android).unwrap();
+        let shown = picture(frame, types::ScreenshotSize::Guest).unwrap();
         assert!(shown.secure);
         assert_eq!((shown.width, shown.height, shown.scale), (4, 2, 0.5));
         let image = dsx_base::png::decode(&shown.png).unwrap();
@@ -342,7 +342,7 @@ mod tests {
                 rgba: [[10u8, 20, 30, 255]; 8].concat(),
             }))
         });
-        let android = picture(frame.clone(), types::ScreenshotSize::Android).unwrap();
+        let android = picture(frame.clone(), types::ScreenshotSize::Guest).unwrap();
         assert_eq!((android.width, android.height), (4, 2));
         let window = picture(frame, types::ScreenshotSize::Window).unwrap();
         assert_eq!((window.width, window.height), (2, 1));

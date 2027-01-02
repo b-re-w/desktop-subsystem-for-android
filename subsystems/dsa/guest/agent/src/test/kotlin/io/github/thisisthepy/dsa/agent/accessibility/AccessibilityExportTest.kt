@@ -12,13 +12,14 @@ import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.agent.appTask
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
-import io.github.thisisthepy.dsa.control.v1.AccessibilityAction
+import io.github.thisisthepy.dsx.control.v1.AccessibilityAction
 import io.github.thisisthepy.dsa.control.v1.AccessibilityListening
-import io.github.thisisthepy.dsa.control.v1.AccessibilityTree
-import io.github.thisisthepy.dsa.control.v1.AccessibilityWatch
+import io.github.thisisthepy.dsx.control.v1.AccessibilityTree
+import io.github.thisisthepy.dsx.control.v1.AccessibilityWatch
 import io.github.thisisthepy.dsa.control.v1.CollectDiagnostics
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.NodeAction
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.NodeAction
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -172,7 +173,7 @@ class AccessibilityExportTest {
     private fun trees(): List<AccessibilityTree> = daemon.sentMessages().filter { it.hasAccessibilityTree() }.map { it.accessibilityTree }
 
     private fun listen(taskId: Int, on: Boolean) =
-        deliver(Envelope.newBuilder().setAccessibilityListening(AccessibilityListening.newBuilder().setTaskId(taskId).setListening(on)).build())
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setAccessibilityListening(AccessibilityListening.newBuilder().setTaskId(taskId).setListening(on))).build())
 
     /** An event of the service, as it reaches the agent's scheduler. */
     private fun event(change: AccessibilityChange) {
@@ -621,7 +622,7 @@ class AccessibilityExportTest {
 
         fun resize(width: Int) = deliver(
             Envelope.newBuilder()
-                .setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(width).setHeight(700).setLive(true))
+                .setSystem(SystemMessage.newBuilder().setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(width).setHeight(700).setLive(true)))
                 .build(),
         )
         // The app lays itself out again at each size of a drag; its tree changes meanwhile.
@@ -720,7 +721,7 @@ class AccessibilityExportTest {
 
         daemon.deliver(
             Envelope.newBuilder()
-                .setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(500).setHeight(700))
+                .setSystem(SystemMessage.newBuilder().setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(500).setHeight(700)))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -1042,7 +1043,7 @@ class AccessibilityExportTest {
         // The host resizes the task: its reads wait for the app to draw, and so does a change.
         daemon.deliver(
             Envelope.newBuilder()
-                .setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(400).setHeight(600))
+                .setSystem(SystemMessage.newBuilder().setResizeTask(io.github.thisisthepy.dsa.control.v1.ResizeTask.newBuilder().setTaskId(3).setWidth(400).setHeight(600)))
                 .build().toByteArray(),
         )
         scheduler.runDue()
@@ -1137,10 +1138,10 @@ class AccessibilityExportTest {
         val logged = log.lines.first { it.contains("accessibility focus trace: task 3: focus $rowId") }
         assertTrue(logged, logged.contains("the agent sent it at "))
         // Android's log can lose the line; the diagnostics archive keeps it beside the host's.
-        deliver(Envelope.newBuilder().setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(9)).build())
+        deliver(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setCollectDiagnostics(CollectDiagnostics.newBuilder().setRequestId(9))).build())
         val trace = daemon.sentMessages()
-            .filter { it.hasDiagnosticsFile() && it.diagnosticsFile.name == "android/focus-trace.txt" }
-            .joinToString("") { it.diagnosticsFile.data.toStringUtf8() }
+            .filter { it.system.hasDiagnosticsFile() && it.system.diagnosticsFile.name == "android/focus-trace.txt" }
+            .joinToString("") { it.system.diagnosticsFile.data.toStringUtf8() }
         assertTrue(trace, trace.lines().any { logged.endsWith(it) && it.startsWith("accessibility focus trace: task 3: focus $rowId") })
     }
 }

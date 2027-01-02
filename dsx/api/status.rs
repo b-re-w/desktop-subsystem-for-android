@@ -49,7 +49,7 @@ impl ProgramPhase {
     pub fn to_wire(self) -> types::ProgramUpdatePhase {
         match self {
             ProgramPhase::Downloading => types::ProgramUpdatePhase::Downloading,
-            ProgramPhase::StoppingGuest => types::ProgramUpdatePhase::StoppingAndroid,
+            ProgramPhase::StoppingGuest => types::ProgramUpdatePhase::StoppingGuest,
             ProgramPhase::Installing => types::ProgramUpdatePhase::Installing,
             ProgramPhase::Restarting => types::ProgramUpdatePhase::Restarting,
             ProgramPhase::Applied => types::ProgramUpdatePhase::Applied,
@@ -60,7 +60,7 @@ impl ProgramPhase {
     pub fn from_wire(phase: i32) -> Option<ProgramPhase> {
         Some(match types::ProgramUpdatePhase::try_from(phase).ok()? {
             types::ProgramUpdatePhase::Downloading => ProgramPhase::Downloading,
-            types::ProgramUpdatePhase::StoppingAndroid => ProgramPhase::StoppingGuest,
+            types::ProgramUpdatePhase::StoppingGuest => ProgramPhase::StoppingGuest,
             types::ProgramUpdatePhase::Installing => ProgramPhase::Installing,
             types::ProgramUpdatePhase::Restarting => ProgramPhase::Restarting,
             types::ProgramUpdatePhase::Applied => ProgramPhase::Applied,
@@ -444,7 +444,7 @@ impl<S> StatusStream<S> {
                 body: Some(Body::SettingsChanged(_)),
             }) => Ok(Some(StatusNews::SettingsChanged)),
             Ok(Envelope {
-                body: Some(Body::AndroidVersionsChanged(_)),
+                body: Some(Body::GuestVersionsChanged(_)),
             }) => Ok(Some(StatusNews::VersionsChanged)),
             Ok(_) => Err(ClientError::Malformed("expected a status".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),

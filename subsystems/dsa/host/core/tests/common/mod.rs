@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use dsa_protocol::control::envelope::Body;
+use dsa_protocol::android;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
 /// The guest's side of the control channel, past the settings the session sends each time the
@@ -24,9 +24,9 @@ impl Connection for PastConnectSettings {
             let setting = matches!(
                 dsa_protocol::decode(&frame).map(|envelope| envelope.body),
                 Ok(Some(
-                    Body::HostCertificates(_)
-                        | Body::BackupSetting(_)
-                        | Body::InstallPolicyState(_)
+                    android!(HostCertificates(_))
+                        | android!(BackupSetting(_))
+                        | android!(InstallPolicyState(_))
                 ))
             );
             if !setting {

@@ -2,8 +2,10 @@ package io.github.thisisthepy.dsa.agent.files
 
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.Scheduler
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.FileSharing
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 
 /** Has the media scanner look at a folder, so the media apps show what is in it. */
@@ -48,8 +50,8 @@ class SharedFolders(
 
     /** Takes the host's FileSharing. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        if (envelope.bodyCase != Envelope.BodyCase.FILE_SHARING) return false
-        shared(envelope.fileSharing)
+        if (envelope.saidCase != SystemMessage.BodyCase.FILE_SHARING) return false
+        shared(envelope.system.fileSharing)
         return true
     }
 

@@ -8,6 +8,7 @@ import io.github.thisisthepy.dsa.agent.audio.AppAudioPort
 import io.github.thisisthepy.dsa.agent.audio.AppVolumeStore
 import io.github.thisisthepy.dsa.agent.channel.ChannelClient
 import io.github.thisisthepy.dsa.agent.channel.ChannelLocator
+import io.github.thisisthepy.dsa.agent.channel.saidCase
 import io.github.thisisthepy.dsa.agent.clipboard.ClipboardSync
 import io.github.thisisthepy.dsa.agent.clipboard.GuestClipboard
 import io.github.thisisthepy.dsa.agent.diagnostics.CrashRecordSource
@@ -132,9 +133,10 @@ import io.github.thisisthepy.dsa.agent.channel.AnyThreadSend
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
 import io.github.thisisthepy.dsa.agent.passkeys.HostPasskeys
 import io.github.thisisthepy.dsa.control.v1.AgentConnected
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.KeyAction
-import io.github.thisisthepy.dsa.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.KeyAction
+import io.github.thisisthepy.dsx.control.v1.PointerAction
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 
 /**
  * The agent: makes the display freeform, keeps app tasks from overlapping on it, reports
@@ -737,7 +739,7 @@ class Agent(
             // The pointer lifts where it left the window, as the host's own UP would, so the
             // app's drag drops on the agent's window and the input stays in step.
             pointerQueue.add(
-                io.github.thisisthepy.dsa.control.v1.PointerEvent.newBuilder()
+                io.github.thisisthepy.dsx.control.v1.PointerEvent.newBuilder()
                     .setTaskId(taskId)
                     .setAction(PointerAction.POINTER_ACTION_UP)
                     .setTool(tool)
@@ -1190,7 +1192,7 @@ class Agent(
 
     private fun onConnected() {
         // The daemon tells the host from this that the guest's requests have someone to reach.
-        channel.send(Envelope.newBuilder().setAgentConnected(AgentConnected.getDefaultInstance()).build().toByteArray())
+        channel.send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setAgentConnected(AgentConnected.getDefaultInstance())).build().toByteArray())
         reporter.resend()
         overlays.resend()
         // After the tasks, so the host knows the task that holds capture.
@@ -1253,8 +1255,8 @@ class Agent(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (envelope.bodyCase != Envelope.BodyCase.TASK_UPDATED) return false
-        val task = envelope.taskUpdated
+        if (envelope.saidCase != Envelope.BodyCase.GUEST_WINDOW_UPDATED) return false
+        val task = envelope.guestWindowUpdated
         if (task.hasOverlay()) {
             overlays.inherit(task.taskId)
             reportOverlays()
@@ -1431,7 +1433,7 @@ class Agent(
             // The scheduler's thread reports it.
             return false
         }
-        when (envelope.bodyCase) {
+        when (envelope.saidCase) {
             Envelope.BodyCase.POINTER_EVENT -> pointerQueue.add(envelope.pointerEvent)
             // Each one, in order: its motion counts from the one before, so none is merged or
             // left out.
@@ -1445,7 +1447,7 @@ class Agent(
                     }
                 }
             }
-            Envelope.BodyCase.RESIZE_TASK, Envelope.BodyCase.SET_TASK_DENSITY -> windowFrame(frame)
+            SystemMessage.BodyCase.RESIZE_TASK, SystemMessage.BodyCase.SET_TASK_DENSITY -> windowFrame(frame)
             else -> return false
         }
         return true
@@ -1483,13 +1485,13 @@ class Agent(
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
-            when (envelope.bodyCase) {
+            when (envelope.saidCase) {
                 Envelope.BodyCase.SCREEN_STATE -> {
                     hiddenApps.screen(envelope.screenState.on)
                     speedUndo.screen(envelope.screenState.on)
                 }
-                Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
-                Envelope.BodyCase.GRAPHICS_WAITS -> envelope.graphicsWaits.processIdsList.toSet().let {
+                SystemMessage.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.system.tasksShown.taskIdsList.toSet())
+                SystemMessage.BodyCase.GRAPHICS_WAITS -> envelope.system.graphicsWaits.processIdsList.toSet().let {
                     cachedProcesses?.waitedFor(it)
                     appMemory.releaseOwnGraphics(it)
                 }
@@ -1510,7 +1512,7 @@ class Agent(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (envelope.bodyCase == Envelope.BodyCase.SCREEN_STATE) widgetManager.screen(envelope.screenState.on)
+        if (envelope.saidCase == Envelope.BodyCase.SCREEN_STATE) widgetManager.screen(envelope.screenState.on)
         appMemoryFrame(envelope)
         if (lifecycle.handle(envelope)) return true
         if (hostConnection.handle(envelope)) return true
@@ -1542,12 +1544,12 @@ class Agent(
         if (installVerification.handle(envelope)) return true
         if (backupRuns.handle(envelope)) return true
         if (appSound.handle(envelope)) return true
-        if (envelope.bodyCase == Envelope.BodyCase.PIN_SHORTCUT_ANSWER) {
-            pinRequests.answered(envelope.pinShortcutAnswer.requestId, envelope.pinShortcutAnswer.accepted)
+        if (envelope.saidCase == SystemMessage.BodyCase.PIN_SHORTCUT_ANSWER) {
+            pinRequests.answered(envelope.system.pinShortcutAnswer.requestId, envelope.system.pinShortcutAnswer.accepted)
             return true
         }
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.REFRESH_APPS -> requestAppsRefresh(force = true)
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.REFRESH_APPS -> requestAppsRefresh(force = true)
             // The host takes a capture only from the guest; from the host it is always a release.
             Envelope.BodyCase.POINTER_CAPTURE -> try {
                 if (!envelope.pointerCapture.captured) pointerCapture.hostReleased(envelope.pointerCapture.taskId)
@@ -1703,7 +1705,7 @@ class Agent(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (envelope.bodyCase != Envelope.BodyCase.REQUEST_GUEST_MEMORY) return false
+        if (envelope.saidCase != SystemMessage.BodyCase.REQUEST_GUEST_MEMORY) return false
         val reporter = memoryReporter
         if (reporter == null) {
             log.warn("the host asked for the guest's memory, which this agent does not read")
@@ -1728,8 +1730,8 @@ class Agent(
         } catch (e: InvalidProtocolBufferException) {
             return
         }
-        if (envelope.bodyCase != Envelope.BodyCase.CLOSE_TASK) return
-        val taskId = envelope.closeTask.taskId
+        if (envelope.saidCase != Envelope.BodyCase.CLOSE_GUEST_WINDOW) return
+        val taskId = envelope.closeGuestWindow.taskId
         val packageName = reporter.reportedPackage(taskId) ?: return
         val others = reporter.reported.any { it != taskId && reporter.reportedPackage(it) == packageName }
         if (others || packageName == ownPackage) return
@@ -1750,8 +1752,8 @@ class Agent(
         } catch (e: InvalidProtocolBufferException) {
             return false
         }
-        if (envelope.bodyCase != Envelope.BodyCase.STOP_APP) return false
-        val packageName = envelope.stopApp.packageName
+        if (envelope.saidCase != SystemMessage.BodyCase.STOP_APP) return false
+        val packageName = envelope.system.stopApp.packageName
         if (packageName.isEmpty() || packageName == ownPackage) {
             log.warn("the host asked to stop ${packageName.ifEmpty { "no app" }}, which is not an app it can stop")
         } else {

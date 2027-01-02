@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "fingerprint_core.h"
 #include "test_main.h"
 
@@ -146,13 +146,13 @@ TEST(fr36_each_users_finger_outlives_the_hal) {
 }
 
 TEST(fr36_the_hosts_fingerprint_touch_decodes) {
-    ::dsa::control::v1::Envelope envelope;
-    envelope.mutable_fingerprint_touch()->set_request_id(31);
+    ::dsx::control::v1::Envelope envelope;
+    envelope.mutable_system()->mutable_fingerprint_touch()->set_request_id(31);
     const std::string bytes = envelope.SerializeAsString();
     const auto request = decodeFingerprintTouch(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     EXPECT_TRUE(request.has_value());
     EXPECT_EQ(*request, 31u);
-    ::dsa::control::v1::Envelope other;
+    ::dsx::control::v1::Envelope other;
     other.mutable_power_state()->set_ac_online(true);
     const std::string otherBytes = other.SerializeAsString();
     EXPECT_TRUE(!decodeFingerprintTouch(reinterpret_cast<const uint8_t*>(otherBytes.data()), otherBytes.size())

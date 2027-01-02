@@ -2,7 +2,7 @@ package io.github.thisisthepy.dsa.agent.tasks
 
 import io.github.thisisthepy.dsa.agent.AGENT
 import io.github.thisisthepy.dsa.agent.decode
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,7 +22,7 @@ class ShortcutReporterTest {
 
     private fun update(vararg packages: String) = reporter.update(packages.toList()) { shortcuts[it].orEmpty() }
 
-    private fun reported() = sent.map { it.appShortcuts.packageName to it.appShortcuts.shortcutsList.map { s -> s.id } }
+    private fun reported() = sent.map { it.system.appShortcuts.packageName to it.system.appShortcuts.shortcutsList.map { s -> s.id } }
 
     @Test
     fun fr7_each_app_with_shortcuts_is_reported_with_their_names_and_icons() {
@@ -34,7 +34,7 @@ class ShortcutReporterTest {
         update("org.example.clock", "org.example.chat", AGENT)
 
         assertEquals(listOf("org.example.chat" to listOf("new-chat", "ana")), reported())
-        val first = sent[0].appShortcuts.getShortcuts(0)
+        val first = sent[0].system.appShortcuts.getShortcuts(0)
         assertEquals("Label new-chat", first.shortLabel)
         assertEquals("Long new-chat", first.longLabel)
         assertTrue(first.dynamic)

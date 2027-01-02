@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let files = protox::compile(["guest_windows.proto"], [&here, &core])?;
     prost_build::Config::new()
-        .extern_path(".dsa.control.v1", "::dsx_protocol::control")
+        .extern_path(".dsx.control.v1", "::dsx_protocol::control")
         .bytes([
             ".dsx.windows.v1.ClipData.data",
             ".dsx.windows.v1.CursorImage.rgba",

@@ -4,8 +4,8 @@ import android.view.Display
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.KeyAction
-import io.github.thisisthepy.dsa.control.v1.KeyEvent
+import io.github.thisisthepy.dsx.control.v1.KeyAction
+import io.github.thisisthepy.dsx.control.v1.KeyEvent
 
 /** A key event for the framework to dispatch, as the KeyEvent constructor takes it. */
 data class InjectedKey(

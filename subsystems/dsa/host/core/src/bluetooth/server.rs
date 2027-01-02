@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::{Connector, Stop};
+use dsx_protocol::control::{self, envelope::Body};
 
 use super::{
     address_text, assign_channels, cut, gatt_table, served_database, AdapterState, Address,

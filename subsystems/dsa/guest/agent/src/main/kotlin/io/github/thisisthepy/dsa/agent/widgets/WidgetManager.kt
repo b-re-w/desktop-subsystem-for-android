@@ -2,16 +2,18 @@ package io.github.thisisthepy.dsa.agent.widgets
 
 import com.google.protobuf.ByteString
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.PointerAction
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.PointerAction
 import io.github.thisisthepy.dsa.control.v1.WidgetAdded
-import io.github.thisisthepy.dsa.control.v1.WidgetAppIcon
-import io.github.thisisthepy.dsa.control.v1.WidgetFrame
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
+import io.github.thisisthepy.dsx.control.v1.WidgetAppIcon
+import io.github.thisisthepy.dsx.control.v1.WidgetFrame
 import io.github.thisisthepy.dsa.control.v1.WidgetList
-import io.github.thisisthepy.dsa.control.v1.WidgetPreview
-import io.github.thisisthepy.dsa.control.v1.WidgetPreviewSource
+import io.github.thisisthepy.dsx.control.v1.WidgetPreview
+import io.github.thisisthepy.dsx.control.v1.WidgetPreviewSource
 import io.github.thisisthepy.dsa.control.v1.WidgetPreviews
-import io.github.thisisthepy.dsa.control.v1.WidgetProvider
+import io.github.thisisthepy.dsx.control.v1.WidgetProvider
 import io.github.thisisthepy.dsa.control.v1.WidgetProviders
 import io.github.thisisthepy.dsa.control.v1.WidgetReconfigured
 import io.github.thisisthepy.dsa.control.v1.WidgetUpdated
@@ -795,7 +797,7 @@ class WidgetManager(
     private fun updated(id: Int, info: WidgetInfo): ByteArray {
         val described = needs[id]?.let { (width, height) -> info.holding(width, height) } ?: info
         return Envelope.newBuilder()
-            .setWidgetUpdated(WidgetUpdated.newBuilder().setWidgetId(id).setProvider(described.toProto()))
+            .setSystem(SystemMessage.newBuilder().setWidgetUpdated(WidgetUpdated.newBuilder().setWidgetId(id).setProvider(described.toProto())))
             .build().toByteArray()
     }
 
@@ -803,7 +805,7 @@ class WidgetManager(
         listed = true
         send(
             Envelope.newBuilder()
-                .setWidgetList(WidgetList.newBuilder().addAllWidgetIds(placed()))
+                .setSystem(SystemMessage.newBuilder().setWidgetList(WidgetList.newBuilder().addAllWidgetIds(placed())))
                 .build().toByteArray(),
         )
     }
@@ -841,18 +843,18 @@ class WidgetManager(
 
     /** Acts on the frame if it is about widgets. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.LIST_WIDGET_PROVIDERS -> whenStarted {
-                listProviders(envelope.listWidgetProviders.requestId, envelope.listWidgetProviders.lazyPreviews)
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.LIST_WIDGET_PROVIDERS -> whenStarted {
+                listProviders(envelope.system.listWidgetProviders.requestId, envelope.system.listWidgetProviders.lazyPreviews)
             }
-            Envelope.BodyCase.GET_WIDGET_PREVIEWS -> whenStarted {
-                previews(envelope.getWidgetPreviews.requestId, envelope.getWidgetPreviews.providersList)
+            SystemMessage.BodyCase.GET_WIDGET_PREVIEWS -> whenStarted {
+                previews(envelope.system.getWidgetPreviews.requestId, envelope.system.getWidgetPreviews.providersList)
             }
-            Envelope.BodyCase.ADD_WIDGET ->
-                whenStarted { add(envelope.addWidget.requestId, envelope.addWidget.provider) }
-            Envelope.BodyCase.REMOVE_WIDGET -> whenStarted { remove(envelope.removeWidget.widgetId) }
-            Envelope.BodyCase.RECONFIGURE_WIDGET -> whenStarted {
-                reconfigure(envelope.reconfigureWidget.requestId, envelope.reconfigureWidget.widgetId)
+            SystemMessage.BodyCase.ADD_WIDGET ->
+                whenStarted { add(envelope.system.addWidget.requestId, envelope.system.addWidget.provider) }
+            SystemMessage.BodyCase.REMOVE_WIDGET -> whenStarted { remove(envelope.system.removeWidget.widgetId) }
+            SystemMessage.BodyCase.RECONFIGURE_WIDGET -> whenStarted {
+                reconfigure(envelope.system.reconfigureWidget.requestId, envelope.system.reconfigureWidget.widgetId)
             }
             Envelope.BodyCase.RESIZE_WIDGET -> whenStarted { resize(envelope.resizeWidget) }
             Envelope.BodyCase.WIDGET_POINTER -> pointer(envelope.widgetPointer)
@@ -885,7 +887,7 @@ class WidgetManager(
             val icon = if (lazy && iconsSent.add(info.packageName)) appIcon(info.packageName) else null
             val size = proto.serializedSize + (icon?.serializedSize ?: 0)
             if (batch.providersCount > 0 && bytes + size > MAX_BATCH_BYTES) {
-                send(Envelope.newBuilder().setWidgetProviders(batch).build().toByteArray())
+                send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setWidgetProviders(batch)).build().toByteArray())
                 batch = WidgetProviders.newBuilder().setRequestId(requestId)
                 bytes = 0
             }
@@ -893,7 +895,7 @@ class WidgetManager(
             if (icon != null) batch.addAppIcons(icon)
             bytes += size
         }
-        send(Envelope.newBuilder().setWidgetProviders(batch.setComplete(true)).build().toByteArray())
+        send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setWidgetProviders(batch.setComplete(true))).build().toByteArray())
     }
 
     private fun appIcon(packageName: String): WidgetAppIcon {
@@ -933,7 +935,7 @@ class WidgetManager(
                     val preview = bestPreview(provider, offered)
                     if (batch.previewsCount > 0 && bytes + preview.serializedSize > MAX_BATCH_BYTES) {
                         val part = batch.build()
-                        post { send(Envelope.newBuilder().setWidgetPreviews(part).build().toByteArray()) }
+                        post { send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setWidgetPreviews(part)).build().toByteArray()) }
                         batch = WidgetPreviews.newBuilder().setRequestId(requestId)
                         bytes = 0
                     }
@@ -944,7 +946,7 @@ class WidgetManager(
                 log.warn("drawing the widgets' previews failed", e)
             }
             val last = batch.setComplete(true).build()
-            post { send(Envelope.newBuilder().setWidgetPreviews(last).build().toByteArray()) }
+            post { send(Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setWidgetPreviews(last)).build().toByteArray()) }
         }
     }
 
@@ -980,7 +982,7 @@ class WidgetManager(
             log.warn("widget $provider not placed: $why")
             send(
                 Envelope.newBuilder()
-                    .setWidgetAdded(WidgetAdded.newBuilder().setRequestId(requestId).setError(why))
+                    .setSystem(SystemMessage.newBuilder().setWidgetAdded(WidgetAdded.newBuilder().setRequestId(requestId).setError(why)))
                     .build().toByteArray(),
             )
             Unit
@@ -1018,7 +1020,7 @@ class WidgetManager(
             send(updated(id, info))
             send(
                 Envelope.newBuilder()
-                    .setWidgetAdded(WidgetAdded.newBuilder().setRequestId(requestId).setWidgetId(id))
+                    .setSystem(SystemMessage.newBuilder().setWidgetAdded(WidgetAdded.newBuilder().setRequestId(requestId).setWidgetId(id)))
                     .build().toByteArray(),
             )
             sendList()
@@ -1065,10 +1067,10 @@ class WidgetManager(
         val answer = { finished: Boolean, why: String ->
             send(
                 Envelope.newBuilder()
-                    .setWidgetReconfigured(
+                    .setSystem(SystemMessage.newBuilder().setWidgetReconfigured(
                         WidgetReconfigured.newBuilder().setRequestId(requestId).setWidgetId(id)
                             .setFinished(finished).setError(why),
-                    )
+                    ))
                     .build().toByteArray(),
             )
             Unit
@@ -1132,7 +1134,7 @@ class WidgetManager(
         sendList()
     }
 
-    private fun resize(resize: io.github.thisisthepy.dsa.control.v1.ResizeWidget) {
+    private fun resize(resize: io.github.thisisthepy.dsx.control.v1.ResizeWidget) {
         val id = resize.widgetId
         if (id !in shown && id !in placed()) {
             log.warn("dropped a size for widget $id, which is not placed")
@@ -1151,7 +1153,7 @@ class WidgetManager(
         show(id, size)
     }
 
-    private fun pointer(event: io.github.thisisthepy.dsa.control.v1.WidgetPointer) {
+    private fun pointer(event: io.github.thisisthepy.dsx.control.v1.WidgetPointer) {
         val size = shown[event.widgetId]
         if (size == null) {
             log.warn("dropped pointer input for widget ${event.widgetId}, which is not drawn")

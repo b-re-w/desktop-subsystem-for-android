@@ -153,17 +153,17 @@ pub fn user_auth_answers(
     kind: control::UserAuthKind,
     result: control::UserAuthResult,
 ) -> Vec<control::envelope::Body> {
-    use control::envelope::Body;
-    let touch = (result.approved && kind == control::UserAuthKind::Biometric).then_some(
-        Body::FingerprintTouch(control::FingerprintTouch {
+    use dsa_protocol::android;
+    let touch = (result.approved && kind == control::UserAuthKind::Biometric).then_some(android!(
+        FingerprintTouch(control::FingerprintTouch {
             request_id: result.request_id,
-        }),
-    );
+        })
+    ));
     // The HAL is told first, so the authentication it runs has its token before the agent
     // hears the answer and closes the prompt.
     touch
         .into_iter()
-        .chain(std::iter::once(Body::UserAuthResult(result)))
+        .chain(std::iter::once(android!(UserAuthResult(result))))
         .collect()
 }
 
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn fr36_a_confirmed_biometric_request_touches_the_guests_fingerprint_sensor() {
-        use control::envelope::Body;
+        use dsa_protocol::android;
         let result = |approved| control::UserAuthResult {
             request_id: 7,
             approved,
@@ -305,18 +305,20 @@ mod tests {
         assert_eq!(
             answers,
             vec![
-                Body::FingerprintTouch(control::FingerprintTouch { request_id: 7 }),
-                Body::UserAuthResult(result(true)),
+                android!(FingerprintTouch(control::FingerprintTouch {
+                    request_id: 7
+                })),
+                android!(UserAuthResult(result(true))),
             ]
         );
         // A refusal, or a credential request, touches nothing.
         assert_eq!(
             user_auth_answers(control::UserAuthKind::Biometric, result(false)),
-            vec![Body::UserAuthResult(result(false))]
+            vec![android!(UserAuthResult(result(false)))]
         );
         assert_eq!(
             user_auth_answers(control::UserAuthKind::Credential, result(true)),
-            vec![Body::UserAuthResult(result(true))]
+            vec![android!(UserAuthResult(result(true)))]
         );
     }
 }

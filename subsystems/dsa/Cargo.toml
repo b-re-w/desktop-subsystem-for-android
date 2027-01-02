@@ -18,6 +18,7 @@ members = [
     "host/platform/linux/settings",
     "host/platform/macos",
     "host/cli",
+    "protocol",
 ]
 
 [workspace.package]
@@ -41,11 +42,13 @@ dsx-setup = { path = "../../apps/setup" }
 dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
-# The protocol moved to the shared core. These keep their old names here, so the code that
-# names them does not change until it moves too.
+dsx-protocol = { path = "../../dsx/protocol" }
+# The control channel with Android's messages in it (see protocol/README.md).
+dsa-protocol = { path = "protocol" }
+# The core's, under their old names here, so the code that names them does not change until it
+# moves too.
 dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transport" }
 dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
-dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
 dsa-logd = { path = "guest/logd" }
 dsa-host-core = { path = "host/core" }

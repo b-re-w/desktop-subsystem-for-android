@@ -13,6 +13,7 @@ use dsa_host_core::host_api::{ClientError, HostApiClient, PerUser, UserAndroid};
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -102,12 +103,12 @@ fn connect_agent(control: &mut MemoryConnector, guest: &Guest) -> Box<dyn Connec
     // The guest has finished booting and its agent has connected, as its daemon reports.
     agent
         .send(&dsa_protocol::encode(&dsa_protocol::control::Envelope {
-            body: Some(dsa_protocol::control::envelope::Body::GuestBoot(
+            body: Some(dsa_protocol::android!(GuestBoot(
                 dsa_protocol::control::GuestBoot {
                     boot_completed: true,
                     agent_connected: true,
                 },
-            )),
+            ))),
         }))
         .expect("the host takes the report");
     agent
@@ -124,7 +125,7 @@ fn send(agent: &mut Box<dyn Connection>, body: Body) {
 }
 
 fn updated(task_id: i32, label: &str) -> Body {
-    Body::TaskUpdated(control::TaskUpdated {
+    Body::GuestWindowUpdated(control::GuestWindowUpdated {
         task_id,
         bounds: Some(control::Rect {
             left: 0,
@@ -134,7 +135,7 @@ fn updated(task_id: i32, label: &str) -> Body {
         }),
         package_name: format!("com.example.app{task_id}"),
         label: label.into(),
-        ..control::TaskUpdated::default()
+        ..control::GuestWindowUpdated::default()
     })
 }
 
@@ -162,14 +163,14 @@ fn fr3_the_guests_task_messages_reach_a_watching_client() {
     send(&mut setup.agent, updated(2, "Maps"));
     send(
         &mut setup.agent,
-        Body::TaskFrames(control::TaskFrames {
+        Body::GuestWindowFrames(control::GuestWindowFrames {
             task_id: 1,
             display_id: 3,
         }),
     );
     send(
         &mut setup.agent,
-        Body::TaskRemoved(control::TaskRemoved { task_id: 2 }),
+        Body::GuestWindowRemoved(control::GuestWindowRemoved { task_id: 2 }),
     );
 
     let events: Vec<TaskEvent> = (0..4)
@@ -196,7 +197,7 @@ fn fr3_a_compositor_that_connects_late_gets_the_current_tasks() {
     send(&mut setup.agent, updated(5, "Clock"));
     send(
         &mut setup.agent,
-        Body::TaskFrames(control::TaskFrames {
+        Body::GuestWindowFrames(control::GuestWindowFrames {
             task_id: 5,
             display_id: 1,
         }),
@@ -220,15 +221,17 @@ fn fr3_close_task_and_launch_app_from_a_client_reach_the_guest() {
     let launch = dsa_protocol::decode(&setup.agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         launch.body,
-        Some(Body::LaunchApp(control::LaunchApp {
+        Some(android!(LaunchApp(control::LaunchApp {
             package_name: "com.example.clock".into(),
             ..Default::default()
-        }))
+        })))
     );
     let close = dsa_protocol::decode(&setup.agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         close.body,
-        Some(Body::CloseTask(control::CloseTask { task_id: 5 }))
+        Some(Body::CloseGuestWindow(control::CloseGuestWindow {
+            task_id: 5
+        }))
     );
 }
 
@@ -259,10 +262,10 @@ fn nfr5_a_guest_that_dies_closes_every_task_a_client_watches() {
 fn agent_connected(agent: &mut Box<dyn Connection>, connected: bool) {
     send(
         agent,
-        Body::GuestBoot(control::GuestBoot {
+        android!(GuestBoot(control::GuestBoot {
             boot_completed: true,
             agent_connected: connected,
-        }),
+        })),
     );
 }
 
@@ -325,22 +328,22 @@ fn installed_app(package: &str, label: &str) -> AppInfo {
 fn describe(agent: &mut Box<dyn Connection>, app: &AppInfo) {
     send(
         agent,
-        Body::InstalledApp(control::InstalledApp {
+        android!(InstalledApp(control::InstalledApp {
             package_name: app.package_name.clone(),
             label: app.label.clone(),
             icon_png: app.icon_png.clone(),
             ..Default::default()
-        }),
+        })),
     );
 }
 
 fn list(agent: &mut Box<dyn Connection>, packages: &[&str]) {
     send(
         agent,
-        Body::InstalledApps(control::InstalledApps {
+        android!(InstalledApps(control::InstalledApps {
             package_names: packages.iter().map(|p| p.to_string()).collect(),
             ..Default::default()
-        }),
+        })),
     );
 }
 
@@ -418,12 +421,12 @@ fn fr3_an_apps_name_and_icon_reach_a_watching_client_before_its_task() {
     let icon = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
     send(
         &mut setup.agent,
-        Body::AppInfo(control::AppInfo {
+        android!(AppInfo(control::AppInfo {
             package_name: "com.example.app1".into(),
             label: "Clock".into(),
             icon_png: icon.clone(),
             ..Default::default()
-        }),
+        })),
     );
     send(&mut setup.agent, updated(1, "Alarm"));
     let app = AppInfo {

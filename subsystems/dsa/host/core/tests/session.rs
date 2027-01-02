@@ -27,9 +27,10 @@ use dsa_host_core::session::{
     BackgroundRequest, BootProblem, GuestExit, GuestPower, GuestStall, PrerequisiteChange, Session,
     SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
 };
-use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
+use dsa_host_core::tasks::{Bounds, Task, TaskEvent, TaskRequest, TopBarAppearance};
 use dsa_host_core::test_guest::TestGuest;
 use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize, WidgetSizeOf as _};
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
 use dsa_protocol::encode;
@@ -452,10 +453,10 @@ fn report_agent(session: &Session, daemon: &mut Box<dyn Connection>, agent_conne
 fn report_boot(daemon: &mut Box<dyn Connection>, boot_completed: bool, agent_connected: bool) {
     send_body(
         daemon,
-        Body::GuestBoot(dsa_protocol::control::GuestBoot {
+        android!(GuestBoot(dsa_protocol::control::GuestBoot {
             boot_completed,
             agent_connected,
-        }),
+        })),
     );
 }
 
@@ -771,12 +772,12 @@ fn pr4_the_guests_power_hints_reach_the_host_and_end_when_the_guest_stops() {
     let hints = session.watch_power_hints();
     send_body(
         &mut daemon,
-        Body::PowerHint(dsa_protocol::control::PowerHint {
+        android!(PowerHint(dsa_protocol::control::PowerHint {
             kind: dsa_protocol::control::PowerHintKind::Mode as i32,
             id: mode::LAUNCH,
             enabled: true,
             duration_ms: 0,
-        }),
+        })),
     );
     assert_eq!(
         hints.recv_timeout(WAIT),
@@ -1190,7 +1191,7 @@ fn told_to_power_off(agent: &mut Box<dyn Connection>) -> bool {
         let frame = agent
             .recv(Some(WAIT))
             .expect("the host says it stops Android");
-        if let Some(Body::PowerOff(power_off)) = dsa_protocol::decode(&frame).unwrap().body {
+        if let Some(android!(PowerOff(power_off))) = dsa_protocol::decode(&frame).unwrap().body {
             return power_off.at_once;
         }
     }
@@ -2159,7 +2160,7 @@ fn send_body(agent: &mut Box<dyn Connection>, body: Body) {
 }
 
 fn task_updated(task_id: i32, label: &str) -> Body {
-    Body::TaskUpdated(dsa_protocol::control::TaskUpdated {
+    Body::GuestWindowUpdated(dsa_protocol::control::GuestWindowUpdated {
         task_id,
         bounds: Some(dsa_protocol::control::Rect {
             left: 10,
@@ -2175,7 +2176,7 @@ fn task_updated(task_id: i32, label: &str) -> Body {
         max_height: 1080,
         min_width: 700,
         min_height: 500,
-        status_bar_appearance: dsa_protocol::control::StatusBarAppearance::Light as i32,
+        top_bar_appearance: dsa_protocol::control::TopBarAppearance::Light as i32,
         status_bar_color: 0xFFFA_FAFA,
         ..Default::default()
     })
@@ -2198,7 +2199,7 @@ fn clock(task_id: i32, label: &str) -> Task {
         max_height: 1080,
         min_width: 700,
         min_height: 500,
-        status_bar: StatusBarAppearance::Light,
+        status_bar: TopBarAppearance::Light,
         status_bar_color: 0xFFFA_FAFA,
         ..Task::default()
     }
@@ -2238,7 +2239,7 @@ fn fr45_a_new_agent_hears_whether_installs_are_restricted() {
     report_boot(&mut agent, true, true);
     assert!(session.wait_for(SessionState::Active, WAIT));
     let restricted = |agent: &mut Box<dyn Connection>| loop {
-        if let Body::InstallPolicyState(state) = next_body(agent) {
+        if let android!(InstallPolicyState(state)) = next_body(agent) {
             return state.restricted;
         }
     };
@@ -2263,14 +2264,14 @@ fn fr3_task_messages_from_the_guest_reach_a_watcher() {
     send_body(&mut agent, task_updated(7, "Clock"));
     send_body(
         &mut agent,
-        Body::TaskFrames(dsa_protocol::control::TaskFrames {
+        Body::GuestWindowFrames(dsa_protocol::control::GuestWindowFrames {
             task_id: 7,
             display_id: 2,
         }),
     );
     send_body(
         &mut agent,
-        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
     );
 
     let events: Vec<TaskEvent> = (0..3)
@@ -2298,7 +2299,7 @@ fn fr3_a_late_watcher_starts_from_the_tasks_that_exist_now() {
     send_body(&mut agent, task_updated(3, "Alarm"));
     send_body(
         &mut agent,
-        Body::TaskFrames(dsa_protocol::control::TaskFrames {
+        Body::GuestWindowFrames(dsa_protocol::control::GuestWindowFrames {
             task_id: 3,
             display_id: 5,
         }),
@@ -2336,17 +2337,17 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
     let first = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         first.body,
-        Some(Body::CloseTask(dsa_protocol::control::CloseTask {
-            task_id: 7
-        }))
+        Some(Body::CloseGuestWindow(
+            dsa_protocol::control::CloseGuestWindow { task_id: 7 }
+        ))
     );
     let second = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         second.body,
-        Some(Body::LaunchApp(dsa_protocol::control::LaunchApp {
+        Some(android!(LaunchApp(dsa_protocol::control::LaunchApp {
             package_name: "com.example.clock".into(),
             ..Default::default()
-        }))
+        })))
     );
 }
 
@@ -2420,11 +2421,13 @@ fn fr22_the_host_hears_which_task_has_the_contract_forced() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_tasks();
     let forced = |task_id| match task_updated(task_id, "Firefox") {
-        Body::TaskUpdated(update) => Body::TaskUpdated(dsa_protocol::control::TaskUpdated {
-            transparent_caption: true,
-            title_bar_contract_forced: true,
-            ..update
-        }),
+        Body::GuestWindowUpdated(update) => {
+            Body::GuestWindowUpdated(dsa_protocol::control::GuestWindowUpdated {
+                transparent_caption: true,
+                title_bar_contract_forced: true,
+                ..update
+            })
+        }
         other => other,
     };
     send_body(&mut agent, forced(4));
@@ -2460,7 +2463,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
     let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         sent.body,
-        Some(Body::SetTaskCaption(
+        Some(android!(SetTaskCaption(
             dsa_protocol::control::SetTaskCaption {
                 task_id: 7,
                 height: 62,
@@ -2468,7 +2471,7 @@ fn fr22_a_windows_caption_height_reaches_the_guest() {
                 end_width: 138,
                 app_drawn_height: 69,
             }
-        ))
+        )))
     );
 }
 
@@ -2494,24 +2497,24 @@ fn fr4_resizing_and_rescaling_a_task_reach_the_guest() {
     let first = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         first.body,
-        Some(Body::SetTaskDensity(
+        Some(android!(SetTaskDensity(
             dsa_protocol::control::SetTaskDensity {
                 task_id: 7,
                 density_dpi: 320,
                 recreate: false,
                 forced: false
             }
-        ))
+        )))
     );
     let second = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         second.body,
-        Some(Body::ResizeTask(dsa_protocol::control::ResizeTask {
+        Some(android!(ResizeTask(dsa_protocol::control::ResizeTask {
             task_id: 7,
             width: 1096,
             height: 1948,
             live: false
-        }))
+        })))
     );
 }
 
@@ -2529,14 +2532,14 @@ fn fr4_a_forced_density_reaches_the_guest_forced() {
     let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert_eq!(
         sent.body,
-        Some(Body::SetTaskDensity(
+        Some(android!(SetTaskDensity(
             dsa_protocol::control::SetTaskDensity {
                 task_id: 7,
                 density_dpi: 262,
                 recreate: false,
                 forced: true
             }
-        ))
+        )))
     );
 }
 
@@ -2557,12 +2560,12 @@ fn fr4_a_resize_while_the_window_is_dragged_reaches_the_guest_as_live() {
         let sent = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
         assert_eq!(
             sent.body,
-            Some(Body::ResizeTask(dsa_protocol::control::ResizeTask {
+            Some(android!(ResizeTask(dsa_protocol::control::ResizeTask {
                 task_id: 7,
                 width,
                 height: 700,
                 live
-            }))
+            })))
         );
     }
 }
@@ -2730,7 +2733,7 @@ fn fr6_text_input_reaches_the_guest_as_one_message_per_change() {
     session.ime(&commit).expect("the commit is sent");
     for expected in [composing, commit] {
         let message = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
-        assert_eq!(message.body, Some(expected.to_control()));
+        assert_eq!(message.body, Some(expected.to_control().into()));
     }
 }
 
@@ -2764,7 +2767,7 @@ fn fr6_every_composition_update_reaches_the_guest_in_order_then_its_commit_or_it
         .expect("the key is sent");
     for expected in &typed {
         let message = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
-        assert_eq!(message.body, Some(expected.to_control()));
+        assert_eq!(message.body, Some(expected.to_control().into()));
     }
     let message = dsa_protocol::decode(&agent.recv(Some(WAIT)).unwrap()).unwrap();
     assert!(
@@ -2804,7 +2807,7 @@ fn fr6_the_cursor_of_a_tasks_editor_reaches_a_watcher() {
     send_body(&mut agent, cursor);
     send_body(
         &mut agent,
-        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
     );
     let events: Vec<TaskEvent> = (0..3)
         .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
@@ -2849,7 +2852,7 @@ fn fr6_the_editor_of_a_task_reaches_a_watcher_and_a_description_that_makes_no_se
     send_body(&mut agent, described(11));
     send_body(
         &mut agent,
-        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
     );
     let events: Vec<TaskEvent> = (0..3)
         .map(|_| watch.events.recv_timeout(WAIT).expect("a task event"))
@@ -3042,7 +3045,7 @@ fn screen(on: bool) -> Body {
 }
 
 fn device_idle(idle: bool) -> Body {
-    Body::DeviceIdle(dsa_protocol::control::DeviceIdle { idle })
+    android!(DeviceIdle(dsa_protocol::control::DeviceIdle { idle }))
 }
 
 /// Takes the session into Doze as the guest would: the screen goes off, and the agent says
@@ -3143,7 +3146,7 @@ fn nfr1_a_guest_that_dozes_as_a_window_is_shown_takes_no_files_from_its_app() {
 
 /// The guest says that a wake which began while it dozed ended there.
 fn doze_wake_ended() -> Body {
-    Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {})
+    android!(DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}))
 }
 
 #[test]
@@ -3202,7 +3205,7 @@ fn nfr1_the_hosts_sleep_takes_no_files_from_an_app_whose_window_is_shown() {
     let _asleep = session.host_sleeping();
     assert_eq!(next_body(&mut agent), screen(false));
     // It says so once it is done with the screen.
-    assert!(matches!(next_body(&mut agent), Body::HostSleep(_)));
+    assert!(matches!(next_body(&mut agent), android!(HostSleep(_))));
     // The guest dozes behind the window while the host sleeps, and wakes there for an alarm.
     send_body(&mut agent, device_idle(true));
     assert!(session.wait_for(SessionState::Dozing, WAIT));
@@ -3530,21 +3533,21 @@ impl WithPorts {
         for (package, label, uid) in apps {
             send_body(
                 &mut self.agent,
-                Body::InstalledApp(dsa_protocol::control::InstalledApp {
+                android!(InstalledApp(dsa_protocol::control::InstalledApp {
                     package_name: package.to_string(),
                     label: label.to_string(),
                     uid: *uid,
                     ..Default::default()
-                }),
+                })),
             );
         }
         send_body(
             &mut self.agent,
-            Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            android!(InstalledApps(dsa_protocol::control::InstalledApps {
                 package_names: apps.iter().map(|it| it.0.to_string()).collect(),
                 complete,
                 ..Default::default()
-            }),
+            })),
         );
     }
 
@@ -3749,7 +3752,7 @@ fn fr28_an_uninstalled_app_takes_its_choices_along() {
 }
 
 fn display_refresh(hz: u32) -> Body {
-    Body::DisplayRefresh(dsa_protocol::control::DisplayRefresh { hz })
+    android!(DisplayRefresh(dsa_protocol::control::DisplayRefresh { hz }))
 }
 
 #[test]
@@ -3835,11 +3838,13 @@ fn nfr3_a_new_record_of_the_monitors_rate_reaches_the_guest_when_it_is_written()
 /// A task the agent reports on a display of `side` by `side` guest pixels.
 fn task_on_display(task_id: i32, side: u32) -> Body {
     match task_updated(task_id, "Clock") {
-        Body::TaskUpdated(update) => Body::TaskUpdated(dsa_protocol::control::TaskUpdated {
-            max_width: side,
-            max_height: side,
-            ..update
-        }),
+        Body::GuestWindowUpdated(update) => {
+            Body::GuestWindowUpdated(dsa_protocol::control::GuestWindowUpdated {
+                max_width: side,
+                max_height: side,
+                ..update
+            })
+        }
         _ => unreachable!(),
     }
 }
@@ -3848,7 +3853,7 @@ fn task_on_display(task_id: i32, side: u32) -> Body {
 fn display_sizes_asked(agent: &mut Box<dyn Connection>) -> Vec<(u32, u32)> {
     let mut sizes = Vec::new();
     while let Ok(frame) = agent.recv(Some(Duration::from_millis(400))) {
-        if let Some(Body::DisplaySize(size)) = dsa_protocol::decode(&frame).unwrap().body {
+        if let Some(android!(DisplaySize(size))) = dsa_protocol::decode(&frame).unwrap().body {
             sizes.push((size.width, size.height));
         }
     }
@@ -3922,12 +3927,12 @@ fn resize(task_id: i32, width: u32, live: bool) -> TaskRequest {
 }
 
 fn resize_body(task_id: i32, width: u32, live: bool) -> Body {
-    Body::ResizeTask(dsa_protocol::control::ResizeTask {
+    android!(ResizeTask(dsa_protocol::control::ResizeTask {
         task_id,
         width,
         height: 600,
         live,
-    })
+    }))
 }
 
 /// A session with an agent connected and the guest told the `monitor_hz` rate.
@@ -4031,20 +4036,20 @@ fn fr10_the_power_hub_tells_every_session_and_each_new_one() {
 }
 
 fn host_sleep(asleep: bool, host_unix_time_ms: u64) -> Body {
-    Body::HostSleep(dsa_protocol::control::HostSleep {
+    android!(HostSleep(dsa_protocol::control::HostSleep {
         asleep,
         host_unix_time_ms,
-    })
+    }))
 }
 
 fn sleep_ready() -> Body {
-    Body::GuestSleepReady(dsa_protocol::control::GuestSleepReady {})
+    android!(GuestSleepReady(dsa_protocol::control::GuestSleepReady {}))
 }
 
 /// The wall clock in a `HostSleep` the guest got on waking, checked to be within a second of
 /// `expected`.
 fn assert_clock_near(body: Body, expected: std::time::SystemTime) {
-    let Body::HostSleep(sleep) = body else {
+    let android!(HostSleep(sleep)) = body else {
         panic!("expected the host's clock, got {body:?}");
     };
     assert!(!sleep.asleep);
@@ -4131,7 +4136,7 @@ fn fr10_every_hosts_sleep_notification_waits_at_most_two_seconds_for_the_guest()
     send_body(&mut agent, sleep_ready());
     assert!(sleeping.join().unwrap());
     assert!(hub.on_sleep_event(SleepEvent::Woke));
-    assert!(matches!(next_body(&mut agent), Body::HostSleep(_)));
+    assert!(matches!(next_body(&mut agent), android!(HostSleep(_))));
     assert_eq!(next_body(&mut agent), screen(true));
     assert!(session.wait_for(SessionState::Active, WAIT));
 
@@ -4197,7 +4202,7 @@ fn fr10_an_agent_that_reconnects_after_the_host_woke_is_told_the_clock() {
     report_boot(&mut daemon, true, true);
     loop {
         match next_body(&mut daemon) {
-            body @ Body::HostSleep(_) => {
+            body @ android!(HostSleep(_)) => {
                 assert_clock_near(body, host_clock);
                 break;
             }
@@ -4280,7 +4285,7 @@ fn fr54_a_guest_without_its_agent_is_told_the_latest_host_clock_when_it_connects
     report_boot(&mut daemon, true, true);
     loop {
         match next_body(&mut daemon) {
-            body @ Body::HostSleep(_) => {
+            body @ android!(HostSleep(_)) => {
                 assert_clock_near(body, host_clock);
                 break;
             }
@@ -4290,7 +4295,7 @@ fn fr54_a_guest_without_its_agent_is_told_the_latest_host_clock_when_it_connects
 }
 
 fn host_memory(low: bool) -> Body {
-    Body::HostMemory(dsa_protocol::control::HostMemory { low })
+    android!(HostMemory(dsa_protocol::control::HostMemory { low }))
 }
 
 #[test]
@@ -4363,7 +4368,7 @@ fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
     *available.lock().unwrap() = 200;
     send_body(
         &mut agent,
-        Body::TaskRemoved(dsa_protocol::control::TaskRemoved { task_id: 7 }),
+        Body::GuestWindowRemoved(dsa_protocol::control::GuestWindowRemoved { task_id: 7 }),
     );
     assert_eq!(
         host_memory_words(&mut agent, Duration::from_secs(1)),
@@ -4396,7 +4401,7 @@ fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
     assert!(session.wait_for(SessionState::Active, WAIT));
     send_body(
         &mut agent,
-        Body::GuestMemory(dsa_protocol::control::GuestMemory::default()),
+        android!(GuestMemory(dsa_protocol::control::GuestMemory::default())),
     );
     wait_until("the report is a moment", || {
         moments
@@ -4423,7 +4428,7 @@ fn host_memory_words(agent: &mut Box<dyn Connection>, within: Duration) -> Vec<B
         let Ok(frame) = agent.recv(Some(left)) else {
             return words;
         };
-        if let Some(body @ Body::HostMemory(_)) = dsa_protocol::decode(&frame).unwrap().body {
+        if let Some(body @ android!(HostMemory(_))) = dsa_protocol::decode(&frame).unwrap().body {
             words.push(body);
         }
     }
@@ -4457,16 +4462,16 @@ fn nfr2_a_host_short_of_memory_asks_nothing_while_the_agent_is_gone_and_tells_it
 }
 
 fn tasks_shown(task_ids: &[i32]) -> Body {
-    Body::TasksShown(dsa_protocol::control::TasksShown {
+    android!(TasksShown(dsa_protocol::control::TasksShown {
         task_ids: task_ids.to_vec(),
-    })
+    }))
 }
 
 /// The next body the guest is sent that says which task windows are shown.
 fn next_tasks_shown(daemon: &mut Box<dyn Connection>) -> Body {
     loop {
         let body = next_body(daemon);
-        if matches!(body, Body::TasksShown(_)) {
+        if matches!(body, android!(TasksShown(_))) {
             return body;
         }
     }
@@ -4493,7 +4498,7 @@ fn nfr2_the_guest_is_told_which_task_windows_are_shown_when_it_connects_and_on_e
 /// The next words the guest is sent on the processes the graphics renderer waits for.
 fn next_graphics_waits(daemon: &mut Box<dyn Connection>) -> Vec<u32> {
     loop {
-        if let Body::GraphicsWaits(waits) = next_body(daemon) {
+        if let android!(GraphicsWaits(waits)) = next_body(daemon) {
             return waits.process_ids;
         }
     }
@@ -4526,7 +4531,7 @@ fn nfr1_the_guest_is_told_which_processes_the_renderer_waits_for_on_each_change(
 fn next_caption_compat(daemon: &mut Box<dyn Connection>) -> Body {
     loop {
         let body = next_body(daemon);
-        if matches!(body, Body::CaptionCompat(_)) {
+        if matches!(body, android!(CaptionCompat(_))) {
             return body;
         }
     }
@@ -4535,7 +4540,7 @@ fn next_caption_compat(daemon: &mut Box<dyn Connection>) -> Body {
 fn next_caption_geometry(daemon: &mut Box<dyn Connection>) -> Body {
     loop {
         let body = next_body(daemon);
-        if matches!(body, Body::CaptionGeometry(_)) {
+        if matches!(body, android!(CaptionGeometry(_))) {
             return body;
         }
     }
@@ -4552,7 +4557,7 @@ fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_an
         app_drawn_height: height + 5,
     };
     let geometry = |bands: &[dsa_host_core::tasks::DensityCaption]| {
-        Body::CaptionGeometry(dsa_protocol::control::CaptionGeometry {
+        android!(CaptionGeometry(dsa_protocol::control::CaptionGeometry {
             caption: bands
                 .iter()
                 .map(|band| dsa_protocol::control::DensityCaption {
@@ -4563,7 +4568,7 @@ fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_an
                     app_drawn_height: band.app_drawn_height,
                 })
                 .collect(),
-        })
+        }))
     };
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -4590,12 +4595,12 @@ fn fr22_the_guest_is_told_the_title_bar_band_at_each_density_when_it_connects_an
 fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_and_on_each_change()
 {
     let compat = |packages: &[&str]| {
-        Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
+        android!(CaptionCompat(dsa_protocol::control::CaptionCompat {
             below_title_bar: packages.iter().map(|package| package.to_string()).collect(),
             keep_focus: Vec::new(),
             title_bar_contract: Vec::new(),
             desktop_caption: Vec::new(),
-        })
+        }))
     };
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -4634,12 +4639,12 @@ fn fr22_the_guest_is_told_which_apps_start_below_the_title_bar_when_it_connects_
 #[test]
 fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_on_each_change() {
     let compat = |packages: &[&str]| {
-        Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
+        android!(CaptionCompat(dsa_protocol::control::CaptionCompat {
             below_title_bar: Vec::new(),
             keep_focus: Vec::new(),
             title_bar_contract: packages.iter().map(|package| package.to_string()).collect(),
             desktop_caption: Vec::new(),
-        })
+        }))
     };
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -4678,7 +4683,7 @@ fn fr22_the_guest_is_told_which_apps_draw_in_the_title_bar_when_it_connects_and_
 #[test]
 fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_each_change() {
     let compat = |keep_focus: &[&str]| {
-        Body::CaptionCompat(dsa_protocol::control::CaptionCompat {
+        android!(CaptionCompat(dsa_protocol::control::CaptionCompat {
             below_title_bar: Vec::new(),
             keep_focus: keep_focus
                 .iter()
@@ -4686,7 +4691,7 @@ fn fr44_the_guest_is_told_which_apps_keep_their_focus_when_it_connects_and_on_ea
                 .collect(),
             title_bar_contract: Vec::new(),
             desktop_caption: Vec::new(),
-        })
+        }))
     };
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
@@ -4958,7 +4963,9 @@ fn fr10_stopping_a_frozen_guest_thaws_it_first_and_stops_it() {
 }
 
 fn open_link(url: &str) -> Body {
-    Body::OpenLink(dsa_protocol::control::OpenLink { url: url.into() })
+    android!(OpenLink(dsa_protocol::control::OpenLink {
+        url: url.into()
+    }))
 }
 
 #[test]
@@ -5001,7 +5008,9 @@ fn fr9_links_kept_in_android_are_not_sent_to_the_host_and_the_agent_is_told() {
     session.links_in_android(true);
     assert_eq!(
         next_body(&mut agent),
-        Body::LinkHandling(dsa_protocol::control::LinkHandling { in_guest: true })
+        android!(LinkHandling(dsa_protocol::control::LinkHandling {
+            in_guest: true
+        }))
     );
     send_body(&mut agent, open_link("https://example.com/"));
     assert!(links.recv_timeout(Duration::from_millis(200)).is_err());
@@ -5010,23 +5019,27 @@ fn fr9_links_kept_in_android_are_not_sent_to_the_host_and_the_agent_is_told() {
     report_boot(&mut agent, true, true);
     assert_eq!(
         next_body(&mut agent),
-        Body::LinkHandling(dsa_protocol::control::LinkHandling { in_guest: true })
+        android!(LinkHandling(dsa_protocol::control::LinkHandling {
+            in_guest: true
+        }))
     );
     session.links_in_android(false);
     assert_eq!(
         next_body(&mut agent),
-        Body::LinkHandling(dsa_protocol::control::LinkHandling { in_guest: false })
+        android!(LinkHandling(dsa_protocol::control::LinkHandling {
+            in_guest: false
+        }))
     );
     send_body(&mut agent, open_link("https://example.com/"));
     assert_eq!(links.recv_timeout(WAIT).unwrap(), "https://example.com/");
 }
 
 fn progress(transfer_id: u32, received: u64, error: &str) -> Body {
-    Body::FileProgress(dsa_protocol::control::FileProgress {
+    android!(FileProgress(dsa_protocol::control::FileProgress {
         transfer_id,
         received,
         error: error.into(),
-    })
+    }))
 }
 
 #[test]
@@ -5044,7 +5057,7 @@ fn fr9_a_host_file_reaches_the_guest_in_chunks_paced_by_the_agent() {
     };
     thread::scope(|scope| {
         let sending = scope.spawn(|| session.open_file(&file));
-        let Body::OpenFile(open) = next_body(&mut agent) else {
+        let android!(OpenFile(open)) = next_body(&mut agent) else {
             panic!("expected the file's announcement");
         };
         assert_eq!(open.name, "report.pdf");
@@ -5055,7 +5068,7 @@ fn fr9_a_host_file_reaches_the_guest_in_chunks_paced_by_the_agent() {
             // The host sends no more than the window ahead of what the agent has stored.
             let mut batch = 0u64;
             while let Ok(frame) = agent.recv(Some(Duration::from_millis(200))) {
-                let Some(Body::FileChunk(chunk)) = dsa_protocol::decode(&frame).unwrap().body
+                let Some(android!(FileChunk(chunk))) = dsa_protocol::decode(&frame).unwrap().body
                 else {
                     panic!("expected a chunk");
                 };
@@ -5092,14 +5105,14 @@ fn fr29_a_file_dropped_on_a_window_reaches_that_app_whole() {
     };
     thread::scope(|scope| {
         let sending = scope.spawn(|| session.open_file(&file));
-        let Body::OpenFile(open) = next_body(&mut agent) else {
+        let android!(OpenFile(open)) = next_body(&mut agent) else {
             panic!("expected the file's announcement");
         };
         assert_eq!(open.action, dsa_protocol::control::FileAction::Send as i32);
         assert_eq!(open.package, "com.example.gallery");
         let mut received = Vec::new();
         while received.len() < content.len() {
-            let Body::FileChunk(chunk) = next_body(&mut agent) else {
+            let android!(FileChunk(chunk)) = next_body(&mut agent) else {
                 panic!("expected a chunk");
             };
             received.extend_from_slice(&chunk.data);
@@ -5139,14 +5152,14 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
         thread::spawn(move || session.drag_out(drag_out_here(), WAIT))
     };
     let request_id = loop {
-        if let Body::DragOut(out) = next_body(&mut agent) {
+        if let android!(DragOut(out)) = next_body(&mut agent) {
             assert_eq!((out.task_id, out.x, out.y), (7, 300.0, 2.0));
             break out.request_id;
         }
     };
     send_body(
         &mut agent,
-        Body::DragOffer(DragOffer {
+        android!(DragOffer(DragOffer {
             request_id,
             drag_id: 5,
             items: vec![DragItem {
@@ -5157,7 +5170,7 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
                 ..Default::default()
             }],
             error: String::new(),
-        }),
+        })),
     );
     let offer = asking.join().unwrap().expect("an answer").expect("a drag");
     assert_eq!(offer.drag_id, 5);
@@ -5179,7 +5192,7 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
         })
     };
     loop {
-        let Body::DragRead(read) = next_body(&mut agent) else {
+        let android!(DragRead(read)) = next_body(&mut agent) else {
             continue;
         };
         assert_eq!((read.drag_id, read.item), (5, 0));
@@ -5187,12 +5200,12 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
         let end = (start + read.length as usize).min(content.len());
         send_body(
             &mut agent,
-            Body::DragData(DragData {
+            android!(DragData(DragData {
                 request_id: read.request_id,
                 data: content[start..end].to_vec(),
                 end: end == content.len(),
                 error: String::new(),
-            }),
+            })),
         );
         if end == content.len() {
             break;
@@ -5202,7 +5215,7 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
 
     session.end_drag(5, true).expect("the end goes out");
     loop {
-        if let Body::DragEnd(end) = next_body(&mut agent) {
+        if let android!(DragEnd(end)) = next_body(&mut agent) {
             assert_eq!((end.drag_id, end.dropped), (5, true));
             break;
         }
@@ -5219,23 +5232,23 @@ fn fr29_nothing_dragged_is_no_drag_and_a_cancelled_one_is_ended() {
         thread::spawn(move || session.drag_out(drag_out_here(), WAIT))
     };
     let request_id = loop {
-        if let Body::DragOut(out) = next_body(&mut agent) {
+        if let android!(DragOut(out)) = next_body(&mut agent) {
             break out.request_id;
         }
     };
     send_body(
         &mut agent,
-        Body::DragOffer(DragOffer {
+        android!(DragOffer(DragOffer {
             request_id,
             ..Default::default()
-        }),
+        })),
     );
     assert_eq!(asking.join().unwrap(), Ok(None));
 
     // An offer nobody waits for any more is ended at once, so the guest holds nothing.
     send_body(
         &mut agent,
-        Body::DragOffer(DragOffer {
+        android!(DragOffer(DragOffer {
             request_id: 999,
             drag_id: 8,
             items: vec![dsa_protocol::control::DragItem {
@@ -5244,10 +5257,10 @@ fn fr29_nothing_dragged_is_no_drag_and_a_cancelled_one_is_ended() {
                 ..Default::default()
             }],
             error: String::new(),
-        }),
+        })),
     );
     loop {
-        if let Body::DragEnd(end) = next_body(&mut agent) {
+        if let android!(DragEnd(end)) = next_body(&mut agent) {
             assert_eq!((end.drag_id, end.dropped), (8, false));
             break;
         }
@@ -5255,12 +5268,12 @@ fn fr29_nothing_dragged_is_no_drag_and_a_cancelled_one_is_ended() {
 }
 
 fn file_sharing(on: bool, folders: &[&str]) -> Body {
-    Body::FileSharing(dsa_protocol::control::FileSharing {
+    android!(FileSharing(dsa_protocol::control::FileSharing {
         on,
         port: 0,
         location: "Host".into(),
         folders: folders.iter().map(|f| f.to_string()).collect(),
-    })
+    }))
 }
 
 #[test]
@@ -5367,12 +5380,12 @@ fn fr29_macos_folder_denied_by_privacy_consent_is_reported() {
             .into(),
     );
     let shown = |names: &[&str]| {
-        Body::FileSharing(dsa_protocol::control::FileSharing {
+        android!(FileSharing(dsa_protocol::control::FileSharing {
             on: true,
             port: 0,
             location: "Host".into(),
             folders: names.iter().map(|name| name.to_string()).collect(),
-        })
+        }))
     };
     // Android runs, with none of them yet.
     assert_eq!(next_body(&mut agent), shown(&[]));
@@ -5467,12 +5480,12 @@ fn fr29_a_save_that_leaves_the_shared_folders_as_they_are_tells_the_guest_nothin
     nothing_for_the_guest(&mut agent);
 
     let shown = |folders: Vec<String>| {
-        Body::FileSharing(dsa_protocol::control::FileSharing {
+        android!(FileSharing(dsa_protocol::control::FileSharing {
             on: true,
             port: 0,
             location: "Host".into(),
             folders,
-        })
+        }))
     };
     save(true);
     assert_eq!(next_body(&mut agent), shown(Vec::new()));
@@ -5513,7 +5526,7 @@ fn fr9_a_file_the_agent_cannot_take_is_refused_with_its_reason() {
     };
     thread::scope(|scope| {
         let sending = scope.spawn(|| session.open_file(&file));
-        let Body::OpenFile(open) = next_body(&mut agent) else {
+        let android!(OpenFile(open)) = next_body(&mut agent) else {
             panic!("expected the file's announcement");
         };
         assert_eq!(open.action, dsa_protocol::control::FileAction::Send as i32);
@@ -5579,11 +5592,15 @@ fn fr9_a_file_for_a_stopped_guest_is_refused() {
 }
 
 fn clipboard_text(text: &str) -> Body {
-    Body::ClipboardText(dsa_protocol::control::ClipboardText { text: text.into() })
+    android!(ClipboardText(dsa_protocol::control::ClipboardText {
+        text: text.into()
+    }))
 }
 
 fn clipboard_sharing(on: bool) -> Body {
-    Body::ClipboardSharing(dsa_protocol::control::ClipboardSharing { on })
+    android!(ClipboardSharing(dsa_protocol::control::ClipboardSharing {
+        on
+    }))
 }
 
 /// Asserts that the guest is sent nothing for a while.
@@ -5751,7 +5768,7 @@ fn image_for_the_guest(agent: &mut Box<dyn Connection>) -> (Vec<u8>, usize) {
     let mut pieces = 0;
     loop {
         match next_body(agent) {
-            Body::ClipboardImage(piece) => {
+            android!(ClipboardImage(piece)) => {
                 assert!(piece.data.len() <= dsa_host_core::clipboard::IMAGE_PIECE_BYTES);
                 pieces += 1;
                 if let Some(png) = assembler.take(piece).expect("pieces in order") {
@@ -5765,7 +5782,7 @@ fn image_for_the_guest(agent: &mut Box<dyn Connection>) -> (Vec<u8>, usize) {
 
 fn send_image(agent: &mut Box<dyn Connection>, clip_id: u32, png: &[u8]) {
     for piece in dsa_host_core::clipboard::image_pieces(clip_id, png) {
-        send_body(agent, Body::ClipboardImage(piece));
+        send_body(agent, android!(ClipboardImage(piece)));
     }
 }
 
@@ -5843,12 +5860,12 @@ fn fr13_an_image_larger_than_the_cap_does_not_cross() {
     // The guest says its image is longer than the cap: none of its pieces are kept.
     send_body(
         &mut agent,
-        Body::ClipboardImage(dsa_protocol::control::ClipboardImage {
+        android!(ClipboardImage(dsa_protocol::control::ClipboardImage {
             clip_id: 9,
             size: MAX_IMAGE_BYTES as u64 + 1,
             offset: 0,
             data: huge[..1024].to_vec(),
-        }),
+        })),
     );
     nothing_for_the_host_clips(&clips);
     // Something that is not a PNG does not cross either.
@@ -5882,7 +5899,7 @@ fn nfr5_an_image_whose_pieces_do_not_follow_is_dropped() {
     let mut pieces: Vec<_> = dsa_host_core::clipboard::image_pieces(1, &png).collect();
     pieces.swap(0, 1);
     for piece in pieces {
-        send_body(&mut agent, Body::ClipboardImage(piece));
+        send_body(&mut agent, android!(ClipboardImage(piece)));
     }
     nothing_for_the_host_clips(&clips);
     // The next image is taken.
@@ -5939,7 +5956,9 @@ fn posted(key: &str, title: &str) -> NotificationEvent {
 const CHAT: &str = "0|com.example.chat|1|null|10100";
 
 fn clicked(key: &str) -> Body {
-    Body::NotificationClicked(dsa_protocol::control::NotificationClicked { key: key.into() })
+    android!(NotificationClicked(
+        dsa_protocol::control::NotificationClicked { key: key.into() }
+    ))
 }
 
 fn nothing_for_the_watcher(watch: &dsa_host_core::queue::Receiver<NotificationEvent>) {
@@ -5954,18 +5973,18 @@ fn fr8_a_notification_posted_updated_and_removed_in_the_guest_reaches_the_watche
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     assert_eq!(watch.recv_timeout(WAIT).unwrap(), posted(CHAT, "Ann"));
     // The same again changes nothing; a new version replaces it.
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     nothing_for_the_watcher(&watch);
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann (2 messages)")),
+        android!(Notification(guest_notification(CHAT, "Ann (2 messages)"))),
     );
     assert_eq!(
         watch.recv_timeout(WAIT).unwrap(),
@@ -5973,7 +5992,9 @@ fn fr8_a_notification_posted_updated_and_removed_in_the_guest_reaches_the_watche
     );
     send_body(
         &mut agent,
-        Body::NotificationRemoved(dsa_protocol::control::NotificationRemoved { key: CHAT.into() }),
+        android!(NotificationRemoved(
+            dsa_protocol::control::NotificationRemoved { key: CHAT.into() }
+        )),
     );
     assert_eq!(
         watch.recv_timeout(WAIT).unwrap(),
@@ -5987,7 +6008,7 @@ fn fr8_clicking_a_notification_while_active_reaches_the_guest() {
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     watch.recv_timeout(WAIT).unwrap();
     session
@@ -6003,7 +6024,7 @@ fn fr8_a_high_priority_notification_while_dozing_shows_and_clicking_it_wakes_the
     dozing(&session, &mut agent);
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     assert_eq!(watch.recv_timeout(WAIT).unwrap(), posted(CHAT, "Ann"));
     assert_eq!(session.state(), SessionState::Dozing);
@@ -6022,10 +6043,10 @@ fn fr8_a_high_priority_notification_while_dozing_shows_and_clicking_it_wakes_the
 }
 
 fn launch(package: &str) -> Body {
-    Body::LaunchApp(dsa_protocol::control::LaunchApp {
+    android!(LaunchApp(dsa_protocol::control::LaunchApp {
         package_name: package.into(),
         new_window: false,
-    })
+    }))
 }
 
 #[test]
@@ -6079,7 +6100,7 @@ fn fr8_clicking_a_notification_of_a_frozen_guest_thaws_it_first() {
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     watch.recv_timeout(WAIT).unwrap();
     session.freeze().expect("frozen");
@@ -6098,15 +6119,15 @@ fn fr8_dismissing_a_notification_on_the_host_cancels_it_in_the_guest_unless_it_i
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     let kept = "0|com.example.music|1|null|10101";
     send_body(
         &mut agent,
-        Body::Notification(dsa_protocol::control::GuestNotification {
+        android!(Notification(dsa_protocol::control::GuestNotification {
             clearable: false,
             ..guest_notification(kept, "Playing")
-        }),
+        })),
     );
     watch.recv_timeout(WAIT).unwrap();
     watch.recv_timeout(WAIT).unwrap();
@@ -6118,9 +6139,9 @@ fn fr8_dismissing_a_notification_on_the_host_cancels_it_in_the_guest_unless_it_i
         .expect("taken");
     assert_eq!(
         next_body(&mut agent),
-        Body::NotificationDismissed(dsa_protocol::control::NotificationDismissed {
-            key: CHAT.into()
-        })
+        android!(NotificationDismissed(
+            dsa_protocol::control::NotificationDismissed { key: CHAT.into() }
+        ))
     );
     nothing_for_the_guest(&mut agent);
 }
@@ -6150,7 +6171,7 @@ fn chat_with_buttons() -> dsa_protocol::control::GuestNotification {
 fn fr18_notification_actions_reach_the_watcher() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_notifications();
-    send_body(&mut agent, Body::Notification(chat_with_buttons()));
+    send_body(&mut agent, android!(Notification(chat_with_buttons())));
     let NotificationEvent::Posted(shown) = watch.recv_timeout(WAIT).unwrap() else {
         panic!("expected the notification to be posted");
     };
@@ -6178,7 +6199,7 @@ fn fr18_notification_actions_reach_the_watcher() {
 fn fr18_running_an_action_reaches_the_agent() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_notifications();
-    send_body(&mut agent, Body::Notification(chat_with_buttons()));
+    send_body(&mut agent, android!(Notification(chat_with_buttons())));
     watch.recv_timeout(WAIT).unwrap();
     session
         .notification_action(NotificationAction::Button {
@@ -6190,12 +6211,14 @@ fn fr18_running_an_action_reaches_the_agent() {
         .expect("taken");
     assert_eq!(
         next_body(&mut agent),
-        Body::NotificationButtonClicked(dsa_protocol::control::NotificationButtonClicked {
-            key: CHAT.into(),
-            button: 0,
-            title: "Reply".into(),
-            reply_text: "see you \u{c548}\u{b155}".into(),
-        })
+        android!(NotificationButtonClicked(
+            dsa_protocol::control::NotificationButtonClicked {
+                key: CHAT.into(),
+                button: 0,
+                title: "Reply".into(),
+                reply_text: "see you \u{c548}\u{b155}".into(),
+            }
+        ))
     );
     session
         .notification_action(NotificationAction::Button {
@@ -6207,12 +6230,14 @@ fn fr18_running_an_action_reaches_the_agent() {
         .expect("taken");
     assert_eq!(
         next_body(&mut agent),
-        Body::NotificationButtonClicked(dsa_protocol::control::NotificationButtonClicked {
-            key: CHAT.into(),
-            button: 1,
-            title: "Mark as read".into(),
-            reply_text: String::new(),
-        })
+        android!(NotificationButtonClicked(
+            dsa_protocol::control::NotificationButtonClicked {
+                key: CHAT.into(),
+                button: 1,
+                title: "Mark as read".into(),
+                reply_text: String::new(),
+            }
+        ))
     );
 }
 
@@ -6221,7 +6246,7 @@ fn fr18_running_an_action_while_dozing_wakes_the_guest_first() {
     let (session, mut agent, _launcher) = lifecycle_session(None);
     let watch = session.watch_notifications();
     dozing(&session, &mut agent);
-    send_body(&mut agent, Body::Notification(chat_with_buttons()));
+    send_body(&mut agent, android!(Notification(chat_with_buttons())));
     watch.recv_timeout(WAIT).unwrap();
     session
         .notification_action(NotificationAction::Button {
@@ -6234,7 +6259,7 @@ fn fr18_running_an_action_while_dozing_wakes_the_guest_first() {
     assert_eq!(next_body(&mut agent), screen(true));
     assert!(matches!(
         next_body(&mut agent),
-        Body::NotificationButtonClicked(_)
+        android!(NotificationButtonClicked(_))
     ));
 }
 
@@ -6242,7 +6267,7 @@ fn fr18_running_an_action_while_dozing_wakes_the_guest_first() {
 fn fr18_a_button_the_notification_does_not_have_sends_nothing() {
     let (session, mut agent, _launcher) = active_session();
     let watch = session.watch_notifications();
-    send_body(&mut agent, Body::Notification(chat_with_buttons()));
+    send_body(&mut agent, android!(Notification(chat_with_buttons())));
     watch.recv_timeout(WAIT).unwrap();
     session
         .notification_action(NotificationAction::Button {
@@ -6281,7 +6306,7 @@ fn fr8_the_notifications_of_a_guest_that_stops_are_removed() {
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     watch.recv_timeout(WAIT).unwrap();
     session.stop();
@@ -6300,13 +6325,16 @@ fn fr8_a_flood_of_notifications_is_limited_and_the_rest_follow_in_their_latest_f
     for i in 0..BURST {
         send_body(
             &mut agent,
-            Body::Notification(guest_notification(&format!("k{i}"), "spam")),
+            android!(Notification(guest_notification(&format!("k{i}"), "spam"))),
         );
     }
     for percent in [1, 50, 99] {
         send_body(
             &mut agent,
-            Body::Notification(guest_notification("download", &format!("{percent}%"))),
+            android!(Notification(guest_notification(
+                "download",
+                &format!("{percent}%")
+            ))),
         );
     }
     for _ in 0..BURST {
@@ -6324,14 +6352,14 @@ fn nfr5_a_malformed_notification_from_the_guest_is_dropped() {
     let watch = session.watch_notifications();
     send_body(
         &mut agent,
-        Body::Notification(guest_notification("", "no key")),
+        android!(Notification(guest_notification("", "no key"))),
     );
     send_body(&mut agent, clicked(CHAT));
     nothing_for_the_watcher(&watch);
     assert_eq!(session.state(), SessionState::Active);
     send_body(
         &mut agent,
-        Body::Notification(guest_notification(CHAT, "Ann")),
+        android!(Notification(guest_notification(CHAT, "Ann"))),
     );
     assert_eq!(watch.recv_timeout(WAIT).unwrap(), posted(CHAT, "Ann"));
 }
@@ -6340,19 +6368,19 @@ fn nfr5_a_malformed_notification_from_the_guest_is_dropped() {
 fn next_install_body(agent: &mut Box<dyn Connection>) -> Body {
     loop {
         match next_body(agent) {
-            body @ (Body::InstallApk(_) | Body::ApkChunk(_) | Body::CancelInstall(_)) => {
-                return body
-            }
+            body @ (android!(InstallApk(_))
+            | android!(ApkChunk(_))
+            | android!(CancelInstall(_))) => return body,
             _ => continue,
         }
     }
 }
 
 fn install_progress(transfer_id: u32, received: u64) -> Body {
-    Body::InstallProgress(dsa_protocol::control::InstallProgress {
+    android!(InstallProgress(dsa_protocol::control::InstallProgress {
         transfer_id,
         received,
-    })
+    }))
 }
 
 fn install_result(
@@ -6361,25 +6389,25 @@ fn install_result(
     package_name: &str,
     message: &str,
 ) -> Body {
-    Body::InstallResult(dsa_protocol::control::InstallResult {
+    android!(InstallResult(dsa_protocol::control::InstallResult {
         transfer_id,
         status: status as i32,
         package_name: package_name.into(),
         message: message.into(),
-    })
+    }))
 }
 
 /// Plays the agent's part of one install: takes the APK chunk by chunk, in order, says how far
 /// it got after each, and returns the transfer, the name and the APK.
 fn receive_apk(agent: &mut Box<dyn Connection>) -> (u32, String, Vec<u8>) {
     let (transfer_id, name, size) = match next_install_body(agent) {
-        Body::InstallApk(install) => (install.transfer_id, install.name, install.size),
+        android!(InstallApk(install)) => (install.transfer_id, install.name, install.size),
         other => panic!("expected an install, got {other:?}"),
     };
     let mut content = Vec::new();
     while (content.len() as u64) < size {
         match next_install_body(agent) {
-            Body::ApkChunk(chunk) => {
+            android!(ApkChunk(chunk)) => {
                 assert_eq!(chunk.transfer_id, transfer_id);
                 assert_eq!(chunk.offset, content.len() as u64, "chunks arrive in order");
                 assert!(chunk.data.len() <= apk::CHUNK_BYTES);
@@ -6409,7 +6437,7 @@ fn fr11_an_apk_reaches_the_agent_in_paced_chunks_and_its_result_comes_back() {
         })
     };
     let (transfer_id, size) = match next_install_body(&mut agent) {
-        Body::InstallApk(install) => (install.transfer_id, install.size),
+        android!(InstallApk(install)) => (install.transfer_id, install.size),
         other => panic!("expected an install, got {other:?}"),
     };
     assert_eq!(size, content.len() as u64);
@@ -6417,7 +6445,7 @@ fn fr11_an_apk_reaches_the_agent_in_paced_chunks_and_its_result_comes_back() {
     let mut received = Vec::new();
     for _ in 0..apk::CHUNKS_IN_FLIGHT {
         match next_install_body(&mut agent) {
-            Body::ApkChunk(chunk) => received.extend_from_slice(&chunk.data),
+            android!(ApkChunk(chunk)) => received.extend_from_slice(&chunk.data),
             other => panic!("expected a piece of the APK, got {other:?}"),
         }
     }
@@ -6429,7 +6457,7 @@ fn fr11_an_apk_reaches_the_agent_in_paced_chunks_and_its_result_comes_back() {
             install_progress(transfer_id, received.len() as u64),
         );
         match next_install_body(&mut agent) {
-            Body::ApkChunk(chunk) => {
+            android!(ApkChunk(chunk)) => {
                 assert_eq!(chunk.offset, received.len() as u64);
                 received.extend_from_slice(&chunk.data);
             }
@@ -6480,19 +6508,19 @@ fn fr11_an_installed_app_reaches_the_start_menu_through_the_installed_apps_repor
     // window manager makes Start menu entries from this list.
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.example.notes".into(),
             label: "Notes".into(),
             icon_png: vec![0x89, b'P', b'N', b'G'],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = watch.events.recv_timeout(WAIT).expect("the apps") {
@@ -6530,18 +6558,18 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     let watch = session.watch_tasks();
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.example.chat".into(),
             label: "Chat".into(),
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.chat".into()],
             ..Default::default()
-        }),
+        })),
     );
     assert!(next_installed(&watch)[0].shortcuts.is_empty());
 
@@ -6549,13 +6577,13 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     // manager builds the jump list from, carries them with their names and icons.
     send_body(
         &mut agent,
-        Body::AppShortcuts(dsa_protocol::control::AppShortcuts {
+        android!(AppShortcuts(dsa_protocol::control::AppShortcuts {
             package_name: "com.example.chat".into(),
             shortcuts: vec![
                 shortcut("new-chat", "New chat", 0),
                 shortcut("ana", "Ana", 1),
             ],
-        }),
+        })),
     );
     let apps = next_installed(&watch);
     let tasks = dsa_host_core::tasks::jump_list_shortcuts(&apps[0].shortcuts);
@@ -6571,10 +6599,10 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     // The app changes them; the jump list follows.
     send_body(
         &mut agent,
-        Body::AppShortcuts(dsa_protocol::control::AppShortcuts {
+        android!(AppShortcuts(dsa_protocol::control::AppShortcuts {
             package_name: "com.example.chat".into(),
             shortcuts: vec![shortcut("new-chat", "New chat", 0)],
-        }),
+        })),
     );
     assert_eq!(next_installed(&watch)[0].shortcuts.len(), 1);
 
@@ -6586,7 +6614,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         })
         .expect("the launch");
     loop {
-        if let Body::LaunchShortcut(launch) = next_body(&mut agent) {
+        if let android!(LaunchShortcut(launch)) = next_body(&mut agent) {
             assert_eq!(launch.package_name, "com.example.chat");
             assert_eq!(launch.shortcut_id, "new-chat");
             break;
@@ -6597,12 +6625,14 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     // answer reaches the agent.
     send_body(
         &mut agent,
-        Body::PinShortcutRequest(dsa_protocol::control::PinShortcutRequest {
-            request_id: 7,
-            package_name: "com.example.chat".into(),
-            app_label: "Chat".into(),
-            shortcut: Some(shortcut("ana", "Ana", 1)),
-        }),
+        android!(PinShortcutRequest(
+            dsa_protocol::control::PinShortcutRequest {
+                request_id: 7,
+                package_name: "com.example.chat".into(),
+                app_label: "Chat".into(),
+                shortcut: Some(shortcut("ana", "Ana", 1)),
+            }
+        )),
     );
     let request = loop {
         if let TaskEvent::PinShortcut(request) = watch.events.recv_timeout(WAIT).expect("pin") {
@@ -6619,7 +6649,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         })
         .expect("the answer");
     loop {
-        if let Body::PinShortcutAnswer(answer) = next_body(&mut agent) {
+        if let android!(PinShortcutAnswer(answer)) = next_body(&mut agent) {
             assert_eq!(answer.request_id, 7);
             assert!(answer.accepted);
             break;
@@ -6630,10 +6660,10 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
     // list and desktop shortcuts.
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
             ..Default::default()
-        }),
+        })),
     );
     assert!(next_installed(&watch).is_empty());
 }
@@ -6647,20 +6677,20 @@ fn fr11_the_install_window_learns_the_installed_version_and_signer_from_the_agen
         thread::spawn(move || session.package_state("com.example.notes", WAIT))
     };
     let request_id = loop {
-        if let Body::QueryPackage(query) = next_body(&mut agent) {
+        if let android!(QueryPackage(query)) = next_body(&mut agent) {
             assert_eq!(query.package_name, "com.example.notes");
             break query.request_id;
         }
     };
     send_body(
         &mut agent,
-        Body::PackageState(dsa_protocol::control::PackageState {
+        android!(PackageState(dsa_protocol::control::PackageState {
             request_id,
             installed: true,
             version_code: 41,
             version_name: "4.1".into(),
             signer_sha256: vec![vec![5u8; 32]],
-        }),
+        })),
     );
     let installed = asking
         .join()
@@ -6677,16 +6707,16 @@ fn fr11_the_install_window_learns_the_installed_version_and_signer_from_the_agen
         thread::spawn(move || session.package_state("com.example.missing", WAIT))
     };
     let request_id = loop {
-        if let Body::QueryPackage(query) = next_body(&mut agent) {
+        if let android!(QueryPackage(query)) = next_body(&mut agent) {
             break query.request_id;
         }
     };
     send_body(
         &mut agent,
-        Body::PackageState(dsa_protocol::control::PackageState {
+        android!(PackageState(dsa_protocol::control::PackageState {
             request_id,
             ..Default::default()
-        }),
+        })),
     );
     assert_eq!(asking.join().unwrap().expect("an answer"), None);
 }
@@ -6702,7 +6732,7 @@ fn game_libraries(abi: &str, names: &[&str]) -> dsa_protocol::control::NativeLib
 fn list_game(agent: &mut Box<dyn Connection>, watch: &dsa_host_core::tasks::TaskWatch) {
     send_body(
         agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.example.game".into(),
             label: "Game".into(),
             primary_abi: "x86_64".into(),
@@ -6711,14 +6741,14 @@ fn list_game(agent: &mut Box<dyn Connection>, watch: &dsa_host_core::tasks::Task
                 game_libraries("x86_64", &["libmain.so"]),
             ],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = watch.events.recv_timeout(WAIT).expect("the apps") {
@@ -6730,12 +6760,15 @@ fn list_game(agent: &mut Box<dyn Connection>, watch: &dsa_host_core::tasks::Task
 }
 
 fn game_crash(arm64_supported: bool) -> Body {
-    Body::NativeLibraryCrash(dsa_protocol::control::NativeLibraryCrash {
-        package_name: "com.example.game".into(),
-        detail: "java.lang.UnsatisfiedLinkError: dlopen failed: library \"libunity.so\" not found"
-            .into(),
-        arm64_supported,
-    })
+    android!(NativeLibraryCrash(
+        dsa_protocol::control::NativeLibraryCrash {
+            package_name: "com.example.game".into(),
+            detail:
+                "java.lang.UnsatisfiedLinkError: dlopen failed: library \"libunity.so\" not found"
+                    .into(),
+            arm64_supported,
+        }
+    ))
 }
 
 #[test]
@@ -6761,7 +6794,7 @@ fn fr25_a_native_library_crash_offers_to_run_the_app_as_arm_and_a_click_reinstal
         })
         .expect("taken");
     let reinstall = loop {
-        if let Body::ReinstallApp(reinstall) = next_body(&mut agent) {
+        if let android!(ReinstallApp(reinstall)) = next_body(&mut agent) {
             break reinstall;
         }
     };
@@ -6777,13 +6810,13 @@ fn fr25_a_native_library_crash_offers_to_run_the_app_as_arm_and_a_click_reinstal
     );
     send_body(
         &mut agent,
-        Body::ReinstallResult(dsa_protocol::control::ReinstallResult {
+        android!(ReinstallResult(dsa_protocol::control::ReinstallResult {
             request_id: reinstall.request_id,
             package_name: "com.example.game".into(),
             status: dsa_protocol::control::ReinstallStatus::Success as i32,
             message: String::new(),
             primary_abi: "arm64-v8a".into(),
-        }),
+        })),
     );
     match watch.recv_timeout(WAIT).unwrap() {
         NotificationEvent::Posted(done) => {
@@ -6802,28 +6835,30 @@ fn fr25_an_app_that_runs_as_arm_or_has_no_arm_code_is_offered_nothing() {
     // A package that is not installed, and one with no ARM code, are offered nothing.
     send_body(
         &mut agent,
-        Body::NativeLibraryCrash(dsa_protocol::control::NativeLibraryCrash {
-            package_name: "com.example.missing".into(),
-            detail: "dlopen failed".into(),
-            arm64_supported: true,
-        }),
+        android!(NativeLibraryCrash(
+            dsa_protocol::control::NativeLibraryCrash {
+                package_name: "com.example.missing".into(),
+                detail: "dlopen failed".into(),
+                arm64_supported: true,
+            }
+        )),
     );
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.example.game".into(),
             label: "Game".into(),
             primary_abi: "arm64-v8a".into(),
             native_libraries: vec![game_libraries("arm64-v8a", &["libmain.so"])],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = tasks.events.recv_timeout(WAIT).expect("the apps") {
@@ -6846,7 +6881,7 @@ fn fr25_a_32_bit_build_that_ends_at_start_is_told_to_get_its_64_bit_build() {
     // without 32-bit code: the same library under x86 and x86_64, and no ARM code.
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.android.chrome".into(),
             label: "Chrome".into(),
             primary_abi: "x86_64".into(),
@@ -6856,14 +6891,14 @@ fn fr25_a_32_bit_build_that_ends_at_start_is_told_to_get_its_64_bit_build() {
                 game_libraries("x86_64", &["libmonochrome.so"]),
             ],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = tasks.events.recv_timeout(WAIT).expect("the apps") {
@@ -6877,13 +6912,15 @@ fn fr25_a_32_bit_build_that_ends_at_start_is_told_to_get_its_64_bit_build() {
     }
     send_body(
         &mut agent,
-        Body::NativeLibraryCrash(dsa_protocol::control::NativeLibraryCrash {
-            package_name: "com.android.chrome".into(),
-            detail: "java.lang.RuntimeException: Starting in 64-bit mode requires the 64-bit \
+        android!(NativeLibraryCrash(
+            dsa_protocol::control::NativeLibraryCrash {
+                package_name: "com.android.chrome".into(),
+                detail: "java.lang.RuntimeException: Starting in 64-bit mode requires the 64-bit \
                      native library."
-                .into(),
-            arm64_supported: true,
-        }),
+                    .into(),
+                arm64_supported: true,
+            }
+        )),
     );
     let notice = match watch.recv_timeout(WAIT).unwrap() {
         NotificationEvent::Posted(notice) => notice,
@@ -6909,7 +6946,7 @@ fn install_chrome_32_bit(session: &Session, agent: &mut Box<dyn Connection>) {
     let tasks = session.watch_tasks();
     send_body(
         agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.android.chrome".into(),
             label: "Chrome".into(),
             primary_abi: "x86_64".into(),
@@ -6919,14 +6956,14 @@ fn install_chrome_32_bit(session: &Session, agent: &mut Box<dyn Connection>) {
                 game_libraries("x86_64", &["libmonochrome.so"]),
             ],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = tasks.events.recv_timeout(WAIT).expect("the apps") {
@@ -6941,11 +6978,13 @@ fn install_chrome_32_bit(session: &Session, agent: &mut Box<dyn Connection>) {
 }
 
 fn chrome_crash() -> Body {
-    Body::NativeLibraryCrash(dsa_protocol::control::NativeLibraryCrash {
-        package_name: "com.android.chrome".into(),
-        detail: "Starting in 64-bit mode requires the 64-bit native library.".into(),
-        arm64_supported: true,
-    })
+    android!(NativeLibraryCrash(
+        dsa_protocol::control::NativeLibraryCrash {
+            package_name: "com.android.chrome".into(),
+            detail: "Starting in 64-bit mode requires the 64-bit native library.".into(),
+            arm64_supported: true,
+        }
+    ))
 }
 
 #[test]
@@ -7008,7 +7047,7 @@ fn fr23_installed_apps_carry_their_version_dates_sizes_and_kind() {
     let watch = session.watch_tasks();
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.example.notes".into(),
             label: "Notes".into(),
             icon_png: vec![0x89, b'P', b'N', b'G'],
@@ -7021,14 +7060,14 @@ fn fr23_installed_apps_carry_their_version_dates_sizes_and_kind() {
             data_bytes: 20_000,
             cache_bytes: 1_000,
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
             ..Default::default()
-        }),
+        })),
     );
     loop {
         if let TaskEvent::Installed(apps) = watch.events.recv_timeout(WAIT).expect("the apps") {
@@ -7053,16 +7092,16 @@ fn fr23_a_refresh_waits_for_the_agents_fresh_list() {
         thread::spawn(move || session.refresh_apps(WAIT))
     };
     loop {
-        if let Body::RefreshApps(_) = next_body(&mut agent) {
+        if let android!(RefreshApps(_)) = next_body(&mut agent) {
             break;
         }
     }
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
             ..Default::default()
-        }),
+        })),
     );
     refreshing.join().unwrap().expect("the fresh list");
 }
@@ -7076,7 +7115,7 @@ fn fr23_app_info_and_manage_apps_ask_android_for_its_settings() {
     session.open_app_settings(None).expect("asked");
     let mut opened = Vec::new();
     while opened.len() < 2 {
-        if let Body::OpenAppSettings(open) = next_body(&mut agent) {
+        if let android!(OpenAppSettings(open)) = next_body(&mut agent) {
             opened.push(open.package_name);
         }
     }
@@ -7104,19 +7143,19 @@ fn fr23_an_uninstall_carries_androids_answer() {
             thread::spawn(move || session.uninstall_app(package, WAIT))
         };
         let request_id = loop {
-            if let Body::UninstallApp(request) = next_body(&mut agent) {
+            if let android!(UninstallApp(request)) = next_body(&mut agent) {
                 assert_eq!(request.package_name, package);
                 break request.request_id;
             }
         };
         send_body(
             &mut agent,
-            Body::UninstallResult(dsa_protocol::control::UninstallResult {
+            android!(UninstallResult(dsa_protocol::control::UninstallResult {
                 request_id,
                 package_name: package.into(),
                 status: status as i32,
                 message: "from Android".into(),
-            }),
+            })),
         );
         let outcome = uninstalling.join().unwrap().expect("an answer");
         assert_eq!(outcome.status, expected);
@@ -7179,11 +7218,11 @@ fn fr11_an_apk_that_does_not_arrive_whole_is_cancelled_in_the_guest() {
         })
     };
     let transfer_id = match next_install_body(&mut agent) {
-        Body::InstallApk(install) => install.transfer_id,
+        android!(InstallApk(install)) => install.transfer_id,
         other => panic!("expected an install, got {other:?}"),
     };
     match next_install_body(&mut agent) {
-        Body::CancelInstall(cancel) => assert_eq!(cancel.transfer_id, transfer_id),
+        android!(CancelInstall(cancel)) => assert_eq!(cancel.transfer_id, transfer_id),
         other => panic!("expected the install to be cancelled, got {other:?}"),
     }
     send_body(
@@ -7265,7 +7304,7 @@ fn fr11_a_split_install_names_its_parts_and_sends_them_one_after_another() {
         thread::spawn(move || session.install_parts("notes.xapk", &parts, abi, &mut &content[..]))
     };
     let announced = match next_install_body(&mut agent) {
-        Body::InstallApk(install) => install,
+        android!(InstallApk(install)) => install,
         other => panic!("expected an install, got {other:?}"),
     };
     assert_eq!(announced.name, "notes.xapk");
@@ -7276,7 +7315,7 @@ fn fr11_a_split_install_names_its_parts_and_sends_them_one_after_another() {
     let mut received = Vec::new();
     while received.len() < content.len() {
         match next_install_body(&mut agent) {
-            Body::ApkChunk(chunk) => {
+            android!(ApkChunk(chunk)) => {
                 assert_eq!(chunk.offset, received.len() as u64, "in order");
                 received.extend_from_slice(&chunk.data);
                 send_body(
@@ -7340,11 +7379,11 @@ fn nfr5_word_on_an_install_that_is_not_under_way_is_dropped() {
     // An install message only the host sends, from the guest, is dropped as well.
     send_body(
         &mut agent,
-        Body::ApkChunk(dsa_protocol::control::ApkChunk {
+        android!(ApkChunk(dsa_protocol::control::ApkChunk {
             transfer_id: 1,
             offset: 0,
             data: vec![1, 2, 3],
-        }),
+        })),
     );
     thread::sleep(Duration::from_millis(200));
     assert_eq!(session.state(), SessionState::Active);
@@ -7429,10 +7468,9 @@ fn fr18_the_guest_reads_a_tree_only_while_a_host_client_watches_it() {
 }
 
 fn accessibility_listening(task_id: i32, listening: bool) -> Body {
-    Body::AccessibilityListening(dsa_protocol::control::AccessibilityListening {
-        task_id,
-        listening,
-    })
+    android!(AccessibilityListening(
+        dsa_protocol::control::AccessibilityListening { task_id, listening }
+    ))
 }
 
 #[test]
@@ -7638,10 +7676,10 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     };
     send_body(
         &mut agent,
-        Body::WidgetUpdated(dsa_protocol::control::WidgetUpdated {
+        android!(WidgetUpdated(dsa_protocol::control::WidgetUpdated {
             widget_id: 21,
             provider: Some(weather.clone()),
-        }),
+        })),
     );
     send_body(&mut agent, widget_updated(12));
     wait_until("the widgets to come", || session.widgets().len() >= 2);
@@ -7660,7 +7698,7 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         thread::spawn(move || session.reconfigure_widget(21, WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::ReconfigureWidget(asked) => {
+        android!(ReconfigureWidget(asked)) => {
             assert_eq!(asked.widget_id, 21);
             asked.request_id
         }
@@ -7668,12 +7706,14 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     };
     send_body(
         &mut agent,
-        Body::WidgetReconfigured(dsa_protocol::control::WidgetReconfigured {
-            request_id,
-            widget_id: 21,
-            finished: true,
-            error: String::new(),
-        }),
+        android!(WidgetReconfigured(
+            dsa_protocol::control::WidgetReconfigured {
+                request_id,
+                widget_id: 21,
+                finished: true,
+                error: String::new(),
+            }
+        )),
     );
     assert_eq!(asking.join().unwrap(), Ok(()));
 
@@ -7683,17 +7723,19 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
         thread::spawn(move || session.reconfigure_widget(21, WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::ReconfigureWidget(asked) => asked.request_id,
+        android!(ReconfigureWidget(asked)) => asked.request_id,
         other => panic!("expected the widget's settings to be asked for, got {other:?}"),
     };
     send_body(
         &mut agent,
-        Body::WidgetReconfigured(dsa_protocol::control::WidgetReconfigured {
-            request_id,
-            widget_id: 21,
-            finished: false,
-            error: "the user canceled the widget's settings".into(),
-        }),
+        android!(WidgetReconfigured(
+            dsa_protocol::control::WidgetReconfigured {
+                request_id,
+                widget_id: 21,
+                finished: false,
+                error: "the user canceled the widget's settings".into(),
+            }
+        )),
     );
     assert_eq!(
         leaving.join().unwrap(),
@@ -7715,16 +7757,18 @@ fn fr12_long_pressing_a_widget_edits_it_like_a_home_screen() {
     session.remove_widget(12).unwrap();
     assert_eq!(
         next_body(&mut agent),
-        Body::RemoveWidget(dsa_protocol::control::RemoveWidget { widget_id: 12 }),
+        android!(RemoveWidget(dsa_protocol::control::RemoveWidget {
+            widget_id: 12
+        })),
         "nothing was sent for the widgets that have no settings"
     );
 }
 
 fn widget_updated(widget_id: i32) -> Body {
-    Body::WidgetUpdated(dsa_protocol::control::WidgetUpdated {
+    android!(WidgetUpdated(dsa_protocol::control::WidgetUpdated {
         widget_id,
         provider: Some(clock_widget()),
-    })
+    }))
 }
 
 fn widget_frame(widget_id: i32, png: &[u8]) -> Body {
@@ -7765,9 +7809,9 @@ fn fr12_widgets_the_agent_hosts_reach_a_watcher_with_what_they_show() {
     assert_eq!(watch.events.recv_timeout(WAIT).unwrap(), placed(15));
     send_body(
         &mut agent,
-        Body::WidgetList(dsa_protocol::control::WidgetList {
+        android!(WidgetList(dsa_protocol::control::WidgetList {
             widget_ids: vec![15],
-        }),
+        })),
     );
     assert_eq!(
         watch.events.recv_timeout(WAIT).unwrap(),
@@ -7796,7 +7840,7 @@ fn fr12_the_gallery_gathers_every_part_of_the_agents_answer() {
         thread::spawn(move || session.widget_providers(WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::ListWidgetProviders(list) => list.request_id,
+        android!(ListWidgetProviders(list)) => list.request_id,
         other => panic!("expected the gallery request, got {other:?}"),
     };
     let notes = dsa_protocol::control::WidgetProvider {
@@ -7810,21 +7854,21 @@ fn fr12_the_gallery_gathers_every_part_of_the_agents_answer() {
     };
     send_body(
         &mut agent,
-        Body::WidgetProviders(dsa_protocol::control::WidgetProviders {
+        android!(WidgetProviders(dsa_protocol::control::WidgetProviders {
             request_id,
             providers: vec![notes, broken],
             complete: false,
             app_icons: Vec::new(),
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::WidgetProviders(dsa_protocol::control::WidgetProviders {
+        android!(WidgetProviders(dsa_protocol::control::WidgetProviders {
             request_id,
             providers: vec![clock_widget()],
             complete: true,
             app_icons: Vec::new(),
-        }),
+        })),
     );
     let providers = asking.join().unwrap().expect("the gallery");
     // In label order; the broken one is left out.
@@ -7850,7 +7894,7 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
         thread::spawn(move || session.widget_gallery(true, WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::ListWidgetProviders(list) => {
+        android!(ListWidgetProviders(list)) => {
             assert!(list.lazy_previews, "the gallery asks for no previews");
             list.request_id
         }
@@ -7865,7 +7909,7 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
     };
     send_body(
         &mut agent,
-        Body::WidgetProviders(dsa_protocol::control::WidgetProviders {
+        android!(WidgetProviders(dsa_protocol::control::WidgetProviders {
             request_id,
             providers: vec![battery],
             complete: true,
@@ -7879,7 +7923,7 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
                     icon_png: b"\x89PNG".to_vec(),
                 },
             ],
-        }),
+        })),
     );
     let gallery = asking.join().unwrap().expect("the gallery");
     assert_eq!(gallery.providers.len(), 1);
@@ -7899,7 +7943,7 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
         })
     };
     let request_id = match next_body(&mut agent) {
-        Body::GetWidgetPreviews(get) => {
+        android!(GetWidgetPreviews(get)) => {
             assert_eq!(
                 get.providers,
                 [
@@ -7919,19 +7963,19 @@ fn fr12_a_gallery_by_app_gets_each_apps_icon_and_then_the_previews_it_shows() {
     // In two parts, the clock's first: the answer still follows the order asked.
     send_body(
         &mut agent,
-        Body::WidgetPreviews(dsa_protocol::control::WidgetPreviews {
+        android!(WidgetPreviews(dsa_protocol::control::WidgetPreviews {
             request_id,
             previews: vec![preview("com.example.clock/.ClockWidget", 2)],
             complete: false,
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::WidgetPreviews(dsa_protocol::control::WidgetPreviews {
+        android!(WidgetPreviews(dsa_protocol::control::WidgetPreviews {
             request_id,
             previews: vec![preview("com.appslab.widgets/.Battery", 1)],
             complete: true,
-        }),
+        })),
     );
     let previews = asking.join().unwrap().expect("the previews");
     let got: Vec<(&str, PreviewSource)> = previews
@@ -7956,7 +8000,7 @@ fn fr12_placing_a_widget_waits_for_the_agent_and_a_refusal_says_why() {
         thread::spawn(move || session.add_widget("com.example.clock/.ClockWidget", WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::AddWidget(add) => {
+        android!(AddWidget(add)) => {
             assert_eq!(add.provider, "com.example.clock/.ClockWidget");
             add.request_id
         }
@@ -7965,11 +8009,11 @@ fn fr12_placing_a_widget_waits_for_the_agent_and_a_refusal_says_why() {
     send_body(&mut agent, widget_updated(12));
     send_body(
         &mut agent,
-        Body::WidgetAdded(dsa_protocol::control::WidgetAdded {
+        android!(WidgetAdded(dsa_protocol::control::WidgetAdded {
             request_id,
             widget_id: 12,
             error: String::new(),
-        }),
+        })),
     );
     assert_eq!(adding.join().unwrap(), Ok(12));
     assert_eq!(session.widgets().len(), 1);
@@ -7979,16 +8023,16 @@ fn fr12_placing_a_widget_waits_for_the_agent_and_a_refusal_says_why() {
         thread::spawn(move || session.add_widget("com.example.clock/.ClockWidget", WAIT))
     };
     let request_id = match next_body(&mut agent) {
-        Body::AddWidget(add) => add.request_id,
+        android!(AddWidget(add)) => add.request_id,
         other => panic!("expected the request to place a widget, got {other:?}"),
     };
     send_body(
         &mut agent,
-        Body::WidgetAdded(dsa_protocol::control::WidgetAdded {
+        android!(WidgetAdded(dsa_protocol::control::WidgetAdded {
             request_id,
             widget_id: 0,
             error: "the user canceled the widget's setup".into(),
-        }),
+        })),
     );
     assert_eq!(
         refused.join().unwrap(),
@@ -8031,7 +8075,9 @@ fn fr12_removing_a_widget_reaches_the_agent_and_closes_its_window() {
     session.remove_widget(12).unwrap();
     assert_eq!(
         next_body(&mut agent),
-        Body::RemoveWidget(dsa_protocol::control::RemoveWidget { widget_id: 12 })
+        android!(RemoveWidget(dsa_protocol::control::RemoveWidget {
+            widget_id: 12
+        }))
     );
     assert_eq!(
         watch.events.recv_timeout(WAIT).unwrap(),
@@ -8192,20 +8238,20 @@ fn nfr5_malformed_widget_messages_are_dropped_and_the_session_stays_active() {
     // PNG, and an answer nobody asked for.
     send_body(
         &mut agent,
-        Body::WidgetUpdated(dsa_protocol::control::WidgetUpdated {
+        android!(WidgetUpdated(dsa_protocol::control::WidgetUpdated {
             widget_id: 3,
             provider: None,
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::WidgetUpdated(dsa_protocol::control::WidgetUpdated {
+        android!(WidgetUpdated(dsa_protocol::control::WidgetUpdated {
             widget_id: 3,
             provider: Some(dsa_protocol::control::WidgetProvider {
                 provider: "x".into(),
                 ..clock_widget()
             }),
-        }),
+        })),
     );
     send_body(&mut agent, widget_updated(0));
     send_body(&mut agent, widget_frame(99, b"\x89PNG"));
@@ -8214,16 +8260,18 @@ fn nfr5_malformed_widget_messages_are_dropped_and_the_session_stays_active() {
     send_body(&mut agent, widget_frame(12, b"GIF89a"));
     send_body(
         &mut agent,
-        Body::WidgetAdded(dsa_protocol::control::WidgetAdded {
+        android!(WidgetAdded(dsa_protocol::control::WidgetAdded {
             request_id: 4242,
             widget_id: 1,
             error: String::new(),
-        }),
+        })),
     );
     // A request only the host sends is dropped too.
     send_body(
         &mut agent,
-        Body::RemoveWidget(dsa_protocol::control::RemoveWidget { widget_id: 12 }),
+        android!(RemoveWidget(dsa_protocol::control::RemoveWidget {
+            widget_id: 12
+        })),
     );
     send_body(&mut agent, widget_frame(12, b"\x89PNG"));
     match watch.events.recv_timeout(WAIT).unwrap() {
@@ -8235,18 +8283,18 @@ fn nfr5_malformed_widget_messages_are_dropped_and_the_session_stays_active() {
 }
 
 fn music_app(title: &str) -> Body {
-    Body::BackgroundApp(dsa_protocol::control::BackgroundApp {
+    android!(BackgroundApp(dsa_protocol::control::BackgroundApp {
         package_name: MUSIC.into(),
         app_label: "Music".into(),
         icon_png: vec![0x89, b'P', b'N', b'G'],
         title: title.into(),
         text: "Artist".into(),
         actions: vec!["Pause".into(), "Next".into()],
-    })
+    }))
 }
 
 fn music_session() -> Body {
-    Body::MediaSession(dsa_protocol::control::MediaSession {
+    android!(MediaSession(dsa_protocol::control::MediaSession {
         package_name: MUSIC.into(),
         app_label: "Music".into(),
         title: "Song".into(),
@@ -8255,7 +8303,7 @@ fn music_session() -> Body {
         can_pause: true,
         can_next: true,
         ..Default::default()
-    })
+    }))
 }
 
 const MUSIC: &str = "com.example.music";
@@ -8285,9 +8333,11 @@ fn fr24_an_app_that_runs_in_the_background_reaches_the_watcher_and_goes_when_its
     assert_eq!(session.background_apps().0.len(), 1);
     send_body(
         &mut agent,
-        Body::BackgroundAppGone(dsa_protocol::control::BackgroundAppGone {
-            package_name: MUSIC.into(),
-        }),
+        android!(BackgroundAppGone(
+            dsa_protocol::control::BackgroundAppGone {
+                package_name: MUSIC.into(),
+            }
+        )),
     );
     assert_eq!(
         watch.events.recv_timeout(WAIT).unwrap(),
@@ -8298,10 +8348,10 @@ fn fr24_an_app_that_runs_in_the_background_reaches_the_watcher_and_goes_when_its
     // A malformed package name is dropped, and the session goes on.
     send_body(
         &mut agent,
-        Body::BackgroundApp(dsa_protocol::control::BackgroundApp {
+        android!(BackgroundApp(dsa_protocol::control::BackgroundApp {
             package_name: "../evil".into(),
             ..Default::default()
-        }),
+        })),
     );
     if let Ok(event) = watch.events.recv_timeout(Duration::from_millis(300)) {
         panic!("the watcher heard of {event:?}");
@@ -8352,11 +8402,13 @@ fn fr24_stop_and_an_action_reach_the_guest() {
         .expect("taken");
     assert_eq!(
         next_body(&mut agent),
-        Body::BackgroundAppAction(dsa_protocol::control::BackgroundAppAction {
-            package_name: MUSIC.into(),
-            command: dsa_protocol::control::BackgroundAppCommand::Action as i32,
-            action: 1,
-        })
+        android!(BackgroundAppAction(
+            dsa_protocol::control::BackgroundAppAction {
+                package_name: MUSIC.into(),
+                command: dsa_protocol::control::BackgroundAppCommand::Action as i32,
+                action: 1,
+            }
+        ))
     );
     // A stop goes for any app, known or not.
     session
@@ -8367,11 +8419,13 @@ fn fr24_stop_and_an_action_reach_the_guest() {
         .expect("taken");
     assert_eq!(
         next_body(&mut agent),
-        Body::BackgroundAppAction(dsa_protocol::control::BackgroundAppAction {
-            package_name: "com.example.other".into(),
-            command: dsa_protocol::control::BackgroundAppCommand::Stop as i32,
-            action: 0,
-        })
+        android!(BackgroundAppAction(
+            dsa_protocol::control::BackgroundAppAction {
+                package_name: "com.example.other".into(),
+                command: dsa_protocol::control::BackgroundAppCommand::Stop as i32,
+                action: 0,
+            }
+        ))
     );
     // Anything else for an app that does not run in the background is ignored.
     session
@@ -8397,7 +8451,7 @@ fn fr24_a_media_key_for_a_frozen_guest_thaws_it_without_turning_the_screen_on() 
     assert_eq!(launcher.0.lock().unwrap().thaws, 1);
     loop {
         match next_body(&mut agent) {
-            Body::MediaControl(control) => {
+            android!(MediaControl(control)) => {
                 assert_eq!(control.package_name, MUSIC);
                 assert_eq!(
                     control.command,
@@ -8425,7 +8479,7 @@ fn fr24_acting_on_a_background_app_of_a_stopped_guest_says_it_is_not_running() {
     );
 }
 fn developer_mode(on: bool) -> Body {
-    Body::DeveloperMode(dsa_protocol::control::DeveloperMode { on })
+    android!(DeveloperMode(dsa_protocol::control::DeveloperMode { on }))
 }
 
 /// The runtime ID adbd was reached through, each time it was.
@@ -8571,15 +8625,15 @@ fn fr36_a_key_adb_made_after_androids_start_is_in_place_before_adb_reaches_adbd(
         adb.read_exact(&mut answer).map(|()| answer)
     };
     let in_place = |public_key: &str, error: &str| {
-        Body::AdbKeyInPlace(AdbKeyInPlace {
+        android!(AdbKeyInPlace(AdbKeyInPlace {
             public_key: public_key.into(),
             error: error.into(),
-        })
+        }))
     };
     let given = |public_key: &str| {
-        Body::AdbKey(AdbKey {
+        android!(AdbKey(AdbKey {
             public_key: public_key.into(),
-        })
+        }))
     };
 
     // adb ran for the first time after Android started.
@@ -8974,7 +9028,9 @@ fn fr26_a_job_canceled_in_the_guest_is_withdrawn_from_the_watcher() {
     let job = print_from_guest(&mut agent, &watch, 5);
     send_body(
         &mut agent,
-        Body::PrintJobCancel(dsa_protocol::control::PrintJobCancel { job_id: 5 }),
+        android!(PrintJobCancel(dsa_protocol::control::PrintJobCancel {
+            job_id: 5
+        })),
     );
     assert_eq!(
         watch.recv_timeout(WAIT).unwrap(),
@@ -9028,13 +9084,13 @@ fn fr30_the_hosts_system_settings_reach_the_agent_when_it_connects_and_on_each_c
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(
         next_body(&mut agent),
-        Body::SystemSettings(seoul_settings(true).to_control())
+        android!(SystemSettings(seoul_settings(true).to_control()))
     );
     // The user switches the host to the light theme: the guest hears of it at once.
     session.set_system_settings(seoul_settings(false));
     assert_eq!(
         next_body(&mut agent),
-        Body::SystemSettings(seoul_settings(false).to_control())
+        android!(SystemSettings(seoul_settings(false).to_control()))
     );
     // The same settings again are no news.
     session.set_system_settings(seoul_settings(false));
@@ -9042,7 +9098,7 @@ fn fr30_the_hosts_system_settings_reach_the_agent_when_it_connects_and_on_each_c
         time_zone: "Europe/Berlin".into(),
         ..seoul_settings(false)
     });
-    let Body::SystemSettings(berlin) = next_body(&mut agent) else {
+    let android!(SystemSettings(berlin)) = next_body(&mut agent) else {
         panic!("expected the system settings");
     };
     assert_eq!(berlin.time_zone, "Europe/Berlin");
@@ -9059,7 +9115,7 @@ fn fr4_text_follows_the_windows_text_size() {
     assert!(session.wait_for(SessionState::Active, WAIT));
     // At a text size of 100% the guest's font scale is 1: text follows the same ratio as a
     // dp, 0.819 DIP, so body text of 16 sp is about 13 DIP, near the host's own.
-    let Body::SystemSettings(at_100) = next_body(&mut agent) else {
+    let android!(SystemSettings(at_100)) = next_body(&mut agent) else {
         panic!("expected the system settings");
     };
     assert!((at_100.font_scale - 1.0).abs() < 1e-5);
@@ -9069,7 +9125,7 @@ fn fr4_text_follows_the_windows_text_size() {
         text_scale_percent: 150,
         ..seoul_settings(true)
     });
-    let Body::SystemSettings(at_150) = next_body(&mut agent) else {
+    let android!(SystemSettings(at_150)) = next_body(&mut agent) else {
         panic!("expected the system settings");
     };
     assert!((at_150.font_scale - 1.5).abs() < 1e-5);
@@ -9086,7 +9142,7 @@ fn fr4_text_follows_the_windows_text_size() {
         text_scale_percent: 1000,
         ..seoul_settings(true)
     });
-    let Body::SystemSettings(capped) = next_body(&mut agent) else {
+    let android!(SystemSettings(capped)) = next_body(&mut agent) else {
         panic!("expected the system settings");
     };
     assert!((capped.font_scale - 3.0).abs() < 1e-5);
@@ -9103,9 +9159,9 @@ fn fr17_the_agent_is_given_the_computers_name_as_the_device_name_each_time_it_co
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(
         next_body(&mut agent),
-        Body::DeviceName(dsa_protocol::control::DeviceName {
+        android!(DeviceName(dsa_protocol::control::DeviceName {
             name: "BREW-BOOK".into()
-        })
+        }))
     );
 }
 
@@ -9122,12 +9178,12 @@ fn fr17_without_a_device_name_the_agent_is_told_nothing_of_it() {
     // The first thing the agent hears is the system settings; no device name comes after.
     assert_eq!(
         next_body(&mut agent),
-        Body::SystemSettings(seoul_settings(true).to_control())
+        android!(SystemSettings(seoul_settings(true).to_control()))
     );
     session.set_system_settings(seoul_settings(false));
     assert_eq!(
         next_body(&mut agent),
-        Body::SystemSettings(seoul_settings(false).to_control())
+        android!(SystemSettings(seoul_settings(false).to_control()))
     );
 }
 
@@ -9153,13 +9209,13 @@ fn fr30_a_controller_connected_before_the_guest_reaches_it_and_its_rumble_comes_
     assert!(session.wait_for(SessionState::Active, WAIT));
     assert_eq!(
         next_body(&mut agent),
-        GamepadEvent::Connected(pad.clone()).to_control()
+        GamepadEvent::Connected(pad.clone()).to_control().into()
     );
     // The control daemon is told again once the agent is there; it takes the same controller
     // once.
     assert_eq!(
         next_body(&mut agent),
-        GamepadEvent::Connected(pad).to_control()
+        GamepadEvent::Connected(pad).to_control().into()
     );
     let state = GamepadState {
         pad_id: 1,
@@ -9172,7 +9228,7 @@ fn fr30_a_controller_connected_before_the_guest_reaches_it_and_its_rumble_comes_
     session.gamepad(GamepadEvent::State(state));
     assert_eq!(
         next_body(&mut agent),
-        GamepadEvent::State(state).to_control()
+        GamepadEvent::State(state).to_control().into()
     );
     send_body(
         &mut agent,
@@ -9195,7 +9251,7 @@ fn fr30_a_controller_connected_before_the_guest_reaches_it_and_its_rumble_comes_
     session.gamepad(GamepadEvent::Disconnected { pad_id: 1 });
     assert_eq!(
         next_body(&mut agent),
-        GamepadEvent::Disconnected { pad_id: 1 }.to_control()
+        GamepadEvent::Disconnected { pad_id: 1 }.to_control().into()
     );
 }
 
@@ -9236,7 +9292,7 @@ fn next_root_config(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::R
             std::time::Instant::now() < deadline,
             "the guest was sent no root elevation config"
         );
-        if let Body::RootElevationConfig(config) = next_body(agent) {
+        if let android!(RootElevationConfig(config)) = next_body(agent) {
             return config;
         }
     }
@@ -9249,7 +9305,7 @@ fn no_root_config(agent: &mut Box<dyn Connection>) {
         match agent.recv(Some(left)) {
             Ok(frame) => {
                 if let Ok(Envelope {
-                    body: Some(Body::RootElevationConfig(config)),
+                    body: Some(android!(RootElevationConfig(config))),
                 }) = dsa_protocol::decode(&frame)
                 {
                     panic!("the guest was sent {config:?}");
@@ -9388,10 +9444,12 @@ fn fr35_turning_root_elevation_back_on_waits_for_the_next_start() {
 fn next_su_decision(daemon: &mut Box<dyn Connection>) -> dsa_protocol::control::SuDecision {
     loop {
         match next_body(daemon) {
-            Body::SuDecision(decision) => return decision,
-            Body::RefreshApps(_) => send_body(
+            android!(SuDecision(decision)) => return decision,
+            android!(RefreshApps(_)) => send_body(
                 daemon,
-                Body::InstalledApps(dsa_protocol::control::InstalledApps::default()),
+                android!(InstalledApps(
+                    dsa_protocol::control::InstalledApps::default()
+                )),
             ),
             _ => {}
         }
@@ -9428,13 +9486,13 @@ impl dsa_host_core::root_approval::ApprovalPrompt for ApprovingPrompt {
 }
 
 fn su_request(request_id: u64, package: &str) -> Body {
-    Body::SuRequest(dsa_protocol::control::SuRequest {
+    android!(SuRequest(dsa_protocol::control::SuRequest {
         request_id,
         package: package.into(),
         uid: 10_200,
         command: vec!["id".into()],
         interactive: false,
-    })
+    }))
 }
 
 #[test]
@@ -9539,25 +9597,25 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
     let watch = session.watch_tasks();
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.early.app".into(),
             label: "Early".into(),
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into()],
             ..Default::default()
-        }),
+        })),
     );
     assert_eq!(next_installed(&watch).len(), 1);
 
     send_body(&mut agent, su_request(5, "com.late.app"));
     // The host asks for the list again, and the agent, now unlocked, names the app.
     loop {
-        if let Body::RefreshApps(_) = next_body(&mut agent) {
+        if let android!(RefreshApps(_)) = next_body(&mut agent) {
             break;
         }
     }
@@ -9567,19 +9625,19 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
     );
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.late.app".into(),
             label: "Late App".into(),
             icon_png: vec![0x89, b'P', b'N', b'G'],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into(), "com.late.app".into()],
             ..Default::default()
-        }),
+        })),
     );
     let refused = next_su_decision(&mut agent);
     assert_eq!(refused.request_id, 5);
@@ -9636,26 +9694,26 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
     let watch = session.watch_tasks();
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: Vec::new(),
             ..Default::default()
-        }),
+        })),
     );
     next_installed(&watch);
 
     send_body(
         &mut agent,
-        Body::UserAuthRequest(dsa_protocol::control::UserAuthRequest {
+        android!(UserAuthRequest(dsa_protocol::control::UserAuthRequest {
             request_id: 6,
             package: "com.late.bank".into(),
             uid: 10_300,
             title: "Sign in".into(),
             description: String::new(),
             kind: dsa_protocol::control::UserAuthKind::Credential as i32,
-        }),
+        })),
     );
     loop {
-        if let Body::RefreshApps(_) = next_body(&mut agent) {
+        if let android!(RefreshApps(_)) = next_body(&mut agent) {
             break;
         }
     }
@@ -9665,22 +9723,22 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
     );
     send_body(
         &mut agent,
-        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+        android!(InstalledApp(dsa_protocol::control::InstalledApp {
             package_name: "com.late.bank".into(),
             label: "Late Bank".into(),
             icon_png: vec![0x89, b'P', b'N', b'G'],
             ..Default::default()
-        }),
+        })),
     );
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.late.bank".into()],
             ..Default::default()
-        }),
+        })),
     );
     let result = loop {
-        if let Body::UserAuthResult(result) = next_body(&mut agent) {
+        if let android!(UserAuthResult(result)) = next_body(&mut agent) {
             break result;
         }
     };
@@ -9834,13 +9892,13 @@ fn fr35_the_root_prompt_speaks_the_users_language() {
 
     send_body(
         &mut agent,
-        Body::SuRequest(dsa_protocol::control::SuRequest {
+        android!(SuRequest(dsa_protocol::control::SuRequest {
             request_id: 9,
             package: "com.android.shell".into(),
             uid: 2000,
             command: vec!["id".into()],
             interactive: false,
-        }),
+        })),
     );
     assert!(next_su_decision(&mut agent).approved);
     assert_eq!(session.approve_keep_root("com.keep.app"), Ok(()));
@@ -9945,21 +10003,21 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
     ] {
         send_body(
             &mut agent,
-            Body::InstalledApp(dsa_protocol::control::InstalledApp {
+            android!(InstalledApp(dsa_protocol::control::InstalledApp {
                 package_name: package.into(),
                 label: label.into(),
                 icon_png: icon,
                 shared_user_id: "com.shared".into(),
                 ..Default::default()
-            }),
+            })),
         );
     }
     send_body(
         &mut agent,
-        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+        android!(InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.shared.one".into(), "com.shared.two".into()],
             ..Default::default()
-        }),
+        })),
     );
     let installed = next_installed(&watch);
     assert!(installed
@@ -10003,14 +10061,14 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
 }
 
 fn speak_text(request_id: u32) -> Body {
-    Body::SpeakText(dsa_protocol::control::SpeakText {
+    android!(SpeakText(dsa_protocol::control::SpeakText {
         request_id,
         text: "Hello.".into(),
         voice_id: "aria".into(),
         language_tag: "en-US".into(),
         rate: 1.0,
         pitch: 1.0,
-    })
+    }))
 }
 
 /// The next speech or spelling answer the guest is sent, past anything else it is sent.
@@ -10059,12 +10117,12 @@ fn fr36_the_guests_speech_requests_reach_the_host_session_and_its_answers_the_gu
     send_body(&mut agent, speak_text(4));
     let request = served.requests.recv_timeout(WAIT).expect("the request");
     assert_eq!(request.body, Some(speak_text(4)));
-    let audio = Body::SpeechAudio(dsa_protocol::control::SpeechAudio {
+    let audio = android!(SpeechAudio(dsa_protocol::control::SpeechAudio {
         request_id: 4,
         sample_rate_hz: 24000,
         channel_count: 1,
         pcm: vec![1, 0, 2, 0],
-    });
+    }));
     session
         .language_answer(
             served.id,
@@ -10086,7 +10144,7 @@ fn fr36_the_guests_speech_requests_reach_the_host_session_and_its_answers_the_gu
     // The client goes away before it finished: the guest is told.
     session.language_server_gone(served.id);
     match next_language_answer(&mut agent) {
-        Body::SpeechDone(done) => {
+        android!(SpeechDone(done)) => {
             assert_eq!(done.request_id, 4);
             assert_eq!(
                 done.outcome,
@@ -10407,10 +10465,10 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     let mut rings = 0;
     let mut share_id = 1;
     let read = loop {
-        send_body(&mut agent, Body::ShareToHost(share(share_id)));
+        send_body(&mut agent, android!(ShareToHost(share(share_id))));
         let next = next_matching(&mut agent, |body| match body {
-            Body::DragRead(read) => Some(Ok(read)),
-            Body::ShareResult(result) => Some(Err(result)),
+            android!(DragRead(read)) => Some(Ok(read)),
+            android!(ShareResult(result)) => Some(Err(result)),
             _ => None,
         });
         match next {
@@ -10419,7 +10477,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
                 assert_eq!(result.share_id, share_id);
                 assert_eq!(result.outcome, ShareOutcome::Failed as i32);
                 let end = next_matching(&mut agent, |body| match body {
-                    Body::DragEnd(end) => Some(end),
+                    android!(DragEnd(end)) => Some(end),
                     _ => None,
                 });
                 assert_eq!(end.drag_id, share_id);
@@ -10439,15 +10497,15 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
     assert_eq!(read.offset, 0);
     send_body(
         &mut agent,
-        Body::DragData(DragData {
+        android!(DragData(DragData {
             request_id: read.request_id,
             data: photo.clone(),
             end: true,
             error: String::new(),
-        }),
+        })),
     );
     let end = next_matching(&mut agent, |body| match body {
-        Body::DragEnd(end) => Some(end),
+        android!(DragEnd(end)) => Some(end),
         _ => None,
     });
     assert_eq!(
@@ -10458,7 +10516,7 @@ fn fr36_sharing_hands_content_to_the_host_share_ui() {
         }
     );
     let result = next_matching(&mut agent, |body| match body {
-        Body::ShareResult(result) => Some(result),
+        android!(ShareResult(result)) => Some(result),
         _ => None,
     });
     assert_eq!(result.share_id, share_id);
@@ -10482,15 +10540,15 @@ fn fr36_a_spelling_request_with_no_host_session_to_serve_it_is_unsupported() {
     let (_session, mut agent, _launcher) = active_session();
     send_body(
         &mut agent,
-        Body::CheckSpelling(dsa_protocol::control::CheckSpelling {
+        android!(CheckSpelling(dsa_protocol::control::CheckSpelling {
             request_id: 2,
             language_tag: "en-US".into(),
             texts: vec!["teh".into()],
             max_suggestions: 3,
-        }),
+        })),
     );
     match next_language_answer(&mut agent) {
-        Body::SpellingResult(result) => {
+        android!(SpellingResult(result)) => {
             assert_eq!(result.request_id, 2);
             assert!(!result.supported);
         }
@@ -10522,7 +10580,7 @@ fn storage_looks(daemon: &mut Box<dyn Connection>, within: Duration) -> usize {
             return looks;
         };
         let body = dsa_protocol::decode(&frame).unwrap().body;
-        if matches!(body, Some(Body::GuestDiskSpaceQuery(_))) {
+        if matches!(body, Some(android!(GuestDiskSpaceQuery(_)))) {
             looks += 1;
         }
     }
@@ -10543,7 +10601,7 @@ fn nfr9_android_looks_at_its_storage_when_the_host_volume_changed_and_not_on_a_t
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(3)), 0);
     let changed = launcher.0.lock().unwrap().volume_watch.clone().unwrap();
     changed();
-    while !matches!(next_body(&mut daemon), Body::GuestDiskSpaceQuery(_)) {}
+    while !matches!(next_body(&mut daemon), android!(GuestDiskSpaceQuery(_))) {}
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 0);
 }
 
@@ -10584,13 +10642,13 @@ fn connect_shell(
     let mut shell = shells.connect(WAIT).expect("the port is served");
     let hello = local_hello(Role::Guest, "dsa-channeld test");
     guest_connect(shell.as_mut(), &hello, secret, WAIT).expect("the host accepts it");
-    send_body(&mut shell, Body::ShellOpen(asked));
+    send_body(&mut shell, android!(ShellOpen(asked)));
     shell
 }
 
 fn next_shell(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::ShellOpen {
     loop {
-        if let Body::ShellOpen(open) = next_body(agent) {
+        if let android!(ShellOpen(open)) = next_body(agent) {
             return open;
         }
     }
@@ -10628,18 +10686,18 @@ fn fr46_a_shell_is_asked_for_over_the_control_channel_and_has_a_connection_of_it
         let mut shell = connect_shell(&mut shells, &secret, asked);
         assert_eq!(
             next_body(&mut shell),
-            Body::ShellInput(control::ShellInput {
+            android!(ShellInput(control::ShellInput {
                 shell_id: id,
                 data: b"\x03".to_vec(),
-            })
+            }))
         );
         send_body(
             &mut shell,
-            Body::ShellExited(control::ShellExited {
+            android!(ShellExited(control::ShellExited {
                 shell_id: id,
                 exit_code: 1,
                 error: String::new(),
-            }),
+            })),
         );
         // The host closes it once it has the shell's end.
         assert_eq!(shell.recv(Some(WAIT)), Err(TransportError::Closed));
@@ -10675,11 +10733,11 @@ fn fr46_a_shell_that_does_not_open_says_why() {
     let shell_id = next_shell(&mut agent).shell_id;
     send_body(
         &mut agent,
-        Body::ShellExited(dsa_protocol::control::ShellExited {
+        android!(ShellExited(dsa_protocol::control::ShellExited {
             shell_id,
             exit_code: 127,
             error: "no room".into(),
-        }),
+        })),
     );
     assert_eq!(opening.join().unwrap(), Err("no room".into()));
     let opening = {

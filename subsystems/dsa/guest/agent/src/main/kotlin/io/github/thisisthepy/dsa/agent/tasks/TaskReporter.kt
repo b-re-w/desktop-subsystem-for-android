@@ -6,12 +6,12 @@ import io.github.thisisthepy.dsa.agent.windowing.Size
  * Keeps the host's picture of the guest's app tasks in step with the guest.
  *
  * Each [update] compares the running tasks with what the host was last told and sends only
- * the difference: TaskUpdated for a task that is new or whose bounds, package, label, focus,
- * density or smallest size changed, TaskRemoved for a task that is gone. Every TaskUpdated also carries the
+ * the difference: GuestWindowUpdated for a task that is new or whose bounds, package, label, focus,
+ * density or smallest size changed, GuestWindowRemoved for a task that is gone. Every GuestWindowUpdated also carries the
  * display's size, the largest a task can be; when it changes, every task is sent again. A frame that could not be sent is not
  * recorded as told, so the next update tries again.
  *
- * With the first TaskUpdated of an app, the host is told the app's name and icon (AppInfo),
+ * With the first GuestWindowUpdated of an app, the host is told the app's name and icon (AppInfo),
  * because the host's window for the app is a program carrying them: before it when they are at
  * hand, and otherwise as soon as they are read. Drawing the icons took up to 2.5 s, and the
  * task, and all else the agent does, would wait for that. The host opens the window by itself
@@ -93,13 +93,13 @@ class TaskReporter(
                 task.copy(packageName = owner, uid = uid, screenDp = null, activityPackages = emptySet())
         }
         for (taskId in told.keys.toList()) {
-            if (taskId !in current && send(Messages.taskRemoved(taskId))) told.remove(taskId)
+            if (taskId !in current && send(Messages.guestWindowRemoved(taskId))) told.remove(taskId)
         }
-        inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
+        inherited.removeAll { it in current || send(Messages.guestWindowRemoved(it)) }
         var allSent = true
         for ((taskId, task) in current) {
             if (stale || told[taskId] != task || !isAnnounced(task.packageName!!)) {
-                if (announce(task.packageName!!) && send(Messages.taskUpdated(task, display))) {
+                if (announce(task.packageName!!) && send(Messages.guestWindowUpdated(task, display))) {
                     told[taskId] = task
                 } else {
                     allSent = false

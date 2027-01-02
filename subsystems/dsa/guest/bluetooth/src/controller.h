@@ -29,12 +29,12 @@
 
 #include "aes.h"
 #include "bytes.h"
-#include "control.pb.h"
+#include "envelope.pb.h"
 #include "secure_connections.h"
 
 namespace dsa::bluetooth {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 // Something the controller sends: an HCI event or ACL packet to the stack, or a control
 // frame (one encoded Envelope) to the host.

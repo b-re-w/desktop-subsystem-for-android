@@ -13,6 +13,7 @@ use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::queue::Bell;
 use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::test_guest::TestGuest;
+use dsa_protocol::android;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::encode;
@@ -95,10 +96,10 @@ impl Rig {
         self.session.ring_when_agent_changed(&heard);
         send(
             guest,
-            Body::GuestBoot(control::GuestBoot {
+            android!(GuestBoot(control::GuestBoot {
                 boot_completed: true,
                 agent_connected: false,
-            }),
+            })),
         );
         let mut rung = 0;
         heard.wait_until(&mut rung, Some(Instant::now() + WAIT));
@@ -127,10 +128,10 @@ impl Rig {
         self.session.ring_when_agent_changed(&heard);
         send(
             &mut guest,
-            Body::GuestBoot(control::GuestBoot {
+            android!(GuestBoot(control::GuestBoot {
                 boot_completed: true,
                 agent_connected: true,
-            }),
+            })),
         );
         let mut rung = 0;
         heard.wait_until(&mut rung, Some(Instant::now() + WAIT));
@@ -165,11 +166,11 @@ fn next(guest: &mut Box<dyn Connection>, what: &str, wanted: impl Fn(&Body) -> b
 }
 
 fn checked(problem: &str) -> Body {
-    Body::DataChecked(control::DataChecked {
+    android!(DataChecked(control::DataChecked {
         file_system: 0x4ccf_e824_4332_5efa,
         apps: 3,
         problem: problem.into(),
-    })
+    }))
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn fr56_the_data_is_opened_once_the_agent_read_its_apps() {
     let mut rig = Rig::new("opened");
     let mut guest = rig.boot();
     next(&mut guest, "CheckData", |body| {
-        matches!(body, Body::CheckData(_))
+        matches!(body, android!(CheckData(_)))
     });
     assert!(rig.report().get("outcome").is_none());
     send(&mut guest, checked(""));
@@ -193,21 +194,24 @@ fn fr56_an_add_on_android_says_it_runs_without_is_not_in_the_report() {
     let mut rig = Rig::new("addons");
     let mut guest = rig.boot();
     next(&mut guest, "GappsQuery", |body| {
-        matches!(body, Body::GappsQuery(_))
-    });
-    send(&mut guest, Body::GappsState(control::GappsState::default()));
-    next(&mut guest, "ArmTranslationQuery", |body| {
-        matches!(body, Body::ArmTranslationQuery(_))
+        matches!(body, android!(GappsQuery(_)))
     });
     send(
         &mut guest,
-        Body::ArmTranslationState(control::ArmTranslationState {
+        android!(GappsState(control::GappsState::default())),
+    );
+    next(&mut guest, "ArmTranslationQuery", |body| {
+        matches!(body, android!(ArmTranslationQuery(_)))
+    });
+    send(
+        &mut guest,
+        android!(ArmTranslationState(control::ArmTranslationState {
             active: true,
             ..Default::default()
-        }),
+        })),
     );
     next(&mut guest, "CheckData", |body| {
-        matches!(body, Body::CheckData(_))
+        matches!(body, android!(CheckData(_)))
     });
     send(&mut guest, checked(""));
     rig.agent_goes(&mut guest);
@@ -224,7 +228,7 @@ fn fr56_data_whose_apps_cannot_be_read_is_reported_as_failed() {
     let mut rig = Rig::new("failed");
     let mut guest = rig.boot();
     next(&mut guest, "CheckData", |body| {
-        matches!(body, Body::CheckData(_))
+        matches!(body, android!(CheckData(_)))
     });
     send(&mut guest, checked("org.example.notes: Input/output error"));
     rig.agent_goes(&mut guest);

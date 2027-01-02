@@ -5,11 +5,11 @@
 
 #include <cmath>
 
-#include "control.pb.h"
+#include "envelope.pb.h"
 
 namespace dsa::gnss {
 
-namespace v1 = ::dsa::control::v1;
+namespace v1 = ::dsx::control::v1;
 
 namespace {
 

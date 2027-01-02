@@ -1,11 +1,13 @@
 package io.github.thisisthepy.dsa.agent.files
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.agent.channel.saidCase
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.FileAction
 import io.github.thisisthepy.dsa.control.v1.FileChunk
 import io.github.thisisthepy.dsa.control.v1.FileProgress
 import io.github.thisisthepy.dsa.control.v1.OpenFile
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.File
 import java.io.FileOutputStream
 
@@ -114,9 +116,9 @@ class FileReceiver(
 
     /** Takes a frame of a transfer. False for any other frame. */
     fun handle(envelope: Envelope): Boolean {
-        when (envelope.bodyCase) {
-            Envelope.BodyCase.OPEN_FILE -> begin(envelope.openFile)
-            Envelope.BodyCase.FILE_CHUNK -> chunk(envelope.fileChunk)
+        when (envelope.saidCase) {
+            SystemMessage.BodyCase.OPEN_FILE -> begin(envelope.system.openFile)
+            SystemMessage.BodyCase.FILE_CHUNK -> chunk(envelope.system.fileChunk)
             else -> return false
         }
         return true
@@ -193,9 +195,9 @@ class FileReceiver(
     }
 
     private fun progress(id: Int, received: Long, error: String) {
-        val frame = Envelope.newBuilder().setFileProgress(
+        val frame = Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setFileProgress(
             FileProgress.newBuilder().setTransferId(id).setReceived(received).setError(error),
-        ).build()
+        )).build()
         send(frame.toByteArray())
     }
 

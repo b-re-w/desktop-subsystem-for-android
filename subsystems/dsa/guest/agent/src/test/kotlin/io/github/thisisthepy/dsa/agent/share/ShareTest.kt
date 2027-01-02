@@ -7,9 +7,10 @@ import io.github.thisisthepy.dsa.agent.files.DraggedItem
 import io.github.thisisthepy.dsa.agent.files.GuestDrag
 import io.github.thisisthepy.dsa.control.v1.DragEnd
 import io.github.thisisthepy.dsa.control.v1.DragRead
-import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.Envelope
 import io.github.thisisthepy.dsa.control.v1.ShareOutcome
 import io.github.thisisthepy.dsa.control.v1.ShareResult
+import io.github.thisisthepy.dsx.control.v1.SystemMessage
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import org.junit.Assert.assertArrayEquals
@@ -71,7 +72,7 @@ class ShareTest {
 
         val shared = Shared(content)
         dragOut.share(shared, content.title, "com.example.gallery", "Gallery") { connected }
-        val share = sent.single().shareToHost
+        val share = sent.single().system.shareToHost
         assertEquals("Our trip", share.title)
         assertEquals("com.example.gallery", share.packageName)
         assertEquals("Gallery", share.appLabel)
@@ -84,12 +85,12 @@ class ShareTest {
 
         // The host reads the file under the share's ID, as it reads a drag's.
         dragOut.handle(
-            Envelope.newBuilder().setDragRead(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDragRead(
                 DragRead.newBuilder().setRequestId(4).setDragId(share.shareId).setItem(2)
                     .setOffset(0).setLength(256 * 1024),
-            ).build(),
+            )).build(),
         )
-        val data = sent.last().dragData
+        val data = sent.last().system.dragData
         assertEquals(4, data.requestId)
         assertEquals("", data.error)
         assertTrue(data.end)
@@ -97,13 +98,13 @@ class ShareTest {
 
         // Once the host has the files, the app's access is given back.
         dragOut.handle(
-            Envelope.newBuilder().setDragEnd(DragEnd.newBuilder().setDragId(share.shareId).setDropped(true)).build(),
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setDragEnd(DragEnd.newBuilder().setDragId(share.shareId).setDropped(true))).build(),
         )
         assertEquals(1, shared.released)
         dragOut.handle(
-            Envelope.newBuilder().setShareResult(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setShareResult(
                 ShareResult.newBuilder().setShareId(share.shareId).setOutcome(ShareOutcome.SHARE_OUTCOME_SHARED),
-            ).build(),
+            )).build(),
         )
         assertTrue(notices.isEmpty())
     }
@@ -113,12 +114,12 @@ class ShareTest {
         val content = shareIntent()
         val shared = Shared(content)
         dragOut.share(shared, content.title, "", "") { connected }
-        val shareId = sent.single().shareToHost.shareId
+        val shareId = sent.single().system.shareToHost.shareId
         dragOut.handle(
-            Envelope.newBuilder().setShareResult(
+            Envelope.newBuilder().setSystem(SystemMessage.newBuilder().setShareResult(
                 ShareResult.newBuilder().setShareId(shareId).setOutcome(ShareOutcome.SHARE_OUTCOME_FAILED)
                     .setMessage("no desktop session is open"),
-            ).build(),
+            )).build(),
         )
         assertEquals(listOf("no desktop session is open"), notices)
         assertEquals(1, shared.released)

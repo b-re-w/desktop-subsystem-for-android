@@ -1,10 +1,10 @@
 package io.github.thisisthepy.dsa.agent.location
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.control.v1.Envelope
-import io.github.thisisthepy.dsa.control.v1.LocationAccess
-import io.github.thisisthepy.dsa.control.v1.LocationFix
-import io.github.thisisthepy.dsa.control.v1.LocationRequest
+import io.github.thisisthepy.dsx.control.v1.Envelope
+import io.github.thisisthepy.dsx.control.v1.LocationAccess
+import io.github.thisisthepy.dsx.control.v1.LocationFix
+import io.github.thisisthepy.dsx.control.v1.LocationRequest
 
 /** One position from the host, as the guest's network location provider reports it. */
 data class HostFix(

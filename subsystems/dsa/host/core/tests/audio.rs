@@ -20,7 +20,7 @@ use dsa_protocol::control::{
     AudioInputOpen, AudioInputOpened, AudioLayoutWatch, AudioOutputCommand, AudioOutputControl,
     AudioOutputOpen, AudioPcm, AudioSampleFormat, Envelope, Hello, RejectReason, Role,
 };
-use dsa_protocol::handshake::local_hello;
+use dsa_protocol::handshake::port_hello;
 use dsa_protocol::{decode, encode};
 use dsa_transport::local;
 use dsa_transport::memory;
@@ -365,7 +365,7 @@ fn serve(
 }
 
 fn guest_hello() -> Hello {
-    local_hello(Role::GuestAudio, "dsa-audio test")
+    port_hello(Role::GuestAudio, "dsa-audio test")
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn pr4_the_control_ports_role_is_refused_on_the_audio_port() {
     let (handle, mut guest) = serve(FakeDevice::default());
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::Guest, "dsa-channeld test")),
+        Body::Hello(port_hello(Role::Guest, "dsa-channeld test")),
     );
     match recv(guest.as_mut()) {
         Some(Body::HelloRejected(rejected)) => {
