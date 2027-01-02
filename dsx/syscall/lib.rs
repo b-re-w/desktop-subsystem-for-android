@@ -38,6 +38,9 @@
 // The channel and the line of stops are memory two processes share, the same on every processor,
 // so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 pub mod aarch64;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "asks_x86_64.rs"]
+pub mod asks;
 pub mod bare;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

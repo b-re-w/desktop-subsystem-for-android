@@ -144,7 +144,8 @@ SYM_CODE_END(hosted_direct_done)
 /*
  * bool hosted_ring(unsigned long cpu)
  *
- * The host does what the halt asks for and goes on behind it. It reads the number where GS leads to and not in
+ * The host does what the halt asks for and goes on behind it. Where a halt does not leave
+ * (HOSTED_SLOT_ASKS) the read of a page stands for it. It reads the number where GS leads to and not in
  * the register, which it would have to ask the hypervisor for. Code that left the compartment before the
  * halt has the kernel's process ask the host instead: there it is no instruction a program may use.
  */
@@ -154,7 +155,14 @@ SYM_FUNC_START(hosted_ring)
 	testb	$3, %al
 	jnz	.Lring_not
 	movq	%rdi, %gs:HOSTED_SLOT_RINGS
-	hlt
+	cmpw	$0, %gs:HOSTED_SLOT_ASKS
+	je	1f
+	/* A page that is not there has it leave, and the host has it be there then. The processor may remember it so. */
+	movq	%gs:HOSTED_SLOT_DOOR, %rax
+	invlpg	(%rax)
+	movq	(%rax), %rax
+	jmp	.Lring_done
+1:	hlt
 .Lring_done:
 	movl	$1, %eax
 	RET
@@ -266,6 +274,125 @@ SYM_FUNC_START(hosted_direct_forget)
 	RET
 SYM_FUNC_END(hosted_direct_forget)
 	WAY	.Lforget_begin, .Lforget_end, hosted_direct_not
+
+/*
+ * unsigned long hosted_direct_others(void)
+ *
+ * What hosted_direct_ask() is given, before the program's tables are changed, where the other processors of the
+ * compartment can be asked to forget. 0 where they cannot, and while the host keeps some entries out of the tables.
+ */
+SYM_FUNC_START(hosted_direct_others)
+.Lothers_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lothers_not
+	cmpw	$0, %gs:HOSTED_SLOT_ASKS
+	je	.Lothers_not
+	movabsq	$HOSTED_PROCESSORS, %rax
+	movq	HOSTED_PROCESSOR_HIDES(%rax), %rax
+	testb	$1, %al
+	jnz	.Lothers_not
+	/* An odd number, and never 0. */
+	orq	$1, %rax
+.Lothers_end:
+	RET
+.Lothers_not:
+	xorl	%eax, %eax
+	RET
+SYM_FUNC_END(hosted_direct_others)
+	WAY	.Lothers_begin, .Lothers_end, hosted_direct_not
+
+#define ICR		0x830
+/* An interrupt that no processor turns off, to the one in the upper half. */
+#define ICR_NMI		0x4400
+#define MET		HOSTED_PROCESSOR_MET
+
+/*
+ * bool hosted_direct_ask(unsigned long others, unsigned long took)
+ *
+ * The tables are changed, and `took` is counted. Every processor of the compartment that runs a thread's code has
+ * forgotten them once this returns true, this one too. It is asked by an interrupt that it takes at every
+ * instruction, with a lock held and while it waits for one, so the caller may have any. Whoever begins to run
+ * later looks at `took` itself. False when one did not answer, as when the host keeps it from running, and
+ * when the host took entries out meanwhile (`others`): the host is to see to it then.
+ *
+ * %r8 is this processor, %r9 how many there are, %r10 one of them and %r11 its words.
+ */
+SYM_FUNC_START(hosted_direct_ask)
+.Lask_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lask_not
+	movabsq	$HOSTED_DOORS, %rax
+	movq	%gs:HOSTED_SLOT_DOOR, %r8
+	subq	%rax, %r8
+	shrq	$13, %r8
+	movabsq	$HOSTED_PROCESSORS, %r11
+	movl	HOSTED_PROCESSOR_MANY(%r11), %r9d
+	xorl	%r10d, %r10d
+	/* Whoever does not see the tables as they are now is seen here. */
+	mfence
+1:	cmpl	%r9d, %r10d
+	jae	3f
+	cmpl	%r8d, %r10d
+	je	2f
+	cmpl	$0, HOSTED_PROCESSOR_RUNS(%r11)
+	je	2f
+	lock incl HOSTED_PROCESSOR_TELL(%r11)
+	/* The register of the APIC's waits for no write before it. */
+	mfence
+	lfence
+	movl	$ICR, %ecx
+	movl	$ICR_NMI, %eax
+	movl	%r10d, %edx
+	wrmsr
+2:	incl	%r10d
+	subq	$-(1 << HOSTED_PROCESSOR_SHIFT), %r11
+	jmp	1b
+	/* The answers. What was asked since by somebody else is waited for too, and comes as soon. */
+3:	movl	$HOSTED_ASKS_LOOKS, %ecx
+	xorl	%r10d, %r10d
+	movabsq	$HOSTED_PROCESSORS, %r11
+4:	cmpl	%r9d, %r10d
+	jae	7f
+	cmpl	%r8d, %r10d
+	je	6f
+5:	cmpl	$0, HOSTED_PROCESSOR_RUNS(%r11)
+	je	6f
+	movl	HOSTED_PROCESSOR_TELL(%r11), %eax
+	cmpl	%eax, HOSTED_PROCESSOR_HEARD(%r11)
+	je	8f
+	pause
+	decl	%ecx
+	jnz	5b
+	jmp	.Lask_not
+	/* It need not forget once more for that as it runs next. */
+8:	movq	%rsi, MET(%r11)
+6:	incl	%r10d
+	subq	$-(1 << HOSTED_PROCESSOR_SHIFT), %r11
+	jmp	4b
+7:	movabsq	$HOSTED_PROCESSORS, %r11
+	movq	HOSTED_PROCESSOR_HIDES(%r11), %rax
+	orq	$1, %rax
+	cmpq	%rax, %rdi
+	jne	.Lask_not
+	testb	$1, HOSTED_PROCESSOR_HIDES(%r11)
+	jnz	.Lask_not
+	movq	%cr4, %rax
+	xorq	$CR4_GLOBAL, %rax
+	movq	%rax, %cr4
+	/* The caller has the lock that everybody has who counts here. */
+	incq	HOSTED_PROCESSOR_SEEN(%r11)
+	shlq	$HOSTED_PROCESSOR_SHIFT, %r8
+	movq	%rsi, MET(%r11, %r8)
+.Lask_end:
+	movl	$1, %eax
+	RET
+.Lask_not:
+	xorl	%eax, %eax
+	RET
+SYM_FUNC_END(hosted_direct_ask)
+	WAY	.Lask_begin, .Lask_end, hosted_direct_not
 
 /* What the host and this know of the program's tables (dsx/syscall/x86_64.rs, tables.rs, inside_x86_64.rs). */
 #define PRESENT		0x1

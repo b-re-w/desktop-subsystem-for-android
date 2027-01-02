@@ -5,6 +5,7 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
+use crate::asks::{self, Asking};
 use crate::counter::{host as counter, Unsure};
 use crate::host_calls::{self, Kind};
 use crate::packed::{bytes_of, bytes_of_mut, Packed};
@@ -13,7 +14,7 @@ use crate::steps::Steps;
 use crate::x86_64::{Left, Reg, Value, TOP_TABLE, X64};
 use crate::{Error, SyscallTrap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -32,6 +33,9 @@ fn check(call: &'static str, code: i32) -> Result<(), Error> {
 const MOST: u32 = 240;
 
 const INVALID_OPCODE: u64 = 6;
+/// Where what runs in real mode ends ([`Partition::halts`]). Nothing of a program's or a kernel's that leaves as
+/// that does is so low.
+const REAL_MODE: u64 = 0xFFFF;
 /// The bit of an exit's execution state that says that the processor has an exception yet to go to the
 /// handler of.
 const INTERRUPTION_PENDING: u16 = 1 << 6;
@@ -169,6 +173,38 @@ fn controls() -> u64 {
     })
 }
 
+/// Whether the hypervisor gives a partition local APICs of its own, with which the processors of one can
+/// interrupt each other.
+pub(crate) fn host_has_interrupts() -> bool {
+    const LOCAL_APIC_EMULATION: u64 = 1 << 1;
+    let mut features = 0u64;
+    let mut written = 0u32;
+    // SAFETY: the buffer is the eight bytes the capability takes.
+    let code = unsafe {
+        WHvGetCapability(
+            WHvCapabilityCodeFeatures,
+            (&raw mut features).cast(),
+            size_of::<u64>() as u32,
+            &mut written,
+        )
+    };
+    code >= 0 && features & LOCAL_APIC_EMULATION != 0
+}
+
+/// What the register of the APIC's base has on processor `index`: on, the way a processor asks another by a register
+/// alone (x2APIC), so that it is nowhere in the compartment's memory, and which of them is the first.
+fn apic_base(index: u32) -> u64 {
+    const AT: u64 = 0xFEE0_0000;
+    const ON: u64 = 1 << 11;
+    const BY_REGISTERS: u64 = 1 << 10;
+    const FIRST: u64 = 1 << 8;
+    AT | ON | BY_REGISTERS | if index == 0 { FIRST } else { 0 }
+}
+
+/// The bit of a processor's interrupt state by which it takes no interrupt of the kind that is not turned off: it is
+/// in the handler of one.
+const IN_HANDLER: u64 = 1 << 1;
+
 /// What SPEC_CTRL has on each processor of a partition for as long as there is one: the control that may
 /// stay on while a program runs, and the one that keeps the core's other thread out. Where the first may not
 /// stay on, the way into the kernel turns it on ([`crate::defences::Way::KeepsApart`]).
@@ -212,6 +248,9 @@ pub struct Partition {
     /// sleeps, since the processors of a partition have one offset. No word: that one's counter
     /// was written since, and each is looked at by itself.
     first: Mutex<Option<(u32, Option<u32>)>>,
+    /// The [`counter::epoch`] as the first processor's counter was set, and what that says of it
+    /// ([`counter::near`]). Nothing where it says nothing.
+    near: OnceLock<(u32, u32)>,
     /// Whether a thread may be in the page tables of the guest's kernel, and not in the process's.
     inside: bool,
     /// Which of the [`PAIRS`] each processor has now. None where a processor has no numbers.
@@ -220,6 +259,10 @@ pub struct Partition {
     /// before had taught it of where code branches to. None where the hypervisor has no way to have it forget.
     programs: AtomicU32,
     forgot_at: Box<[AtomicU32]>,
+    /// What its processors ask each other by. Nothing before a compartment says so, and where they do not.
+    asking: OnceLock<Asking>,
+    /// Where the kernel's own function reads the page that it leaves by. 0 before it did.
+    kernels_page: AtomicU64,
     /// What making it took, in a build that says where the time goes.
     steps: Steps,
 }
@@ -279,7 +322,11 @@ impl Partition {
     /// It is set on the first processor, and the partition's time starts before there is a
     /// second: the hypervisor has each one that is made from then on count with the first. Set
     /// on each of them, they would differ by what the calls take.
+    ///
+    /// Between the reading and the end of the calls the counter begins, so it is behind the host's by no more than
+    /// those took. The processors say that until it is found out better.
     fn set_time_stamp(&self) -> Result<(), Error> {
+        let epoch = counter::epoch();
         // SAFETY: the instruction reads a counter and nothing else.
         let now = unsafe { core::arch::x86_64::_rdtsc() };
         let value = Aligned(WHV_REGISTER_VALUE { Reg64: now });
@@ -293,7 +340,22 @@ impl Partition {
         // SAFETY: the call takes the partition's handle.
         check("WHvResumePartitionTime", unsafe {
             WHvResumePartitionTime(self.handle)
-        })
+        })?;
+        // SAFETY: as above, and it is read after the call.
+        let after = unsafe { core::arch::x86_64::__rdtscp(&mut 0) };
+        let within = counter::known().filter(|_| counter::epoch() == epoch);
+        let near = within.and_then(|within| counter::near(within.counter.frequency, now, after));
+        if let Some(near) = near {
+            let _ = self.near.set((epoch, near));
+        }
+        Ok(())
+    }
+
+    /// What its processors say beside their counter as long as nobody found out more, and 0 for nothing, as
+    /// after the computer slept.
+    fn says_near(&self, clock: u32) -> u32 {
+        let near = self.near.get().filter(|(then, _)| *then == clock);
+        near.map_or(0, |(epoch, near)| epoch | near)
     }
 
     /// What waits on processor `index` for its next run, as [`trace::Step::Taken`] has it. All ones for
@@ -375,10 +437,7 @@ impl Partition {
             // Where `sysenter` goes: without a segment it is an exception.
             (WHvX64RegisterSysenterCs, WHV_REGISTER_VALUE { Reg64: 0 }),
             // Each thread has its own where there is a kernel ([`Reg::Tr`]).
-            (
-                WHvX64RegisterTr,
-                segment(crate::door::STATE_SEGMENT_LIMIT, STATE_SEGMENT),
-            ),
+            (WHvX64RegisterTr, self.state_segment(index, 0)),
         ];
         let names = all.map(|(name, _)| name);
         let mut values = Values::new();
@@ -398,6 +457,130 @@ impl Partition {
                 )
             }),
         )
+    }
+
+    /// The state segment of a thread that has one at `its`. Where the processors ask each other it is the
+    /// processor's own whoever runs there, and has the thread's stack for a page fault from before each run.
+    fn state_segment(&self, index: u32, its: u64) -> WHV_REGISTER_VALUE {
+        let (base, limit) = match self.asking.get() {
+            Some(_) => (asks::state_segment(index), asks::STATE_SEGMENT_LIMIT),
+            None => (its, crate::door::STATE_SEGMENT_LIMIT),
+        };
+        let mut held = WHV_X64_SEGMENT_REGISTER {
+            Base: base,
+            Limit: limit,
+            ..Default::default()
+        };
+        held.Anonymous.Attributes = STATE_SEGMENT;
+        WHV_REGISTER_VALUE { Segment: held }
+    }
+
+    /// Has a thread that goes from its processor not stand where it left by one of that processor's pages
+    /// ([`crate::asks`]): it is behind that instruction, with what it would have read there.
+    fn leaves_page(&self, values: &mut Saved) {
+        let Some(asking) = self.asking.get() else {
+            return;
+        };
+        // SAFETY: a register of 64 bits.
+        let at = unsafe { values.0[RIP_AT].Reg64 };
+        let kernels = crate::door::KERNELS_PAGE_READ;
+        // By the place alone: a program may have chosen what any register holds.
+        let len = match crate::door::Doorway::get().reads_page(at) {
+            None if at != 0 && at == self.kernels_page.load(Ordering::Relaxed) => kernels,
+            Some(len) => len,
+            None => return,
+        };
+        let register = if len == kernels { RAX_AT } else { RSP_AT };
+        // SAFETY: as above.
+        if let Some(held) = asking.holds(unsafe { values.0[register].Reg64 }) {
+            values.0[RIP_AT].Reg64 = at + len;
+            values.0[register].Reg64 = held;
+        }
+    }
+
+    /// Has a thread that comes to processor `index` on its way to leave by a page of another one leave by this
+    /// one's. In ring 0 a register that has such an address and is not for that is a number that a program made up,
+    /// and may be another one as well.
+    fn takes_page(&self, index: u32, values: &mut Saved) {
+        let Some(asking) = self.asking.get() else {
+            return;
+        };
+        if !self.is_kernels(values) {
+            return;
+        }
+        for register in [RSP_AT, RAX_AT] {
+            // SAFETY: a register of 64 bits.
+            let value = unsafe { values.0[register].Reg64 };
+            if let Some(instead) = asking.instead(index, value) {
+                values.0[register].Reg64 = instead;
+            }
+        }
+    }
+
+    /// Whether the code is ring 0's.
+    fn is_kernels(&self, values: &Saved) -> bool {
+        // SAFETY: the register is a segment.
+        unsafe { values.0[CS_AT].Segment.Selector & 3 == 0 }
+    }
+
+    /// The code on processor `index` was taken out at `at`, with `flags`. If that is in the handler for being asked to
+    /// forget, the host does the rest of it: the code is where the interrupt came, the processor takes the
+    /// next one, and it forgets before it runs again. Returns where the code stands then.
+    fn ends_asked(&self, index: u32, at: u64, flags: u64) -> Result<(u64, u64), Error> {
+        let way = crate::door::Doorway::get();
+        let Some(asking) = self.asking.get().filter(|_| way.is_asked(at)) else {
+            return Ok((at, flags));
+        };
+        let held = partition::Hypervisor::get(self, index, &[Reg::Rax, Reg::Rcx])?;
+        let [ip, code, was, sp, stack, ax, cx] = asking.kept(index);
+        let [_, rax, rcx] = way.asked;
+        let ring3 = code & 3 != 0;
+        let segments = match ring3 {
+            true => crate::x86_64::RING3,
+            false => [crate::x86_64::RING0_CODE, crate::x86_64::RING0_DATA],
+        };
+        debug_assert_eq!(
+            [code, stack].map(|one| one & 3 != 0),
+            [ring3; 2],
+            "both are of one ring"
+        );
+        // It is no new place for the thread: what waits on the processor is not the handler's.
+        partition::Hypervisor::set(
+            self,
+            index,
+            &[
+                (Reg::Rip, Value::Word(ip)),
+                (Reg::Rflags, Value::Word(was)),
+                (Reg::Rsp, Value::Word(sp)),
+                (Reg::Cs, Value::Segment(segments[0])),
+                (Reg::Ss, Value::Segment(segments[1])),
+                (Reg::Rax, Value::Word(if at < rax { held[0] } else { ax })),
+                (Reg::Rcx, Value::Word(if at < rcx { held[1] } else { cx })),
+            ],
+        )?;
+        self.takes_asking(index)?;
+        Ok((ip, was))
+    }
+
+    /// Processor `index` takes the interrupt by which it is asked to forget again, and forgets before it runs, as
+    /// it may have lost one.
+    fn takes_asking(&self, index: u32) -> Result<(), Error> {
+        if let Some(asking) = self.asking.get() {
+            asking.beside(index).stale.store(1, Ordering::Relaxed);
+            self.set_word(index, WHvRegisterInterruptState, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Where a thread at `at` of processor `index` stands, which may have left by one of the processor's pages.
+    fn stands(&self, index: u32, at: u64) -> u64 {
+        match self.asking.get() {
+            Some(asking) => {
+                let answered = asking.beside(index).answered.load(Ordering::Relaxed) != 0;
+                crate::door::Doorway::get().stands(at, answered)
+            }
+            None => at,
+        }
     }
 
     fn set_value(
@@ -644,6 +827,11 @@ impl Partition {
             *slot = *value;
         }
         let names = names.map(|(name, _)| name);
+        // The handlers are for 64-bit code. Who asks the processor meanwhile is heard behind this.
+        let asked = self.asking.get().is_some();
+        if asked {
+            self.set_word(index, WHvRegisterInterruptState, IN_HANDLER)?;
+        }
         // SAFETY: both arrays have as many entries as the call is told.
         check(
             "WHvSetVirtualProcessorRegisters",
@@ -657,7 +845,11 @@ impl Partition {
                 )
             }),
         )?;
-        self.until_halted(index)
+        let missing = self.until_halted(index)?;
+        if asked {
+            self.set_word(index, WHvRegisterInterruptState, 0)?;
+        }
+        Ok(missing)
     }
 
     /// Runs the compartment's own instructions that processor `index` stands at until they halt. Or says where
@@ -739,7 +931,17 @@ const ONLY_INSIDE: u32 = 2;
 /// Where some of them are.
 const CR3_AT: usize = 1;
 const CR4_AT: usize = 2;
+const CS_AT: usize = 8;
+const RAX_AT: usize = 12;
+const RSP_AT: usize = 16;
 const RIP_AT: usize = 28;
+const TR_AT: usize = REGISTERS.len() - 1;
+const _: () = assert!(
+    REGISTERS[CS_AT] == WHvX64RegisterCs
+        && REGISTERS[RAX_AT] == WHvX64RegisterRax
+        && REGISTERS[RSP_AT] == WHvX64RegisterRsp
+        && REGISTERS[TR_AT] == WHvX64RegisterTr
+);
 const _: () = assert!(
     REGISTERS[CR3_AT] == WHvX64RegisterCr3
         && REGISTERS[CR4_AT] == WHvX64RegisterCr4
@@ -808,12 +1010,15 @@ unsafe impl partition::Hypervisor for Partition {
             let made = Partition {
                 handle,
                 first: Mutex::new(None),
+                near: OnceLock::new(),
                 inside,
                 pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
                 programs: AtomicU32::new(0),
                 forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
                     .map(|_| AtomicU32::new(0))
                     .collect(),
+                asking: OnceLock::new(),
+                kernels_page: AtomicU64::new(0),
                 steps,
             };
             made.steps.time("processor count", || {
@@ -874,6 +1079,14 @@ unsafe impl partition::Hypervisor for Partition {
                 made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
                 made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)
             })?;
+            if inside && asks::on() {
+                made.steps.time("interrupts", || {
+                    made.property(
+                        WHvPartitionPropertyCodeLocalApicEmulationMode,
+                        &WHvX64LocalApicEmulationModeX2Apic,
+                    )
+                })?;
+            }
             made.steps.time("WHvSetupPartition", || {
                 check("WHvSetupPartition", WHvSetupPartition(handle))
             })?;
@@ -987,7 +1200,55 @@ unsafe impl partition::Hypervisor for Partition {
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
         }
+        if let Some(asking) = self.asking.get() {
+            self.set_word(index, WHvX64RegisterApicBase, apic_base(index))?;
+            if index != 0 {
+                // In a computer it waits for the first one's word to begin.
+                self.set_word(index, WHvRegisterInternalActivityState, 0)?;
+            }
+            asking.made(index);
+            let at = u64::from(index) * size_of::<asks::Beside>() as u64;
+            if index != 0 && at % 0x1000 == 0 {
+                // As for the first ones (`Compartment::on_way_to_handler`). The first touch does it where this fails.
+                let page = (crate::inside::x86_64::PROCESSORS + at, 0x1000);
+                let _ = self.populate(&[page], true);
+            }
+        }
+        let near = self.says_near(counter::epoch());
+        if near != 0 {
+            // A platform that has no such register leaves it as it is.
+            let _ = self.set_word(index, WHvX64RegisterTscAux, near.into());
+        }
         self.set_tables(index)
+    }
+
+    fn asks_by(&self, asking: Asking) {
+        let set = self.asking.set(asking);
+        debug_assert!(set.is_ok() && self.inside);
+    }
+
+    fn asks(&self, index: u32) -> Result<Option<u32>, Error> {
+        let Some(told) = self.asking.get().and_then(|asking| asking.tells(index)) else {
+            return Ok(None);
+        };
+        // To one processor by its number, once.
+        let interrupt = WHV_INTERRUPT_CONTROL {
+            _bitfield: WHvX64InterruptTypeNmi as u64,
+            Destination: index,
+            Vector: 0,
+        };
+        // SAFETY: the value lives across the call, which takes its size.
+        check(
+            "WHvRequestInterrupt",
+            host_calls::of(Kind::Ask, || unsafe {
+                WHvRequestInterrupt(
+                    self.handle,
+                    &interrupt,
+                    size_of::<WHV_INTERRUPT_CONTROL>() as u32,
+                )
+            }),
+        )?;
+        Ok(Some(told))
     }
 
     /// A processor goes with its partition.
@@ -1003,7 +1264,8 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn save(&self, index: u32) -> Result<Registers, Error> {
-        let values = self.values(index)?;
+        let mut values = self.values(index)?;
+        self.leaves_page(&mut values);
         let area = self.area(index)?;
         // SAFETY: each value began as zeros and has 16 bytes that the hypervisor wrote.
         Ok(Registers(Packed::of(&[
@@ -1025,6 +1287,10 @@ unsafe impl partition::Hypervisor for Partition {
             if let Some(from) = crate::door::Doorway::get().takes_tables_again(rip) {
                 values.0[RIP_AT].Reg64 = from;
             }
+        }
+        if self.asking.get().is_some() {
+            self.takes_page(index, &mut values);
+            values.0[TR_AT] = self.state_segment(index, 0);
         }
         // Before the area: they say which parts of it there are.
         self.set_values(index, &values)?;
@@ -1079,8 +1345,34 @@ unsafe impl partition::Hypervisor for Partition {
         // SAFETY: any bits are a value of it.
         if unsafe { context.VpContext.ExecutionState.AsUINT16 } & INTERRUPTION_PENDING != 0 {
             self.set_word(index, WHvRegisterPendingInterruption, 0)?;
+            // It may have been the one by which the processor is asked to forget. What runs in real mode takes none.
+            if context.VpContext.Rip > REAL_MODE {
+                self.takes_asking(index)?;
+            }
         }
         let (at, flags) = (context.VpContext.Rip, context.VpContext.Rflags);
+        if let Some(asking) = self.asking.get() {
+            let ring0 = context.VpContext.Cs.Selector & 3 == 0;
+            let reads = context.ExitReason == WHvRunVpExitReasonMemoryAccess;
+            // SAFETY: the reason says that this member is filled.
+            if reads && ring0 && asking.opens(index, unsafe { context.Anonymous.MemoryAccess.Gpa })
+            {
+                // It stands at the instruction, and goes through there as it runs again. That is known by this.
+                let way = crate::door::Doorway::get();
+                let at = match way.reads_page(at) {
+                    Some(_) => way.stands(at, true),
+                    None => {
+                        self.kernels_page.store(at, Ordering::Relaxed);
+                        at + crate::door::KERNELS_PAGE_READ
+                    }
+                };
+                return Ok(Ran::Left(Left::Halted { at, ring0 }));
+            }
+            // A cancel may come before it goes through, and then it is there still.
+            if context.ExitReason != WHvRunVpExitReasonCanceled {
+                asking.beside(index).answered.store(0, Ordering::Relaxed);
+            }
+        }
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.ExitReason {
@@ -1104,9 +1396,27 @@ unsafe impl partition::Hypervisor for Partition {
                         },
                     }
                 }
-                WHvRunVpExitReasonCanceled => Ran::Canceled {
-                    stopped: Left::Stopped { at, flags },
-                },
+                WHvRunVpExitReasonCanceled => {
+                    let (at, flags) = self.ends_asked(index, at, flags)?;
+                    Ran::Canceled {
+                        stopped: Left::Stopped {
+                            at: self.stands(index, at),
+                            flags,
+                        },
+                    }
+                }
+                // `out dx, al`, where a `hlt` would not leave: the code goes on behind it. What runs in real
+                // mode is over.
+                WHvRunVpExitReasonX64IoPortAccess => {
+                    let at = at + 1;
+                    if at > REAL_MODE {
+                        self.set_word(index, WHvX64RegisterRip, at)?;
+                    }
+                    Ran::Left(Left::Halted {
+                        at,
+                        ring0: context.VpContext.Cs.Selector & 3 == 0,
+                    })
+                }
                 WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted {
                     at,
                     ring0: context.VpContext.Cs.Selector & 3 == 0,
@@ -1203,7 +1513,7 @@ unsafe impl partition::Hypervisor for Partition {
         [crate::inside::TOP, TOP_TABLE].map(|table| self.table(index, table) | keeps)
     }
 
-    /// The entry page begins with a `hlt`.
+    /// The entry page begins with a `hlt`, or with what leaves where that does not.
     fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
         let kept = self.values(index)?;
         // They are the thread's, and not for this.
@@ -1217,7 +1527,7 @@ unsafe impl partition::Hypervisor for Partition {
     fn stopped(&self, index: u32) -> Result<Left, Error> {
         let stands = partition::Hypervisor::get(self, index, &[Reg::Rip, Reg::Rflags])?;
         Ok(Left::Stopped {
-            at: stands[0],
+            at: self.stands(index, stands[0]),
             flags: stands[1],
         })
     }
@@ -1259,8 +1569,13 @@ unsafe impl partition::Hypervisor for Partition {
             }
         };
         // A platform that has no such register leaves it as it is.
-        let _ = self.set_word(index, WHvX64RegisterTscAux, said.unwrap_or(0).into());
+        let word = said.unwrap_or_else(|| self.says_near(clock));
+        let _ = self.set_word(index, WHvX64RegisterTscAux, word.into());
         Ok(said.is_some())
+    }
+
+    fn clock_is_near(&self) -> bool {
+        self.says_near(counter::epoch()) != 0
     }
 
     fn get(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error> {
@@ -1319,14 +1634,7 @@ unsafe impl partition::Hypervisor for Partition {
             names[at] = name(*register);
             match value {
                 Value::Word(base) if *register == Reg::Tr => {
-                    let mut held = WHV_X64_SEGMENT_REGISTER {
-                        Base: *base,
-                        Limit: crate::door::STATE_SEGMENT_LIMIT,
-                        Selector: 0,
-                        ..Default::default()
-                    };
-                    held.Anonymous.Attributes = STATE_SEGMENT;
-                    values.0[at].Segment = held;
+                    values.0[at] = self.state_segment(index, *base);
                 }
                 Value::Word(base) if is_base(*register) => {
                     let mut held = WHV_X64_SEGMENT_REGISTER {
@@ -1645,6 +1953,32 @@ mod tests {
             .map(|number| (format!("int {number}"), vec![0xCD, number], 0))
             .into();
         codes.push(("sysenter".into(), vec![0x0F, 0x34], 0));
+        // What would have another processor interrupted, or this one leave: the registers of an APIC, and the
+        // instructions that are ring 0's.
+        for (register, name) in [
+            (0x1Bu32, "its base"),
+            (0x830, "asks"),
+            (0x80B, "is done"),
+            (0x838, "a timer"),
+        ] {
+            for (instruction, what) in [(0x30, "wrmsr"), (0x32, "rdmsr")] {
+                // mov ecx, register; and one of the two
+                let mut code = vec![0xB9];
+                code.extend(register.to_le_bytes());
+                code.extend([0x0F, instruction]);
+                codes.push((format!("mov ecx, {name}; {what}"), code, 0));
+            }
+        }
+        for (name, code) in [
+            ("hlt", vec![0xF4]),
+            ("out dx, al", vec![0xEE]),
+            ("out 0x80, al", vec![0xE6, 0x80]),
+            ("in al, dx", vec![0xEC]),
+            ("cli", vec![0xFA]),
+            ("invlpg [rax]", vec![0x0F, 0x01, 0x38]),
+        ] {
+            codes.push((name.into(), code, 0));
+        }
         // Behind the segments that ring 0 has, of the table that all have and of a program's own.
         for index in [0, 1, 2, 5, 6, 7, 16, 256, 4095, 8191] {
             for own in [0, 4] {
@@ -2095,8 +2429,8 @@ mod tests {
     #[test]
     fn x_nfr4_what_is_taken_up_is_the_same_memory_for_every_process() {
         const VIEW: u64 = dsx_memory::VIEW;
-        // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
-        const ADDS: [u8; 10] = [0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4];
+        // mov rax, [rbx]; inc rax; mov [rbx], rax; out dx, al
+        const ADDS: [u8; 10] = [0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xEE];
         const HALTED: Exit = Exit::Fault { vector: 13 };
         const TO_READ: u64 = PIECE;
         const TO_WRITE: u64 = 2 * PIECE;
@@ -2324,7 +2658,7 @@ mod tests {
         let Some(_turn) = hypervisor() else {
             return;
         };
-        let (kernel, _pieces) = kernel_with(&[0xF4]);
+        let (kernel, _pieces) = kernel_with(&[0xEE]);
         let compartment = crate::Compartment::resting_with(kernel).unwrap();
         let Some(compartment) = compartment else {
             eprintln!("skipped: this processor has too few addresses");
@@ -2360,8 +2694,8 @@ mod tests {
 
     #[test]
     fn x_fr2_the_kernels_code_reaches_its_memory_at_its_own_addresses_once_attached() {
-        // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
-        const ADDS: &[u8] = &[0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4];
+        // mov rax, [rbx]; inc rax; mov [rbx], rax; out dx, al
+        const ADDS: &[u8] = &[0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xEE];
         // A `hlt` that is not the system call target's is told as a fault.
         const HALTED: Exit = Exit::Fault { vector: 13 };
         let Some(_turn) = hypervisor() else {
@@ -2428,12 +2762,12 @@ mod tests {
         const LEAVES: usize = 10;
         #[rustfmt::skip]
         const CODE: &[u8] = &[
-            // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
-            0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4,
-            // swapgs; add rax, r15; add rax, gs:[0]; mov [rbx], rax; hlt
+            // mov rax, [rbx]; inc rax; mov [rbx], rax; out dx, al
+            0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xEE,
+            // swapgs; add rax, r15; add rax, gs:[0]; mov [rbx], rax; out dx, al
             0x0F, 0x01, 0xF8, 0x4C, 0x01, 0xF8,
             0x65, 0x48, 0x03, 0x04, 0x25, 0, 0, 0, 0,
-            0x48, 0x89, 0x03, 0xF4,
+            0x48, 0x89, 0x03, 0xEE,
         ];
         const HALTED: Exit = Exit::Fault { vector: 13 };
         const BEHIND_GS: usize = 64;
@@ -2484,8 +2818,8 @@ mod tests {
 
     #[test]
     fn x_fr2_a_program_reaches_nothing_of_the_kernels_and_the_kernel_writes_its_data_alone() {
-        // mov [rbx], rbx; hlt
-        const WRITES: &[u8] = &[0x48, 0x89, 0x1B, 0xF4];
+        // mov [rbx], rbx; out dx, al
+        const WRITES: &[u8] = &[0x48, 0x89, 0x1B, 0xEE];
         const CODE_AT: u64 = 0x40_0000;
         let Some(_turn) = hypervisor() else {
             return;
@@ -2530,8 +2864,8 @@ mod tests {
 
     #[test]
     fn x_fr33_the_kernels_code_has_the_programs_memory_with_the_programs_rights() {
-        // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
-        const ADDS: &[u8] = &[0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4];
+        // mov rax, [rbx]; inc rax; mov [rbx], rax; out dx, al
+        const ADDS: &[u8] = &[0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xEE];
         const WINDOW: u64 = 0xFFFF_8000_0000_0000;
         let Some(_turn) = hypervisor() else {
             return;
@@ -4101,11 +4435,11 @@ mod tests {
     /// changes: it goes on behind the `hlt`.
     #[test]
     fn nfr4_the_kernels_code_has_a_processor_woken_with_no_register_asked_for() {
-        // mov rcx, imm64; mov qword ptr gs:[0], 7; mov edi, 9; hlt; mov qword ptr [rcx], 5; ret
+        // mov rcx, imm64; mov qword ptr gs:[0], 7; mov edi, 9; out dx, al; mov qword ptr [rcx], 5; ret
         let mut rings = vec![0x48, 0xB9];
         rings.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
         rings.extend([0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0, 7, 0, 0, 0]);
-        rings.extend([0xBF, 9, 0, 0, 0, 0xF4, 0x48, 0xC7, 0x01, 5, 0, 0, 0, 0xC3]);
+        rings.extend([0xBF, 9, 0, 0, 0, 0xEE, 0x48, 0xC7, 0x01, 5, 0, 0, 0, 0xC3]);
         with_door(&rings, CALLS, |_, thread, _, data| {
             assert_eq!(thread.run().unwrap(), Exit::Rings { number: 7 });
             assert_eq!(word(data, LEFT as usize), 0);
@@ -4116,6 +4450,193 @@ mod tests {
         with_door(&rings, &[0xF4], |_, thread, _, _| {
             assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 13 });
         });
+    }
+
+    /// Whether the processors of this test's compartments ask each other. Where they do not there is nothing to test.
+    fn asks() -> bool {
+        if !asks::on() {
+            eprintln!("skipped: the processors here do not ask each other");
+        }
+        asks::on()
+    }
+
+    /// mov rcx, [the word at `LEFT`]; mov dword ptr [rcx], 1; 1: pause; cmp dword ptr [rcx + 8], 0; je 1b; ret
+    ///
+    /// The kernel's code as it waits for a lock, with the processor's interrupts off as ever.
+    fn waits() -> Vec<u8> {
+        let mut code = vec![0x48, 0xB9];
+        code.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        code.extend([0xC7, 0x01, 1, 0, 0, 0]);
+        code.extend([0xF3, 0x90, 0x83, 0x79, 0x08, 0x00, 0x74, 0xF8, 0xC3]);
+        code
+    }
+
+    /// Words of the kernel's data that its code and this test both use.
+    fn shared(data: &Pages, at: u64) -> &AtomicU32 {
+        // SAFETY: the word is in the pages, and everybody uses it as an atomic one.
+        unsafe { &*data.start.add((LEFT + at) as usize).cast() }
+    }
+
+    /// The thread of a test that runs on another of the host's. What it uses of this one's is used by nobody else then.
+    struct Goes<'a, 'b>(&'a mut crate::Thread<'b>);
+    // SAFETY: the test touches nothing of the thread until the host's thread that has it is over.
+    unsafe impl Send for Goes<'_, '_> {}
+    impl Goes<'_, '_> {
+        fn run(self) -> Exit {
+            self.0.run().unwrap()
+        }
+    }
+
+    /// Runs `test` with the processor of a thread that is in the kernel's code all the while, as [`waits`] has it.
+    fn while_it_waits(test: impl FnOnce(&crate::Compartment, &crate::asks::Beside, u32)) {
+        if !asks() {
+            return;
+        }
+        with_door(&waits(), CALLS, |compartment, thread, _, data| {
+            let index = thread.host().sit().unwrap().index;
+            let mut asking = None;
+            (compartment.host).where_it_stands(|it| asking = it.asking.get().copied());
+            let asking = asking.expect("they ask each other");
+            std::thread::scope(|scope| {
+                let goes = Goes(thread);
+                let runs = scope.spawn(move || goes.run());
+                let begun = std::time::Instant::now();
+                while shared(data, 0).load(Ordering::SeqCst) == 0 {
+                    assert!(begun.elapsed().as_secs() < 10, "it never came there");
+                    std::thread::yield_now();
+                }
+                test(compartment, asking.beside(index), index);
+                shared(data, 8).store(1, Ordering::SeqCst);
+                assert_eq!(runs.join().unwrap(), RETURNED);
+            });
+        });
+    }
+
+    /// Who asks may have what the other one waits for. Linux therefore asks with interrupts on alone: here the
+    /// question is one that is answered with them off, and nobody is taken out of its code for it.
+    #[test]
+    fn nfr4_a_processor_that_waits_with_interrupts_off_forgets_as_it_is_asked() {
+        while_it_waits(|compartment, beside, _| {
+            for _ in 0..100 {
+                let before = beside.heard.load(Ordering::SeqCst);
+                compartment.host.forget_ways(&|| ()).unwrap();
+                let heard = beside.heard.load(Ordering::SeqCst).wrapping_sub(before);
+                // It was asked once, and answered before the call was over, unless the host kept it from running.
+                assert!(heard >= 1, "nobody heard");
+                assert_eq!(beside.runs.load(Ordering::SeqCst), 1);
+            }
+        });
+    }
+
+    /// A stop may come at any instruction of the handler. The next question is answered all the same, and the code
+    /// goes on where it was.
+    #[test]
+    fn nfr4_a_processor_that_is_stopped_while_it_is_asked_answers_the_next_time() {
+        while_it_waits(|compartment, beside, index| {
+            for _ in 0..2000 {
+                let mut told = None;
+                (compartment.host).where_it_stands(|it| {
+                    told = partition::Hypervisor::asks(it, index).unwrap();
+                    partition::Hypervisor::cancel(it, index).unwrap();
+                });
+                // It was out for the stop before.
+                let Some(told) = told else { continue };
+                let begun = std::time::Instant::now();
+                let heard = || beside.heard.load(Ordering::SeqCst).wrapping_sub(told) as i32 >= 0;
+                while !heard() {
+                    assert!(begun.elapsed().as_secs() < 5, "it answers no more");
+                    std::hint::spin_loop();
+                }
+            }
+        });
+    }
+
+    /// The same at each part of the handler, as the host finds it then.
+    #[test]
+    fn nfr4_the_host_ends_the_handler_of_a_processor_that_it_stopped_there() {
+        if !asks() {
+            return;
+        }
+        with_door(CALLS, CALLS, |_, thread, kernel, _| {
+            let held = thread.host().sit().unwrap();
+            let (it, index) = (&held.partition().hypervisor, held.index);
+            let asking = it.asking.get().unwrap();
+            let way = crate::door::Doorway::get();
+            let [first, rax, rcx] = way.asked;
+            let ring0 = u64::from(crate::x86_64::RING0_CODE.selector);
+            let ring3 = crate::x86_64::RING3.map(|one| u64::from(one.selector));
+            for (ip, code, stack) in [
+                (kernel.base + 5, ring0, ring0 + 8),
+                (0x40_0000, ring3[0], ring3[1]),
+            ] {
+                for (at, wanted) in [(first, [1, 2]), (rax, [3, 2]), (rcx, [3, 4])] {
+                    asking.keep(index, [ip, code, 0x2, 0x7000, stack, 3, 4]);
+                    let now = [
+                        (Reg::Rip, Value::Word(at)),
+                        (Reg::Rax, Value::Word(1)),
+                        (Reg::Rcx, Value::Word(2)),
+                    ];
+                    partition::Hypervisor::set(it, index, &now).unwrap();
+                    it.set_word(index, WHvRegisterInterruptState, IN_HANDLER)
+                        .unwrap();
+                    assert_eq!(it.ends_asked(index, at, 0).unwrap(), (ip, 2));
+                    let names = [Reg::Rip, Reg::Rsp, Reg::Rax, Reg::Rcx];
+                    let after = partition::Hypervisor::get(it, index, &names).unwrap();
+                    assert_eq!(after, [ip, 0x7000, wanted[0], wanted[1]]);
+                    assert_eq!(asking.beside(index).stale.load(Ordering::Relaxed), 1);
+                }
+            }
+            // Anywhere else nothing is done.
+            assert_eq!(it.ends_asked(index, way.leave, 7).unwrap(), (way.leave, 7));
+        });
+    }
+
+    /// As the kernel's own function leaves (hosted_ring): mov qword ptr gs:[0], 7; mov rax, gs:[the page];
+    /// invlpg [rax]; mov rax, [rax]; mov rcx, [the word at `LEFT`]; inc qword ptr [rcx]; ret
+    fn leaves_by_its_page() -> Vec<u8> {
+        let page = std::mem::offset_of!(crate::door::Slot, ist) as u8;
+        let mut code = vec![0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0, 7, 0, 0, 0];
+        code.extend([0x65, 0x48, 0x8B, 0x04, 0x25, page, 0, 0, 0]);
+        code.extend([0x0F, 0x01, 0x38, 0x48, 0x8B, 0x00, 0x48, 0xB9]);
+        code.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        code.extend([0x48, 0xFF, 0x01, 0xC3]);
+        code
+    }
+
+    /// It leaves every time, also by a page that it left by before, and goes on behind it with no register given
+    /// to the processor. So it does where its registers went to another processor meanwhile.
+    #[test]
+    fn nfr4_the_kernels_code_leaves_by_a_page_that_is_not_there_and_goes_on_behind_it() {
+        if !asks() {
+            return;
+        }
+        for moves in [false, true] {
+            with_door(&leaves_by_its_page(), CALLS, |_, thread, _, data| {
+                for turn in 0..8 {
+                    thread.set(&[(Reg::Rip, Value::Word(0x40_0000))]).unwrap();
+                    assert_eq!(
+                        thread.run().unwrap(),
+                        Exit::Rings { number: 7 },
+                        "turn {turn}"
+                    );
+                    assert_eq!(word(data, LEFT as usize), turn);
+                    if moves {
+                        let held = thread.host().sit().unwrap();
+                        let it = &held.partition().hypervisor;
+                        let saved = partition::Hypervisor::save(it, held.index).unwrap();
+                        // Another thread leaves by both pages before this one is back.
+                        let asking = it.asking.get().unwrap();
+                        for page in 0..2 {
+                            let at = (u64::from(held.index) * 2 + page) * 0x1000;
+                            assert!(asking.opens(held.index, crate::inside::x86_64::ABSENT + at));
+                        }
+                        partition::Hypervisor::put(it, held.index, &saved).unwrap();
+                    }
+                    assert_eq!(thread.run().unwrap(), RETURNED, "turn {turn}");
+                    assert_eq!(word(data, LEFT as usize), turn + 1);
+                }
+            });
+        }
     }
 
     #[test]

@@ -198,6 +198,16 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     #[cfg(target_arch = "x86_64")]
     fn tables(&self, index: u32) -> [u64; 2];
 
+    /// From here on the processors of this partition, which has none yet, ask each other by `asking`.
+    #[cfg(target_arch = "x86_64")]
+    fn asks_by(&self, asking: crate::asks::Asking);
+
+    /// Asks processor `index`, whose code runs, to forget all that it looked up, without taking the code out. What
+    /// it returns is for [`crate::asks::Asking::heard`]. `None` where nothing runs there, or where that
+    /// cannot be asked: the code is to be taken out.
+    #[cfg(target_arch = "x86_64")]
+    fn asks(&self, index: u32) -> Result<Option<u32>, Error>;
+
     /// Has processor `index` run an instruction of the compartment's own, and leaves its registers as they
     /// were. A cancel that comes meanwhile is lost. Or says where in the compartment it needs memory that is
     /// not attached: it ran nothing then.
@@ -227,6 +237,12 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     fn set_clock(&self, _index: u32, _clock: u32) -> Result<bool, Error> {
         Ok(true)
     }
+
+    /// Whether the processors say from the first on about how far their counter is from the host's
+    /// ([`crate::counter::LAG_NEAR`]). Code that reads it then asks its kernel for the time once in many
+    /// readings, to have it found out.
+    #[cfg(target_arch = "x86_64")]
+    fn clock_is_near(&self) -> bool;
 
     /// The values of `registers` on processor `index`, in their order.
     fn get(&self, index: u32, registers: &[Self::Reg]) -> Result<Vec<u64>, Error>;
@@ -365,6 +381,9 @@ pub struct Compartment<H: Hypervisor> {
     forgets: AtomicU64,
     /// Where [`Visits`] is, or nowhere.
     visits: AtomicPtr<[AtomicU64; 3]>,
+    /// What its processors ask each other by, where they do.
+    #[cfg(target_arch = "x86_64")]
+    asking: std::sync::OnceLock<crate::asks::Asking>,
     /// What of [`Visits::took`] every processor forgot, or was told to.
     settled: AtomicU64,
     /// Where the one who tells waits for the threads that were inside.
@@ -482,6 +501,9 @@ impl<H: Hypervisor> Partition<H> {
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     fn misses_clock(&self, at_once: bool) {
         let missed = self.clock_missed.fetch_add(1, Ordering::Relaxed) + 1;
+        // That comes once in so many readings that it is time for it.
+        #[cfg(target_arch = "x86_64")]
+        let at_once = at_once || self.hypervisor.clock_is_near();
         let failed = self.clock_failed.load(Ordering::Relaxed);
         if missed < self.clock_after.load(Ordering::Relaxed) && (failed || !at_once) {
             return;
@@ -495,7 +517,15 @@ impl<H: Hypervisor> Partition<H> {
     /// It could not be told now how a processor's counter goes with the host's.
     fn clock_fails(&self) {
         let missed = self.clock_missed.load(Ordering::Relaxed);
-        let after = 2 * missed.max(CLOCKS_MISSED);
+        #[cfg(target_arch = "x86_64")]
+        let least = if self.hypervisor.clock_is_near() {
+            1
+        } else {
+            CLOCKS_MISSED
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let least = CLOCKS_MISSED;
+        let after = 2 * missed.max(least);
         self.clock_after.store(after, Ordering::Relaxed);
         // No other processor tries it before.
         self.clock_wanted.store(UNSET, Ordering::Relaxed);
@@ -538,6 +568,8 @@ impl<H: Hypervisor> Compartment<H> {
             seats: Seats::default(),
             forgets: AtomicU64::new(0),
             visits: AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(target_arch = "x86_64")]
+            asking: std::sync::OnceLock::new(),
             settled: AtomicU64::new(0),
             followed: (Mutex::new(()), Condvar::new()),
             #[cfg(feature = "counts")]
@@ -575,6 +607,10 @@ impl<H: Hypervisor> Compartment<H> {
     #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
     pub unsafe fn count_visits(&self, visits: *const [AtomicU64; 3]) {
         self.visits.store(visits.cast_mut(), Ordering::SeqCst);
+        #[cfg(target_arch = "x86_64")]
+        if let Some(asking) = self.asking.get() {
+            asking.counts_anew();
+        }
     }
 
     fn visits(&self) -> Option<Visits<'_>> {
@@ -590,6 +626,10 @@ impl<H: Hypervisor> Compartment<H> {
         let mut ways = self.ways();
         if let (false, Some(visits)) = (ways.hides, self.visits()) {
             visits.begin();
+            #[cfg(target_arch = "x86_64")]
+            if let Some(asking) = self.asking.get() {
+                asking.hides();
+            }
             ways.hides = true;
         }
         let hidden = ways.tables.hide(at);
@@ -601,6 +641,10 @@ impl<H: Hypervisor> Compartment<H> {
     fn show(&self, ways: &mut Ways<H::Format>) {
         ways.show();
         if let (true, Some(visits)) = (std::mem::take(&mut ways.hides), self.visits()) {
+            #[cfg(target_arch = "x86_64")]
+            if let Some(asking) = self.asking.get() {
+                asking.hides();
+            }
             visits.end();
         }
     }
@@ -609,6 +653,24 @@ impl<H: Hypervisor> Compartment<H> {
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) fn show_all(&self) {
         self.show(&mut self.ways());
+    }
+
+    /// The processors of each partition that is made from here on ask each other by `asking`.
+    ///
+    /// # Safety
+    /// What it leads to is there as long as the compartment.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) unsafe fn asks_by(&self, asking: crate::asks::Asking) {
+        let set = self.asking.set(asking);
+        debug_assert!(set.is_ok() && self.rests());
+    }
+
+    /// How often the kernel's code took something from the tables that the processors are yet to be told of: where
+    /// it asked them itself they forgot it already.
+    fn taken_untold(&self, took: u64) -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        let took = took.wrapping_sub(self.asking.get().map_or(0, |asking| asking.seen()));
+        took
     }
 
     /// The partition, or `None` while the compartment rests.
@@ -651,7 +713,12 @@ impl<H: Hypervisor> Compartment<H> {
             // Changes may come and be folded again as long as this takes. From the tables'
             // unfolding until the partition stands they may not: it would go on with the
             // memory the tables were in before.
-            let made = Partition::new(self.trap)?;
+            let made: Partition<H> = Partition::new(self.trap)?;
+            #[cfg(target_arch = "x86_64")]
+            if let Some(asking) = self.asking.get() {
+                asking.begins();
+                made.hypervisor.asks_by(*asking);
+            }
             // Before any thread can run on it. What is named from here on finds the partition.
             let way = self.on_the_way();
             self.take_up_way(&made, &way);
@@ -1174,6 +1241,7 @@ impl<H: Hypervisor> Compartment<H> {
         // What the kernel's code took away with another thread there is in the changes too, and the entries say so
         // already: that a processor may remember more than they is seen by this alone.
         if let Some(took) = self.visits().map(Visits::took) {
+            let took = self.taken_untold(took);
             ways.stale |= self.settled.swap(took, Ordering::SeqCst) != took;
         }
         if std::mem::take(&mut ways.stale) {
@@ -1241,6 +1309,8 @@ impl<H: Hypervisor> Compartment<H> {
             forgets: std::cell::Cell::default(),
             #[cfg(target_arch = "x86_64")]
             tables: std::cell::Cell::default(),
+            #[cfg(target_arch = "x86_64")]
+            slot: std::cell::Cell::default(),
             affinity: PhantomData,
             #[cfg(feature = "counts")]
             left_for_host: std::cell::Cell::default(),
@@ -1285,7 +1355,42 @@ impl<H: Hypervisor> Compartment<H> {
         };
         // It runs no more, whatever the host did about that as the thread ended.
         partition.hypervisor.cancel(index)?;
+        // Nobody is to wait for its answer.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(asking) = self.asking.get() {
+            asking.leaves(index);
+        }
         partition.hypervisor.get(index, registers).map(Some)
+    }
+
+    /// Has the processors forget for telling `told` while their code goes on, where they can be asked that
+    /// ([`crate::asks`]), and waits for the answers for about as long as it takes to take a thread out. Who did not
+    /// answer by then is behind still, such as one that the host itself keeps from running.
+    #[cfg(target_arch = "x86_64")]
+    fn asks_all(&self, partition: &Partition<H>, told: u64) -> Result<(), Error> {
+        let Some(asking) = self.asking.get() else {
+            return Ok(());
+        };
+        let mut asked = Vec::new();
+        for (index, one) in (0..).zip(partition.processors.all()) {
+            if one.behind(told) {
+                let answer = partition.hypervisor.asks(index)?;
+                asked.extend(answer.map(|answer| (index, one, answer)));
+            }
+        }
+        for _ in 0..crate::asks::LOOKS {
+            asked.retain(|&(index, one, answer)| {
+                if asking.heard(index, answer) {
+                    one.forgot.fetch_max(told, Ordering::SeqCst);
+                }
+                one.behind(told)
+            });
+            if asked.is_empty() {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        Ok(())
     }
 
     /// Returns once no processor of the compartment remembers where its page tables led
@@ -1305,6 +1410,8 @@ impl<H: Hypervisor> Compartment<H> {
         let processors = &partition.processors;
         // A thread says it is inside before it looks for a telling, so one that is not seen
         // inside here follows this one before its code runs again.
+        #[cfg(target_arch = "x86_64")]
+        self.asks_all(partition, told)?;
         for (index, one) in (0..).zip(processors.all()) {
             if one.behind(told) {
                 #[cfg(feature = "counts")]
@@ -1339,6 +1446,9 @@ pub struct Thread<'a, H: Hypervisor> {
     /// What [`Thread::goes_by`] said.
     #[cfg(target_arch = "x86_64")]
     tables: std::cell::Cell<Option<std::ptr::NonNull<[u64; 2]>>>,
+    /// What [`Thread::has_slot`] said.
+    #[cfg(target_arch = "x86_64")]
+    slot: std::cell::Cell<Option<std::ptr::NonNull<crate::door::Slot>>>,
     affinity: PhantomData<H::Affinity>,
     #[cfg(feature = "counts")]
     left_for_host: std::cell::Cell<u64>,
@@ -1448,6 +1558,11 @@ impl<H: Hypervisor> Thread<'_, H> {
         let visits = compartment.visits();
         visits.inspect(|visits| visits.begin());
         let left = self.run_inside(&held);
+        // Also where it did not come to run.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(asking) = compartment.asking.get() {
+            asking.leaves(held.index);
+        }
         visits.inspect(|visits| visits.end());
         processor.inside.store(false, Ordering::SeqCst);
         #[cfg(feature = "counts")]
@@ -1463,10 +1578,30 @@ impl<H: Hypervisor> Thread<'_, H> {
     /// since the partition was made.
     fn follow(&self, held: &Held<H>) -> Result<(), Error> {
         let processor = held.processor();
+        // Before it looks for what it is to forget: who takes an entry and does not see it here is seen by it.
+        #[cfg(target_arch = "x86_64")]
+        let comes = (self.compartment.asking.get().zip(self.slot.get())).map(|(asking, slot)| {
+            let at = crate::door::SLOTS_BASE + self.place() as u64 * crate::door::SLOT;
+            (
+                asking.beside(held.index),
+                slot,
+                asking.comes(held.index, at),
+            )
+        });
         let told = self.compartment.forgets.load(Ordering::SeqCst);
         let took = self.compartment.visits().map_or(0, Visits::took);
+        #[cfg(target_arch = "x86_64")]
+        let (stale, met) = comes.map_or((false, false), |(beside, ..)| {
+            (
+                beside.stale.swap(0, Ordering::Relaxed) != 0,
+                beside.met.load(Ordering::SeqCst) == took,
+            )
+        });
+        #[cfg(not(target_arch = "x86_64"))]
+        let (stale, met) = (false, false);
         if processor.outdated.load(Ordering::Relaxed)
-            || processor.forgot_took.load(Ordering::Relaxed) != took
+            || stale
+            || processor.forgot_took.load(Ordering::Relaxed) != took && !met
             || processor.forgot.load(Ordering::Relaxed) != told
         {
             let hypervisor = &held.partition().hypervisor;
@@ -1486,7 +1621,20 @@ impl<H: Hypervisor> Thread<'_, H> {
             processor.outdated.store(false, Ordering::Relaxed);
             processor.forgot_took.store(took, Ordering::Relaxed);
             processor.forgot.store(told, Ordering::SeqCst);
+            // Who told it while it was out waits no more, and an interrupt that came to nothing is made up for.
+            #[cfg(target_arch = "x86_64")]
+            if let Some((beside, _, (asked, _))) = comes {
+                beside.heard.store(asked, Ordering::SeqCst);
+            }
             self.compartment.moved();
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some((_, slot, (_, page))) = comes {
+            // SAFETY: what [`Thread::has_slot`] was promised, and the code does not run.
+            unsafe {
+                (&raw mut (*slot.as_ptr()).ist).write_volatile(page);
+                (&raw mut (*slot.as_ptr()).asks).write_volatile(1);
+            }
         }
         #[cfg(target_arch = "x86_64")]
         if let Some(tables) = self.tables.get() {
@@ -1609,7 +1757,12 @@ impl<H: Hypervisor> Thread<'_, H> {
                 return hypervisor.stopped(held.index);
             }
             let wanted = processors.wanted();
-            let ran = hypervisor.run(held.index)?;
+            let ran = hypervisor.run(held.index);
+            #[cfg(target_arch = "x86_64")]
+            if let Some(asking) = self.compartment.asking.get() {
+                asking.leaves(held.index);
+            }
+            let ran = ran?;
             // It may be past that now.
             self.forgets.set(false);
             // One that was canceled may have run nothing.
@@ -1666,6 +1819,15 @@ impl<H: Hypervisor> Thread<'_, H> {
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn goes_by(&self, words: std::ptr::NonNull<[u64; 2]>) {
         self.tables.set(Some(words));
+    }
+
+    /// The thread's slot is at `slot`, which the host writes before each run where the processors ask each other.
+    ///
+    /// # Safety
+    /// It stays there as long as the thread, and nobody else writes those words.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) unsafe fn has_slot(&self, slot: std::ptr::NonNull<crate::door::Slot>) {
+        self.slot.set(Some(slot));
     }
 
     pub fn get(&self, registers: &[H::Reg]) -> Result<Vec<u64>, Error> {
@@ -1730,6 +1892,8 @@ mod tests {
         static CLOCKS: Cell<u32> = const { Cell::new(0) };
         /// Whether the host is too busy to tell how that goes with its own.
         static UNSURE: Cell<bool> = const { Cell::new(false) };
+        /// Whether its processors say about how far their counter is from the host's.
+        static NEAR: Cell<bool> = const { Cell::new(false) };
         /// The calls that had pages taken up.
         static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
         /// The processors that ran an instruction of the compartment's own.
@@ -1816,6 +1980,14 @@ mod tests {
         fn tables(&self, _: u32) -> [u64; 2] {
             [0; 2]
         }
+        #[cfg(target_arch = "x86_64")]
+        fn asks_by(&self, _: crate::asks::Asking) {
+            unreachable!("its compartments have no kernel inside");
+        }
+        #[cfg(target_arch = "x86_64")]
+        fn asks(&self, _: u32) -> Result<Option<u32>, Error> {
+            Ok(None)
+        }
         fn passes(&self, index: u32) -> Result<Option<u64>, Error> {
             PASSES.with_borrow_mut(|passes| passes.push(index));
             Ok(None)
@@ -1828,6 +2000,10 @@ mod tests {
         }
         fn clock() -> u32 {
             SLEPT.get()
+        }
+        #[cfg(target_arch = "x86_64")]
+        fn clock_is_near(&self) -> bool {
+            NEAR.get()
         }
         fn set_clock(&self, _: u32, _: u32) -> Result<bool, Error> {
             CLOCKS.set(CLOCKS.get() + 1);
@@ -2374,6 +2550,30 @@ mod tests {
             // The next partition's counter is another one.
             assert!(compartment.rest(Duration::ZERO).unwrap());
         }
+    }
+
+    /// Where the processors say about how far their counter is, the code leaves for the time once in many readings,
+    /// and the first time is the one to find it out. One that could not be told is looked at after twice as many.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn nfr4_a_counter_that_is_about_known_is_looked_at_as_the_code_leaves_for_it_once() {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut thread = compartment.thread().unwrap();
+        let looked = |thread: &mut Thread<'_, Fake<false>>| {
+            thread.run().unwrap();
+            thread.run().unwrap();
+            CLOCKS.replace(0)
+        };
+        NEAR.set(true);
+        assert_eq!(looked(&mut thread), 0, "nobody asked for the time");
+        UNSURE.set(true);
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 1);
+        UNSURE.set(false);
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 1, "it was the second");
+        thread.misses_clock();
+        assert_eq!(looked(&mut thread), 0, "it is known");
     }
 
     /// The host is busy as it is looked at, and nothing can be told. The code goes on leaving for the time,

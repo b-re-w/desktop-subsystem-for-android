@@ -11,6 +11,7 @@
  * - One is made another processor's while it sleeps, and then woken.
  * - One is woken by its time, and not by anybody.
  * - One is looked at by another while it sleeps (/proc/<pid>/syscall).
+ * - One with nobody else on its processor lets others go first, and is back at once.
  * - A program is killed while all of its threads sleep, and another one goes on.
  * - Two threads hand a word to and fro while many programs sleep and wake on the processor of one of them: no wake
  *   goes to another program's thread that slept there before.
@@ -582,11 +583,47 @@ static void killed(void)
 	say("wakes: a program whose threads sleep is killed, and the others go on\n");
 }
 
+/* The shortest of many calls of `number`, each timed with others like it, in nanoseconds for a hundred. */
+static long shortest(long number)
+{
+	long best = SECOND, from, took;
+	int time, at;
+
+	for (time = 0; time < 200; time++) {
+		from = now();
+		for (at = 0; at < 100; at++)
+			call(number, 0, 0, 0, 0, 0, 0);
+		took = now() - from;
+		if (took < best)
+			best = took;
+	}
+	return best;
+}
+
+/*
+ * To leave the compartment takes some fifty times as long as a call that ends there. Where no call ends there, both
+ * take as long.
+ */
+static void yields_alone(void)
+{
+	long nothing, yields;
+
+	runs_on(0, 2);
+	nothing = shortest(GETPID);
+	yields = shortest(YIELD);
+	runs_on(0, ~0UL);
+	say_number("wakes: a hundred calls that do nothing took ", nothing, " ns, ");
+	say_number("and that let others go first, with nobody there, ", yields, " ns\n");
+	if (yields > 10 * nothing)
+		fail("a thread left its compartment to let nobody go first");
+}
+
 void begin(void);
 void begin(void)
 {
 	call(MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0, 0);
 	to_and_fro();
+	yields_alone();
 	moved();
 	times_out();
 	looked_at();

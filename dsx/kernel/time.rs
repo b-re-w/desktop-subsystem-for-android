@@ -317,8 +317,15 @@ impl Shared {
     /// Sets `interrupts` in the word of `processor` and brings the processor to them: out of
     /// its idle wait, or out of the code of a guest thread it runs. Nothing for a processor
     /// the kernel does not have.
+    ///
+    /// A number behind the processors' is that of a ring that a program's thread sleeps on in the place of one
+    /// ([`Shared::rings`]), and that alone is rung: the kernel's code wrote the interrupt already, and it is for the
+    /// task of that very thread.
     pub(crate) fn raise(&self, processor: usize, interrupts: u64) {
         let Some(pending) = self.pending.get(processor) else {
+            if let Some(near) = self.nears.get(processor - self.pending.len()) {
+                near.ring();
+            }
             return;
         };
         let carried = {
@@ -1190,6 +1197,40 @@ mod tests {
         }
         sleeps_as(shared, 1, 0);
         shared.pending[1].store(0, Ordering::Release);
+    }
+
+    /// The kernel's process wakes the task of a thread that sleeps in its processor's place as the kernel's code in
+    /// another program's compartment does: by that thread's ring, and the processor's own thread sleeps on.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_the_thread_that_carries_a_processor_is_rung_alone_for_its_own_task() {
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let time = may_be_carried(2);
+        let shared = time.shared();
+        // SAFETY: the events are there as long as `time`.
+        let rung = |event: usize| unsafe { WaitForSingleObject(event as _, 0) };
+        let rings = shared.rings().unwrap();
+        sleeps_as(shared, 1, crate::asks::CARRIED + 1);
+        let near = shared.asks.as_ref().unwrap().near_of(1) as usize;
+        shared.raise(near, 0);
+        let all: Vec<_> = rings.iter().map(|&event| rung(event)).collect();
+        for (at, rung) in all.into_iter().enumerate() {
+            let wanted = if at == near {
+                WAIT_OBJECT_0
+            } else {
+                WAIT_TIMEOUT
+            };
+            assert_eq!(rung, wanted, "ring {at}");
+        }
+        assert!(shared
+            .pending
+            .iter()
+            .all(|it| it.load(Ordering::SeqCst) == 0));
+        // Behind them all is the timer's thread's, and nothing.
+        shared.raise(rings.len() - 1, 0);
+        shared.raise(rings.len(), 0);
+        sleeps_as(shared, 1, 0);
     }
 
     /// The thread that carries a processor may sleep for as long as it likes: nobody tells of its process, and

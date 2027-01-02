@@ -64,6 +64,10 @@ void hosted_step(enum hosted_step step)
 	struct thread_struct *thread = &current->thread;
 	u64 now;
 
+	/* Of every task, also where the maker's call was not seen. */
+	hosted_moment(HOSTED_MOMENT_STEP, step, 0, 0, 0);
+	if (step == HOSTED_STEP_MAPPED)
+		thread->ran_once = false;
 	/* The kernel's own thread of the child begins once, and not again for a new program. */
 	if (!thread->step_at || (step == HOSTED_STEP_COPIED && thread->step_program))
 		return;
@@ -81,6 +85,12 @@ void hosted_step(enum hosted_step step)
 
 void hosted_step_runs(void)
 {
+	hosted_woken_back();
+	/* It is asked for each return of the kernel's process to a program, which one of these is for a thread. */
+	if (!current->thread.ran_once) {
+		current->thread.ran_once = true;
+		hosted_moment(HOSTED_MOMENT_STEP, HOSTED_STEP_BEGINS, 0, 0, 0);
+	}
 	if (!current->thread.step_begins)
 		return;
 	current->thread.step_begins = false;
@@ -120,6 +130,7 @@ void hosted_step_made(struct task_struct *task, bool is_thread)
 	task->thread.step_at = is_thread ? 0 : current->thread.step_from;
 	task->thread.step_program = false;
 	task->thread.step_begins = false;
+	task->thread.ran_once = false;
 }
 
 void hosted_step_touched(void)
