@@ -90,6 +90,8 @@ static void space_begins(struct task_struct *task, struct mm_struct *mm)
 	hosted_leave_next(task, maker);
 	WRITE_ONCE(maker->context.ahead,
 		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
+	if (maker->context.ahead && !READ_ONCE(hosted_expects))
+		WRITE_ONCE(hosted_expects, true);
 }
 
 /*
