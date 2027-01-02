@@ -138,7 +138,7 @@ impl Relay {
         self.next_id += 1;
         if self.voices_asked && self.servers.is_empty() {
             let _ = tx.send(control::Envelope {
-                body: Some(Body::ListSpeechVoices(control::ListSpeechVoices {})),
+                body: Some(android!(ListSpeechVoices(control::ListSpeechVoices {}))),
             });
         }
         self.servers.push((self.next_id, tx));
@@ -203,7 +203,7 @@ impl Relay {
             }
             return Vec::new();
         }
-        self.voices_asked |= matches!(body, Body::ListSpeechVoices(_));
+        self.voices_asked |= matches!(body, android!(ListSpeechVoices(_)));
         let key = waits(&body);
         let failure_now = unavailable(&body);
         match self.hand_first(control::Envelope { body: Some(body) }) {
